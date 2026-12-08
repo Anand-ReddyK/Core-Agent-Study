@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T17:16:50Z",
+  "title": "Design System: CS Core Learning Workspace",
+  "extensions": {
+    "colorMeta": {
+      "action": {
+        "role": "primary",
+        "displayName": "Action Orange",
+        "canonical": "#D6401B",
+        "tonalRamp": ["oklch(20% 0.08 35)", "oklch(30% 0.12 35)", "oklch(40% 0.17 35)", "oklch(50% 0.21 35)", "oklch(60% 0.20 35)", "oklch(70% 0.15 35)", "oklch(82% 0.09 35)", "oklch(94% 0.03 35)"]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Quiet Canvas",
+        "canonical": "#F5F5F5",
+        "tonalRamp": ["oklch(18% 0.005 0)", "oklch(28% 0.005 0)", "oklch(40% 0.005 0)", "oklch(52% 0.005 0)", "oklch(64% 0.005 0)", "oklch(76% 0.005 0)", "oklch(87% 0.005 0)", "oklch(96% 0.005 0)"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Compact workspace heading only." },
+      "body": { "displayName": "Body", "purpose": "Help, detail, and explanatory text." },
+      "data": { "displayName": "Data", "purpose": "KPI values, counts, percentages, and tabular figures." },
+      "label": { "displayName": "Label", "purpose": "Filters, axes, metadata, and supporting labels." }
+    },
+    "shadows": [
+      { "name": "metric-resting", "value": "0 2px 4px rgba(0,0,0,.024)", "purpose": "Very shallow light-theme KPI-card elevation." },
+      { "name": "metric-resting-dark", "value": "0 2px 6px rgba(0,0,0,.24)", "purpose": "Composed dark-theme KPI-card elevation." },
+      { "name": "overlay", "value": "0 12px 30px rgba(0,0,0,.14)", "purpose": "Light-theme tooltips, popovers, and modal overlays only." },
+      { "name": "overlay-dark", "value": "0 14px 34px rgba(0,0,0,.42)", "purpose": "Dark-theme overlays with explicit depth." }
+    ],
+    "motion": [
+      { "name": "scroll-navigation", "value": "smooth; disabled under prefers-reduced-motion", "purpose": "Section navigation only; charts have no decorative animation loop." }
+    ],
+    "breakpoints": [
+      { "name": "narrow-mobile", "value": "550px" },
+      { "name": "mobile", "value": "700px" },
+      { "name": "drawer", "value": "900px" },
+      { "name": "compact-desktop", "value": "1150px" },
+      { "name": "wide", "value": "1500px" }
+    ],
+    "themePreference": {
+      "default": "system",
+      "storageKey": "cs-theme",
+      "values": ["light", "dark"],
+      "control": "#theme-toggle",
+      "earlyPaint": "Resolve the saved or system theme in a head script before CSS paints."
+    },
+    "themes": {
+      "light": {
+        "canvas": "#F5F5F5", "surface": "#FFFFFF", "well": "#F7F7F7", "raised": "#FFFFFF",
+        "ink": "#222222", "muted": "#6B6B73", "subtle": "#6E6E77", "line": "#E6E6E6",
+        "action": "#D6401B", "onAction": "#FFFFFF", "orange": "#FD4B23", "blue": "#4D98FE", "pink": "#FF84B6", "green": "#16744B", "focus": "#0044FF"
+      },
+      "dark": {
+        "canvas": "#101112", "surface": "#18191B", "well": "#212225", "raised": "#242529",
+        "ink": "#F3F3F1", "muted": "#AAAAB4", "subtle": "#94949E", "line": "#34353A",
+        "action": "#E7643F", "onAction": "#1C0D08", "orange": "#FF7956", "blue": "#78B4FF", "pink": "#FF9CC4", "green": "#6DD5A0", "focus": "#9AB8FF"
+      }
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Filled orange action for a genuine primary local action.",
+      "html": "<button class=\"ds-btn-primary\">Study next</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;min-height:37px;padding:8px 12px;border:1px solid var(--action);border-radius:var(--radius-control);background:var(--action);color:var(--on-action);font:500 12px 'Geist',Arial,sans-serif;cursor:pointer}.ds-btn-primary:hover{background:var(--orange-dark);border-color:var(--orange-dark)}.ds-btn-primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}.ds-btn-primary:disabled{opacity:.43;cursor:not-allowed}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Outlined control for downloads, pagination, and alternatives.",
+      "html": "<button class=\"ds-btn-secondary\">Download progress</button>",
+      "css": ".ds-btn-secondary{display:inline-flex;align-items:center;justify-content:center;min-height:37px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--control);color:var(--control-text);font:500 12px 'Geist',Arial,sans-serif;cursor:pointer}.ds-btn-secondary:hover{background:var(--hover)}.ds-btn-secondary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}.ds-btn-secondary:disabled{opacity:.43;cursor:not-allowed}"
+    },
+    {
+      "name": "Search Input",
+      "kind": "input",
+      "refersTo": "search-input",
+      "description": "Compact competency search with visible focus.",
+      "html": "<label class=\"ds-search\"><span>Search competencies</span><input type=\"search\" placeholder=\"Search competencies…\"></label>",
+      "css": ".ds-search{display:grid;gap:5px;color:var(--muted);font:500 11px 'Geist',Arial,sans-serif}.ds-search input{height:36px;padding:0 10px;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--control);color:var(--ink);font:12px 'Geist',Arial,sans-serif;caret-color:var(--action)}.ds-search input:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "Navigation Link",
+      "kind": "nav",
+      "refersTo": "navigation-link",
+      "description": "Compact sidebar destination with a neutral active state.",
+      "html": "<nav><a class=\"ds-nav-active\" href=\"#overview\">Overview</a></nav>",
+      "css": ".ds-nav-active{display:flex;align-items:center;min-height:36px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--active);color:var(--ink);font:500 13px 'Geist',Arial,sans-serif;text-decoration:none}.ds-nav-active:hover{background:var(--hover)}.ds-nav-active:focus-visible{outline:2px solid var(--focus);outline-offset:2px}"
+    },
+    {
+      "name": "Theme Toggle",
+      "kind": "button",
+      "refersTo": "theme-toggle",
+      "description": "Moon/sun navbar action with a destination-theme accessible name and saved preference.",
+      "html": "<button id=\"theme-toggle\" class=\"ds-icon-button\" aria-label=\"Switch to dark theme\" aria-pressed=\"false\"><svg aria-hidden=\"true\"><use href=\"#i-moon\"/></svg></button>",
+      "css": ".ds-icon-button{display:inline-grid;place-items:center;width:33px;height:33px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--control);color:var(--ink);cursor:pointer}.ds-icon-button:hover{background:var(--hover)}.ds-icon-button[aria-pressed=true]{background:var(--active);border-color:var(--line-strong)}.ds-icon-button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}.ds-icon-button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65}"
+    },
+    {
+      "name": "KPI Card",
+      "kind": "card",
+      "refersTo": "kpi-card",
+      "description": "Outlined metric shell with an inset value well and tick strip.",
+      "html": "<article class=\"ds-kpi\"><span>Active study</span><div class=\"ds-kpi-well\"><strong>2h 30m</strong><div class=\"ds-ticks\">||||||||||||||||||||</div><small>+10% vs previous period</small></div></article>",
+      "css": ".ds-kpi{display:block;padding:3px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--metric-shadow)}.ds-kpi>span{display:block;padding:7px 8px;color:var(--muted);font:12px 'Geist',Arial,sans-serif}.ds-kpi-well{padding:10px;border:1px solid var(--line-soft);border-radius:10px}.ds-kpi-well strong{display:block;color:var(--ink);font:500 26px/1.2 'Geist',Arial,sans-serif;font-variant-numeric:tabular-nums}.ds-ticks{overflow:hidden;margin:10px 0 8px;color:var(--orange);font:11px/1 monospace;letter-spacing:1px;white-space:nowrap}.ds-kpi-well small{color:var(--green);font:11px 'Geist',Arial,sans-serif}"
+    },
+    {
+      "name": "Reporting Panel",
+      "kind": "card",
+      "refersTo": "reporting-panel",
+      "description": "Opaque outlined surface for charts, filters, and learning evidence.",
+      "html": "<section class=\"ds-panel\"><h2>Learning activity</h2><p>Active time by session type</p></section>",
+      "css": ".ds-panel{display:block;min-width:0;padding:20px;border:1px solid var(--line);border-radius:24px;background:var(--surface);color:var(--ink)}.ds-panel h2{margin:0;font:550 16px/1.35 'Geist',Arial,sans-serif}.ds-panel p{margin:4px 0 0;color:var(--muted);font:12px 'Geist',Arial,sans-serif}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Evidence Ledger",
+    "overview": "The workspace feels like a precise learning ledger rather than a motivational landing page. In the light theme, opaque white reporting surfaces sit inside a pale neutral canvas; in the dark theme, charcoal surfaces and inset wells create the same hierarchy without mechanical inversion. Thin outlines, spacing, and type weight establish hierarchy before decoration does. The supplied neutral/orange reporting language is authoritative, but its content is entirely CS learning: competencies, sessions, reviews, milestones, and visual lessons.\n\nThe interface is dense because it supports repeated study decisions, not because density is a goal itself. Functional text stays readable, controls use familiar affordances, and every visualization answers a learning question. Orange marks the next action and Databases, pink marks revision/OOPS, blue marks interviews/OS, and green marks Computer Networks and positive states. A persistent navbar toggle selects light or dark; without a saved choice, the workspace follows the system theme.",
+    "keyCharacteristics": [
+      "Evidence before visual excitement: no reading activity is presented as mastery.",
+      "Quiet structure: neutral canvas, opaque surfaces, thin outlines, and restrained radii.",
+      "Readable compactness: functional metadata remains legible at desktop and mobile sizes.",
+      "Real controls only: navigation, downloads, filters, dialogs, and chart controls have concrete behaviour.",
+      "Composed dual themes: semantic roles, explicit elevation, and readable data colors in both light and dark."
+    ],
+    "rules": [
+      { "name": "The Orange Restraint Rule", "body": "Orange belongs to the next useful action and its directly related data, never to general decoration or a coloured page background.", "section": "colors" },
+      { "name": "The Functional Text Rule", "body": "Functional labels and metadata have an 11px minimum; ordinary explanatory text is larger. Increase legibility before adding visual emphasis.", "section": "typography" },
+      { "name": "The Outline-First Rule", "body": "Do not add shadows around every panel. Elevation is reserved for overlays and the established KPI treatment.", "section": "elevation" },
+      { "name": "The Composed Dark Theme Rule", "body": "Remap semantic roles and test real states; never invert the page mechanically or leave hard-coded light surfaces in generated content.", "section": "colors" }
+    ],
+    "dos": [
+      "Do preserve learning content, working controls, data relationships, and source provenance when refining visuals.",
+      "Do derive all period KPIs, charts, and channel totals from one activity dataset.",
+      "Do keep functional labels readable and numeric data tabular.",
+      "Do provide keyboard operation, visible focus, accessible names, and reduced-motion behaviour.",
+      "Do keep both themes composed and verify computed contrast for text, controls, semantic washes, and generated SVG content.",
+      "Do refresh generated dashboard data through `python3 scripts/study.py dashboard`."
+    ],
+    "donts": [
+      "Don't introduce sales figures, imaginary customers, or unrelated example widgets into this learning workspace.",
+      "Don't imply that HTML can start an agent session or that opening a lesson proves mastery.",
+      "Don't use glass surfaces, spotlit dark feature cards inside the light theme, purple gradients, oversized marketing headings, or decorative controls.",
+      "Don't mechanically invert colors, hard-code light surfaces in generated markup, hide essential text in tiny type, or make colour the only status label.",
+      "Don't hand-edit generated `artifacts/dashboard-data.js`."
+    ]
+  }
+}

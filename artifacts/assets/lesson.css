@@ -1,0 +1,25 @@
+:root { --bg:#0b1120; --panel:#131e33; --text:#eef4ff; --muted:#a0b0ca; --line:#2a3955; --accent:#70a5ff; --good:#52d6a4; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.65 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
+.lesson-shell { max-width:1050px; margin:auto; padding:32px 24px 60px; }
+a { color:#9bc0ff; }
+.eyebrow { color:#69d4e5; font-size:12px; font-weight:800; letter-spacing:.13em; }
+h1 { font-size:clamp(32px,6vw,54px); line-height:1.08; letter-spacing:-.035em; margin:8px 0 12px; }
+h2 { line-height:1.25; }
+.outcome,.caption,figcaption { color:var(--muted); }
+.concept-block,.visual-block,.sources,.flashcard { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:22px; margin:20px 0; }
+.caption { font-size:14px; }
+.mermaid { display:grid; place-items:center; overflow:auto; }
+.flashcard summary { cursor:pointer; font-weight:700; }
+.flashcard-answer { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
+.misconception { color:#f4bd61; }
+.sequence-controls { display:flex; align-items:center; justify-content:center; gap:14px; margin:16px 0; }
+button { background:#20375d; color:var(--text); border:1px solid #3a5688; border-radius:8px; padding:8px 14px; cursor:pointer; }
+button:disabled { opacity:.4; cursor:default; }
+.text-equivalent { color:var(--muted); font-size:14px; }
+.comparison-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
+.comparison-grid article { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; }
+.comparison-grid dt { color:var(--muted); font-size:12px; font-weight:700; }
+.comparison-grid dd { margin:2px 0 12px; }
+pre code { border-radius:12px; overflow:auto; }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } }

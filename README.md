@@ -1,0 +1,99 @@
+# CS Core Interview Learning System
+
+A long-term, ground-zero learning project for **Databases, OOPS, Operating Systems, and Computer Networks**. It combines interactive teaching, realistic interviews, spaced revision, evidence-based progress, visual HTML lessons, and an editable curriculum.
+
+## Start here
+
+Ask your agent:
+
+- **“Continue.”** → `coach` inspects your state, recommends the next action, and chains to it.
+- **“Teach me database foundations.”** → `learn`, with `visualize` automatically when useful.
+- **“Interview me on what I’ve studied.”** → `interview`.
+- **“Give me a quick revision session.”** → `revise`.
+- **“Show my dashboard.”** → `coach` refreshes `artifacts/dashboard.html`.
+- **“Add a subtopic.”** → `syllabus` edits and validates the curriculum.
+
+Skills are model-invocable; you do not need to name them during ordinary use. See `AGENTS.md` for routing and `COMPATIBILITY.md` for OpenCode/Codex/Claude/Antigravity behaviour.
+
+## Verify the installation
+
+```bash
+python3 scripts/study.py validate
+python3 scripts/study.py sync
+python3 -m unittest discover -s tests -v
+python3 scripts/study.py suggest
+python3 scripts/study.py dashboard
+```
+
+Open **`artifacts/dashboard.html`** directly in a browser. No local server is required.
+
+## Milestones
+
+The 0–4 score measures performance in this project, not an employer-published cutoff:
+
+- **Level 2 — Interview Ready:** accurate familiar answer/example or standard solution with a basic follow-up.
+- **Level 3 — Prepared:** independent unseen application, reasoning, alternatives, and follow-ups.
+- **Level 4 — Expert evidence:** deep synthesis, internals, debugging, trade-offs, and unfamiliar transfer.
+- **Safe Target (default):** every core subtopic at level 2 and selected practical subtopics at level 3.
+- **Subject milestones:** competency coverage plus gate interviews. Prepared requires spaced gates.
+- **Expert:** only after an explicit request.
+
+The research rationale and citations are in `resources.md`.
+
+## Files you can edit
+
+| File | Purpose |
+|---|---|
+| `curriculum.json` | Subjects → topics → subtopics, prerequisites, outcomes, source IDs, and depth |
+| `policy.json` | Session lengths, mastery updates, review intervals, suggestion weights, and anomaly thresholds |
+| `RULEBOOK.md` | Human-readable behaviour; numeric values stay in `policy.json` |
+| `resources.md` | Required annotated source registry and evidence-quality rules |
+| `state/progress.json` | Current evidence; normally updated by the recorder |
+| `state/flashcards.json` | Flashcards and their review schedules |
+| `artifacts/library/manifest.json` | Reusable visual patterns and fit boundaries |
+
+Do not hand-edit generated `artifacts/dashboard-data.js`. Prefer recorder commands over manually changing scores or timestamps.
+
+## Session recorder
+
+```bash
+# Start a lesson
+python3 scripts/study.py start --mode learn --targets db.foundations.purpose
+
+# Save durable material
+python3 scripts/study.py note --target db.foundations.purpose --text "A DBMS centralizes integrity, concurrency, recovery, and controlled access."
+python3 scripts/study.py flashcard --target db.foundations.purpose --front "Name two guarantees a DBMS adds beyond plain files." --back "Examples: integrity constraints and atomic transactions."
+
+# Record evidence after the learner answers
+python3 scripts/study.py assess --target db.foundations.purpose --score 2 --kind recall --question "Why use a DBMS instead of ad-hoc files?" --answer "Correct integrity and concurrency examples; needed a prompt for recovery."
+
+# Close and regenerate state/dashboard
+python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
+```
+
+Every command has `--help`. Other commands support interviews, milestone gates, revision, pause/resume, interrupted sessions, external study, artifacts, and generic activity.
+
+## Learning graph and anomalies
+
+`state/activity.jsonl` combines timestamped events from every session. Detailed evidence remains in `sessions/YYYY/MM/`. The dashboard visualizes activity and detects:
+
+- repeated interviews without learning/revision;
+- subject overfocus or neglect;
+- overdue retrieval and stale assessment evidence;
+- repeated weak repair attempts.
+
+These signals inform recommendations; they never reduce mastery automatically.
+
+## Visual artifacts
+
+`visualize` uses `artifacts/library/manifest.json` to reuse only fitting code. Mermaid and Highlight.js are vendored locally with licences. Custom visuals are encouraged when a generic pattern does not fit. Each substantial artifact includes source IDs, links, and accessible text equivalents.
+
+## Documentation map
+
+- `AGENTS.md` — mission, mandatory agent behaviour, and scenario routing
+- `RULEBOOK.md` — action and assessment rules
+- `resources.md` — research and provenance
+- `COMPATIBILITY.md` — cross-agent design and limitations
+- `workflows/` — shared session and interview protocols
+- `scripts/study.py` — deterministic recorder, suggestions, and dashboard data
+- `tests/` — isolated automated verification

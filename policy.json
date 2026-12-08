@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "default_target": "safe",
+  "session": {
+    "default_minutes": 30,
+    "short_minutes": 15,
+    "long_minutes": 45,
+    "max_new_subtopics_per_session": 1,
+    "action_estimates_minutes": {
+      "LEARN_NEXT": 25,
+      "RELEARN": 20,
+      "REVIEW": 10,
+      "INTERVIEW": 15,
+      "MILESTONE_INTERVIEW": 30
+    }
+  },
+  "mastery": {
+    "minimum": 0,
+    "maximum": 4,
+    "interview_ready_level": 2,
+    "prepared_level": 3,
+    "ewma_alpha": 0.35,
+    "mode_alpha": {
+      "learn": 0.2,
+      "revise": 0.3,
+      "interview": 0.4,
+      "external": 0
+    },
+    "confidence_evidence_scale": 3,
+    "weak_level": 1.5,
+    "stale_assessment_days": 21,
+    "reevaluation_days": 14
+  },
+  "review": {
+    "base_interval_days_by_score": {
+      "0": 1,
+      "1": 1,
+      "2": 3,
+      "3": 7,
+      "4": 14
+    },
+    "streak_multiplier": 1.8,
+    "maximum_interval_days": 60,
+    "due_soon_days": 1
+  },
+  "milestones": {
+    "gate_pass_scores": {
+      "interview-ready": 2,
+      "prepared": 3
+    },
+    "prepared_gate_minimum_spacing_days": 7,
+    "safe_practical_level": 3
+  },
+  "suggestions": {
+    "maximum_results": 5,
+    "minimum_topics_for_mixed_interview": 2,
+    "weights": {
+      "critical_repair": 120,
+      "milestone": 110,
+      "overdue_review": 90,
+      "unassessed_study": 85,
+      "stale_evidence": 70,
+      "new_learning": 50,
+      "overdue_per_day": 2,
+      "weakness_bonus": 15,
+      "study_count_bonus": 3,
+      "subject_rotation_bonus": 12
+    }
+  },
+  "activity": {
+    "analysis_window_days": 30,
+    "neglect_days": 14,
+    "overfocus_share": 0.65,
+    "overfocus_minimum_sessions": 4,
+    "interview_loop_minimum_interviews": 3,
+    "maximum_recent_events_in_dashboard": 500
+  },
+  "artifacts": {
+    "dashboard_path": "artifacts/dashboard.html",
+    "generated_data_path": "artifacts/dashboard-data.js",
+    "default_visual_library": "artifacts/library/manifest.json"
+  }
+}

@@ -1,0 +1,41 @@
+---
+name: coach
+description: Decide the next CS study action and coordinate sessions. Use for “continue”, “start studying”, “what should I do next?”, progress/dashboard requests, returning after a gap, subject balancing, or resuming interrupted work.
+---
+
+# Coach
+
+Coordinate the next useful action; do not manufacture learning evidence by coaching alone.
+
+## Workflow
+
+1. Read `resources.md`, `RULEBOOK.md`, and `workflows/session-protocol.md`. Paths are relative to the project root containing `AGENTS.md`.
+2. Run:
+   ```bash
+   python3 scripts/study.py current
+   python3 scripts/study.py status
+   ```
+3. If a session is active or paused, summarize its topic and last event. Offer **resume** or **close as interrupted**. Resume with the owning skill recorded in the session; use `finish --interrupted` when closing it so abandoned time is excluded.
+4. If the user requested progress, history, milestones, anomalies, or a dashboard:
+   - Run `python3 scripts/study.py dashboard`.
+   - Give the `artifacts/dashboard.html` path and summarize subject balance, milestone gates, weak/stale evidence, overdue reviews, and anomalies.
+   - Stop here unless the user also asked to study.
+5. Otherwise run `python3 scripts/study.py suggest --available-minutes <minutes>` using 30 when unspecified. Explain the top recommendation and its evidence-based reasons. Include one alternative when useful.
+6. For “what next?” or “suggest something”, stop after the recommendation. For “start”, “continue”, or “study now”, proceed with the top eligible recommendation after one short sentence; the user may override it.
+7. Chain automatically:
+   - `LEARN_NEXT` or `RELEARN` → invoke `learn`.
+   - `REVIEW` → invoke `revise`.
+   - `INTERVIEW` or `MILESTONE_INTERVIEW` → invoke `interview`.
+8. Invoke natively when supported. Otherwise read `.agents/skills/<name>/SKILL.md` and follow it. The invoked skill owns session start/finish.
+
+## Decision boundaries
+
+- Respect the Safe Target and Expert lock. Deeper study needs an explicit request.
+- Do not choose new learning merely to avoid an overdue review or unassessed topic.
+- Do not recommend repeated interviews with no learning/revision between them; surface the anomaly instead.
+- A time gap changes review/reassessment priority, never mastery automatically.
+- If the user explicitly chooses an action, route to that skill instead of forcing the suggestion.
+
+## Completion
+
+The user receives either a clear dashboard/status result or a justified recommendation that has been handed to the correct skill. Any interrupted session has been deliberately handled.

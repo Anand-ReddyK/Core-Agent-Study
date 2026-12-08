@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "philosophy": "Reuse the minimum useful code. Fit the teaching goal first; copy and adapt freely instead of forcing an abstraction.",
+  "patterns": [
+    {
+      "id": "lesson-shell",
+      "path": "artifacts/library/templates/lesson-shell.html",
+      "purpose": "Accessible local HTML lesson structure with sources and optional Mermaid/Highlight.js.",
+      "good_for": ["Standalone visual lessons", "Direct file:// opening", "Consistent navigation and provenance"],
+      "not_good_for": ["A visual that needs a fundamentally different layout", "A tiny snippet better embedded in an existing lesson"],
+      "inputs": ["title", "subtopic", "learning outcome", "source links"],
+      "dependencies": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js"],
+      "source_ids": ["MERMAID-DOCS", "HIGHLIGHTJS-DOCS"]
+    },
+    {
+      "id": "mermaid-static-diagram",
+      "path": "artifacts/library/snippets/mermaid-diagram.html",
+      "purpose": "Text-defined ER, UML, sequence, state, or ordinary flow diagram.",
+      "good_for": ["Stable relationships", "Protocol sequences", "State transitions", "Database ER and OOP class models"],
+      "not_good_for": ["Frame-accurate animation", "Continuous simulation", "A layout Mermaid cannot express clearly"],
+      "inputs": ["Mermaid definition", "accessible caption"],
+      "dependencies": ["artifacts/vendor/mermaid/mermaid.min.js"],
+      "source_ids": ["MERMAID-DOCS"]
+    },
+    {
+      "id": "retrieval-card",
+      "path": "artifacts/library/snippets/flashcard.html",
+      "purpose": "One attempt-first recall prompt using native details/summary.",
+      "good_for": ["Single recall unit", "Low-friction revision", "No-JavaScript fallback"],
+      "not_good_for": ["Long explanations", "Multi-step interviews", "Content that should be recalled as a procedure rather than a fact"],
+      "inputs": ["front prompt", "concise answer", "optional misconception note"],
+      "dependencies": [],
+      "source_ids": ["DUNLOSKY-2013"]
+    },
+    {
+      "id": "step-sequence",
+      "path": "artifacts/library/snippets/step-sequence.html",
+      "purpose": "Step backward/forward through a finite trace with a text equivalent.",
+      "good_for": ["TCP handshakes", "Scheduling traces", "Page replacement", "Transaction timelines"],
+      "not_good_for": ["Branching simulations", "Continuous values", "Dozens of states better shown as a table"],
+      "inputs": ["ordered steps", "state HTML per step", "caption"],
+      "dependencies": ["artifacts/assets/lesson.js"],
+      "source_ids": []
+    },
+    {
+      "id": "comparison-grid",
+      "path": "artifacts/library/snippets/comparison-grid.html",
+      "purpose": "Compare a small number of alternatives on meaningful dimensions.",
+      "good_for": ["TCP versus UDP", "Process versus thread", "Interface versus abstract class", "Index trade-offs"],
+      "not_good_for": ["Marketing-style feature lists", "More dimensions than fit readably", "A concept requiring a trace"],
+      "inputs": ["alternatives", "comparison dimensions", "example"],
+      "dependencies": [],
+      "source_ids": []
+    }
+  ]
+}

@@ -1,0 +1,546 @@
+(() => {
+  "use strict";
+
+  const data = window.STUDY_DATA || { subjects: [], subtopics: [], suggestions: [], anomalies: [], activity: [], artifacts: [], source_links: {} };
+  const $ = (id) => document.getElementById(id);
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+  const icon = (name, className = "icon") => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const colors = {
+    db: { name: "Databases", short: "DB", color: "var(--orange)", light: "var(--orange-light)", wash: "var(--orange-wash)", ink: "var(--orange-ink)" },
+    oop: { name: "Object-Oriented Programming", short: "OOP", color: "var(--pink)", light: "var(--pink-light)", wash: "var(--pink-wash)", ink: "var(--pink-ink)" },
+    os: { name: "Operating Systems", short: "OS", color: "var(--blue)", light: "var(--blue-light)", wash: "var(--blue-wash)", ink: "var(--blue-ink)" },
+    cn: { name: "Computer Networks", short: "CN", color: "var(--green)", light: "var(--green-light)", wash: "var(--green-wash)", ink: "var(--green)" },
+  };
+  const modes = {
+    learn: { label: "Learning", color: "var(--orange)", light: "var(--orange-light)" },
+    revise: { label: "Revision", color: "var(--pink)", light: "var(--pink-light)" },
+    interview: { label: "Interviews", color: "var(--blue)", light: "var(--blue-light)" },
+  };
+  const tableState = { subject: "all", tier: "all", evidence: "all", query: "", page: 1, pageSize: 5, sort: null };
+  const chartVisible = new Set(Object.keys(modes));
+  let currentBuckets = [];
+  let toastTimer;
+
+  function dateLabel(value, includeYear = false) {
+    if (!value) return "Never";
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", ...(includeYear ? { year: "numeric" } : {}) }).format(new Date(value));
+  }
+
+  function timeLabel(value) {
+    return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function ago(value) {
+    if (!value) return "No activity";
+    const days = Math.floor((Date.now() - new Date(value).getTime()) / 86400000);
+    return days <= 0 ? "Today" : days === 1 ? "Yesterday" : `${days}d ago`;
+  }
+
+  function minutes(value) {
+    const total = Math.round(value || 0);
+    if (total < 60) return `${total}m`;
+    const hours = Math.floor(total / 60);
+    const remainder = total % 60;
+    return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+  }
+
+  function empty(text) {
+    return `<div class="empty-state">${esc(text)}</div>`;
+  }
+
+  function toast(message) {
+    clearTimeout(toastTimer);
+    $("toast").textContent = message;
+    $("toast").hidden = false;
+    $("action-status").textContent = message;
+    toastTimer = setTimeout(() => { $("toast").hidden = true; }, 2800);
+  }
+
+  function eventSeconds(event) {
+    return event.data?.active_seconds ?? (event.data?.minutes || 0) * 60;
+  }
+
+  function period() {
+    const days = Number($("period-select").value);
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - days + 1);
+    const end = new Date();
+    end.setHours(23, 59, 59, 999);
+    const previousStart = new Date(start);
+    previousStart.setDate(previousStart.getDate() - days);
+    const previousEnd = new Date(start.getTime() - 1);
+    return { days, start, end, previousStart, previousEnd };
+  }
+
+  function inRange(event, start, end) {
+    const timestamp = new Date(event.timestamp);
+    return timestamp >= start && timestamp <= end;
+  }
+
+  function studyEvents(start, end) {
+    return data.activity.filter((event) => ["session_finish", "external_study"].includes(event.type) && inRange(event, start, end));
+  }
+
+  function assessmentEvents(start, end) {
+    return data.activity.filter((event) => event.type === "assessment" && inRange(event, start, end));
+  }
+
+  function totalSeconds(events) {
+    return events.reduce((total, event) => total + eventSeconds(event), 0);
+  }
+
+  function percentDelta(current, previous) {
+    if (!previous) return { text: current ? "New" : "0%", direction: current ? "positive" : "neutral", iconName: current ? "arrow" : "check" };
+    const value = (current - previous) / previous * 100;
+    return { text: `${value >= 0 ? "+" : ""}${Math.round(value)}%`, direction: value >= 0 ? "positive" : "negative", iconName: value >= 0 ? "arrow" : "chevron" };
+  }
+
+  function tickStrip(ratio, color) {
+    const filled = Math.round(Math.max(0, Math.min(1, ratio)) * 20);
+    return `<div class="tick-strip" style="--series:${color}" aria-hidden="true">${Array.from({ length: 20 }, (_, index) => `<i class="${index < filled ? "filled" : ""}"></i>`).join("")}</div>`;
+  }
+
+  function renderKpis() {
+    const range = period();
+    const currentStudy = studyEvents(range.start, range.end);
+    const previousStudy = studyEvents(range.previousStart, range.previousEnd);
+    const currentAssessments = assessmentEvents(range.start, range.end);
+    const previousAssessments = assessmentEvents(range.previousStart, range.previousEnd);
+    const currentMinutes = totalSeconds(currentStudy) / 60;
+    const previousMinutes = totalSeconds(previousStudy) / 60;
+    const currentAverage = currentAssessments.length ? currentAssessments.reduce((sum, event) => sum + Number(event.data.score || 0), 0) / currentAssessments.length : 0;
+    const previousAverage = previousAssessments.length ? previousAssessments.reduce((sum, event) => sum + Number(event.data.score || 0), 0) / previousAssessments.length : 0;
+    const studyDelta = percentDelta(currentMinutes, previousMinutes);
+    const assessmentDelta = percentDelta(currentAssessments.length, previousAssessments.length);
+    const scoreDifference = currentAverage - previousAverage;
+    const due = data.subtopics.filter((item) => item.next_review_at && new Date(item.next_review_at) <= new Date(Date.now() + 86400000)).length;
+    const cards = [
+      {
+        id: "study-time", label: "Active study", iconName: "clock", value: minutes(currentMinutes), color: "var(--orange)", ratio: currentMinutes / (300 * range.days / 30),
+        comparison: studyDelta, comparisonLabel: `vs previous ${range.days}d`,
+        info: `Active minutes come only from finished session segments, excluding pauses and abandoned gaps. The tick target is 300 minutes per 30 days, prorated for this ${range.days}-day view. Headline totals include every session type.`,
+      },
+      {
+        id: "assessments", label: "Assessments", iconName: "check", value: String(currentAssessments.length), color: "var(--blue)", ratio: currentAssessments.length / (40 * range.days / 30),
+        comparison: assessmentDelta, comparisonLabel: `vs previous ${range.days}d`,
+        info: `Count of scored interview, learning-check, and revision items in the selected period. The tick target is 40 items per 30 days, prorated. Quantity does not replace answer quality or coverage.`,
+      },
+      {
+        id: "average-score", label: "Average score", iconName: "chart", value: `${currentAverage.toFixed(2)} / 4`, color: "var(--green)", ratio: currentAverage / 3,
+        comparison: { text: `${scoreDifference >= 0 ? "+" : ""}${scoreDifference.toFixed(2)}`, direction: scoreDifference >= 0 ? "positive" : "negative", iconName: scoreDifference >= 0 ? "arrow" : "chevron" },
+        comparisonLabel: `vs previous ${range.days}d`,
+        info: "Arithmetic mean of scored items in this period, not an employer cutoff. Level 2 is Interview Ready and level 3 is Prepared. The tick target is level 3. A period with no assessments displays 0.00 and should not be interpreted as failure.",
+      },
+      {
+        id: "reviews-due", label: "Reviews due", iconName: "book", value: String(due), color: "var(--review)", ratio: due / 20,
+        comparison: { text: "Now", direction: "neutral", iconName: "clock" }, comparisonLabel: "current snapshot · all subjects",
+        info: "Current subtopics whose next-review timestamp is due now or within one day. This is a live snapshot, so it does not change with the activity period. The 0–20 tick scale represents review pressure, not mastery; lower is better.",
+      },
+    ];
+    $("kpis").innerHTML = cards.map((card) => `
+      <article class="kpi-card">
+        <div class="kpi-top">${icon(card.iconName)}<span>${esc(card.label)}</span><button class="icon-button kpi-info" data-metric="${card.id}" aria-label="Explain ${esc(card.label)}"><svg class="icon"><use href="#i-dots"/></svg></button></div>
+        <div class="kpi-well"><div class="kpi-value">${esc(card.value)}</div>${tickStrip(card.ratio, card.color)}<div class="kpi-comparison ${card.comparison.direction}">${icon(card.comparison.iconName)}<span>${esc(card.comparison.text)}</span><strong>${esc(card.comparisonLabel)}</strong></div></div>
+      </article>`).join("");
+    $("period-label").textContent = `Last ${range.days} days`;
+    $("kpis").querySelectorAll("[data-metric]").forEach((button) => button.addEventListener("click", () => {
+      const card = cards.find((item) => item.id === button.dataset.metric);
+      showDetail(`<p class="eyebrow">METRIC DEFINITION</p><h2>${esc(card.label)}</h2><p>${esc(card.info)}</p>`, button);
+    }));
+  }
+
+  function bucketize(range, events) {
+    const buckets = [];
+    const weekly = range.days === 90;
+    const stepDays = weekly ? 7 : 1;
+    for (let cursor = new Date(range.start); cursor <= range.end; cursor.setDate(cursor.getDate() + stepDays)) {
+      const start = new Date(cursor);
+      const end = new Date(Math.min(start.getTime() + (stepDays - 1) * 86400000 + 86399999, range.end.getTime()));
+      buckets.push({ start, end, seconds: Object.fromEntries(Object.keys(modes).map((mode) => [mode, 0])) });
+    }
+    events.forEach((event) => {
+      const timestamp = new Date(event.timestamp);
+      const bucket = buckets.find((item) => timestamp >= item.start && timestamp <= item.end);
+      if (!bucket) return;
+      const mode = event.mode === "revise" ? "revise" : event.mode === "interview" ? "interview" : "learn";
+      bucket.seconds[mode] += eventSeconds(event) / 60;
+    });
+    return buckets;
+  }
+
+  function bucketTitle(bucket, weekly) {
+    if (!weekly) return dateLabel(bucket.start, true);
+    return `${dateLabel(bucket.start)} – ${dateLabel(bucket.end)}`;
+  }
+
+  function renderChart() {
+    const weekly = period().days === 90;
+    const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
+    const totals = currentBuckets.map((bucket) => visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0));
+    const maximum = Math.max(60, Math.ceil(Math.max(...totals, 0) / 60) * 60);
+    const width = 720, left = 45, right = 10, top = 28, baseline = 215, plotHeight = 182;
+    const plotWidth = width - left - right;
+    const step = plotWidth / Math.max(1, currentBuckets.length);
+    const barWidth = Math.min(22, step * 0.55);
+    const defs = Object.entries(modes).map(([mode, meta]) => `
+      <linearGradient id="gradient-${mode}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${meta.light}"/><stop offset="1" stop-color="${meta.color}"/></linearGradient>
+      <pattern id="current-${mode}" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="url(#gradient-${mode})"/><path d="M-2 2 2-2M0 7 7 0M5 9 9 5" stroke="var(--chart-stripe)" stroke-opacity=".42" stroke-width="1.2"/></pattern>`).join("");
+    const ticks = Array.from({ length: 5 }, (_, index) => {
+      const value = maximum * index / 4;
+      const y = baseline - plotHeight * index / 4;
+      return `<line class="chart-grid" x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text class="chart-label" x="${left - 8}" y="${y + 3}" text-anchor="end">${Math.round(value)}m</text>`;
+    }).join("");
+    const every = Math.max(1, Math.ceil(currentBuckets.length / 7));
+    const bars = currentBuckets.map((bucket, index) => {
+      const center = left + step * index + step / 2;
+      const isCurrent = Date.now() >= bucket.start.getTime() && Date.now() <= bucket.end.getTime();
+      let cursor = baseline;
+      const segments = visibleModes.map((mode) => {
+        const value = bucket.seconds[mode];
+        if (!value) return "";
+        const fullHeight = value / maximum * plotHeight;
+        cursor -= fullHeight;
+        const height = Math.max(0.5, fullHeight - 2);
+        return `<rect x="${center - barWidth / 2}" y="${cursor + 1}" width="${barWidth}" height="${height}" rx="3" fill="${isCurrent ? `url(#current-${mode})` : `url(#gradient-${mode})`}"/>`;
+      }).join("");
+      const description = `${bucketTitle(bucket, weekly)}. ${visibleModes.map((mode) => `${modes[mode].label} ${Math.round(bucket.seconds[mode])} minutes`).join(", ")}. Total ${Math.round(totals[index])} minutes.`;
+      const label = index % every === 0 || index === currentBuckets.length - 1 ? `<text class="chart-label" x="${center}" y="${baseline + 20}" text-anchor="middle">${weekly ? dateLabel(bucket.start) : dateLabel(bucket.start)}</text>` : "";
+      const currentTag = isCurrent ? `<text class="chart-label chart-now" x="${center}" y="${Math.max(11, cursor - 7)}" text-anchor="middle">NOW</text>` : "";
+      return `<line class="chart-guide" x1="${center}" y1="${top}" x2="${center}" y2="${baseline}"/><g class="activity-bar" data-bucket="${index}" tabindex="0" role="button" aria-label="${esc(description)}"><rect class="bar-hit" x="${Math.max(left, center - step / 2)}" y="${top}" width="${Math.min(step, width - right)}" height="${plotHeight}" rx="4"/>${segments}${currentTag}</g>${label}`;
+    }).join("");
+    $("activity-chart").innerHTML = `<title id="chart-title">Active study minutes</title><desc id="chart-description">Stacked learning, revision, and interview minutes. Focus a bar for exact figures.</desc><defs>${defs}</defs>${ticks}${bars}<line class="chart-baseline" x1="${left}" y1="${baseline}" x2="${width - right}" y2="${baseline}"/>`;
+    $("activity-chart").querySelectorAll(".activity-bar").forEach((bar) => {
+      const index = Number(bar.dataset.bucket);
+      bar.addEventListener("mouseenter", () => showChartTooltip(index));
+      bar.addEventListener("mouseleave", hideChartTooltip);
+      bar.addEventListener("focus", () => showChartTooltip(index));
+      bar.addEventListener("blur", hideChartTooltip);
+      bar.addEventListener("click", () => showChartTooltip(index));
+      bar.addEventListener("keydown", (event) => {
+        if (["Enter", " "].includes(event.key)) { event.preventDefault(); showChartTooltip(index); }
+        if (event.key === "Escape") hideChartTooltip();
+      });
+    });
+  }
+
+  function showChartTooltip(index) {
+    const bucket = currentBuckets[index];
+    const weekly = period().days === 90;
+    const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
+    const total = visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0);
+    $("chart-tooltip").innerHTML = `<strong>${esc(bucketTitle(bucket, weekly))}</strong>${visibleModes.map((mode) => `<div class="tooltip-row"><span>${esc(modes[mode].label)}</span><b>${minutes(bucket.seconds[mode])}</b></div>`).join("")}<div class="tooltip-row"><span>Total</span><b>${minutes(total)}</b></div>`;
+    const wrap = $("chart-wrap").getBoundingClientRect();
+    const hit = $("activity-chart").querySelector(`[data-bucket="${index}"] .bar-hit`).getBoundingClientRect();
+    $("chart-tooltip").hidden = false;
+    const tooltipWidth = $("chart-tooltip").offsetWidth;
+    const desired = hit.left - wrap.left + hit.width / 2 - tooltipWidth / 2;
+    $("chart-tooltip").style.left = `${Math.max(4, Math.min(wrap.width - tooltipWidth - 4, desired))}px`;
+    $("chart-tooltip").style.top = "4px";
+  }
+
+  function hideChartTooltip() {
+    $("chart-tooltip").hidden = true;
+  }
+
+  function renderLegend() {
+    $("chart-legend").innerHTML = Object.entries(modes).map(([mode, meta]) => `<button class="legend-button" data-series="${mode}" aria-pressed="${chartVisible.has(mode)}" style="--series:${meta.color}"><span class="legend-swatch"></span>${esc(meta.label)}</button>`).join("");
+    $("chart-legend").querySelectorAll("[data-series]").forEach((button) => button.addEventListener("click", () => {
+      const mode = button.dataset.series;
+      if (chartVisible.has(mode) && chartVisible.size === 1) { toast("Keep at least one activity series visible."); return; }
+      chartVisible.has(mode) ? chartVisible.delete(mode) : chartVisible.add(mode);
+      renderLegend();
+      renderChart();
+      hideChartTooltip();
+    }));
+  }
+
+  function renderChannels(range, events) {
+    const seconds = Object.fromEntries(Object.keys(colors).map((subject) => [subject, 0]));
+    events.forEach((event) => {
+      const subjects = event.subjects || [];
+      if (!subjects.length) return;
+      const share = eventSeconds(event) / subjects.length;
+      subjects.forEach((subject) => { if (subject in seconds) seconds[subject] += share; });
+    });
+    const total = Object.values(seconds).reduce((sum, value) => sum + value, 0);
+    const assessments = assessmentEvents(range.start, range.end).length;
+    $("channel-total").textContent = minutes(total / 60);
+    $("channel-assessments").textContent = `${assessments} assessment${assessments === 1 ? "" : "s"}`;
+    $("channel-rows").innerHTML = data.subjects.map((subject) => {
+      const meta = colors[subject.id];
+      const value = seconds[subject.id] || 0;
+      const share = total ? value / total * 100 : 0;
+      return `<div class="channel-row"><div class="channel-row-top"><span class="channel-name">${esc(subject.title)}<b>${Math.round(share)}%</b></span><span class="channel-amount">${minutes(value / 60)}</span></div><div class="channel-track" aria-label="${esc(subject.title)} ${Math.round(share)} percent of active time"><div class="channel-fill" style="--series:${meta.color};--series-light:${meta.light};width:${share}%"></div>${share ? `<span class="channel-marker" style="--series:${meta.color};left:${share}%"></span>` : ""}</div></div>`;
+    }).join("");
+  }
+
+  function renderActivity() {
+    const range = period();
+    const events = studyEvents(range.start, range.end);
+    currentBuckets = bucketize(range, events);
+    const total = totalSeconds(events) / 60;
+    $("chart-total").textContent = `${minutes(total)} active time`;
+    $("chart-range").innerHTML = `${icon("clock")}${range.days === 90 ? "Weekly · 90 days" : `Daily · ${range.days} days`}`;
+    renderChart();
+    renderChannels(range, events);
+  }
+
+  function renderSubjects() {
+    $("subjects").innerHTML = data.subjects.map((subject) => {
+      const meta = colors[subject.id];
+      const completed = subject.core_ready + subject.safe_practical_ready;
+      const required = subject.core_total + subject.safe_practical_total;
+      const share = required ? Math.round(completed / required * 100) : 0;
+      return `<article class="subject-card" style="--subject:${meta.color};--subject-wash:${meta.wash};--subject-ink:${meta.ink}"><div class="subject-top"><span class="subject-icon">${esc(meta.short)}</span><h3>${esc(subject.title)}</h3><span class="subject-percent">${share}%</span></div><p>Core ${subject.core_ready}/${subject.core_total} · Practical ${subject.safe_practical_ready}/${subject.safe_practical_total}</p><div class="subject-track"><div class="subject-fill" style="width:${share}%"></div></div><div class="subject-meta"><span class="badge ${subject.interview_ready_passed ? "pass" : ""}">IR gate ${subject.interview_ready_passed ? "passed" : "open"}</span><span class="badge ${subject.prepared_passed ? "pass" : ""}">Prepared ${subject.prepared_passed ? "passed" : "open"}</span></div></article>`;
+    }).join("");
+  }
+
+  function showDetail(html, trigger) {
+    $("detail-content").innerHTML = html;
+    openDialog($("detail-dialog"), trigger);
+  }
+
+  function openDialog(dialog, trigger) {
+    dialog._returnFocus = trigger || document.activeElement;
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function studyPrompt(item) {
+    if (!item) return "Show my learning dashboard and suggest what I should do next.";
+    if (item.action === "REVIEW") return `Revise ${item.title} (${item.target}).`;
+    if (item.action.includes("INTERVIEW")) return `Interview me: ${item.title}. Use the current curriculum targets and my recorded evidence.`;
+    return `Teach me ${item.title} (${item.target}).`;
+  }
+
+  function openStudyDialog(index, trigger) {
+    const item = data.suggestions[index];
+    const prompt = studyPrompt(item);
+    $("next-dialog").dataset.prompt = prompt;
+    $("next-dialog-content").innerHTML = item ? `<p class="eyebrow">${esc(item.action)} · ${esc(item.skill)}</p><h2>${esc(item.title)}</h2><p>${esc(item.reason)}</p><div class="next-prompt"><strong>Continue this in your agent</strong><p>The dashboard cannot honestly start a study session. Copy this request into your agent; <code>coach</code> or the named skill will use the recorder.</p><code>${esc(prompt)}</code></div><div class="dialog-actions"><a class="button secondary" href="../curriculum.json" target="_blank" rel="noopener">Open curriculum</a><button id="copy-study-prompt" class="button primary">Copy study request</button></div>` : `<h2>No default action remains</h2><p>Your Safe Target may be complete. Ask <code>coach</code> for a status review or explicitly request Prepared or Expert material.</p>`;
+    openDialog($("next-dialog"), trigger);
+    $("copy-study-prompt")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(prompt);
+      } catch {
+        const textarea = document.createElement("textarea");
+        textarea.value = prompt;
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        textarea.remove();
+      }
+      toast("Study request copied.");
+    });
+  }
+
+  function renderSuggestions() {
+    $("nav-action-count").textContent = data.suggestions.length;
+    $("suggestions").innerHTML = data.suggestions.length ? data.suggestions.map((item, index) => `<article class="suggestion"><div><span class="action-label">${esc(item.action)} · ${esc(item.skill)}</span><button class="subtopic-button suggestion-title" data-study-index="${index}"><strong>${esc(item.title)}</strong></button></div><span class="suggestion-meta">~${item.estimated_minutes}m</span><p class="suggestion-reason">${esc(item.reason)}</p></article>`).join("") : empty("No default actions remain. Prepared or Expert work requires an explicit request.");
+    $("suggestions").querySelectorAll("[data-study-index]").forEach((button) => button.addEventListener("click", () => openStudyDialog(Number(button.dataset.studyIndex), button)));
+    const next = data.suggestions[0];
+    $("next-note-title").textContent = next?.title || "Safe Target complete";
+    $("next-note-detail").textContent = next ? `${next.action} · ~${next.estimated_minutes} min · ${next.skill}` : "Ask coach for a status review";
+  }
+
+  function renderAnomalies() {
+    $("anomalies").innerHTML = data.anomalies.length ? data.anomalies.map((item) => `<article class="anomaly">${icon("alert")}<div><strong>${esc(item.title)}</strong><p>${esc(item.detail)}</p></div></article>`).join("") : empty("No activity anomalies detected. Keep the evidence balanced.");
+  }
+
+  function isDue(item) {
+    return Boolean(item.next_review_at && new Date(item.next_review_at) <= new Date(Date.now() + 86400000));
+  }
+
+  function filteredSubtopics() {
+    const query = tableState.query.toLowerCase();
+    const rows = data.subtopics.filter((item) => {
+      if (tableState.subject !== "all" && item.subject !== tableState.subject) return false;
+      if (tableState.tier !== "all" && item.tier !== tableState.tier) return false;
+      if (query && !`${item.title} ${item.id} ${item.topic_title} ${item.subject_title}`.toLowerCase().includes(query)) return false;
+      const assessed = (item.assessments || 0) > 0;
+      const met = assessed && item.mastery >= item.required_level;
+      if (tableState.evidence === "met" && !met) return false;
+      if (tableState.evidence === "unassessed" && assessed) return false;
+      if (tableState.evidence === "due" && !isDue(item)) return false;
+      if (tableState.evidence === "attention" && !((assessed && !met) || isDue(item))) return false;
+      return true;
+    });
+    if (tableState.sort) rows.sort((a, b) => (a.mastery - b.mastery) * (tableState.sort === "ascending" ? 1 : -1));
+    return rows;
+  }
+
+  function renderTable() {
+    const rows = filteredSubtopics();
+    const pages = Math.max(1, Math.ceil(rows.length / tableState.pageSize));
+    tableState.page = Math.min(tableState.page, pages);
+    const start = (tableState.page - 1) * tableState.pageSize;
+    const visible = rows.slice(start, start + tableState.pageSize);
+    $("subtopic-rows").innerHTML = visible.map((item) => {
+      const scoreColor = item.mastery >= item.required_level ? "var(--green)" : item.mastery >= 1.5 ? "var(--amber)" : "var(--red)";
+      return `<tr><td><button class="subtopic-button" data-subtopic="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(item.id)}</small></button></td><td>${esc(item.subject_title)}<small>${esc(item.tier)}${item.safe_practical ? " · practical" : ""}</small></td><td class="score-cell"><div class="score-line"><span>${item.mastery.toFixed(2)}</span><div class="score-track"><div class="score-fill" style="--score:${scoreColor};width:${item.mastery / 4 * 100}%"></div></div><small>L${item.required_level}</small></div></td><td>${item.assessments || 0} scored<small>${item.study_sessions || 0} study · ${Math.round((item.confidence || 0) * 100)}% confidence</small></td><td class="date-cell">${dateLabel(item.last_studied_at)}<small>${ago(item.last_studied_at)}</small></td><td class="date-cell ${isDue(item) ? "review-due" : ""}">${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}${isDue(item) ? "<small>Due</small>" : ""}</td></tr>`;
+    }).join("");
+    $("empty-results").hidden = rows.length > 0;
+    document.querySelector(".table-scroll").hidden = rows.length === 0;
+    $("result-range").textContent = rows.length ? `${start + 1}–${Math.min(start + tableState.pageSize, rows.length)} of ${rows.length} competencies` : "No matching competencies";
+    $("page-number").textContent = `Page ${tableState.page} / ${pages}`;
+    $("previous-page").disabled = tableState.page <= 1;
+    $("next-page").disabled = tableState.page >= pages;
+    $("mastery-header").setAttribute("aria-sort", tableState.sort || "none");
+    $("sort-mastery").querySelector("span").textContent = tableState.sort === "ascending" ? "↑" : tableState.sort === "descending" ? "↓" : "↕";
+    $("subtopic-rows").querySelectorAll("[data-subtopic]").forEach((button) => button.addEventListener("click", () => showSubtopic(button.dataset.subtopic, button)));
+  }
+
+  function showSubtopic(id, trigger) {
+    const item = data.subtopics.find((subtopic) => subtopic.id === id);
+    if (!item) return;
+    const links = (item.source_ids || []).map((source) => data.source_links[source] ? `<a class="badge" href="${esc(data.source_links[source])}" target="_blank" rel="noopener">${esc(source)}</a>` : `<span class="badge">${esc(source)}</span>`).join(" ");
+    const history = (item.history || []).slice(-5).reverse();
+    showDetail(`<p class="eyebrow">${esc(item.subject_title)} · ${esc(item.tier)}</p><h2>${esc(item.title)}</h2><p><code>${esc(item.id)}</code></p><div class="detail-hero"><div class="detail-score"><strong>${item.mastery.toFixed(2)} / 4</strong><span>Safe Target requires L${item.required_level}</span></div><div class="score-track" style="width:100%;margin-top:10px"><div class="score-fill" style="--score:${item.mastery >= item.required_level ? "var(--green)" : "var(--review)"};width:${item.mastery / 4 * 100}%"></div></div></div><div class="detail-grid"><div><span>Assessments</span><strong>${item.assessments || 0}</strong></div><div><span>Study sessions</span><strong>${item.study_sessions || 0}</strong></div><div><span>Last assessed</span><strong>${dateLabel(item.last_assessed_at)}</strong></div><div><span>Next review</span><strong>${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}</strong></div></div><div class="outcome-box"><strong>Interview Ready outcome</strong><p>${esc(item.outcomes?.interview_ready || "Not specified")}</p></div><br><div class="outcome-box"><strong>Prepared outcome</strong><p>${esc(item.outcomes?.prepared || "Not specified")}</p></div>${history.length ? `<h3>Recent evidence</h3>${history.map((entry) => `<p>• ${dateLabel(entry.timestamp)} · <strong>${entry.score}/4</strong> · ${esc(entry.kind)} · ${entry.hints} hint(s)</p>`).join("")}` : "<p>No scored evidence yet. Opening lessons does not change mastery.</p>"}${item.note_path ? `<p><a href="../${esc(item.note_path)}">Open durable notes →</a></p>` : ""}<h3>Sources</h3><div class="subject-meta">${links || "No sources registered"}</div>`, trigger);
+  }
+
+  function renderActivityList() {
+    const events = [...data.activity].reverse().slice(0, 12);
+    $("activity-list").innerHTML = events.length ? events.map((event) => `<article class="activity-item"><time class="activity-time">${dateLabel(event.timestamp)}<br>${timeLabel(event.timestamp)}</time><div><strong>${esc(event.type.replaceAll("_", " "))} · ${esc(event.mode)}</strong><p>${esc(event.message)}</p><small>${esc((event.targets || []).slice(0, 3).join(", "))}${(event.targets || []).length > 3 ? ` +${event.targets.length - 3} more` : ""}</small></div></article>`).join("") : empty("Your learning graph starts with the first recorded session.");
+    $("artifact-list").innerHTML = data.artifacts.length ? data.artifacts.map((path) => `<a class="artifact-link" href="${esc(path.replace(/^artifacts\//, ""))}">${icon("file")}<span>${esc(path)}</span></a>`).join("") : empty("No visual lessons yet. Ask learn to teach a visual-friendly topic.");
+  }
+
+  function signalKey(item) { return `${item.kind}:${item.title}`; }
+  function readSignals() {
+    try { return new Set(JSON.parse(localStorage.getItem("cs-read-signals") || "[]")); } catch { return new Set(); }
+  }
+  function renderNotifications() {
+    const read = readSignals();
+    const unread = data.anomalies.filter((item) => !read.has(signalKey(item))).length;
+    $("notification-dot").hidden = unread === 0;
+    $("notification-content").innerHTML = data.anomalies.length ? data.anomalies.map((item) => `<article class="notification-item ${read.has(signalKey(item)) ? "" : "unread"}"><div><strong>${esc(item.title)}</strong><p>${esc(item.detail)}</p></div></article>`).join("") : empty("No learning signals right now.");
+  }
+
+  async function downloadProgress() {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `cs-core-progress-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("Progress JSON downloaded.");
+  }
+
+  function closeNotifications() {
+    $("notification-panel").hidden = true;
+    $("notification-button").setAttribute("aria-expanded", "false");
+  }
+
+  function syncThemeToggle() {
+    const dark = document.documentElement.dataset.theme === "dark";
+    const button = $("theme-toggle");
+    const label = dark ? "Switch to light theme" : "Switch to dark theme";
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(dark));
+    button.title = label;
+    button.querySelector("use").setAttribute("href", dark ? "#i-sun" : "#i-moon");
+    document.querySelector('meta[name="theme-color"]').content = dark ? "#101112" : "#F5F5F5";
+  }
+
+  function applyTheme(theme, persist = true) {
+    document.documentElement.dataset.theme = theme;
+    if (persist) {
+      try { localStorage.setItem("cs-theme", theme); } catch { /* Keep the in-memory theme when storage is restricted. */ }
+    }
+    syncThemeToggle();
+  }
+
+  function initializeTheme() {
+    syncThemeToggle();
+    $("theme-toggle").addEventListener("click", () => {
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(theme);
+      $("action-status").textContent = `${theme === "dark" ? "Dark" : "Light"} theme enabled.`;
+    });
+    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    systemTheme.addEventListener?.("change", (event) => {
+      let saved;
+      try { saved = localStorage.getItem("cs-theme"); } catch { /* Follow the system when storage is unavailable. */ }
+      if (saved !== "light" && saved !== "dark") applyTheme(event.matches ? "dark" : "light", false);
+    });
+  }
+
+  function initializeEvents() {
+    $("period-select").addEventListener("change", () => { renderKpis(); renderActivity(); });
+    $("download-progress").addEventListener("click", downloadProgress);
+    $("study-next").addEventListener("click", (event) => openStudyDialog(0, event.currentTarget));
+    document.querySelectorAll("[data-open-help]").forEach((button) => button.addEventListener("click", () => openDialog($("help-dialog"), button)));
+    document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
+    document.querySelectorAll("dialog").forEach((dialog) => {
+      dialog.addEventListener("close", () => { if (dialog._returnFocus?.isConnected) dialog._returnFocus.focus(); });
+      dialog.addEventListener("click", (event) => {
+        if (event.target !== dialog) return;
+        const bounds = dialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+      });
+    });
+    $("mobile-nav").innerHTML = document.querySelector(".nav-groups").innerHTML;
+    document.querySelector("[data-open-drawer]").addEventListener("click", (event) => openDialog($("mobile-drawer"), event.currentTarget));
+    $("mobile-nav").querySelectorAll("a").forEach((link) => link.addEventListener("click", () => $("mobile-drawer").close()));
+    document.querySelectorAll(".sidebar .nav-link[href^='#']").forEach((link) => link.addEventListener("click", () => {
+      document.querySelectorAll(".sidebar .nav-link").forEach((item) => item.classList.remove("active"));
+      link.classList.add("active");
+    }));
+    $("notification-button").addEventListener("click", () => {
+      const opening = $("notification-panel").hidden;
+      $("notification-panel").hidden = !opening;
+      $("notification-button").setAttribute("aria-expanded", String(opening));
+    });
+    $("mark-read").addEventListener("click", () => {
+      const read = readSignals();
+      data.anomalies.forEach((item) => read.add(signalKey(item)));
+      try { localStorage.setItem("cs-read-signals", JSON.stringify([...read])); } catch { /* file storage may be restricted */ }
+      renderNotifications();
+      toast("Learning signals marked read.");
+    });
+    document.addEventListener("click", (event) => { if (!event.target.closest(".notification-wrap")) closeNotifications(); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeNotifications(); });
+    ["subject-filter", "tier-filter", "evidence-filter"].forEach((id) => $(id).addEventListener("change", () => { const key = id.replace("-filter", ""); tableState[key] = $(id).value; tableState.page = 1; renderTable(); }));
+    $("search").addEventListener("input", () => { tableState.query = $("search").value.trim(); tableState.page = 1; renderTable(); });
+    $("global-search").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      $("search").value = event.currentTarget.value;
+      tableState.query = event.currentTarget.value.trim();
+      tableState.page = 1;
+      renderTable();
+      $("competencies").scrollIntoView({ behavior: "smooth", block: "start" });
+      $("search").focus();
+    });
+    $("sort-mastery").addEventListener("click", () => { tableState.sort = tableState.sort === "ascending" ? "descending" : "ascending"; renderTable(); });
+    $("previous-page").addEventListener("click", () => { tableState.page -= 1; renderTable(); });
+    $("next-page").addEventListener("click", () => { tableState.page += 1; renderTable(); });
+    $("clear-filters").addEventListener("click", () => {
+      Object.assign(tableState, { subject: "all", tier: "all", evidence: "all", query: "", page: 1, sort: null });
+      $("subject-filter").value = "all"; $("tier-filter").value = "all"; $("evidence-filter").value = "all"; $("search").value = ""; $("global-search").value = "";
+      renderTable();
+      toast("Filters cleared.");
+    });
+  }
+
+  data.subjects.forEach((subject) => $("subject-filter").insertAdjacentHTML("beforeend", `<option value="${esc(subject.id)}">${esc(subject.title)}</option>`));
+  $("table-total").textContent = `${data.subtopics.length} competencies`;
+  if (data.current_session) {
+    const banner = $("current-session");
+    banner.hidden = false;
+    banner.innerHTML = `<strong>Session in progress:</strong> ${esc(data.current_session.id)} <span>Use <code>coach</code> to resume or close it deliberately.</span>`;
+  }
+  document.querySelector("footer").textContent += ` · Generated ${dateLabel(data.generated_at, true)}`;
+  renderKpis();
+  renderLegend();
+  renderActivity();
+  renderSubjects();
+  renderSuggestions();
+  renderAnomalies();
+  renderTable();
+  renderActivityList();
+  renderNotifications();
+  initializeTheme();
+  initializeEvents();
+})();

@@ -1,0 +1,90 @@
+# Learning Rulebook
+
+`policy.json` stores every numeric threshold and weight. This file explains when and why actions occur; keep exact values there rather than duplicating them here.
+
+## Depth lock
+
+1. The default destination is **Safe Target**, between Interview Ready and Prepared.
+2. Safe Target requires all `core` subtopics at level 2 and subtopics marked `safe_practical` at level 3.
+3. `prepared` and `expert` curriculum entries extend scope but are excluded from normal next-lesson selection.
+4. An explicit user request unlocks deeper material for that request and is logged. It does not silently change the global target.
+5. A subject milestone is awarded only when its competency requirements and corresponding gate interview both pass.
+
+## What `coach` recommends
+
+`coach` calls `python3 scripts/study.py suggest`, explains the highest-ranked options, and chains to the chosen skill.
+
+### 1. Resume or repair first
+
+- A paused session is resumed deliberately.
+- An interrupted active session is resumed or closed as interrupted before another begins.
+- Abandoned wall-clock time is not counted as active study time.
+
+### 2. Repair critical weakness
+
+Recommend **RELEARN** when assessment evidence shows a fundamental misconception or very weak mastery. `learn` reteaches the misconception interactively; it does not simply repeat the original lesson.
+
+### 3. Take an eligible milestone interview
+
+Recommend **MILESTONE_INTERVIEW** when the subject's required coverage is present but its gate has not passed. Prepared requires spaced evidence, not two interviews on the same day.
+
+### 4. Review due material
+
+Recommend **REVIEW** when retrieval is due or overdue. `revise` starts with retrieval, uses the learner's notes/flashcards to repair gaps, and records the result. Long gaps increase priority; they do not automatically lower mastery.
+
+### 5. Assess learned but unverified material
+
+Recommend **INTERVIEW** when study sessions exist without assessment evidence. Otherwise a learner can appear knowledgeable merely because content was opened.
+
+### 6. Re-evaluate stale evidence
+
+Recommend **INTERVIEW** when previous assessment evidence is older than the re-evaluation window, especially before relying on a milestone. A short adaptive interview is preferred to reteaching strong material blindly.
+
+### 7. Learn the next subtopic
+
+Recommend **LEARN_NEXT** only when prerequisites are met and higher-priority work does not dominate. Choose curriculum order within the least-recently-studied eligible subject to reduce neglect. Limit new subtopics per session.
+
+## Interview protocol
+
+- One question at a time; begin at the expected level and adapt.
+- Mix recall, concrete examples, comparisons, scenarios, numericals/query/code, and “why/what-if” follow-ups as appropriate.
+- Do not reveal the rubric answer before the learner attempts the question.
+- Record hints and answer summaries honestly. The 0–4 score is evidence, not a company-published hiring cutoff.
+- Interview Ready means accurate familiar answers and standard application. Prepared means independent transfer and follow-up handling across spaced mixed interviews.
+- Finish with strengths, misconceptions, missing evidence, updated metrics, and the next sensible action.
+
+## Session and event logging
+
+Every learning, revision, external-study, and interview session uses the recorder:
+
+- `start` creates a session and active timing segment.
+- `note`, `flashcard`, `assess`, `artifact`, and `event` append timestamped evidence to the session and combined activity log.
+- `pause` and `resume` close/open timing segments.
+- `finish` closes the session, calculates active seconds, updates study recency, validates state, and refreshes dashboard data.
+
+The session file is the detailed record; `state/activity.jsonl` is the cross-session learning graph. Progress is current derived state, not a replacement for history.
+
+## Review scheduling
+
+A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json`.
+
+## Dashboard anomalies
+
+The dashboard computes warnings rather than storing contradictory flags:
+
+- **Interview loop:** repeated interviews in the analysis window without learning/revision between them.
+- **Subject overfocus:** one subject consumes an excessive share of recent sessions/minutes while others are being neglected.
+- **Subject neglect:** a previously started subject has no recent activity beyond the neglect window.
+- **Stale evidence:** assessment is old enough that re-evaluation should be considered.
+- **Overdue retrieval:** due reviews are accumulating.
+- **Stalled repair:** repeated weak assessments show no meaningful improvement.
+
+Warnings guide the next suggestion; they never punish the learner or change scores automatically.
+
+## Visual reuse
+
+Read `artifacts/library/manifest.json` before creating an artifact. Select a pattern only if its `good_for` matches the teaching goal and its `not_good_for` does not. Reuse or copy the minimum useful code. Build custom visuals when necessary, then add a pattern to the library only after genuine repeated use.
+
+## Curriculum edits
+
+Use stable IDs. Check prerequisites and source IDs after every edit. Preserve existing session and progress history by archiving nodes rather than deleting them. Run validation, tests, synchronization, and dashboard generation after edits.

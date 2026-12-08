@@ -1,0 +1,199 @@
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+from study import Study, active_seconds, blank_progress, iso, main, write_json
+
+PROJECT = Path(__file__).resolve().parent.parent
+TARGET = "db.foundations.purpose"
+NEXT = "db.foundations.relational"
+
+
+class StudyTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        for name in ("curriculum.json", "policy.json", "resources.md"):
+            shutil.copy(PROJECT / name, self.root / name)
+        write_json(self.root / "state/progress.json", {"subtopics": {}, "milestones": {}})
+        write_json(self.root / "state/current_session.json", {"active": None})
+        write_json(self.root / "state/flashcards.json", {"cards": []})
+        (self.root / "state/activity.jsonl").write_text("", encoding="utf-8")
+        self.study = Study(self.root)
+        self.study.sync()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_curriculum_sync_and_validation(self):
+        self.assertEqual(len(self.study.index), 81)
+        self.assertEqual(len(self.study.progress["subtopics"]), 81)
+        self.assertEqual(self.study.validate(), [])
+
+    def test_ground_zero_suggestion_and_prerequisites(self):
+        suggestions = self.study.suggestions()
+        self.assertTrue(suggestions)
+        self.assertTrue(all(item["action"] == "LEARN_NEXT" for item in suggestions))
+        targets = {item["target"] for item in suggestions}
+        self.assertIn(TARGET, targets)
+        self.assertNotIn(NEXT, targets)
+
+    def test_learning_and_interview_update_different_evidence(self):
+        self.study.start("learn", [TARGET])
+        self.study.note(TARGET, "DBMS manages integrity and concurrency.")
+        self.study.assess(TARGET, 2, "Why a DBMS?", "Correct standard examples", "recall", 0, None)
+        finished = self.study.finish("Initial DBMS lesson")
+        self.assertGreaterEqual(finished["active_seconds"], 0)
+        entry = self.study.progress["subtopics"][TARGET]
+        self.assertEqual(entry["mastery"], 2)
+        self.assertEqual(entry["study_sessions"], 1)
+        self.assertEqual(entry["assessments"], 1)
+        self.assertIsNotNone(entry["last_studied_at"])
+        self.assertIn(NEXT, {item["target"] for item in self.study.suggestions() if item["action"] == "LEARN_NEXT"})
+
+        self.study.start("interview", [TARGET])
+        self.study.assess(TARGET, 4, "Apply DBMS concepts", "Strong application", "application", 0, None)
+        self.study.finish("DBMS interview")
+        entry = self.study.progress["subtopics"][TARGET]
+        self.assertAlmostEqual(entry["mastery"], 2.8)
+        self.assertEqual(entry["study_sessions"], 1)
+        self.assertEqual(entry["assessments"], 2)
+
+    def test_external_study_does_not_change_mastery(self):
+        self.study.external([TARGET], 25, "Read a database introduction")
+        entry = self.study.progress["subtopics"][TARGET]
+        self.assertEqual(entry["study_sessions"], 1)
+        self.assertEqual(entry["mastery"], 0)
+        self.assertEqual(entry["assessments"], 0)
+
+    def test_flashcard_scheduling(self):
+        self.study.start("revise", [TARGET])
+        card = self.study.flashcard(TARGET, "What does ACID stand for?", "Atomicity, Consistency, Isolation, Durability")
+        self.study.assess(TARGET, 3, card["front"], "Correct", "retention", 0, card["id"])
+        stored = next(item for item in self.study.cards["cards"] if item["id"] == card["id"])
+        self.assertEqual(stored["streak"], 1)
+        self.assertEqual(stored["interval_days"], 7)
+        self.study.finish("Revision")
+
+    def test_due_review_becomes_suggestion(self):
+        entry = self.study.progress["subtopics"][TARGET]
+        entry["assessments"] = 1
+        entry["mastery"] = 2
+        entry["next_review_at"] = iso(datetime.now(timezone.utc) - timedelta(days=2))
+        self.study.save_progress()
+        actions = {item["action"]: item for item in self.study.suggestions()}
+        self.assertIn("REVIEW", actions)
+        self.assertEqual(actions["REVIEW"]["target"], TARGET)
+
+    def test_gate_does_not_pass_without_coverage(self):
+        self.study.start("interview", [TARGET])
+        result = self.study.gate("db", "interview-ready", 4, "Coverage not yet present")
+        self.assertFalse(result["eligible"])
+        self.assertFalse(result["milestone_passed"])
+        self.study.finish("Early gate attempt")
+
+    def test_artifact_standalone_is_not_learning_evidence(self):
+        path = self.root / "artifacts/lessons/db/example.html"
+        path.parent.mkdir(parents=True)
+        path.write_text("<html></html>", encoding="utf-8")
+        self.study.artifact(TARGET, "artifacts/lessons/db/example.html", True)
+        entry = self.study.progress["subtopics"][TARGET]
+        self.assertEqual(entry["mastery"], 0)
+        self.assertEqual(entry["study_sessions"], 0)
+        self.assertEqual(self.study.activity()[-1]["type"], "artifact")
+
+    def test_active_duration_excludes_paused_segments(self):
+        segments = [
+            {"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T10:20:00Z"},
+            {"started_at": "2026-01-01T12:00:00Z", "ended_at": "2026-01-01T12:05:30Z"},
+        ]
+        self.assertEqual(active_seconds(segments), 1530)
+
+    def test_dashboard_is_file_url_compatible_data(self):
+        path = self.study.generate_dashboard()
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("window.STUDY_DATA = "))
+        self.assertIn("db.foundations.purpose", text)
+        self.assertIn("suggestions", text)
+
+    def test_invalid_card_does_not_partially_update_mastery(self):
+        self.study.start("interview", [TARGET])
+        with self.assertRaises(ValueError):
+            self.study.assess(TARGET, 4, "Question", "Answer", "recall", 0, "missing-card")
+        entry = self.study.progress["subtopics"][TARGET]
+        self.assertEqual(entry["mastery"], 0)
+        self.assertEqual(entry["assessments"], 0)
+        self.study.finish("Invalid card check")
+
+    def test_milestone_recommendation_contains_all_required_targets(self):
+        core = [subtopic for subject, _, subtopic in self.study.index.values() if subject["id"] == "db" and subtopic["tier"] == "core"]
+        for subtopic in core:
+            entry = self.study.progress["subtopics"][subtopic["id"]]
+            entry["assessments"] = 1
+            entry["mastery"] = 2
+        self.study.save_progress()
+        milestone = next(item for item in self.study.suggestions() if item["action"] == "MILESTONE_INTERVIEW")
+        self.assertEqual(len(milestone["targets"]), len(core))
+        self.study.start("interview", milestone["targets"])
+        result = self.study.gate("db", "interview-ready", 2, "Covered standard fundamentals")
+        self.assertTrue(result["milestone_passed"])
+        self.study.finish("Interview Ready gate")
+
+    def test_cli_suggestion_is_added_to_learning_graph(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = main(["suggest", "--json"], self.root)
+        self.assertEqual(result, 0)
+        self.assertTrue(json.loads(output.getvalue()))
+        event = self.study.activity()[-1]
+        self.assertEqual(event["type"], "suggestion")
+        self.assertEqual(event["mode"], "standalone")
+        self.assertIn("actions", event["data"])
+
+    def test_time_based_subject_overfocus_warning(self):
+        for _ in range(4):
+            self.study.log_activity(None, "session_start", "DB lesson", [TARGET])
+            self.study.log_activity(None, "session_finish", "DB lesson complete", [TARGET], {"active_seconds": 1800})
+        warnings = self.study.anomalies()
+        self.assertIn("overfocus", {warning["kind"] for warning in warnings})
+
+    def test_pause_resume_and_single_active_session(self):
+        session = self.study.start("learn", [TARGET])
+        with self.assertRaises(ValueError):
+            self.study.start("learn", [NEXT])
+        self.study.pause()
+        self.assertEqual(self.study.current_session()["status"], "paused")
+        with self.assertRaises(ValueError):
+            self.study.note(TARGET, "This should not be recorded while paused")
+        self.study.resume()
+        finished = self.study.finish("Lifecycle check")
+        self.assertEqual(len(finished["segments"]), 2)
+        self.assertTrue(all(segment["ended_at"] for segment in finished["segments"]))
+        self.assertIsNone(self.study.current_session())
+
+    def test_interrupted_session_ends_at_last_recorded_event(self):
+        self.study.start("learn", [TARGET])
+        self.study.note(TARGET, "Last useful event")
+        last_event_time = self.study.current_session()["events"][-1]["timestamp"]
+        finished = self.study.finish("Recovered later", interrupted=True)
+        self.assertEqual(finished["ended_at"], last_event_time)
+        self.assertEqual(finished["status"], "interrupted")
+
+    def test_assessment_must_be_inside_session_scope(self):
+        self.study.start("interview", [TARGET])
+        with self.assertRaises(ValueError):
+            self.study.assess(NEXT, 3, "Out of scope", "Answer", "recall", 0, None)
+        self.assertEqual(self.study.progress["subtopics"][NEXT]["assessments"], 0)
+        self.study.finish("Scope check")
+
+
+if __name__ == "__main__":
+    unittest.main()

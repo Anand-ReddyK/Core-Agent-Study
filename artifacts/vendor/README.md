@@ -1,0 +1,12 @@
+# Vendored visual dependencies
+
+Pinned local assets let lessons work offline and avoid regenerating library code.
+
+| Library | Version | Files | Licence |
+|---|---|---|---|
+| Mermaid | 12.4.1 | `mermaid/mermaid.min.js`, upstream `package.json` | MIT; see `mermaid/LICENSE` |
+| Highlight.js | 11.11.1 | Browser core plus Java/SQL grammars and Atom One Dark CSS | BSD-3-Clause; see `highlightjs/LICENSE` |
+
+Mermaid browser bundle: jsDelivr `mermaid/dist/mermaid.min.js`. Highlight.js browser files: `highlightjs/cdn-release` build assets. Source IDs and documentation links are registered in `resources.md`.
+
+When adding D3, GSAP, KaTeX, Lucide, or another dependency, pin its version, keep only required assets, add its complete licence/notice, and document the addition here and in the visual manifest when relevant.

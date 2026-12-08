@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F5F5F5">
+  <script>
+    (() => {
+      let saved;
+      try { saved = localStorage.getItem("cs-theme"); } catch { /* Storage may be restricted for local files. */ }
+      const dark = saved === "dark" || (saved !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    })();
+  </script>
+  <title>CS Core · Learning Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/dashboard.css">
+</head>
+<body>
+  <svg class="icon-definitions" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v16H6.5A2.5 2.5 0 0 0 4 21.5v-16ZM20 5.5A2.5 2.5 0 0 0 17.5 3H13v16h4.5a2.5 2.5 0 0 1 2.5 2.5v-16Z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.01"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.6 2.6 0 1 1 4 2.2c-1 .6-1.5 1.1-1.5 2.3m0 3v.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5m0 3v.01"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v5h5M9 13h6m-6 4h4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><path d="M12 5v.01M12 12v.01M12 19v.01"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+  </svg>
+
+  <aside class="sidebar" aria-label="Main navigation">
+    <a class="brand" href="#overview" aria-label="CS Core dashboard home"><span class="brand-mark">C</span><span>CS Core</span></a>
+    <div class="workspace-identity"><span class="workspace-icon">FS</span><div><strong>Fresher path</strong><span>Interview workspace</span></div></div>
+    <nav class="nav-groups">
+      <div class="nav-group"><p>LEARN</p>
+        <a class="nav-link active" href="#overview"><svg class="icon"><use href="#i-grid"/></svg>Overview</a>
+        <a class="nav-link" href="#next-actions"><svg class="icon"><use href="#i-compass"/></svg>Next actions <span id="nav-action-count" class="nav-count">0</span></a>
+        <a class="nav-link" href="#learning-graph"><svg class="icon"><use href="#i-chart"/></svg>Learning graph</a>
+        <a class="nav-link" href="#competencies"><svg class="icon"><use href="#i-layers"/></svg>Competencies</a>
+      </div>
+      <div class="nav-group"><p>LIBRARY</p>
+        <a class="nav-link" href="#artifacts"><svg class="icon"><use href="#i-book"/></svg>Visual lessons</a>
+        <a class="nav-link" href="#activity"><svg class="icon"><use href="#i-activity"/></svg>Activity log</a>
+        <a class="nav-link" href="../resources.md"><svg class="icon"><use href="#i-file"/></svg>Sources</a>
+      </div>
+    </nav>
+    <div class="sidebar-bottom">
+      <button class="nav-link help-button" data-open-help><svg class="icon"><use href="#i-help"/></svg>How this works</button>
+      <div class="learner-card"><span class="avatar">L</span><div><strong>Learner</strong><span>Safe Target path</span></div></div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="utility-bar">
+      <div class="utility-left"><button class="icon-button mobile-nav-button" aria-label="Open navigation" data-open-drawer><svg class="icon"><use href="#i-menu"/></svg></button><div class="breadcrumbs"><span>Workspace</span><b>/</b><strong>Overview</strong></div></div>
+      <div class="utility-actions">
+        <label class="global-search"><svg class="icon"><use href="#i-search"/></svg><input id="global-search" type="search" placeholder="Find a competency…" aria-label="Find a competency"></label>
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="Switch theme" aria-pressed="false" title="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+        <div class="notification-wrap">
+          <button id="notification-button" class="icon-button" aria-label="Open notifications" aria-expanded="false"><svg class="icon"><use href="#i-bell"/></svg><span id="notification-dot" class="notification-dot" hidden></span></button>
+          <section id="notification-panel" class="notification-panel" aria-label="Notifications" hidden>
+            <div class="popover-heading"><strong>Learning signals</strong><button id="mark-read" class="text-button">Mark all read</button></div>
+            <div id="notification-content"></div>
+          </section>
+        </div>
+        <span class="avatar utility-avatar" aria-label="Learner profile">L</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-heading">
+        <div><h1>Good momentum starts with evidence.</h1><p>Review what matters, learn the next prerequisite, and interview before confidence outruns recall.</p></div>
+        <div class="heading-actions"><button id="download-progress" class="button secondary"><svg class="icon"><use href="#i-download"/></svg>Download progress</button><button id="study-next" class="button primary"><svg class="icon"><use href="#i-play"/></svg>Study next</button></div>
+      </section>
+
+      <section id="current-session" class="current-banner" hidden></section>
+      <section id="overview" class="overview-section" aria-labelledby="overview-title">
+        <div class="section-topline"><h2 id="overview-title">Overview</h2><div class="period-controls"><span id="period-label">Last 14 days</span><select id="period-select" aria-label="Activity reporting period"><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div></div>
+        <div id="kpis" class="kpi-grid"></div>
+      </section>
+
+      <section id="learning-graph" class="reporting-grid" aria-label="Learning activity and subject balance">
+        <article class="panel chart-panel">
+          <div class="panel-heading"><div><h2>Learning activity</h2><p>Active time by session type</p></div><span id="chart-range" class="quiet-label"><svg class="icon"><use href="#i-clock"/></svg>14 days</span></div>
+          <div class="chart-context"><span id="chart-total">0 active minutes</span><div id="chart-legend" class="chart-legend" aria-label="Toggle activity series"></div></div>
+          <div id="chart-wrap" class="chart-wrap">
+            <svg id="activity-chart" viewBox="0 0 720 250" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Active study minutes</title><desc id="chart-description">Stacked bars showing learning, revision, and interview time. Each bar is keyboard focusable for exact figures.</desc></svg>
+            <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden></div>
+          </div>
+        </article>
+        <article class="panel channel-panel">
+          <div class="panel-heading"><div><h2>Subject balance</h2><p>Share of active time</p></div></div>
+          <div class="channel-total"><strong id="channel-total">0m</strong><span id="channel-assessments">0 assessments</span></div>
+          <div id="channel-rows" class="channel-rows"></div>
+          <div class="next-note"><span class="note-icon"><svg class="icon"><use href="#i-compass"/></svg></span><div><span>Recommended next</span><strong id="next-note-title">Loading…</strong><small id="next-note-detail"></small></div></div>
+        </article>
+      </section>
+
+      <section aria-labelledby="milestones-title" class="milestones-section">
+        <div class="section-topline"><h2 id="milestones-title">Subject milestones</h2><span class="quiet-label">Coverage + gate interviews</span></div>
+        <div id="subjects" class="subject-grid"></div>
+      </section>
+
+      <div class="two-column">
+        <section id="next-actions" class="panel" aria-labelledby="next-title"><div class="panel-heading"><div><h2 id="next-title">Recommended next</h2><p>Rules and current evidence</p></div></div><div id="suggestions" class="suggestion-list"></div></section>
+        <section class="panel" aria-labelledby="signals-title"><div class="panel-heading"><div><h2 id="signals-title">Signals</h2><p>Useful patterns, not penalties</p></div></div><div id="anomalies" class="anomaly-list"></div></section>
+      </div>
+
+      <section id="competencies" class="panel table-panel" aria-labelledby="mastery-title">
+        <div class="panel-heading"><div><h2 id="mastery-title">Competency evidence</h2><p id="table-caption">0–4 interview rubric · select a subtopic for details</p></div><span id="table-total" class="quiet-label"></span></div>
+        <div class="table-filters">
+          <label class="table-search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search competencies…" aria-label="Search competencies"></label>
+          <div class="filter-group"><select id="subject-filter" aria-label="Filter by subject"><option value="all">All subjects</option></select><select id="tier-filter" aria-label="Filter by depth"><option value="all">All depths</option><option value="core">Core</option><option value="prepared">Prepared</option><option value="expert">Expert</option></select><select id="evidence-filter" aria-label="Filter by evidence"><option value="all">All evidence</option><option value="attention">Needs attention</option><option value="met">Target met</option><option value="unassessed">Unassessed</option><option value="due">Review due</option></select></div>
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Competency table; scroll horizontally on small screens">
+          <table>
+            <thead><tr><th>Subtopic</th><th>Subject</th><th id="mastery-header" aria-sort="none"><button id="sort-mastery" class="sort-button">Mastery <span aria-hidden="true">↕</span></button></th><th>Evidence</th><th>Last studied</th><th>Review</th></tr></thead>
+            <tbody id="subtopic-rows"></tbody>
+          </table>
+        </div>
+        <div id="empty-results" class="empty-results" hidden><strong>No competencies match</strong><p>Try a broader search or clear the active filters.</p><button id="clear-filters" class="button secondary">Clear filters</button></div>
+        <div class="table-footer"><span id="result-range" aria-live="polite"></span><div><button id="previous-page" class="button compact secondary">Previous</button><span id="page-number"></span><button id="next-page" class="button compact secondary">Next</button></div></div>
+      </section>
+
+      <div class="two-column supporting-row">
+        <section id="activity" class="panel" aria-labelledby="activity-title"><div class="panel-heading"><div><h2 id="activity-title">Recent activity</h2><p>Append-only learning history</p></div></div><div id="activity-list" class="activity-list"></div></section>
+        <section id="artifacts" class="panel" aria-labelledby="artifacts-title"><div class="panel-heading"><div><h2 id="artifacts-title">Visual lessons</h2><p>Reusable, lesson-specific HTML</p></div></div><div id="artifact-list" class="artifact-list"></div></section>
+      </div>
+    </main>
+    <footer>CS Core learning system · Local evidence, editable curriculum, and cited resources · Levels are not employer-published hiring cutoffs.</footer>
+  </div>
+
+  <dialog id="detail-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div id="detail-content"></div></dialog>
+  <dialog id="next-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div id="next-dialog-content"></div></dialog>
+  <dialog id="help-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div><p class="eyebrow">QUICK GUIDE</p><h2>Use the dashboard with your agent</h2><p>The dashboard visualizes recorder data; it does not pretend to teach or start an agent session.</p><ol class="help-list"><li>Say <strong>Continue</strong> to let <code>coach</code> select and invoke the next skill.</li><li>Use <strong>learn</strong> for teaching, <strong>revise</strong> for retrieval, and <strong>interview</strong> for measured evidence.</li><li>The agent updates JSON through the Python recorder. Refresh this page after running <code>python3 scripts/study.py dashboard</code>.</li><li>Reading or opening a lesson never increases mastery by itself.</li></ol><button class="button primary" data-close-dialog>Got it</button></div></dialog>
+  <dialog id="mobile-drawer" class="drawer"><div class="drawer-heading"><strong>CS Core</strong><button class="icon-button" aria-label="Close navigation" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button></div><nav id="mobile-nav" aria-label="Mobile navigation"></nav></dialog>
+  <div id="action-status" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="dashboard-data.js"></script>
+  <script src="assets/dashboard.js"></script>
+</body>
+</html>

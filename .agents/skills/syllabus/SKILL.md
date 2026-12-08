@@ -1,0 +1,31 @@
+---
+name: syllabus
+description: Edit the CS curriculum safely. Use to add, remove, archive, reorder, or change subjects/topics/subtopics, prerequisites, milestone outcomes, default depth, or source coverage while preserving learning history.
+---
+
+# Syllabus
+
+Keep the curriculum editable without corrupting evidence or recommendations.
+
+## Workflow
+
+1. Read `resources.md`, `curriculum.json`, `RULEBOOK.md`, and the relevant current progress.
+2. Translate the request into stable subject/topic/subtopic IDs and explicit Interview Ready/Prepared outcomes. Mark `safe_practical` only for high-value application skills required by the Safe Target.
+3. Add new technical or interview sources to `resources.md` before referencing their IDs. Classify their evidence quality honestly.
+4. Edit `curriculum.json`:
+   - Preserve existing IDs when renaming a title.
+   - Check prerequisites form a valid, understandable sequence with no cycles.
+   - Keep `prepared` and `expert` entries outside normal next-lesson selection.
+   - Archive a node with history instead of deleting it. If an unstarted, newly created node is removed, confirm that no session, note, flashcard, or progress entry references it.
+5. Run:
+   ```bash
+   python3 scripts/study.py validate
+   python3 scripts/study.py sync
+   python3 -m unittest discover -s tests -v
+   python3 scripts/study.py dashboard
+   ```
+6. Report exactly what changed, how it affects Safe Target/milestone requirements, and whether any existing history was archived.
+
+## Completion
+
+The JSON is valid, IDs and sources resolve, prerequisites are acyclic, progress is synchronized without losing history, tests pass, and the dashboard reflects the new curriculum.
