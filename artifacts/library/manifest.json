@@ -5,11 +5,11 @@
     {
       "id": "lesson-shell",
       "path": "artifacts/library/templates/lesson-shell.html",
-      "purpose": "Accessible local HTML lesson structure with sources and optional Mermaid/Highlight.js.",
-      "good_for": ["Standalone visual lessons", "Direct file:// opening", "Consistent navigation and provenance"],
-      "not_good_for": ["A visual that needs a fundamentally different layout", "A tiny snippet better embedded in an existing lesson"],
+      "purpose": "Accessible local HTML lesson structure in the Sketch Notebook style, with sources and optional Mermaid/Highlight.js.",
+      "good_for": ["Standalone visual lessons", "Direct file:// opening", "Consistent navigation and provenance", "Handwritten, paper-like teaching surfaces"],
+      "not_good_for": ["A visual that needs a fundamentally different layout", "A tiny snippet better embedded in an existing lesson", "The dashboard, which uses its own design system"],
       "inputs": ["title", "subtopic", "learning outcome", "source links"],
-      "dependencies": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js"],
+      "dependencies": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js", "artifacts/vendor/fonts"],
       "source_ids": ["MERMAID-DOCS", "HIGHLIGHTJS-DOCS"]
     },
     {
@@ -19,7 +19,7 @@
       "good_for": ["Stable relationships", "Protocol sequences", "State transitions", "Database ER and OOP class models"],
       "not_good_for": ["Frame-accurate animation", "Continuous simulation", "A layout Mermaid cannot express clearly"],
       "inputs": ["Mermaid definition", "accessible caption"],
-      "dependencies": ["artifacts/vendor/mermaid/mermaid.min.js"],
+      "dependencies": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js", "artifacts/vendor/mermaid/mermaid.min.js"],
       "source_ids": ["MERMAID-DOCS"]
     },
     {
@@ -29,7 +29,7 @@
       "good_for": ["Single recall unit", "Low-friction revision", "No-JavaScript fallback"],
       "not_good_for": ["Long explanations", "Multi-step interviews", "Content that should be recalled as a procedure rather than a fact"],
       "inputs": ["front prompt", "concise answer", "optional misconception note"],
-      "dependencies": [],
+      "dependencies": ["artifacts/assets/lesson.css"],
       "source_ids": ["DUNLOSKY-2013"]
     },
     {
@@ -39,7 +39,7 @@
       "good_for": ["TCP handshakes", "Scheduling traces", "Page replacement", "Transaction timelines"],
       "not_good_for": ["Branching simulations", "Continuous values", "Dozens of states better shown as a table"],
       "inputs": ["ordered steps", "state HTML per step", "caption"],
-      "dependencies": ["artifacts/assets/lesson.js"],
+      "dependencies": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js"],
       "source_ids": []
     },
     {
@@ -49,7 +49,7 @@
       "good_for": ["TCP versus UDP", "Process versus thread", "Interface versus abstract class", "Index trade-offs"],
       "not_good_for": ["Marketing-style feature lists", "More dimensions than fit readably", "A concept requiring a trace"],
       "inputs": ["alternatives", "comparison dimensions", "example"],
-      "dependencies": [],
+      "dependencies": ["artifacts/assets/lesson.css"],
       "source_ids": []
     }
   ]

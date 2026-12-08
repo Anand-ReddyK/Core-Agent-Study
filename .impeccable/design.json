@@ -57,6 +57,39 @@
         "ink": "#F3F3F1", "muted": "#AAAAB4", "subtle": "#94949E", "line": "#34353A",
         "action": "#E7643F", "onAction": "#1C0D08", "orange": "#FF7956", "blue": "#78B4FF", "pink": "#FF9CC4", "green": "#6DD5A0", "focus": "#9AB8FF"
       }
+    },
+    "lessonSurface": {
+      "world": "Sketch Notebook",
+      "scope": "HTML lessons only (artifacts/lessons/); never the dashboard",
+      "entryPoints": ["artifacts/assets/lesson.css", "artifacts/assets/lesson.js", "artifacts/library/templates/lesson-shell.html"],
+      "directionContract": ".impeccable/surfaces/lessons.md",
+      "colorScheme": "light only",
+      "colors": {
+        "paper": "#FAFAF5", "paperDeep": "#F4F0E6", "paperCard": "#FFFDF6",
+        "pencil": "#292524", "pencilSoft": "#57504A", "muted": "#6B625B",
+        "accent": "#C2410C", "accentDark": "#8F310B", "focus": "#1D4ED8",
+        "washYellow": "#F8E7A7", "washBlue": "#DCEAF4", "washGreen": "#DFEBD9", "washRose": "#F5DFD3"
+      },
+      "typography": {
+        "heading": "Caveat, \"Segoe Print\", \"Bradley Hand\", cursive",
+        "body": "Kalam, \"Segoe Print\", \"Bradley Hand\", cursive",
+        "code": "\"DejaVu Sans Mono\", \"Courier New\", monospace"
+      },
+      "fonts": {
+        "caveat": "artifacts/vendor/fonts/caveat-latin.woff2 (OFL)",
+        "kalamRegular": "artifacts/vendor/fonts/kalam-400-latin.woff2 (OFL)",
+        "kalamBold": "artifacts/vendor/fonts/kalam-700-latin.woff2 (OFL)"
+      },
+      "texture": "artifacts/assets/paper-noise.png (deterministic first-party PNG)",
+      "shapes": {
+        "roughRadius": "19px 24px 17px 26px / 24px 17px 25px 19px",
+        "pencilShadow": "3px 4px 0 rgba(41,37,36,.17)"
+      },
+      "rules": [
+        "Roughness belongs to frames, borders, arrows, and annotations; lesson text stays readable.",
+        "No dark mode, saturated colours, pure white or black, or geometric sans-serifs.",
+        "Dashboard and lesson surfaces never inherit each other's styles."
+      ]
     }
   },
   "components": [

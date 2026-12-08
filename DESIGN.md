@@ -74,6 +74,24 @@ typography:
     fontWeight: 500
     lineHeight: 1.4
     letterSpacing: "0em"
+  lesson-heading:
+    fontFamily: "Caveat, cursive"
+    fontSize: "38px"
+    fontWeight: 700
+    lineHeight: 1.08
+    letterSpacing: "-0.008em"
+  lesson-body:
+    fontFamily: "Kalam, cursive"
+    fontSize: "19px"
+    fontWeight: 400
+    lineHeight: 1.62
+    letterSpacing: "0em"
+  lesson-code:
+    fontFamily: monospace
+    fontSize: "15px"
+    fontWeight: 400
+    lineHeight: 1.65
+    letterSpacing: "0em"
 rounded:
   panel: "24px"
   metric: "14px"
@@ -258,3 +276,66 @@ Recent activity uses compact chronological rows, not large cards. Visual lessons
 - **Don't** use glass surfaces, spotlit dark feature cards inside the light theme, purple gradients, oversized marketing headings, or decorative controls.
 - **Don't** mechanically invert colors, hard-code light surfaces in generated markup, hide essential text in tiny type, or make colour the only status label.
 - **Don't** hand-edit generated `artifacts/dashboard-data.js`.
+
+---
+
+# Lesson Surface: Sketch Notebook
+
+This is a **separate design system** for HTML lessons (`artifacts/lessons/`). It never applies to the dashboard, and the dashboard's Quiet Evidence Ledger styles never apply to lessons. Shared assets live in `artifacts/assets/lesson.css` and `artifacts/assets/lesson.js`; the canonical shell is `artifacts/library/templates/lesson-shell.html`; the direction contract is `.impeccable/surfaces/lessons.md`.
+
+## Overview
+
+**Creative North Star: "Sketch Notebook"**
+
+A lesson feels like a talented designer sketched it in a warm notebook: slightly wobbly pencil borders, uneven corner radii, hard offset pencil shadows, light marker washes, and handwritten type. The imperfection is deliberate and lives on containers, borders, arrows, and annotations; lesson text itself stays legible and technically precise. Warm, conversational, and human, never childish or sloppy.
+
+## Colors
+
+- **Paper** `#FAFAF5`: page background, layered with a deterministic first-party texture (`artifacts/assets/paper-noise.png`).
+- **Paper Deep** `#F4F0E6`: code blocks and quiet recessed regions.
+- **Paper Card** `#FFFDF6`: note and card surfaces.
+- **Pencil** `#292524`: primary ink and sketch strokes.
+- **Pencil Soft / Muted** `#57504A`, `#6B625B`: secondary text and captions.
+- **Accent Terracotta** `#C2410C` (dark `#8F310B`): one bold accent for highlights, links, and primary actions.
+- **Marker Washes**: yellow `#F8E7A7`, blue `#DCEAF4`, green `#DFEBD9`, rose `#F5DFD3` used at low saturation like highlighter passes.
+- **Focus Blue** `#1D4ED8`: keyboard focus only.
+
+No dark theme, no pure white or black, and no saturated colours. `color-scheme: light` is explicit.
+
+## Typography
+
+- **Heading and annotation font:** Caveat, with a cursive fallback. Used for h1–h3, margin notes, captions, flashcard prompts, and button-scale annotations.
+- **Body font:** Kalam, with a cursive fallback. Used for prose, lists, inputs, and controls.
+- **Code font:** monospace (the platform's monospace family; DejaVu Sans Mono on this Linux system).
+- All three are local: Caveat and Kalam are vendored as woff2 under `artifacts/vendor/fonts` with their OFL licences; no network font request is needed under `file://`.
+
+## Layout and Shapes
+
+Loose, organic, asymmetric. The hero pairs an oversized handwritten heading with a rotated "try this first" note. Concept blocks alternate slight rotation and alignment; visual blocks drift right; sources and flashcards sit off-centre. Containers use uneven radii (for example `19px 24px 17px 26px / 24px 17px 25px 19px`), 2px pencil borders, a second offset outline, and hard shadows such as `3px 4px 0 rgba(41,37,36,.17)`. Dashed borders mark sketched sub-regions. Responsive rules flatten rotation and widths below 760px, and print removes transforms and shadows.
+
+## Motion
+
+Restrained and playful: hand-drawn arrows draw in with `stroke-dashoffset`, buttons wobble briefly on hover, and interactive step traces advance one state at a time with Previous/Next controls and a text equivalent. All motion is removed under `prefers-reduced-motion: reduce`.
+
+## Components
+
+- **Lesson shell:** dashboard back-link, subject context line, hero, concept blocks, visual block, sources, footer.
+- **Flashcard:** `<details>` recall prompt with dashed answer divider and a rose misconception note.
+- **Comparison grid:** rotated marker-wash cards comparing alternatives.
+- **Step sequence:** accessible staged trace with controls, live position, and a full text equivalent.
+- **Mermaid diagrams:** light sketch theme with Kalam labels and pencil strokes.
+- **Code blocks:** paper-deep panels with pencil borders and light-theme Highlight.js colours.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** keep the roughness on the frame: borders, shadows, arrows, rotations, and annotations.
+- **Do** keep body text highly readable and all interactive controls keyboard accessible.
+- **Do** load fonts locally and open lessons directly from `file://`.
+- **Do** include a Sources section with registered source IDs for substantial lessons.
+
+### Don't:
+- **Don't** apply lesson styles to the dashboard or dashboard styles to lessons.
+- **Don't** use dark mode, saturated colours, pure white/black, or clean geometric sans-serifs.
+- **Don't** rotate body paragraphs or long text blocks enough to hurt reading.
+- **Don't** leave a temporary preview lesson behind or treat opening a lesson as mastery evidence.

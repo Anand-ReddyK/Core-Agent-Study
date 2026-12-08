@@ -3,41 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
   <title>Replace with the lesson title</title>
   <link rel="stylesheet" href="../../assets/lesson.css">
-  <link rel="stylesheet" href="../../vendor/highlightjs/atom-one-dark.min.css">
 </head>
 <body>
   <main class="lesson-shell">
-    <nav><a href="../../dashboard.html">← Learning dashboard</a></nav>
-    <header>
-      <p class="eyebrow">SUBJECT · SUBTOPIC</p>
-      <h1>Lesson title</h1>
-      <p class="outcome">By the end, you should be able to…</p>
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">SUBJECT · SUBTOPIC</span>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>Lesson title</h1>
+        <p class="outcome">By the end, you should be able to <mark>explain one clear outcome</mark> in your own words.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Predict before you reveal.</strong>
+        <p>Write down what you expect to happen. A rough guess is fine—it gives the explanation something to stick to.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
     </header>
+
     <section class="concept-block">
+      <span class="margin-note">Start with a guess, not a definition.</span>
       <h2>Start with a question</h2>
       <p>Present a concrete prediction or problem before the explanation.</p>
     </section>
+
     <section class="visual-block">
-      <h2>Visual explanation</h2>
+      <h2>Sketch the idea out</h2>
       <pre class="mermaid">flowchart LR
   A[Replace] --> B[with lesson-specific]
   B --> C[content]</pre>
       <p class="caption">Explain what the learner should notice, not merely what the diagram contains.</p>
     </section>
+
     <section class="concept-block">
-      <h2>Optional code or query</h2>
+      <h2>See it in code or a query</h2>
       <pre><code class="language-java">class Example {
     public static void main(String[] args) {
         System.out.println("Replace with lesson-specific code");
     }
 }</code></pre>
     </section>
+
     <section class="sources">
-      <h2>Sources</h2>
+      <h2>Look it up, check the idea</h2>
       <ul><li>[SOURCE-ID] — <a href="https://example.com">Replace with a registered source</a></li></ul>
     </section>
+
+    <footer class="lesson-footer">Rough notes are welcome. Clear thinking is the point.</footer>
   </main>
   <script src="../../vendor/mermaid/mermaid.min.js"></script>
   <script src="../../vendor/highlightjs/highlight.min.js"></script>

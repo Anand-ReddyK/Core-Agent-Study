@@ -2,6 +2,8 @@
 
 Read `manifest.json` before selecting a pattern. This is a workshop of adaptable code, not a design-system prison.
 
+Lessons use the **Sketch Notebook** surface: warm paper, dark pencil, terracotta accents, light marker washes, uneven borders, offset pencil shadows, Caveat headings, and Kalam body copy. The dashboard has a separate design system and must not inherit these styles. Handwriting fonts are vendored under `artifacts/vendor/fonts` with their licences; `lesson.css` loads them locally for `file://` use.
+
 ## Reuse rules
 
 1. Name the teaching job before choosing a pattern.

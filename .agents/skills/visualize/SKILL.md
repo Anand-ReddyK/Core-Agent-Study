@@ -17,7 +17,7 @@ Design the smallest visual that teaches the current concept well.
    - SVG/Canvas/D3/GSAP for custom simulations when their added behaviour justifies them.
    - Highlight.js for meaningful Java/SQL code, KaTeX for meaningful notation, and selectively copied Lucide SVGs for helpful icons.
    Use pinned local assets under `artifacts/vendor` and retain licence notices. Avoid hidden network dependencies.
-5. Create the artifact under `artifacts/lessons/<subject>/<subtopic-id>.html` using the shared shell/styles only where they fit. Include concise controls, labels, accessible text equivalents, reduced-motion handling for animation, and a **Sources** section with source IDs and links.
+5. Create the artifact under `artifacts/lessons/<subject>/<subtopic-id>.html` using the shared shell/styles only where they fit. Lessons use the **Sketch Notebook** surface (`artifacts/assets/lesson.css`, `artifacts/assets/lesson.js`, `artifacts/library/templates/lesson-shell.html`); never reuse the dashboard's design system. Include concise controls, labels, accessible text equivalents, reduced-motion handling for animation, and a **Sources** section with source IDs and links.
 6. Test the page in a browser when available; otherwise verify HTML/JS syntax, local asset paths, source IDs, and that it works when opened directly. Do not claim an unrun interactive page was visually verified.
 7. Register any genuinely reusable new snippet in the manifest with purpose, inputs, `good_for`, `not_good_for`, dependencies, and licence/source.
 8. If a session is active, link it:
