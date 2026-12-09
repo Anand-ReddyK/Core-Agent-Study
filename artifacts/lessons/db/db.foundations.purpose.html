@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>DBMS purpose and advantages — Core Study</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    .comparison-table { width:100%; border-collapse:collapse; margin:26px 0; font-size:15px; }
+    .comparison-table th, .comparison-table td { border:1.5px solid var(--pencil,#7a7466); padding:10px 14px; text-align:left; vertical-align:top; }
+    .comparison-table thead th { font-size:13px; letter-spacing:.08em; text-transform:uppercase; background:var(--blue-wash,#eef2f7); }
+    .comparison-table tbody th { font-weight:600; background:var(--yellow-wash,#fdf6e3); white-space:nowrap; }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">DATABASES · DB.FOUNDATIONS.PURPOSE</span>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>Why a DBMS exists</h1>
+        <p class="outcome">By the end, you should be able to <mark>explain what a DBMS manages and compare it with a file-based approach using examples</mark>.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Two transfers, one balance.</strong>
+        <p>Account A holds ₹100. Two concurrent transfers each take ₹10 from A via a text file. Before stepping through the trace, predict A's final balance — and what it <em>should</em> be.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">Start with the failure, not the feature.</span>
+      <h2>A DBMS is the answer to a list of failures</h2>
+      <p>Storing data in ad-hoc files works until the app grows: two users touch the same row at once, a program crashes mid-write, every script re-parses the same format, and anyone with file access can change anything. A <strong>DBMS (Database Management System)</strong> is a piece of software whose entire job is to manage shared, structured data — and it exists because it solves exactly these problems once, for every application:</p>
+      <ul>
+        <li><strong>Concurrency control</strong> — serializes access so two users cannot both "win" the same row.</li>
+        <li><strong>Transactions</strong> — atomicity (all-or-nothing) and durability (committed change survives a crash, backed by a log).</li>
+        <li><strong>Schema and constraints</strong> — types, required values, foreign keys, checked ranges, enforced centrally.</li>
+        <li><strong>One shared source of truth</strong> — no redundant copies drifting apart between apps.</li>
+        <li><strong>Access control</strong> — permissions per table, row, or column, instead of whoever-reads-the-file-can-write-it.</li>
+        <li><strong>Declarative SQL</strong> — say <em>what</em> you want, the DBMS figures out <em>how</em>.</li>
+      </ul>
+    </section>
+
+    <section class="visual-block">
+      <h2>Trace 1 — the lost update (file-based)</h2>
+      <div class="step-sequence" data-sequence>
+        <div class="sequence-stage" aria-live="polite">
+          <article data-step>
+            <h3>Step 1 · Two transfers start together</h3>
+            <p>Account A has <strong>₹100</strong>. Transfer T₁ and transfer T₂ each take ₹10. Both run at the same time against a plain text file.</p>
+            <p><code>A: 100</code> — no locks, no coordination.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 2 · Both read the same value</h3>
+            <p>T₁ reads <code>A: 100</code>. T₂ reads <code>A: 100</code>. Both think the balance is 100 — neither knows the other exists.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 3 · T₁ computes and writes</h3>
+            <p>T₁ computes 100 − 10 = 90 and writes <code>A: 90</code>.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 4 · T₂ writes stale data over T₁</h3>
+            <p>T₂, still working from its own copy, computes 100 − 10 = 90 and writes <code>A: 90</code> — overwriting T₁'s result.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 5 · Money vanished</h3>
+            <p>Final balance: <strong>₹90</strong>. Expected: <strong>₹80</strong>. One ₹10 withdrawal was silently lost. This is a <strong>lost update</strong>, and no amount of "careful coding" fixes it without coordination.</p>
+          </article>
+        </div>
+        <div class="sequence-controls">
+          <button type="button" data-previous><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Previous</button>
+          <span data-position aria-label="Current step">1 / 5</span>
+          <button type="button" data-next>Next<svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.6 11.9 14.8.3m-5.6 6.1 5.6-6.1-5.8-6"/></svg></button>
+        </div>
+        <details class="text-equivalent">
+          <summary>Read the whole trace</summary>
+          <ol>
+            <li>A holds ₹100; T₁ and T₂ each transfer ₹10 concurrently.</li>
+            <li>Both read balance = 100.</li>
+            <li>T₁ writes 90.</li>
+            <li>T₂ writes 90 from its stale copy, overwriting T₁.</li>
+            <li>Result 90 instead of 80 — a lost update.</li>
+          </ol>
+        </details>
+      </div>
+      <p class="caption">Notice the shape: read → compute → write leaves a gap between reading and writing. Any other request in that gap acts on stale data.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Trace 2 — the same transfer inside a DBMS</h2>
+      <div class="step-sequence" data-sequence>
+        <div class="sequence-stage" aria-live="polite">
+          <article data-step>
+            <h3>Step 1 · One transaction, not two writes</h3>
+            <p><code>BEGIN; UPDATE accounts SET balance = balance - 10 WHERE id = 'A'; UPDATE accounts SET balance = balance + 10 WHERE id = 'B'; COMMIT;</code></p>
+            <p>The DBMS treats both updates as <strong>one transaction</strong> — the all-or-nothing unit.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 2 · Log first, change second</h3>
+            <p>Before touching the table, the DBMS writes the change to its <strong>log</strong> (a durable record). T₂'s request arrives and must <strong>wait</strong> — the row is being modified.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 3 · T₁ commits</h3>
+            <p>T₁ commits: A = 90, B = +10, both recorded in the log. Because the log was written first, a crash after this point cannot lose the change — that is <strong>durability</strong>.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 4 · T₂ runs on fresh data</h3>
+            <p>T₂ is unblocked and now reads A = <strong>90</strong> — not the stale 100. Its ₹10 update applies on top: final balance <strong>₹80</strong>. Correct.</p>
+          </article>
+          <article data-step hidden>
+            <h3>Step 5 · What if T₁ had crashed mid-way?</h3>
+            <p>Suppose the machine dies after debiting A but before crediting B. On restart, the DBMS sees the transaction never committed and <strong>rolls it back</strong>: A stays at 100. No money deducted and lost — that is <strong>atomicity</strong>.</p>
+          </article>
+        </div>
+        <div class="sequence-controls">
+          <button type="button" data-previous><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Previous</button>
+          <span data-position aria-label="Current step">1 / 5</span>
+          <button type="button" data-next>Next<svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.6 11.9 14.8.3m-5.6 6.1 5.6-6.1-5.8-6"/></svg></button>
+        </div>
+        <details class="text-equivalent">
+          <summary>Read the whole trace</summary>
+          <ol>
+            <li>The two updates are wrapped in one transaction.</li>
+            <li>The change is logged before the table is touched; T₂ waits for the locked row.</li>
+            <li>T₁ commits; the log guarantees durability.</li>
+            <li>T₂ sees the committed value 90 and produces the correct final 80.</li>
+            <li>A crash before commit is rolled back — atomicity keeps A and B consistent.</li>
+          </ol>
+        </details>
+      </div>
+      <p class="caption">Two different protections: locking prevented the race; the transaction prevented the crash. An interview answer names both separately.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>File-based vs DBMS, side by side</h2>
+      <table class="comparison-table">
+        <thead>
+          <tr><th scope="col">Concern</th><th scope="col">Text/CSV file approach</th><th scope="col">DBMS</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Two users at once</th><td>Lost updates, no locking — every app hand-rolls its own (or skips it)</td><td>Concurrency control serializes conflicting access</td></tr>
+          <tr><th scope="row">Crash mid-write</th><td>Half-rewritten file, money deducted but never credited</td><td>Transactions: atomicity + durability, recovery from the log</td></tr>
+          <tr><th scope="row">Bad data</th><td>Parsing rules live in each script; a comma in a title breaks everything</td><td>Schema + constraints (types, NOT NULL, CHECK, foreign keys) enforced centrally</td></tr>
+          <tr><th scope="row">Multiple apps</th><td>Redundant copies drift apart</td><td>One shared source of truth</td></tr>
+          <tr><th scope="row">Who may change what</th><td>Anyone with file access changes anything</td><td>Grantable privileges per table, row, or column</td></tr>
+          <tr><th scope="row">Audit trail</th><td>Whatever the app happened to print</td><td>Access control + constraints + the log: who changed what, when</td></tr>
+          <tr><th scope="row">Asking questions</th><td>New script per question</td><td>One declarative language: SQL</td></tr>
+        </tbody>
+      </table>
+      <p class="caption">The DBMS advantage is not "faster" — at a few hundred rows the file wins. It is that these failure modes are solved once, centrally, and correctly.</p>
+    </section>
+
+    <section class="concept-block">
+      <h2>Interview summary</h2>
+      <p>A DBMS is software that manages shared, structured data. Against a file-based approach it provides: <strong>concurrency control</strong> (locking prevents lost updates), <strong>transactions</strong> (atomicity and durability prevent crash corruption), <strong>schema and integrity constraints</strong> enforced centrally, a <strong>single source of truth</strong> instead of redundant copies, <strong>access control</strong>, a built-in <strong>log-based audit trail</strong>, and <strong>declarative SQL</strong> so you specify what you want rather than how to scan a file.</p>
+      <p>One caution to avoid in interviews: do not claim a DBMS is needed because files are "slow." At small scale the file is faster and simpler. The argument is about correctness guarantees, not speed.</p>
+    </section>
+
+    <section class="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>[POSTGRES-TUTORIAL] — <a href="https://www.postgresql.org/docs/current/tutorial.html">PostgreSQL Tutorial (official documentation)</a></li>
+        <li>[GFG-DBMS-QUESTIONS] — <a href="https://www.geeksforgeeks.org/dbms/commonly-asked-dbms-interview-questions">Commonly asked DBMS interview questions (GeeksforGeeks)</a> — used for question style only; verify claims against primary documentation.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Rough notes are welcome. Clear thinking is the point.</footer>
+  </main>
+  <script src="../../assets/lesson.js"></script>
+</body>
+</html>

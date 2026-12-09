@@ -1,4 +1,35 @@
 {
   "schema_version": 1,
-  "cards": []
+  "cards": [
+    {
+      "id": "card-f6e9d0d572",
+      "target": "db.foundations.purpose",
+      "front": "Two users read the same file row marked 'available' and both write 'borrowed'. What is this failure called and which DBMS feature prevents it?",
+      "back": "Lost update (race condition); prevented by DBMS concurrency control/locking — reads and writes are serialized so the second user sees 'borrowed'.",
+      "created_at": "2026-12-09T13:18:53Z",
+      "due_at": "2026-12-09T13:18:53Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-4450a053ec",
+      "target": "db.foundations.purpose",
+      "front": "Why does a DBMS survive a crash mid-update while a text file can be left half-rewritten?",
+      "back": "Updates run as transactions: the log is written before changes commit, so crash recovery can roll back uncommitted work (atomicity + durability).",
+      "created_at": "2026-12-09T13:18:53Z",
+      "due_at": "2026-12-09T13:18:53Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-7c4fcc83ba",
+      "target": "db.foundations.purpose",
+      "front": "A transfer deducts from account A then crashes before crediting B. Which two DBMS transaction properties prevent this, and what do they each guarantee?",
+      "back": "Atomicity: the two writes are one unit — uncommitted work is rolled back, so A is never debited without B credited. Durability: once committed, the change survives crashes (guaranteed by writing the log before commit).",
+      "created_at": "2026-12-09T13:41:53Z",
+      "due_at": "2026-12-09T13:41:53Z",
+      "interval_days": 0,
+      "streak": 0
+    }
+  ]
 }
