@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "id": "20261209-180655-ead0d1",
+  "path": "sessions/2026/12/20261209-180655-ead0d1.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "oop.foundations.objects"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-09T18:06:55Z",
+  "ended_at": "2026-12-09T18:33:52Z",
+  "closed_at": "2026-12-09T18:33:52Z",
+  "active_seconds": 1617,
+  "segments": [
+    {
+      "started_at": "2026-12-09T18:06:55Z",
+      "ended_at": "2026-12-09T18:33:52Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "fc4ba15ae27e",
+      "timestamp": "2026-12-09T18:06:55Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "f9851418a8e5",
+      "timestamp": "2026-12-09T18:11:41Z",
+      "type": "assessment",
+      "message": "Class vs objects in BankAccount example; does acc1.deposit(1000) affect acc2, and why?",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Class = blueprint of attributes+methods; acc1/acc2 are separate instances with unique data storage; deposit updates only acc1's balance; shared only if class/static members are used. Minor imprecision: said instances are a 'copy of behaviors' and didn't mention identity.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "83546c3b8273",
+      "timestamp": "2026-12-09T18:23:54Z",
+      "type": "assessment",
+      "message": "Predict output of reference-aliasing snippet (b = a; b.deposit(50); a == c with equal field values)",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 4.0,
+        "answer_summary": "Correct: b is another reference to the same object, so a.getBalance() is 150; a == c is false because == compares identity (different objects) and no equals() override defines value-equality. Minor wording slips only.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-09T18:11:41Z"
+      }
+    },
+    {
+      "event_id": "6f4aaf528a97",
+      "timestamp": "2026-12-09T18:23:54Z",
+      "type": "note",
+      "message": "State is per-object field values; behaviour (methods) is defined once in the class and shared — calls run on the single method with this bound to the receiver. Identity: == and default equals() compare references; override equals() for value-equality. Assignment (b = a) copies the reference, never the object.",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.objects.md"
+      }
+    },
+    {
+      "event_id": "3c59236471b7",
+      "timestamp": "2026-12-09T18:23:54Z",
+      "type": "flashcard",
+      "message": "In Java, which parts of an object are unique per instance and which are shared across instances?",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-aafe727058"
+      }
+    },
+    {
+      "event_id": "67be37e779e1",
+      "timestamp": "2026-12-09T18:33:38Z",
+      "type": "assessment",
+      "message": "Design a ShoppingCart: fields, methods, invalid situations, and identity semantics",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Chose List<Item> field, computed total via method instead of storing it (good derived-state reasoning), addItem/removeItem with existence checks, checkout delegating to a separate Payment class, Item as its own class with own responsibilities. Gaps: quantity handling unresolved (duplicates vs count), and identity question (equals for carts) not addressed.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-09T18:23:54Z"
+      }
+    },
+    {
+      "event_id": "9ca2e142bcad",
+      "timestamp": "2026-12-09T18:33:52Z",
+      "type": "note",
+      "message": "Design rule: store only non-derivable state (compute totals from fields to avoid drift). Cart-level facts (quantity) belong to the cart (Map<Item,Integer>), not inside Item. Identity semantics: entities (ShoppingCart, BankAccount) keep reference identity; value objects (Money, Money amounts) override equals/hashCode for value-equality.",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.objects.md"
+      }
+    },
+    {
+      "event_id": "842d8495c54c",
+      "timestamp": "2026-12-09T18:33:52Z",
+      "type": "session_finish",
+      "message": "Learned oop.foundations.objects: class vs objects, per-object state vs shared behaviour, identity vs value equality (assessed recall 3, reference-aliasing application 4, ShoppingCart design application 3). Covered derived state, quantity ownership, entity vs value object. Misconceptions fixed: methods are not copied per instance; identity question initially skipped. Next: encapsulation (oop.foundations.encapsulation) or spaced review of this subtopic.",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 1617
+      }
+    }
+  ],
+  "summary": "Learned oop.foundations.objects: class vs objects, per-object state vs shared behaviour, identity vs value equality (assessed recall 3, reference-aliasing application 4, ShoppingCart design application 3). Covered derived state, quantity ownership, entity vs value object. Misconceptions fixed: methods are not copied per instance; identity question initially skipped. Next: encapsulation (oop.foundations.encapsulation) or spaced review of this subtopic."
+}

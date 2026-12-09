@@ -362,19 +362,50 @@
       "archived": false
     },
     "oop.foundations.objects": {
-      "mastery": 0.0,
-      "confidence": 0.0,
-      "study_sessions": 0,
-      "assessments": 0,
-      "last_studied_at": null,
-      "last_assessed_at": null,
-      "last_score": null,
-      "next_review_at": null,
-      "recall_streak": 0,
+      "mastery": 3.16,
+      "confidence": 0.6321,
+      "study_sessions": 1,
+      "assessments": 3,
+      "last_studied_at": "2026-12-09T18:33:52Z",
+      "last_assessed_at": "2026-12-09T18:33:38Z",
+      "last_score": 3.0,
+      "next_review_at": "2027-01-01T18:33:38Z",
+      "recall_streak": 3,
       "lapses": 0,
       "total_hints": 0,
-      "dimensions": {},
-      "history": [],
+      "dimensions": {
+        "recall": {
+          "count": 1,
+          "score": 3.0
+        },
+        "application": {
+          "count": 2,
+          "score": 3.8
+        }
+      },
+      "history": [
+        {
+          "session_id": "20261209-180655-ead0d1",
+          "timestamp": "2026-12-09T18:11:41Z",
+          "score": 3.0,
+          "kind": "recall",
+          "hints": 0
+        },
+        {
+          "session_id": "20261209-180655-ead0d1",
+          "timestamp": "2026-12-09T18:23:54Z",
+          "score": 4.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261209-180655-ead0d1",
+          "timestamp": "2026-12-09T18:33:38Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        }
+      ],
       "archived": false
     },
     "oop.foundations.encapsulation": {
@@ -1364,5 +1395,5 @@
       }
     }
   },
-  "updated_at": "2026-12-09T13:43:01Z"
+  "updated_at": "2026-12-09T18:33:52Z"
 }

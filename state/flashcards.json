@@ -30,6 +30,16 @@
       "due_at": "2026-12-09T13:41:53Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-aafe727058",
+      "target": "oop.foundations.objects",
+      "front": "In Java, which parts of an object are unique per instance and which are shared across instances?",
+      "back": "State (field values) is unique per instance; method definitions are shared — stored once in the class, executed with this bound to the calling object.",
+      "created_at": "2026-12-09T18:23:54Z",
+      "due_at": "2026-12-09T18:23:54Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }

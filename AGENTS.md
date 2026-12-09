@@ -47,7 +47,25 @@ python3 scripts/study.py assess --target <subtopic-id> --score 3 --question "...
 python3 scripts/study.py finish --summary "What was covered and what remains"
 ```
 
-Run `python3 scripts/study.py --help` and `<command> --help` for other events, flashcards, pauses, recovery, and validation. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. Keep `state/activity.jsonl` as the combined chronological record; do not rewrite history to hide anomalies.
+### CLI contract
+
+Call flags exactly as listed below. Values are validated strictly: `--kind` rejects synonyms such as `general`, and `--hints` takes only an integer, so an answer like "none needed" must be passed as `--hints 0`. **If `scripts/study.py`'s CLI changes, update this table in the same change** (add it to the change checklist alongside `validate` and tests).
+
+| Command | Flags (type) | Notes |
+|---|---|---|
+| `status`, `current`, `suggest`, `pause`, `resume`, `validate`, `sync`, `dashboard` | none | `suggest` accepts `--available-minutes` (int, default 30) and `--json` |
+| `start` | `--mode` (`learn`\|`revise`\|`interview`\|`external`), `--targets` (comma-separated subtopic IDs) | both required |
+| `note` | `--target`, `--text` | both required |
+| `flashcard` | `--target`, `--front`, `--back` | all required |
+| `due-cards` | `--all` (flag) | |
+| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card` | requires an active session covering the target |
+| `gate` | `--subject`, `--milestone` (`interview-ready`\|`prepared`), `--score` (float); `--notes` (default "") | |
+| `finish` | `--summary`; `--interrupted` (flag) | leaves a resumable session |
+| `external` | `--targets` (comma-separated), `--minutes` (int), `--note` | all required |
+| `artifact` | `--target`, `--path`; `--standalone` (flag) | |
+| `event` | `--type`, `--message`; `--targets` (comma-separated); `--standalone` (flag) | |
+
+Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. Keep `state/activity.jsonl` as the combined chronological record; do not rewrite history to hide anomalies.
 
 Standalone visualization and status checks may log activity but must not create learning evidence. External study can update study recency without changing verified mastery.
 
