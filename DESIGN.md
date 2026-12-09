@@ -281,7 +281,7 @@ Recent activity uses compact chronological rows, not large cards. Visual lessons
 
 # Lesson Surface: Sketch Notebook
 
-This is a **separate design system** for HTML lessons (`artifacts/lessons/`). It never applies to the dashboard, and the dashboard's Quiet Evidence Ledger styles never apply to lessons. Shared assets live in `artifacts/assets/lesson.css` and `artifacts/assets/lesson.js`; the canonical shell is `artifacts/library/templates/lesson-shell.html`; the direction contract is `.impeccable/surfaces/lessons.md`.
+This is a **separate design system** for HTML lessons (`artifacts/lessons/`) and the flashcard practice page (`artifacts/flashcards.html`). It never applies to the dashboard, and the dashboard's Quiet Evidence Ledger styles never apply to lessons. Shared assets live in `artifacts/assets/lesson.css` and `artifacts/assets/lesson.js`; the canonical shell is `artifacts/library/templates/lesson-shell.html`; the direction contracts are `.impeccable/surfaces/lessons.md` and `.impeccable/surfaces/flashcards.md`.
 
 ## Overview
 
@@ -289,18 +289,25 @@ This is a **separate design system** for HTML lessons (`artifacts/lessons/`). It
 
 A lesson feels like a talented designer sketched it in a warm notebook: slightly wobbly pencil borders, uneven corner radii, hard offset pencil shadows, light marker washes, and handwritten type. The imperfection is deliberate and lives on containers, borders, arrows, and annotations; lesson text itself stays legible and technically precise. Warm, conversational, and human, never childish or sloppy.
 
+## Themes
+
+Every lesson page and the flashcards page ship a **tri-theme switcher** in the top navigation (Warm / Kraft / Night). The choice persists per browser under `cs-lesson-theme`; a `?theme=kraft|night` query parameter deep-links a theme; each page's `<head>` sets `data-lesson-theme` on `<html>` before the stylesheet loads to prevent theme flash. All themes remap the same token roles in `lesson.css` — ink, paper, washes, code colours, shadows — so components never hard-code a theme colour. Mermaid diagrams re-render with theme-matched variables on switch. Printing always uses the Warm stock.
+
 ## Colors
 
-- **Paper** `#FAFAF5`: page background, layered with a deterministic first-party texture (`artifacts/assets/paper-noise.png`).
-- **Paper Deep** `#F4F0E6`: code blocks and quiet recessed regions.
-- **Paper Card** `#FFFDF6`: note and card surfaces.
-- **Pencil** `#292524`: primary ink and sketch strokes.
-- **Pencil Soft / Muted** `#57504A`, `#6B625B`: secondary text and captions.
-- **Accent Terracotta** `#C2410C` (dark `#8F310B`): one bold accent for highlights, links, and primary actions.
-- **Marker Washes**: yellow `#F8E7A7`, blue `#DCEAF4`, green `#DFEBD9`, rose `#F5DFD3` used at low saturation like highlighter passes.
-- **Focus Blue** `#1D4ED8`: keyboard focus only.
+Every token below exists per theme; the Warm values are canonical.
 
-No dark theme, no pure white or black, and no saturated colours. `color-scheme: light` is explicit.
+- **Paper** `#EFE7D4` (Warm): page background, layered with a deterministic first-party texture (`artifacts/assets/paper-noise.png`; texture is dropped in Night). Kraft `#C9AB80`, Night `#241F19`.
+- **Paper Deep** `#E4D9BF` (Warm): code blocks and quiet recessed regions. Kraft `#B8976B`, Night `#1B1712`.
+- **Paper Card** `#F7F1E1` (Warm): note and card surfaces. Kraft `#DBC19B`, Night `#2D2721`.
+- **Pencil** `#2A2620` (Warm): primary ink and sketch strokes; becomes the light cream `#EDE3D0` in Night. Translucent pencil usages use `color-mix(in srgb, var(--pencil) N%, transparent)`, never a hard-coded rgba.
+- **Pencil Soft / Muted** `#57504A`, `#665D50` (Warm): secondary text and captions.
+- **Accent Terracotta** `#B93E0D` (Warm, dark `#8A320C`): one bold accent for highlights, links, and primary actions; `--on-accent` carries text on it. Night lightens to `#E08A5E` with dark `#EFA87E` for links on the dark ground.
+- **Marker Washes**: yellow `#F3DC93`, blue `#C8DEEC`, green `#D5E4C6`, rose `#EFD2BC` (Warm) used like highlighter passes; Kraft and Night remap them to deeper/darker tints of the same hues.
+- **Focus Blue** `#1D4ED8` (Night `#86B0F7`): keyboard focus only.
+- **Code colours** are theme tokens (`--code-keyword`, `--code-string`, `--code-number`, `--code-title`, `--code-comment`, `--code-meta`), never literals.
+
+No pure white or black and no saturated colours beyond the accent. Warm and Kraft declare `color-scheme: light`; Night declares `color-scheme: dark`.
 
 ## Typography
 
@@ -319,12 +326,13 @@ Restrained and playful: hand-drawn arrows draw in with `stroke-dashoffset`, butt
 
 ## Components
 
-- **Lesson shell:** dashboard back-link, subject context line, hero, concept blocks, visual block, sources, footer.
+- **Lesson shell:** dashboard back-link, subject context line, tri-theme switcher, hero, concept blocks, visual block, sources, footer.
 - **Flashcard:** `<details>` recall prompt with dashed answer divider and a rose misconception note.
 - **Comparison grid:** rotated marker-wash cards comparing alternatives.
 - **Step sequence:** accessible staged trace with controls, live position, and a full text equivalent.
-- **Mermaid diagrams:** light sketch theme with Kalam labels and pencil strokes.
-- **Code blocks:** paper-deep panels with pencil borders and light-theme Highlight.js colours.
+- **Flashcard practice tray** (`artifacts/flashcards.html` + `assets/flashcards.js`): smart-group buttons with live counts (due-now, due-soon, weak recall, brand-new, at-risk, mixed-20 — thresholds from `policy.json`), subject quick buttons, cascading subject/topic/subtopic selects, a single-card cycle with Show answer and practice-only Again/Good marks in localStorage, and a round summary. Data comes from generated `artifacts/flashcards-data.js`; the page never writes learning evidence.
+- **Mermaid diagrams:** sketch theme with Kalam labels and pencil strokes, re-themed on switch.
+- **Code blocks:** paper-deep panels with pencil borders and theme-token Highlight.js colours.
 
 ## Do's and Don'ts
 
@@ -336,6 +344,7 @@ Restrained and playful: hand-drawn arrows draw in with `stroke-dashoffset`, butt
 
 ### Don't:
 - **Don't** apply lesson styles to the dashboard or dashboard styles to lessons.
-- **Don't** use dark mode, saturated colours, pure white/black, or clean geometric sans-serifs.
+- **Don't** hard-code theme colours, rgba pencil values, or light surfaces inside lesson markup or generated diagrams — every lesson colour follows the active theme's tokens.
+- **Don't** use saturated colours, pure white/black, or clean geometric sans-serifs; Night is the lesson system's own warm dark rendition, not a mechanical inversion and not a licence for a dashboard dark mode.
 - **Don't** rotate body paragraphs or long text blocks enough to hurt reading.
 - **Don't** leave a temporary preview lesson behind or treat opening a lesson as mastery evidence.

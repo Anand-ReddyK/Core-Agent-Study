@@ -196,6 +196,8 @@ select { height:33px; padding:0 28px 0 9px; border:1px solid var(--line); border
 .badge.warn { border-color:var(--amber-border); background:var(--amber-wash); color:var(--amber); }
 .two-column { display:grid; grid-template-columns:1fr 1fr; gap:var(--panel-gap); margin-bottom:20px; }
 .suggestion-list,.anomaly-list,.activity-list,.artifact-list { display:grid; }
+/* Cap the append-only activity feed so the panel matches its sibling instead of stretching the page. */
+.activity-list { max-height:400px; overflow-y:auto; padding-right:6px; }
 .suggestion { display:grid; grid-template-columns:1fr auto; gap:4px 12px; padding:11px 0; border-top:1px solid var(--line-soft); }
 .suggestion:first-child { padding-top:0; border-top:0; }
 .suggestion-title { display:block; margin-top:4px; font-size:11px; font-weight:550; }

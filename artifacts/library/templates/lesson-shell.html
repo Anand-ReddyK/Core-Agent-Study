@@ -3,7 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
   <title>Replace with the lesson title</title>
   <link rel="stylesheet" href="../../assets/lesson.css">
 </head>
@@ -12,6 +24,12 @@
     <nav class="lesson-nav" aria-label="Lesson navigation">
       <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
       <span class="lesson-context">SUBJECT · SUBTOPIC</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
     </nav>
 
     <header class="lesson-hero">

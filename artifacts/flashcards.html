@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>Flashcard practice — Core Study</title>
+  <link rel="stylesheet" href="assets/lesson.css">
+  <style>
+    .fc-shell { max-width:960px; }
+    .fc-shell .lesson-nav { margin-bottom:24px; }
+    .fc-intro { margin:4px 0 14px; }
+    .fc-intro h1 { margin-bottom:6px; font-size:clamp(38px,4.6vw,48px); }
+    .fc-provenance { margin:0; max-width:78ch; color:var(--muted); font-size:16px; }
+    .fc-provenance strong { color:var(--pencil-soft); }
+
+    .fc-panel { position:relative; isolation:isolate; margin:16px 0; padding:16px 20px; border:2px solid var(--pencil); border-radius:var(--rough-radius); background:var(--paper-card); box-shadow:var(--pencil-shadow); transform:rotate(-.22deg); }
+    .fc-panel::before { content:""; position:absolute; inset:5px -5px -5px 5px; z-index:-1; border:1px solid color-mix(in srgb, var(--pencil) 38%, transparent); border-radius:24px 17px 21px 15px / 16px 23px 17px 25px; pointer-events:none; }
+    .fc-panel h2 { margin-bottom:3px; font-size:28px; }
+    .fc-panel > p { font-size:15px; color:var(--pencil-soft); }
+
+    .fc-group { margin-top:11px; }
+    .fc-group-label { display:block; margin-bottom:7px; color:var(--accent-dark); font:700 20px/1.1 "Caveat",cursive; }
+    .fc-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+    .fc-row button { min-height:37px; font-size:15px; }
+    .fc-row button[aria-pressed="true"] { background:var(--paper-card); border-style:solid; box-shadow:1px 2px 0 color-mix(in srgb, var(--pencil) 30%, transparent); font-weight:700; }
+    .fc-count { display:inline-block; margin-left:6px; padding:0 7px; border:1.5px dashed var(--pencil-soft); border-radius:8px 12px 7px 10px; font-size:13px; font-weight:400; }
+
+    .fc-more { margin-top:10px; }
+    .fc-more summary { width:max-content; cursor:pointer; list-style:none; color:var(--accent-dark); font:700 20px/1.2 "Caveat",cursive; }
+    .fc-more summary::-webkit-details-marker { display:none; }
+    .fc-more summary::before { content:"+ "; }
+    .fc-more[open] summary::before { content:"− "; }
+    .fc-more[open] summary { margin-bottom:4px; }
+
+    .fc-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px 18px; margin-top:8px; }
+    .fc-filters label { display:grid; gap:5px; font-size:15px; color:var(--pencil-soft); }
+    .fc-check { display:flex!important; align-items:center; gap:9px; }
+    .fc-check input { width:19px; height:19px; accent-color:var(--accent); }
+
+    .fc-queue-line { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:12px; padding-top:10px; border-top:2px dashed color-mix(in srgb, var(--pencil) 45%, transparent); }
+    .fc-queue-count { color:var(--pencil-soft); font:700 22px/1 "Caveat",cursive; }
+    .fc-queue-count strong { color:var(--accent-dark); }
+
+    .fc-stage-wrap { position:relative; isolation:isolate; margin:16px 0; padding:20px 24px; border:2px solid var(--pencil); border-radius:var(--rough-radius); background:var(--yellow-wash); box-shadow:var(--pencil-shadow); transform:rotate(.18deg); }
+    .fc-stage-wrap::before { content:""; position:absolute; inset:5px -5px -5px 5px; z-index:-1; border:1px solid color-mix(in srgb, var(--pencil) 38%, transparent); border-radius:24px 17px 21px 15px / 16px 23px 17px 25px; pointer-events:none; }
+    .fc-stage-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px 18px; margin-bottom:12px; }
+    .fc-position { color:var(--pencil-soft); font:700 24px/1 "Caveat",cursive; }
+    .fc-card-target { color:var(--muted); font:700 19px/1.2 "Caveat",cursive; }
+    .fc-card-front { margin:6px 0 0; font-size:24px; line-height:1.5; text-wrap:pretty; }
+    .fc-flip-zone { margin-top:14px; }
+    .fc-answer-zone[hidden] { display:none; }
+    .fc-answer-zone { margin-top:16px; padding-top:14px; border-top:2px dashed color-mix(in srgb, var(--pencil) 55%, transparent); }
+    .fc-answer-label { display:block; margin-bottom:7px; color:var(--accent-dark); font:700 21px/1.1 "Caveat",cursive; }
+    .fc-card-back { margin:0; font-size:19px; line-height:1.6; }
+    .fc-actions { display:flex; flex-wrap:wrap; align-items:center; gap:14px; margin-top:18px; }
+    .fc-actions p { margin:0; font-size:15px; color:var(--pencil-soft); }
+    .fc-actions kbd { padding:1px 7px; border:1.5px solid var(--pencil-soft); border-radius:6px 9px 5px 8px; background:var(--paper-card); font-family:monospace; font-size:13px; }
+
+    .fc-empty { margin:30px 0; padding:26px; border:2px dashed var(--pencil-soft); border-radius:20px 26px 18px 24px; background:var(--paper-card); text-align:center; }
+    .fc-empty strong { display:block; margin-bottom:6px; font:700 27px/1.1 "Caveat",cursive; }
+    .fc-empty p { margin:0 auto; max-width:52ch; font-size:17px; color:var(--pencil-soft); }
+
+    .fc-summary { margin:26px 0; }
+    .fc-summary ul { margin:10px 0 0; padding-left:24px; font-size:18px; }
+    .fc-note { margin:34px 6px 0; color:var(--muted); text-align:center; font:400 19px/1.45 "Caveat",cursive; transform:rotate(.3deg); }
+    .fc-note a { font-weight:700; }
+
+    @media (max-width:760px) {
+      /* Small screens lead with the card: the drawer scrolls beneath it, and
+         selection clicks scroll back up to the stage. */
+      .fc-shell { display:flex; flex-direction:column; }
+      .fc-intro { order:1; }
+      .fc-stage-wrap { order:2; }
+      #fc-empty { order:3; }
+      #fc-summary { order:4; }
+      .fc-panel { order:5; }
+      .fc-note { order:6; }
+      .fc-panel,.fc-stage-wrap { padding:18px 16px; transform:none; }
+      .fc-card-front { font-size:21px; }
+      .fc-filters { grid-template-columns:1fr; }
+    }
+    @media print {
+      .lesson-themes,.fc-flip-zone,.fc-actions { display:none; }
+      .fc-panel,.fc-stage-wrap { break-inside:avoid; transform:none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell fc-shell">
+    <nav class="lesson-nav" aria-label="Practice navigation">
+      <a href="dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">RETRIEVAL · FLASHCARDS</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="fc-intro">
+      <h1>Retrieval practice</h1>
+      <p class="fc-provenance">Cards come from your recorded study sessions — <strong id="fc-data-stamp">loading data…</strong> — and group thresholds come from <strong>policy.json</strong>. Grading here is <strong>practice only</strong>: real scheduling still happens in your revise sessions.</p>
+    </header>
+
+    <section class="fc-panel" aria-labelledby="fc-pick-title">
+      <h2 id="fc-pick-title">Pick a drawer of cards</h2>
+      <p>One click builds a queue. The smart buttons follow your recorded evidence and the spacing rules in <strong>policy.json</strong>.</p>
+
+      <div class="fc-group">
+        <span class="fc-group-label">Smart groups</span>
+        <div class="fc-row" id="fc-presets" role="group" aria-label="Smart card groups"></div>
+      </div>
+
+      <div class="fc-group">
+        <span class="fc-group-label">Whole subjects</span>
+        <div class="fc-row" id="fc-subjects" role="group" aria-label="Filter by subject"></div>
+      </div>
+
+      <details class="fc-more" id="fc-narrow">
+        <summary>Narrow by curriculum, status &amp; shuffle</summary>
+        <div class="fc-group">
+          <div class="fc-filters">
+            <label>Subject<select id="fc-subject-select"><option value="all">All subjects</option></select></label>
+            <label>Topic<select id="fc-topic-select" disabled><option value="all">All topics</option></select></label>
+            <label>Subtopic<select id="fc-subtopic-select" disabled><option value="all">All subtopics</option></select></label>
+            <label>Status<select id="fc-status-select">
+              <option value="all">All cards</option>
+              <option value="due">Due only</option>
+              <option value="fresh">Not practised (Good) here</option>
+            </select></label>
+            <label class="fc-check"><input id="fc-shuffle-check" type="checkbox" checked>Shuffle the queue</label>
+          </div>
+        </div>
+      </details>
+
+      <div class="fc-queue-line">
+        <span class="fc-queue-count" id="fc-queue-count" aria-live="polite"><strong>0</strong> cards selected</span>
+        <button type="button" id="fc-shuffle" aria-label="Shuffle the selected cards">Shuffle</button>
+        <button type="button" id="fc-reset" aria-label="Reset selections and session">Reset</button>
+        <button type="button" id="fc-start" class="sketch-primary" aria-label="Start practising the selected cards">Start practising</button>
+      </div>
+    </section>
+
+    <div id="fc-empty" class="fc-empty" hidden>
+      <strong>Nothing matches this drawer</strong>
+      <p id="fc-empty-detail">Try a broader group, or clear the status filter.</p>
+    </div>
+
+    <section id="fc-stage" class="fc-stage-wrap" aria-label="Flashcard" hidden>
+      <div class="fc-stage-head">
+        <span class="fc-position" id="fc-position" aria-live="polite"></span>
+        <span class="fc-card-target" id="fc-target"></span>
+      </div>
+      <p class="fc-card-front" id="fc-front"></p>
+      <div class="fc-flip-zone">
+        <button type="button" id="fc-flip" aria-expanded="false" aria-controls="fc-answer-zone">Show answer</button>
+      </div>
+      <div class="fc-answer-zone" id="fc-answer-zone" tabindex="-1" hidden>
+        <span class="fc-answer-label">Answer</span>
+        <p class="fc-card-back" id="fc-back"></p>
+      </div>
+      <div class="fc-actions" id="fc-actions" hidden>
+        <button type="button" id="fc-again" aria-label="Again — I missed this one">Again</button>
+        <button type="button" id="fc-good" aria-label="Good — I recalled this one">Good</button>
+        <p><kbd>Space</kbd> flips · <kbd>1</kbd> again · <kbd>2</kbd> good</p>
+      </div>
+    </section>
+
+    <section id="fc-summary" class="fc-summary" aria-labelledby="fc-summary-title" hidden>
+      <div class="fc-panel">
+        <h2 id="fc-summary-title">Drawer finished</h2>
+        <p id="fc-summary-detail">Practise marks are kept in this browser only.</p>
+        <ul id="fc-summary-list"></ul>
+      </div>
+    </section>
+
+    <p class="fc-note">Practise marks never become learning evidence — record real retrievals with your <a href="../GUIDE.md">revise sessions</a>. Data file: <strong>artifacts/flashcards-data.js</strong>, regenerated by <strong>scripts/generate_flashcards_data.py</strong>.</p>
+  </main>
+  <script src="flashcards-data.js"></script>
+  <script src="assets/lesson.js"></script>
+  <script src="assets/flashcards.js"></script>
+</body>
+</html>
