@@ -471,7 +471,6 @@
     $("period-select").addEventListener("change", () => { renderKpis(); renderActivity(); });
     $("download-progress").addEventListener("click", downloadProgress);
     $("study-next").addEventListener("click", (event) => openStudyDialog(0, event.currentTarget));
-    document.querySelectorAll("[data-open-help]").forEach((button) => button.addEventListener("click", () => openDialog($("help-dialog"), button)));
     document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
     document.querySelectorAll("dialog").forEach((dialog) => {
       dialog.addEventListener("close", () => { if (dialog._returnFocus?.isConnected) dialog._returnFocus.focus(); });

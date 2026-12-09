@@ -13,7 +13,7 @@ Ask your agent:
 - **“Show my dashboard.”** → `coach` refreshes `artifacts/dashboard.html`.
 - **“Add a subtopic.”** → `syllabus` edits and validates the curriculum.
 
-Skills are model-invocable; you do not need to name them during ordinary use. See `AGENTS.md` for routing and `COMPATIBILITY.md` for OpenCode/Codex/Claude/Antigravity behaviour.
+Skills are model-invocable; you do not need to name them during ordinary use. See **`GUIDE.md`** for skill-by-skill examples and illustrated study-flow roadmaps, `AGENTS.md` for routing, and `COMPATIBILITY.md` for OpenCode/Codex/Claude/Antigravity behaviour.
 
 ## Verify the installation
 
@@ -90,6 +90,7 @@ These signals inform recommendations; they never reduce mastery automatically.
 
 ## Documentation map
 
+- `GUIDE.md` — skill usage, example requests, and study-flow roadmaps
 - `AGENTS.md` — mission, mandatory agent behaviour, and scenario routing
 - `RULEBOOK.md` — action and assessment rules
 - `resources.md` — research and provenance

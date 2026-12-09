@@ -1,0 +1,123 @@
+# CS Core usage guide
+
+A practical guide to the six study skills and how they fit together. You can ask naturally; naming a skill is optional. Launch your agent from the project root so it discovers the curriculum, recorder, and project instructions.
+
+## Fastest start
+
+1. Say **“Continue. I have 30 minutes.”**
+2. Let `coach` inspect active sessions, due reviews, weak evidence, prerequisites, and subject balance.
+3. Follow the selected `learn`, `revise`, or `interview` workflow. Answer in your own words before requesting a model answer.
+4. Finish or deliberately pause the session. Scored evidence and the dashboard update through `scripts/study.py`; merely reading a lesson does not increase mastery.
+
+Open `artifacts/dashboard.html` for current evidence, recommendations, activity, visual lessons, and the condensed version of this guide.
+
+## Skill directory
+
+### `coach` — decide and coordinate
+
+- **What it does:** inspects current progress and session state, explains the best next action, then hands off to the right study skill.
+- **Use when:** starting studying, saying “continue”, returning after a gap, requesting progress/dashboards, balancing subjects, or recovering an interrupted session.
+- **Example:** “Continue. I have 25 minutes and want to make progress on databases.”
+- **Good to know:** a recommendation or dashboard refresh is not learning evidence. Ask “what next?” for a recommendation only, or “start studying” to continue into it.
+
+### `learn` — understand and apply
+
+- **What it does:** teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, and an end-of-lesson application check.
+- **Use when:** beginning a prerequisite-ready topic, asking for an explanation, or repairing a fundamental misconception.
+- **Example:** “Teach me database normalization from the basics, with a small example.”
+- **Typical chain:** `learn` → `visualize` when a diagram or simulation would help → scored learning check → later `revise` or `interview`.
+
+### `revise` — retrieve and retain
+
+- **What it does:** starts with recall through flashcards, explanations, comparisons, tiny traces, and practical checks; reveals notes only after an attempt and schedules the next review.
+- **Use when:** reviews are due, details feel forgotten, you want a short refresher, or you need recall repair before an interview.
+- **Example:** “Give me a 15-minute revision session on indexing and ask before showing the answers.”
+- **Good to know:** revision is retrieval-first, not rereading. A fundamental misunderstanding is handed back to `learn`.
+
+### `interview` — measure interview readiness
+
+- **What it does:** asks one adaptive question at a time, follows up, scores evidence honestly, updates mastery, and conducts eligible subject milestone gates.
+- **Use when:** checking your level, practising a mixed mock, testing SQL/Java/design/problem skills, re-evaluating stale evidence, or attempting a milestone.
+- **Example:** “Interview me on transactions. Include one scenario and one follow-up, and don’t reveal answers first.”
+- **Good to know:** scores use the project’s 0–4 rubric, not an employer cutoff. Prepared milestones require spaced evidence.
+
+### `visualize` — make a concept inspectable
+
+- **What it does:** creates a lesson-specific local HTML diagram, animation, trace, or simulation with accessible text and cited sources.
+- **Use when:** a process, state transition, hierarchy, packet path, memory layout, relationship, or timing would be clearer visually.
+- **Example:** “Show the TCP connection handshake as an interactive sequence diagram.”
+- **Good to know:** `learn` and `revise` invoke this automatically when useful. Opening or creating a visual does not prove mastery.
+
+### `syllabus` — change the learning roadmap safely
+
+- **What it does:** adds, archives, reorders, or revises curriculum nodes, prerequisites, outcomes, depth, and sources while preserving learning history.
+- **Use when:** a topic is missing, prerequisites need changing, Safe Target scope should change, or source coverage needs improvement.
+- **Example:** “Add database transactions isolation anomalies as a core subtopic after ACID, then validate the curriculum.”
+- **Good to know:** studied nodes with history are archived rather than silently deleted. Validation, synchronization, tests, and dashboard generation follow curriculum edits.
+
+## Example study-flow roadmaps
+
+These are illustrative sequences, not mandatory scripts. `coach` can skip, reorder, or repeat stages according to prerequisites, due retrieval, current evidence, and your time.
+
+### Flow 1 — learn a new topic, then retain it
+
+**Scenario:** you are starting indexing and have one study block now.
+
+| When | Skill | What happens | Example request |
+|---|---|---|---|
+| Start | `coach` | Checks prerequisites and higher-priority work, then selects an eligible target. | “Start studying; I have 35 minutes.” |
+| Same lesson | `learn` | Builds the concept through small examples and checks; saves notes/cards. | “Teach me how a B-tree index supports a lookup.” |
+| When useful | `visualize` | Adds a targeted tree/search visual inside the lesson. | “Visualize where the search goes next.” |
+| After learning | `interview` | Measures independent explanation and application; this can be a later session. | “Interview me on indexing without teaching the answers first.” |
+| Spaced later | `revise` | Retrieves the idea after an interval and schedules the next review. | “Revise my due indexing cards.” |
+
+**Roadmap:** choose → understand → inspect visually if useful → verify independently → retrieve later.
+
+### Flow 2 — return after a gap
+
+**Scenario:** you have not studied for two weeks and are unsure what survived.
+
+| When | Skill | What happens | Example request |
+|---|---|---|---|
+| Start | `coach` | Resolves any paused/interrupted session and ranks due, stale, or weak evidence. | “I’m back after two weeks. What should I do?” |
+| First repair | `revise` | Attempts due recall before revealing notes; reliable material needs less work. | “Run a short retrieval review of the due topics.” |
+| Only if needed | `learn` | Reteaches a revealed misconception rather than repeating every old lesson. | “Relearn deadlock conditions; my model was wrong.” |
+| Re-verify | `interview` | Checks stale or formal evidence once you can answer independently again. | “Give me a short adaptive interview on the repaired topics.” |
+
+**Roadmap:** inspect state → retrieve → repair only real gaps → re-verify.
+
+### Flow 3 — prepare for a subject milestone
+
+**Scenario:** most Operating Systems core subtopics are assessed and you want the Interview Ready gate.
+
+| When | Skill | What happens | Example request |
+|---|---|---|---|
+| Readiness check | `coach` | Checks both competency coverage and gate eligibility. | “Show whether I’m eligible for the OS Interview Ready gate.” |
+| Gate attempt | `interview` | Runs a mixed, scoped gate and records the result only if requirements pass. | “Conduct the OS Interview Ready milestone interview.” |
+| Between attempts | `revise` or `learn` | Repairs forgotten details or misconceptions; avoids an interview-only loop. | “Repair the two weak areas from the gate report.” |
+| Later evidence | `interview` | Reassesses when useful; Prepared requires evidence across spaced sessions. | “Recheck my OS milestone readiness next session.” |
+
+**Roadmap:** verify eligibility → attempt gate → repair misses → reassess at the right interval.
+
+## Choosing the right request
+
+| Your situation | Say this | Expected skill |
+|---|---|---|
+| “Just decide for me.” | “Continue; I have 20 minutes.” | `coach` → recommended skill |
+| “I do not understand this yet.” | “Teach me virtual memory from the ground up.” | `learn` |
+| “I learned it but keep forgetting it.” | “Revise paging with retrieval first.” | `revise` |
+| “Test whether I can actually answer.” | “Interview me on OS scheduling.” | `interview` |
+| “I need to see the moving parts.” | “Visualize process state transitions.” | `visualize` |
+| “The roadmap itself needs changing.” | “Add a prerequisite between these two subtopics.” | `syllabus` |
+| “Only show my current position.” | “Show progress and refresh the dashboard.” | `coach`, without starting study |
+
+## What the system records
+
+- `learn`, `revise`, and `interview` own timestamped sessions through `python3 scripts/study.py`.
+- Scored retrieval, explanation, application, and problem-solving update evidence; hints and weak answers remain visible.
+- Notes, flashcards, artifacts, sessions, and activity are separate records with different purposes.
+- `visualize` can log artifact creation but never mastery by itself.
+- `coach` can refresh the dashboard and study recency context without manufacturing learning evidence.
+- `syllabus` changes curriculum structure, not historical scores.
+
+For numeric rules, see `policy.json`; for decision rules, see `RULEBOOK.md`; for agent routing, see `AGENTS.md`; for source provenance, see `resources.md`.

@@ -61,9 +61,12 @@
         <a class="nav-link" href="#activity"><svg class="icon"><use href="#i-activity"/></svg>Activity log</a>
         <a class="nav-link" href="../resources.md"><svg class="icon"><use href="#i-file"/></svg>Sources</a>
       </div>
+      <div class="nav-group"><p>SUPPORT</p>
+        <a class="nav-link" href="#help"><svg class="icon"><use href="#i-help"/></svg>Help &amp; study flows</a>
+        <a class="nav-link" href="../GUIDE.md"><svg class="icon"><use href="#i-file"/></svg>Full usage guide</a>
+      </div>
     </nav>
     <div class="sidebar-bottom">
-      <button class="nav-link help-button" data-open-help><svg class="icon"><use href="#i-help"/></svg>How this works</button>
       <div class="learner-card"><span class="avatar">L</span><div><strong>Learner</strong><span>Safe Target path</span></div></div>
     </div>
   </aside>
@@ -144,13 +147,85 @@
         <section id="activity" class="panel" aria-labelledby="activity-title"><div class="panel-heading"><div><h2 id="activity-title">Recent activity</h2><p>Append-only learning history</p></div></div><div id="activity-list" class="activity-list"></div></section>
         <section id="artifacts" class="panel" aria-labelledby="artifacts-title"><div class="panel-heading"><div><h2 id="artifacts-title">Visual lessons</h2><p>Reusable, lesson-specific HTML</p></div></div><div id="artifact-list" class="artifact-list"></div></section>
       </div>
+
+      <section id="help" class="panel help-panel" aria-labelledby="help-title" aria-describedby="help-summary">
+        <div class="panel-heading help-heading">
+          <div><h2 id="help-title">Study skills &amp; example flows</h2><p id="help-summary">Ask your agent naturally. Use this directory to choose a request, or say “Continue” and let coach select from your evidence.</p></div>
+          <a class="button secondary guide-link" href="../GUIDE.md"><svg class="icon"><use href="#i-file"/></svg>Open full usage guide</a>
+        </div>
+
+        <div class="skill-directory" aria-label="Study skill directory">
+          <div class="skill-directory-labels" aria-hidden="true"><span>Skill</span><span>What it does · when to use it</span><span>Example request</span></div>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol coach"><svg class="icon"><use href="#i-compass"/></svg></span><div><h3>coach</h3><span>Decide &amp; coordinate</span></div></div>
+            <div class="skill-usage"><p>Ranks the next useful action from current evidence and hands off to the right skill.</p><small><strong>Use when</strong> starting, continuing, returning after a gap, or checking progress.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Continue. I have 30 minutes.”</p></div>
+          </article>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol learn"><svg class="icon"><use href="#i-book"/></svg></span><div><h3>learn</h3><span>Understand &amp; apply</span></div></div>
+            <div class="skill-usage"><p>Teaches interactively, corrects misconceptions, and saves notes, flashcards, and learning checks.</p><small><strong>Use when</strong> starting a prerequisite-ready topic or repairing a fundamental gap.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Teach me normalization from the basics with an example.”</p></div>
+          </article>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol revise"><svg class="icon"><use href="#i-clock"/></svg></span><div><h3>revise</h3><span>Retrieve &amp; retain</span></div></div>
+            <div class="skill-usage"><p>Uses retrieval before notes through due flashcards, comparisons, traces, and short practical checks.</p><small><strong>Use when</strong> reviews are due, details feel forgotten, or you want a quick refresher.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Revise indexing for 15 minutes; ask before showing answers.”</p></div>
+          </article>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol interview"><svg class="icon"><use href="#i-check"/></svg></span><div><h3>interview</h3><span>Measure readiness</span></div></div>
+            <div class="skill-usage"><p>Asks adaptive questions one at a time, scores evidence, and conducts eligible milestone gates.</p><small><strong>Use when</strong> testing readiness, practising a mixed mock, or re-evaluating stale evidence.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Interview me on transactions with scenarios and follow-ups.”</p></div>
+          </article>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol visualize"><svg class="icon"><use href="#i-grid"/></svg></span><div><h3>visualize</h3><span>Make it inspectable</span></div></div>
+            <div class="skill-usage"><p>Creates a local HTML diagram, trace, animation, or simulation for one specific learning need.</p><small><strong>Use when</strong> a process, state, layout, relationship, or path would be clearer visually.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Show the TCP handshake as an interactive sequence diagram.”</p></div>
+          </article>
+          <article class="skill-row">
+            <div class="skill-name"><span class="skill-symbol syllabus"><svg class="icon"><use href="#i-layers"/></svg></span><div><h3>syllabus</h3><span>Shape the roadmap</span></div></div>
+            <div class="skill-usage"><p>Edits curriculum scope, prerequisites, outcomes, and sources while preserving learning history.</p><small><strong>Use when</strong> adding, archiving, or reordering topics, or changing depth and outcomes.</small></div>
+            <div class="skill-prompt"><span>Try saying</span><p>“Add isolation anomalies after ACID, then validate the curriculum.”</p></div>
+          </article>
+        </div>
+
+        <div class="flow-guide">
+          <div class="flow-guide-heading"><div><h3>Study-flow roadmaps</h3><p>Illustrative sequences, not fixed scripts. Coach can skip or reorder steps from your current evidence.</p></div><span class="quiet-label">Earlier → later</span></div>
+          <article class="flow-row">
+            <div class="flow-intro"><h4>Learn a new topic</h4><p>From the first explanation to independent evidence and spaced retention.</p></div>
+            <ol class="flow-timeline">
+              <li><span class="flow-time">Start</span><strong>coach</strong><p>Select an eligible target.</p></li>
+              <li><span class="flow-time">Same lesson</span><strong>learn</strong><p>Build and check the concept.</p></li>
+              <li><span class="flow-time">When useful</span><strong>visualize</strong><p>Inspect a targeted visual.</p></li>
+              <li><span class="flow-time">After learning</span><strong>interview</strong><p>Verify independent application.</p></li>
+              <li><span class="flow-time">Spaced later</span><strong>revise</strong><p>Retrieve and reschedule.</p></li>
+            </ol>
+          </article>
+          <article class="flow-row">
+            <div class="flow-intro"><h4>Return after a gap</h4><p>Recover deliberately without reteaching everything or lowering scores just because time passed.</p></div>
+            <ol class="flow-timeline four-steps">
+              <li><span class="flow-time">Start</span><strong>coach</strong><p>Resolve sessions and rank evidence.</p></li>
+              <li><span class="flow-time">First repair</span><strong>revise</strong><p>Attempt due recall before notes.</p></li>
+              <li><span class="flow-time">Only if needed</span><strong>learn</strong><p>Reteach real misconceptions.</p></li>
+              <li><span class="flow-time">Re-verify</span><strong>interview</strong><p>Refresh stale formal evidence.</p></li>
+            </ol>
+          </article>
+          <article class="flow-row">
+            <div class="flow-intro"><h4>Prepare for a milestone</h4><p>Combine coverage with a gate interview; Prepared evidence must be spaced.</p></div>
+            <ol class="flow-timeline four-steps">
+              <li><span class="flow-time">Readiness</span><strong>coach</strong><p>Check coverage and gate eligibility.</p></li>
+              <li><span class="flow-time">Gate attempt</span><strong>interview</strong><p>Run the scoped mixed assessment.</p></li>
+              <li><span class="flow-time">Between attempts</span><strong>revise / learn</strong><p>Repair misses, avoiding interview loops.</p></li>
+              <li><span class="flow-time">Later evidence</span><strong>interview</strong><p>Reassess at the right interval.</p></li>
+            </ol>
+          </article>
+        </div>
+      </section>
     </main>
     <footer>CS Core learning system · Local evidence, editable curriculum, and cited resources · Levels are not employer-published hiring cutoffs.</footer>
   </div>
 
   <dialog id="detail-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div id="detail-content"></div></dialog>
   <dialog id="next-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div id="next-dialog-content"></div></dialog>
-  <dialog id="help-dialog" class="modal"><button class="icon-button modal-close" aria-label="Close dialog" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button><div><p class="eyebrow">QUICK GUIDE</p><h2>Use the dashboard with your agent</h2><p>The dashboard visualizes recorder data; it does not pretend to teach or start an agent session.</p><ol class="help-list"><li>Say <strong>Continue</strong> to let <code>coach</code> select and invoke the next skill.</li><li>Use <strong>learn</strong> for teaching, <strong>revise</strong> for retrieval, and <strong>interview</strong> for measured evidence.</li><li>The agent updates JSON through the Python recorder. Refresh this page after running <code>python3 scripts/study.py dashboard</code>.</li><li>Reading or opening a lesson never increases mastery by itself.</li></ol><button class="button primary" data-close-dialog>Got it</button></div></dialog>
   <dialog id="mobile-drawer" class="drawer"><div class="drawer-heading"><strong>CS Core</strong><button class="icon-button" aria-label="Close navigation" data-close-dialog><svg class="icon"><use href="#i-x"/></svg></button></div><nav id="mobile-nav" aria-label="Mobile navigation"></nav></dialog>
   <div id="action-status" class="sr-only" role="status" aria-live="polite"></div>
   <div id="toast" class="toast" role="status" hidden></div>
