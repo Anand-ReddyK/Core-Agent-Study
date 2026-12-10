@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>The OS: resource manager and virtualization provider</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    /* Lesson-specific styles for the two interactive sketches. */
+    .sim-wrap { margin:0; padding:18px 20px 16px; border:1.6px solid var(--pencil); background:var(--paper-card); box-shadow:var(--pencil-shadow); border-radius:6px; }
+    .sim-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+    .sim-controls button { min-height:36px; padding:5px 14px; font-size:16px; }
+    .sim-controls .sim-status { color:var(--muted); font:700 20px/1 "Caveat",cursive; }
+    .sim-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    .sim-svg { display:block; width:100%; height:auto; }
+    .sim-svg text { fill:var(--pencil); font-family:"Kalam",cursive; }
+    .sim-svg .chip-core { fill:var(--paper-deep); stroke:var(--pencil); stroke-width:1.6; }
+    .sim-svg .chip-hot { fill:var(--accent); }
+    .sim-svg .stroke { fill:none; stroke:var(--pencil); stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+    .sim-svg .soft { fill:none; stroke:var(--pencil-soft); stroke-width:1.2; stroke-dasharray:4 4; }
+    .sim-svg .label { font-size:14px; }
+    .sim-svg .small { font-size:12px; fill:var(--muted); }
+    .sim-svg .accent { fill:var(--accent-dark); }
+    .slice-bar { height:15px; width:34px; border-radius:3px; border:1.4px solid var(--pencil); display:inline-block; vertical-align:middle; margin:0 2px; }
+    .trace-row { display:flex; align-items:center; gap:10px; margin-top:8px; font:400 17px/1.4 "Kalam",cursive; }
+    .trace-row .who { min-width:92px; font-weight:700; }
+    .trace-note { margin-top:10px; color:var(--muted); font:400 21px/1.35 "Caveat",cursive; }
+    .map-table { width:100%; border-collapse:collapse; }
+    .map-table th,.map-table td { border:1.4px solid var(--pencil); padding:8px 12px; text-align:left; vertical-align:top; }
+    .map-table th { background:var(--paper-deep); font:700 20px/1.2 "Caveat",cursive; }
+    .map-table td { font-size:16.5px; line-height:1.45; }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">Operating Systems · os.foundations.role</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>The OS: resource manager, arbiter, and virtualization provider</h1>
+        <p class="outcome">By the end, you should be able to <mark>explain how an OS abstracts and manages CPU, memory, devices, protection, and files</mark> — and point at the kernel in a picture of your machine.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Predict before you reveal.</strong>
+        <p>Your laptop has <em>one</em> CPU, <em>one</em> RAM, <em>one</em> disk. Chrome, Spotify, and a compiler run at the same time. Write down: who gives each of them a turn, and who stops them from wrecking each other?</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">Virtualization: every process sees a machine built just for it.</span>
+      <h2>The question the OS exists to answer</h2>
+      <p>A computer is tiny and stingy: one CPU (or a few cores), one pool of RAM, one disk, a handful of devices. But we want to run dozens of programs, all at once, none of them allowed to break the others.</p>
+      <p>The operating system is the special software that sits between programs and hardware and makes three jobs happen at once:</p>
+      <ul>
+        <li><strong>Arbitration &amp; protection:</strong> when processes contend for the same resource, the OS decides who wins — its scheduler picks which process runs next, and its protection mechanisms keep processes isolated from each other.</li>
+        <li><strong>Resource management:</strong> it allocates and reclaims the CPU, memory, devices, and storage as processes come and go.</li>
+        <li><strong>Virtualization:</strong> it gives each process the illusion of a private machine — “you own the whole CPU”, “your memory starts at 0” — even though the real one is shared.</li>
+      </ul>
+      <p>That last job is why this feels seamless. The hardware does the raw work; the OS decides the <em>policy</em> for who gets what, and uses a tiny set of hardware-enforced privileges to make the rules stick.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Picture 1: where the kernel actually sits</h2>
+      <div class="sim-wrap">
+        <svg class="sim-svg" viewBox="0 0 640 330" role="img" aria-labelledby="stack-title stack-desc">
+          <title id="stack-title">Layered machine: applications, kernel, hardware</title>
+          <desc id="stack-desc">Three layers drawn as stacked bands. On top, three application boxes: Chrome, Spotify, compiler, all outside the boundary. In the middle, a wide band labelled Kernel: scheduler, memory manager, drivers, file system, protected core that programs can only touch through system calls. At the bottom, the hardware band: CPU, RAM, disk, and devices. Arrows show apps calling into the kernel through one narrow door, and the kernel directly controlling the hardware.</desc>
+          <!-- user layer -->
+          <rect x="30" y="16" width="580" height="86" rx="6" class="stroke" stroke-dasharray="6 5"/>
+          <text x="42" y="38" class="small">USER MODE — programs run here, no hardware access</text>
+          <rect x="60" y="48" width="120" height="40" rx="5" class="stroke"/>
+          <text x="120" y="73" class="label" text-anchor="middle">Chrome</text>
+          <rect x="260" y="48" width="120" height="40" rx="5" class="stroke"/>
+          <text x="320" y="73" class="label" text-anchor="middle">Spotify</text>
+          <rect x="460" y="48" width="120" height="40" rx="5" class="stroke"/>
+          <text x="520" y="73" class="label" text-anchor="middle">Compiler</text>
+          <!-- syscall door -->
+          <path d="M320 88 v26" class="stroke" marker-end="url(#arrow)"/>
+          <text x="332" y="110" class="accent">the only door: system call</text>
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1 L8 5 L1 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </marker>
+          </defs>
+          <!-- kernel layer -->
+          <rect x="30" y="122" width="580" height="96" rx="6" fill="var(--paper-deep)" stroke="var(--pencil)" stroke-width="2.2"/>
+          <text x="42" y="146" class="label" font-weight="bold">KERNEL — the always-resident privileged core of the OS</text>
+          <rect x="60" y="156" width="110" height="34" rx="5" class="stroke"/>
+          <text x="115" y="178" class="small" text-anchor="middle">scheduler</text>
+          <rect x="185" y="156" width="110" height="34" rx="5" class="stroke"/>
+          <text x="240" y="178" class="small" text-anchor="middle">memory mgr</text>
+          <rect x="310" y="156" width="110" height="34" rx="5" class="stroke"/>
+          <text x="365" y="178" class="small" text-anchor="middle">drivers</text>
+          <rect x="435" y="156" width="110" height="34" rx="5" class="stroke"/>
+          <text x="490" y="178" class="small" text-anchor="middle">file system</text>
+          <text x="42" y="210" class="small">protected code: the only software allowed to touch hardware directly</text>
+          <!-- hardware layer -->
+          <path d="M320 218 v16" class="stroke" marker-end="url(#arrow)"/>
+          <rect x="30" y="240" width="580" height="76" rx="6" class="stroke" stroke-width="2"/>
+          <text x="42" y="262" class="small">HARDWARE</text>
+          <rect x="60" y="270" width="90" height="34" rx="5" class="stroke"/>
+          <text x="105" y="292" class="small" text-anchor="middle">CPU</text>
+          <rect x="190" y="270" width="90" height="34" rx="5" class="stroke"/>
+          <text x="235" y="292" class="small" text-anchor="middle">RAM</text>
+          <rect x="320" y="270" width="90" height="34" rx="5" class="stroke"/>
+          <text x="365" y="292" class="small" text-anchor="middle">disk</text>
+          <rect x="450" y="270" width="120" height="34" rx="5" class="stroke"/>
+          <text x="510" y="292" class="small" text-anchor="middle">devices</text>
+        </svg>
+      </div>
+      <p class="caption">Notice two boundaries. <strong>Apps → kernel:</strong> a deliberate, narrow door (system calls). <strong>Kernel → hardware:</strong> direct, unrestricted control. The kernel is a <em>part</em> of the OS — the whole OS also includes shells, libraries, and utilities — but the kernel is the trusted core that holds all the hardware keys.</p>
+    </section>
+
+    <section class="concept-block">
+      <h2>Watch arbitration and virtualization work</h2>
+      <p>Here is the core trick, animated. One CPU core. Three processes want it. Watch who actually runs, and then what the timeline <em>looks like</em> to each process.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Picture 2: one CPU, three programs, a scheduler</h2>
+      <div class="sim-wrap">
+        <div class="sim-controls">
+          <button type="button" id="sched-play" aria-pressed="false">▶ Play</button>
+          <button type="button" id="sched-step">Step ▸</button>
+          <button type="button" id="sched-reset">Reset</button>
+          <span class="sim-status" id="sched-status" aria-hidden="true">Paused</span>
+        </div>
+        <svg class="sim-svg" viewBox="0 0 640 250" role="img" aria-labelledby="sched-title sched-desc">
+          <title id="sched-title">Animated scheduler time-slicing three processes on one CPU core</title>
+          <desc id="sched-desc">Three process boxes labelled Chrome, Spotify, and compiler queue on the left. In the middle, one CPU core. Every tick, the OS scheduler picks one waiting process, runs it for a short slice, then forces a switch. A timeline below records which process ran in each slice. Each process experiences long, continuous runs of its own colour, even though it only actually ran a fraction of the time.</desc>
+          <!-- waiting processes -->
+          <text x="20" y="30" class="small">waiting to run</text>
+          <rect x="20" y="40" width="130" height="36" rx="5" id="box-0" class="stroke" fill="var(--paper-card)"/>
+          <text x="85" y="63" class="label" text-anchor="middle">Chrome</text>
+          <rect x="20" y="88" width="130" height="36" rx="5" id="box-1" class="stroke" fill="var(--paper-card)"/>
+          <text x="85" y="111" class="label" text-anchor="middle">Spotify</text>
+          <rect x="20" y="136" width="130" height="36" rx="5" id="box-2" class="stroke" fill="var(--paper-card)"/>
+          <text x="85" y="159" class="label" text-anchor="middle">Compiler</text>
+          <!-- arrows to CPU -->
+          <path d="M158 58 H238" class="soft" id="wire-0" marker-end="url(#arrow)"/>
+          <path d="M158 106 H238" class="soft" id="wire-1" marker-end="url(#arrow)"/>
+          <path d="M158 154 H238" class="soft" id="wire-2" marker-end="url(#arrow)"/>
+          <!-- CPU core -->
+          <rect x="250" y="80" width="120" height="78" rx="10" id="chip" class="chip-core"/>
+          <rect x="258" y="88" width="104" height="62" rx="7" id="chip-hot" class="chip-hot" opacity="0"/>
+          <text x="310" y="112" class="label" text-anchor="middle" font-weight="bold">CPU core</text>
+          <text x="310" y="140" class="small" text-anchor="middle" id="chip-owner">idle</text>
+          <text x="310" y="176" class="small" text-anchor="middle">tick <tspan id="tick-num">0</tspan></text>
+          <!-- scheduler -->
+          <rect x="430" y="80" width="180" height="78" rx="6" fill="var(--paper-deep)" stroke="var(--pencil)" stroke-width="2"/>
+          <text x="520" y="106" class="label" text-anchor="middle" font-weight="bold">Scheduler (in kernel)</text>
+          <text x="520" y="130" class="small" text-anchor="middle" id="sched-say">waiting for timer…</text>
+          <text x="520" y="150" class="small" text-anchor="middle">picks the next time slice</text>
+          <!-- timeline -->
+          <text x="20" y="205" class="small">who actually ran, slice by slice:</text>
+          <g id="timeline" transform="translate(0,212)"></g>
+          <text x="20" y="248" class="small" id="illusion-line"></text>
+        </svg>
+        <div class="trace-row" aria-hidden="false">
+          <span class="who">Chrome</span>
+          <span id="trace-0"></span>
+        </div>
+        <div class="trace-row">
+          <span class="who">Spotify</span>
+          <span id="trace-1"></span>
+        </div>
+        <div class="trace-row">
+          <span class="who">Compiler</span>
+          <span id="trace-2"></span>
+        </div>
+        <p class="sim-sr" role="status" id="sched-live"></p>
+        <p class="trace-note">Two things are happening at once. <strong>Arbitration:</strong> every few ticks a timer interrupt fires; the scheduler (kernel code) runs and performs a <em>context switch</em> — saving the running thread's state and handing the CPU to the next process. Chrome never gets a vote. <strong>Virtualization:</strong> because context switches are fast and time slices repeat, each process experiences smooth, continuous progress (its long colour bar) even though it owns the CPU only a fraction of the time.</p>
+      </div>
+    </section>
+
+    <section class="visual-block">
+      <h2>Picture 3: virtual memory — every process gets its own address space</h2>
+      <div class="sim-wrap">
+        <svg class="sim-svg" viewBox="0 0 640 210" role="img" aria-labelledby="mem-title mem-desc">
+          <title id="mem-title">Each program sees memory starting at address zero, mapped into different physical regions</title>
+          <desc id="mem-desc">Left side: two program views, each showing its own virtual address space starting at address 0 — Chrome's space and Spotify's space, both convinced they begin at zero. Middle: mapping arrows labelled the OS and hardware translate. Right side: one physical RAM bar where Chrome occupies a middle region and Spotify occupies different regions; no overlap. The lesson: two processes hold identical virtual views, and the OS plus hardware make them both true without collision.</desc>
+          <!-- program views -->
+          <text x="20" y="26" class="small">each process's virtual address space</text>
+          <rect x="20" y="36" width="170" height="60" rx="5" class="stroke"/>
+          <text x="105" y="58" class="small" text-anchor="middle">Chrome's memory</text>
+          <text x="105" y="82" class="accent" text-anchor="middle">“mine starts at 0”</text>
+          <rect x="20" y="120" width="170" height="60" rx="5" class="stroke"/>
+          <text x="105" y="142" class="small" text-anchor="middle">Spotify's memory</text>
+          <text x="105" y="166" class="accent" text-anchor="middle">“mine starts at 0”</text>
+          <!-- mapping -->
+          <path d="M196 66 C260 66 260 90 320 92" class="stroke" marker-end="url(#arrow)"/>
+          <path d="M196 150 C260 150 260 130 320 126" class="stroke" marker-end="url(#arrow)"/>
+          <text x="255" y="108" class="small" text-anchor="middle">OS + hardware translate</text>
+          <!-- physical RAM -->
+          <text x="360" y="26" class="small">what physical RAM really holds</text>
+          <rect x="360" y="36" width="260" height="24" rx="4" class="stroke" fill="var(--paper-card)"/>
+          <text x="490" y="53" class="small" text-anchor="middle">kernel's own code &amp; data</text>
+          <rect x="360" y="66" width="120" height="24" rx="4" class="stroke" fill="var(--accent)" opacity=".55"/>
+          <text x="420" y="83" class="small" text-anchor="middle">Chrome's pages</text>
+          <rect x="484" y="66" width="136" height="24" rx="4" class="stroke" fill="var(--accent)" opacity=".3"/>
+          <text x="552" y="83" class="small" text-anchor="middle">unused / free</text>
+          <rect x="360" y="96" width="180" height="24" rx="4" class="stroke" fill="var(--accent)" opacity=".55"/>
+          <text x="450" y="113" class="small" text-anchor="middle">Spotify's pages</text>
+          <rect x="360" y="126" width="260" height="24" rx="4" class="stroke" fill="var(--paper-card)"/>
+          <text x="490" y="143" class="small" text-anchor="middle">your files &amp; other data</text>
+          <text x="360" y="178" class="small">both programs are right — and their “0”s are different places</text>
+        </svg>
+      </div>
+        <p class="caption">The same idea as the CPU, applied to memory: <strong>abstraction</strong> for convenience (a simple “my memory from 0” interface) <em>and</em> <strong>protection</strong> (Chrome physically cannot touch Spotify's pages — the OS arbitrates every access through address translation). Devices and files get the same treatment — drivers wrap messy hardware behind clean interfaces; the file system turns “blocks on a disk” into “files and folders”.</p>
+    </section>
+
+    <section class="concept-block">
+      <h2>The resource-management map</h2>
+      <p>Interviews love one question: <em>“what does the OS actually manage?”</em> Here is the whole map in one table — for each resource: the mechanism, and the need it resolves.</p>
+      <div class="sim-wrap">
+        <table class="map-table">
+          <thead>
+            <tr><th scope="col">Resource</th><th scope="col">Kernel mechanism</th><th scope="col">Resolves</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>CPU</strong></td><td>Scheduling + timer interrupts force context switches</td><td>Contention: many programs, few cores</td></tr>
+            <tr><td><strong>Memory</strong></td><td>Address translation, allocation, swapping/paging</td><td>Isolation + illusion of a big, private space</td></tr>
+            <tr><td><strong>Devices</strong></td><td>Drivers + interrupt handling (keyboard, disk, network)</td><td>Abstraction: hide wildly different hardware</td></tr>
+            <tr><td><strong>Files</strong></td><td>File system: names, folders, permissions over raw blocks</td><td>Abstraction + sharing of storage</td></tr>
+            <tr><td><strong>Protection</strong></td><td>User/kernel modes; programs reach the kernel only via system calls</td><td>Isolation: rules the OS can actually enforce</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="caption">A sentence worth having ready: <em>“The OS virtualizes the machine — each process sees a clean private one — and arbitrates the real one: its scheduler and protection mechanisms decide who gets the CPU, memory, and devices when processes contend.”</em></p>
+    </section>
+
+    <section class="concept-block">
+      <h2>Kernel ≠ “the whole OS” (a favourite trap)</h2>
+      <p><strong>Operating system</strong> = all the system software: kernel + shell + system libraries + utilities + (often) the desktop environment. <strong>Kernel</strong> = the one always-running, privileged program that owns direct hardware access; everything else asks it politely. When an interviewer says “the OS manages memory”, the code doing it lives in the kernel. When you double-click an app, the shell and window manager — user programs — are working too. Separating “kernel” from “OS” is the sign you know the layering.</p>
+      <p>Next natural question from an interviewer: <em>“how does a program actually cross into the kernel?”</em> That is system calls, user mode vs kernel mode, and interrupts — the next lesson.</p>
+    </section>
+
+    <section class="sources">
+      <h2>Look it up, check the idea</h2>
+      <ul>
+        <li>[OSTEP] — <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/">Operating Systems: Three Easy Pieces</a> — Ch. 2 (Introduction) frames the OS as virtualizer, provider of abstractions, and resource manager; Ch. 4 (Processes) covers the time-sharing illusion.</li>
+        <li>[GFG-OS-QUESTIONS] — <a href="https://www.geeksforgeeks.org/operating-systems/operating-systems-interview-questions">OS interview question coverage</a> — used for question style only; verify explanations against OSTEP.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Rough notes are welcome. Clear thinking is the point.</footer>
+  </main>
+  <script src="../../vendor/highlightjs/highlight.min.js"></script>
+  <script src="../../assets/lesson.js"></script>
+  <script>
+    // Scheduler animation: round-robin time-slicing, timer-interrupt style.
+    (() => {
+      const NAMES = ["Chrome", "Spotify", "Compiler"];
+      const COLORS = ["#B93E0D", "#3E6CB9", "#3E8A3C"];
+      const TICK_MS = 900;
+      const SLICE = 3; // ticks per slice before the scheduler switches
+      const playBtn = document.getElementById("sched-play");
+      const stepBtn = document.getElementById("sched-step");
+      const resetBtn = document.getElementById("sched-reset");
+      const statusEl = document.getElementById("sched-status");
+      const liveEl = document.getElementById("sched-live");
+      const chipOwner = document.getElementById("chip-owner");
+      const chipHot = document.getElementById("chip-hot");
+      const schedSay = document.getElementById("sched-say");
+      const tickNum = document.getElementById("tick-num");
+      const timeline = document.getElementById("timeline");
+      const traces = [0, 1, 2].map(i => document.getElementById("trace-" + i));
+      const boxes = [0, 1, 2].map(i => document.getElementById("box-" + i));
+      const wires = [0, 1, 2].map(i => document.getElementById("wire-" + i));
+      const illusion = document.getElementById("illusion-line");
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      let tick = 0, running = false, timer = null;
+      const log = []; // running process index per tick
+
+      const total = i => log.filter(x => x === i).length;
+
+      function render() {
+        const cur = log.length ? log[log.length - 1] : -1;
+        boxes.forEach((b, i) => {
+          b.style.strokeWidth = i === cur ? "3" : "1.6";
+          b.style.fill = i === cur ? COLORS[i] : "var(--paper-card)";
+          b.style.opacity = i === cur ? ".85" : "1";
+        });
+        wires.forEach((w, i) => {
+          w.style.stroke = i === cur ? COLORS[i] : "var(--pencil-soft)";
+          w.style.strokeWidth = i === cur ? "2.4" : "1.2";
+        });
+        chipOwner.textContent = cur >= 0 ? NAMES[cur] + " runs" : "idle";
+        chipHot.setAttribute("opacity", cur >= 0 ? (tick % 2 ? ".28" : ".45") : "0");
+        tickNum.textContent = String(tick);
+        const midSlice = cur >= 0 && tick % SLICE !== 0;
+        schedSay.textContent = cur >= 0
+          ? (midSlice ? NAMES[cur] + " keeps the CPU" : "timer fired → pick next")
+          : "waiting for timer…";
+        // timeline squares
+        timeline.textContent = "";
+        log.forEach((p, idx) => {
+          const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+          r.setAttribute("x", String(20 + idx * 22));
+          r.setAttribute("y", "0");
+          r.setAttribute("width", "18");
+          r.setAttribute("height", "18");
+          r.setAttribute("rx", "3");
+          r.setAttribute("fill", COLORS[p]);
+          r.setAttribute("stroke", "var(--pencil)");
+          r.setAttribute("stroke-width", "1.2");
+          timeline.appendChild(r);
+        });
+        // per-process experience bars
+        traces.forEach((el, i) => {
+          const t = total(i);
+          el.innerHTML = "";
+          for (let k = 0; k < t; k++) {
+            const s = document.createElement("span");
+            s.className = "slice-bar";
+            s.style.background = COLORS[i];
+            el.appendChild(s);
+          }
+          el.appendChild(document.createTextNode(t ? " experienced " + t + " ticks of progress" : " hasn't run yet"));
+        });
+        illusion.textContent = tick > 0
+          ? "The CPU executed " + tick + " ticks in total — yet each process experienced its own slices as smooth, continuous progress. That is virtualization."
+          : "";
+        liveEl.textContent = cur >= 0 ? "Tick " + tick + ": " + NAMES[cur] + " is using the CPU." : "Tick " + tick + ": CPU idle.";
+      }
+
+      function advance() {
+        const next = Math.floor(tick / SLICE) % NAMES.length;
+        log.push(next);
+        tick++;
+        render();
+      }
+
+      function setRunning(on) {
+        if (reduced && on) { // reduced motion: do not auto-play
+          statusEl.textContent = "Use Step (motion is reduced)";
+          return;
+        }
+        running = on;
+        playBtn.setAttribute("aria-pressed", String(on));
+        playBtn.textContent = on ? "⏸ Pause" : "▶ Play";
+        statusEl.textContent = on ? "Running" : "Paused";
+        if (timer) { clearInterval(timer); timer = null; }
+        if (on) { advance(); timer = setInterval(advance, TICK_MS); }
+      }
+
+      playBtn.addEventListener("click", () => setRunning(!running));
+      stepBtn.addEventListener("click", () => { if (running) setRunning(false); advance(); });
+      resetBtn.addEventListener("click", () => {
+        setRunning(false);
+        tick = 0; log.length = 0;
+        render();
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

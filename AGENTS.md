@@ -29,6 +29,8 @@ Skills are model-invocable. Invoke another skill natively when the host supports
 ## Teaching and assessment
 
 - Start at ground zero; no initial diagnostic is required.
+- **Terminology discipline:** teach and explain with the field's standard terms as the primary names — e.g. scheduler, context switch, time slice, system call, virtualization, arbitration, page table, program counter, process/thread, deadlock. Use a metaphor (referee, magician, "lie") at most as a labelled aside after the correct term is established, never as the concept's name in lessons, notes, artifacts, or explanations. The learner needs exact interview vocabulary.
+- **Pacing:** keep learn sessions to ~25–35 minutes of active time unless the learner explicitly asks for longer. Survey-style subtopics are the learner's most overwhelming — frame them as a map, not a checklist: state up front which few items must be retained now and which details belong to later subtopics. When the learner's questions pull ahead of the current subtopic, teach the preview briefly but say explicitly that it is preview and will not be assessed as part of the current target.
 - Keep normal sessions interactive. Ask one clear question at a time during interviews; mix general, specific, scenario, follow-up, and practical questions without dumping model answers.
 - Reading or opening an artifact is not mastery evidence. Update mastery only from scored retrieval, explanation, application, or problem-solving evidence.
 - Use the 0–4 rubric in `workflows/interview-rubric.md`.

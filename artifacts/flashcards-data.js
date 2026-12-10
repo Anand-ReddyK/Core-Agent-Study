@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-10T05:17:06Z",
+ "generated_at": "2026-12-10T06:52:57Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -536,6 +536,56 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-09T18:23:54Z"
+  },
+  {
+   "id": "card-af10cf62bf",
+   "target": "os.foundations.role",
+   "front": "Program vs process vs thread — define each.",
+   "back": "Program: passive executable file on disk. Process: a running instance of a program — owns an address space and at least one thread. Thread: the unit the scheduler runs; has its own stack and shares the process's address space.",
+   "due_at": "2026-12-10T06:07:41Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-10T06:07:41Z"
+  },
+  {
+   "id": "card-de88913cf8",
+   "target": "os.foundations.role",
+   "front": "What state defines a thread's position in execution, and where does it live?",
+   "back": "The program counter (next instruction address) plus CPU register values and stack — together the thread's context. The PC is a CPU register, not something the thread 'holds'; the OS saves the whole context on a context switch.",
+   "due_at": "2026-12-17T06:36:55Z",
+   "interval_days": 7,
+   "streak": 1,
+   "created_at": "2026-12-10T06:07:41Z"
+  },
+  {
+   "id": "card-7f05c647e2",
+   "target": "os.foundations.role",
+   "front": "What translates a virtual address to a physical one, and when?",
+   "back": "The CPU's MMU, using that process's page table (maintained by the OS) — on every memory access; the TLB caches recent translations. The process only ever holds virtual addresses.",
+   "due_at": "2026-12-10T06:07:41Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-10T06:07:41Z"
+  },
+  {
+   "id": "card-09f1c01a1d",
+   "target": "os.foundations.role",
+   "front": "How does a process request a kernel service such as opening a file?",
+   "back": "Via a system call: the process executes a trap instruction, the CPU switches to kernel mode, the kernel performs the service (e.g. open()), and returns to user mode with the result.",
+   "due_at": "2026-12-13T06:23:00Z",
+   "interval_days": 3,
+   "streak": 1,
+   "created_at": "2026-12-10T06:07:41Z"
+  },
+  {
+   "id": "card-4747f8b001",
+   "target": "os.foundations.role",
+   "front": "How does a process get created, and what happens when it terminates?",
+   "back": "Created: the parent calls fork()/exec() (POSIX) — the kernel constructs the process: address space, page table, at least one thread. Terminates: the process calls exit() (or is killed by a signal); the kernel closes its file descriptors, frees its pages, destroys its page table, removes it from the scheduler's run queues, and notifies the parent via wait().",
+   "due_at": "2026-12-10T06:45:47Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-10T06:45:47Z"
   }
  ],
  "mastery": {
@@ -852,11 +902,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "os.foundations.role": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.4192,
+   "confidence": 0.8111,
+   "last_score": 2.0,
+   "last_assessed_at": "2026-12-10T06:45:47Z",
+   "recall_streak": 5,
    "lapses": 0
   },
   "os.foundations.system-calls": {

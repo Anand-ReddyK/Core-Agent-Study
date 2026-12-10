@@ -1,3 +1,6 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+
+# Impeccable screenshot reviews — working aids only, never committed
+.impeccable/shots*/
