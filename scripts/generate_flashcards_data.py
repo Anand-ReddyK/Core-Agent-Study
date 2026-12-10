@@ -41,11 +41,18 @@ def load(path: Path) -> dict:
         return {}
 
 
-def main() -> int:
-    flashcards = load(SOURCES["flashcards"])
-    curriculum = load(SOURCES["curriculum"])
-    policy = load(SOURCES["policy"])
-    progress = load(SOURCES["progress"])
+def generate(root: Path = ROOT) -> Path:
+    """Build and write the data file; returns the output path.
+
+    Called by study.py after every state-changing command so the practice page
+    never shows stale cards. Kept separate from main() so it can be imported;
+    root is parameterised so tests can run against a temporary project.
+    """
+    sources = {name: root / rel for name, rel in ((k, v.relative_to(ROOT)) for k, v in SOURCES.items())}
+    flashcards = load(sources["flashcards"])
+    curriculum = load(sources["curriculum"])
+    policy = load(sources["policy"])
+    progress = load(sources["progress"])
 
     subjects = [
         {
@@ -94,8 +101,14 @@ def main() -> int:
     }
 
     body = json.dumps(payload, ensure_ascii=False, indent=1)
-    OUTPUT.write_text(f"window.FLASHCARDS_DATA = {body};\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(ROOT)} ({len(cards)} cards, {len(mastery)} subtopics)")
+    output = root / OUTPUT.relative_to(ROOT)
+    output.write_text(f"window.FLASHCARDS_DATA = {body};\n", encoding="utf-8")
+    print(f"wrote {output.relative_to(root)} ({len(cards)} cards, {len(mastery)} subtopics)")
+    return output
+
+
+def main() -> int:
+    generate()
     return 0
 
 

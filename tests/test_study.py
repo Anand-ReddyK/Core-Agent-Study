@@ -124,6 +124,15 @@ class StudyTestCase(unittest.TestCase):
         self.assertIn("db.foundations.purpose", text)
         self.assertIn("suggestions", text)
 
+    def test_flashcard_regenerates_flashcards_data(self):
+        self.study.start("learn", [TARGET])
+        card = self.study.flashcard(TARGET, "Front?", "Back!")
+        self.study.finish("done")
+        path = self.root / "artifacts" / "flashcards-data.js"
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("window.FLASHCARDS_DATA = "))
+        self.assertIn(card["id"], text)
+
     def test_invalid_card_does_not_partially_update_mastery(self):
         self.study.start("interview", [TARGET])
         with self.assertRaises(ValueError):

@@ -226,6 +226,7 @@ class Study:
                 gates.setdefault(milestone, {"passed": False, "attempts": []})
         self.save_progress()
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return added, archived
 
     def require_targets(self, targets: list[str]) -> None:
@@ -299,6 +300,7 @@ class Study:
         write_json(self.current_path, {"active": {"id": session_id, "path": str(relative)}})
         self.log_activity(session, "session_start", f"{mode} session started", targets)
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return session
 
     def pause(self) -> dict:
@@ -311,6 +313,7 @@ class Study:
         self.log_activity(session, "pause", "Session paused", session["targets"])
         self.write_session(session)
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return session
 
     def resume(self) -> dict:
@@ -321,6 +324,7 @@ class Study:
         session["status"] = "active"
         self.log_activity(session, "resume", "Session resumed", session["targets"])
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return session
 
     def note(self, target: str, text: str) -> None:
@@ -337,6 +341,7 @@ class Study:
             handle.write(f"\n## {iso(now_utc())}\n\n{text.strip()}\n\n_Session: {session['id']}_\n")
         self.log_activity(session, "note", text.strip(), [target], {"note_path": str(path.relative_to(self.root))})
         self.generate_dashboard()
+        self.generate_flashcards_data()
 
     def flashcard(self, target: str, front: str, back: str) -> dict:
         self.require_targets([target])
@@ -357,6 +362,7 @@ class Study:
         self.save_cards()
         self.log_activity(session, "flashcard", front.strip(), [target], {"card_id": card["id"]})
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return card
 
     def review_interval(self, score: float, streak: int) -> int:
@@ -430,6 +436,7 @@ class Study:
             "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
         })
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return entry
 
     def coverage(self, subject_id: str, milestone: str) -> tuple[bool, list[str]]:
@@ -483,6 +490,7 @@ class Study:
         self.save_progress()
         self.log_activity(session, "gate", f"{subject_id} {milestone} gate", [target for target in session["targets"] if self.index[target][0]["id"] == subject_id], attempt)
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return attempt | {"milestone_passed": gate["passed"]}
 
     def finish(self, summary: str, interrupted: bool = False) -> dict:
@@ -514,6 +522,7 @@ class Study:
         self.write_session(session)
         write_json(self.current_path, {"active": None})
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return session
 
     def external(self, targets: list[str], minutes: int, text: str) -> dict:
@@ -545,6 +554,7 @@ class Study:
         self.log_activity(session, "external_study", text.strip(), targets, {"minutes": minutes, "verified": False})
         self.write_session(session)
         self.generate_dashboard()
+        self.generate_flashcards_data()
         return session
 
     def artifact(self, target: str, path: str, standalone: bool) -> None:
@@ -559,6 +569,7 @@ class Study:
             raise ValueError("no active session; use --standalone for artifact-only activity")
         self.log_activity(session, "artifact", f"Created {path}", [target], {"path": path, "evidence": False})
         self.generate_dashboard()
+        self.generate_flashcards_data()
 
     def event(self, event_type: str, message: str, targets: list[str], standalone: bool) -> None:
         if targets:
@@ -570,6 +581,7 @@ class Study:
             raise ValueError("no active session; use --standalone for activity-only events")
         self.log_activity(session, event_type, message, targets)
         self.generate_dashboard()
+        self.generate_flashcards_data()
 
     def due_cards(self, include_future: bool = False) -> list[dict]:
         threshold = now_utc() + timedelta(days=self.policy["review"]["due_soon_days"])
@@ -785,6 +797,14 @@ class Study:
         payload = self.dashboard_payload()
         atomic_text(path, "window.STUDY_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n")
         return path
+
+    def generate_flashcards_data(self) -> Path:
+        """Regenerate the flashcards practice page's data file after any state
+        change (cards, mastery), mirroring generate_dashboard. Returns None on
+        missing inputs; the generator only warns for absent source files."""
+        import generate_flashcards_data
+
+        return generate_flashcards_data.generate(self.root)
 
     def status_text(self) -> str:
         lines = []

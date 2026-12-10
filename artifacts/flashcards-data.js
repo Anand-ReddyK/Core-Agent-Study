@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-09T14:18:40Z",
+ "generated_at": "2026-12-10T05:17:06Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -526,6 +526,16 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-09T13:41:53Z"
+  },
+  {
+   "id": "card-aafe727058",
+   "target": "oop.foundations.objects",
+   "front": "In Java, which parts of an object are unique per instance and which are shared across instances?",
+   "back": "State (field values) is unique per instance; method definitions are shared — stored once in the class, executed with this bound to the calling object.",
+   "due_at": "2026-12-09T18:23:54Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-09T18:23:54Z"
   }
  ],
  "mastery": {
@@ -698,11 +708,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "oop.foundations.objects": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 3.16,
+   "confidence": 0.6321,
+   "last_score": 3.0,
+   "last_assessed_at": "2026-12-09T18:33:38Z",
+   "recall_streak": 3,
    "lapses": 0
   },
   "oop.foundations.encapsulation": {
