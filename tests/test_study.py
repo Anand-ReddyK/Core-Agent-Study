@@ -180,6 +180,21 @@ class StudyTestCase(unittest.TestCase):
         self.assertIn("db.foundations.purpose", text)
         self.assertIn("suggestions", text)
 
+    def test_dashboard_daily_activity_uses_full_history(self):
+        self.study.log_activity(None, "session_finish", "Earlier study", [TARGET], {"active_seconds": 600}, "2026-01-01T12:00:00Z")
+        self.study.log_activity(None, "external_study", "Later study", [TARGET], {"minutes": 30}, "2026-01-02T12:00:00Z")
+        self.study.log_activity(None, "assessment", "Scored retrieval", [TARGET], {"score": 3}, "2026-01-02T12:30:00Z")
+        self.study.policy["activity"]["maximum_recent_events_in_dashboard"] = 1
+
+        payload = self.study.dashboard_payload()
+        self.assertEqual(len(payload["activity"]), 1)
+        self.assertEqual(len(payload["daily_activity"]), 2)
+        earlier, later = payload["daily_activity"]
+        self.assertEqual(earlier["learn_seconds"], 600)
+        self.assertEqual(later["learn_seconds"], 1800)
+        self.assertEqual(later["assessments"], 1)
+        self.assertLess(earlier["date"], later["date"])
+
     def test_flashcard_regenerates_flashcards_data(self):
         self.study.start("learn", [TARGET])
         card = self.study.flashcard(TARGET, "Front?", "Back!")

@@ -243,7 +243,10 @@ A 33px square navbar icon button uses the same moon/sun outline-icon family as t
 White outer shell, muted icon-and-label row, information button, and white inset well. Values, a segmented tick strip, and a comparison line share a baseline. Information buttons explain the metric and tick scale in a native dialog.
 
 ### Reporting Charts
-Stacked bars use learning-orange, revision-pink, and interview-blue. Bars support hover, touch, and keyboard focus with exact tooltips. Legend controls toggle only chart presentation and retain one visible series. Current partial periods use diagonal stripes and a NOW label; future results are never fabricated.
+Stacked bars use learning-orange, revision-pink, and interview-blue. A green assessment-count line uses a separate numeric Y-axis so counts are never presented as minutes. Bars support hover, touch, and keyboard focus with exact tooltips. Legend controls toggle only chart presentation and retain one visible series. Current partial periods use diagonal stripes and a NOW label; future results are never fabricated. Chart geometry adapts to narrow containers instead of shrinking axis labels.
+
+### Study Consistency
+Current streak, longest streak, and all-time active days count only local days with positive finished-session or external-study time. A current streak may extend through yesterday while today is still unfinished. The 52-week GitHub-style heatmap uses a full-history daily summary independent of the recent-activity display cap. Five neutral-to-green levels represent 1–29, 30–59, 60–89, and 90+ active minutes; tooltips provide exact learning, revision, interview, total, and assessment figures. Day cells support roving arrow-key navigation, and small screens scroll horizontally.
 
 ### Subject Balance
 Four subject rows show share and active minutes over striped tracks with coloured fills and endpoint markers. The total counts each session once; multi-subject sessions divide time evenly for allocation.

@@ -807,6 +807,33 @@ class Study:
             warnings.append({"kind": "stalled", "title": "Repair is stalling", "detail": f"Repeated weak evidence in {len(stalled)} subtopic(s); change the teaching approach."})
         return warnings
 
+    def dashboard_daily_activity(self) -> list[dict]:
+        daily = {}
+        for event in self.activity():
+            timestamp = parse_time(event.get("timestamp"))
+            if timestamp is None:
+                continue
+            event_type = event.get("type")
+            seconds = 0
+            if event_type == "session_finish":
+                seconds = int(event.get("data", {}).get("active_seconds") or 0)
+            elif event_type == "external_study":
+                seconds = int(event.get("data", {}).get("minutes") or 0) * 60
+            is_assessment = event_type == "assessment"
+            if seconds <= 0 and not is_assessment:
+                continue
+            day = timestamp.astimezone().date().isoformat()
+            entry = daily.setdefault(day, {
+                "date": day, "learn_seconds": 0, "revise_seconds": 0,
+                "interview_seconds": 0, "assessments": 0,
+            })
+            if seconds > 0:
+                mode = event.get("mode") if event.get("mode") in {"learn", "revise", "interview"} else "learn"
+                entry[f"{mode}_seconds"] += seconds
+            if is_assessment:
+                entry["assessments"] += 1
+        return [daily[day] for day in sorted(daily)]
+
     def dashboard_payload(self) -> dict:
         subjects = [self.subject_summary(subject) for subject in sorted(self.curriculum["subjects"], key=lambda item: item["order"])]
         topics = []
@@ -830,8 +857,8 @@ class Study:
         return {
             "generated_at": iso(now_utc()), "target": self.policy["default_target"],
             "subjects": subjects, "subtopics": topics, "suggestions": self.suggestions(),
-            "anomalies": self.anomalies(), "activity": activity[-limit:], "artifacts": lessons,
-            "source_links": self.source_links(),
+            "anomalies": self.anomalies(), "activity": activity[-limit:], "daily_activity": self.dashboard_daily_activity(),
+            "artifacts": lessons, "source_links": self.source_links(),
             "current_session": load_json(self.current_path, {"active": None})["active"],
         }
 

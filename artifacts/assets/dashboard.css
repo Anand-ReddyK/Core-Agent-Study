@@ -163,6 +163,38 @@ select { height:33px; padding:0 28px 0 9px; border:1px solid var(--line); border
 .chart-tooltip strong { display:block; margin-bottom:5px; font-size:11px; }
 .tooltip-row { display:flex; justify-content:space-between; gap:14px; color:var(--muted); }
 .tooltip-row b { color:var(--ink); font-weight:500; font-variant-numeric:tabular-nums; }
+.chart-assessment-label { fill:var(--green); }
+.assessment-line { fill:none; stroke:var(--green); stroke-width:2; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+.assessment-point { fill:var(--surface); stroke:var(--green); stroke-width:1.8; pointer-events:none; }
+.legend-swatch.line-swatch { width:10px; height:2px; border-radius:0; }
+.consistency-panel { margin-bottom:20px; }
+.consistency-heading { align-items:center; }
+.streak-summary { display:flex; flex-wrap:wrap; gap:12px 28px; }
+.streak-summary>div { display:grid; gap:2px; }
+.streak-summary strong { font-size:26px; font-weight:500; letter-spacing:-.6px; font-variant-numeric:tabular-nums; }
+.streak-summary span { color:var(--muted); font-size:11px; }
+.heatmap-wrap { position:relative; }
+.heatmap-scroll { overflow-x:auto; padding:3px 2px 5px; border-radius:var(--radius-control); }
+#activity-heatmap { display:block; width:100%; min-width:795px; height:auto; overflow:visible; }
+.heatmap-level-0 { --heatmap-cell:var(--track); }
+.heatmap-level-1 { --heatmap-cell:color-mix(in srgb,var(--green) 22%,var(--surface)); }
+.heatmap-level-2 { --heatmap-cell:color-mix(in srgb,var(--green) 42%,var(--surface)); }
+.heatmap-level-3 { --heatmap-cell:color-mix(in srgb,var(--green) 64%,var(--surface)); }
+.heatmap-level-4 { --heatmap-cell:color-mix(in srgb,var(--green) 86%,var(--surface)); }
+.heatmap-day { fill:var(--heatmap-cell); stroke:var(--surface); stroke-width:1; cursor:pointer; outline:none; }
+.heatmap-day:hover { stroke:var(--ink-soft); }
+.heatmap-day:focus { stroke:var(--focus); stroke-width:2; }
+.heatmap-day.is-today { stroke:var(--ink-soft); }
+.heatmap-day.is-today:focus { stroke:var(--focus); }
+.heatmap-future { fill:var(--well); stroke:var(--line-soft); opacity:.45; cursor:default; }
+.heatmap-footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 14px; margin-top:8px; color:var(--muted); font-size:12px; }
+.heatmap-legend { display:flex; align-items:center; gap:5px; }
+.heatmap-legend i { width:10px; height:10px; border-radius:2px; background:var(--heatmap-cell); }
+.heatmap-tooltip { min-width:190px; }
+.heatmap-tooltip::before { content:""; position:absolute; left:var(--arrow-left,20px); width:8px; height:8px; background:var(--raised); border:1px solid var(--line); transform:translateX(-50%) rotate(45deg); }
+.heatmap-tooltip[data-placement="bottom"]::before { top:-5px; border-right:0; border-bottom:0; }
+.heatmap-tooltip[data-placement="top"]::before { bottom:-5px; border-left:0; border-top:0; }
+.heatmap-status { margin-top:6px; padding-top:6px; border-top:1px solid var(--line-soft); color:var(--muted); }
 .channel-total { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin:3px 0 18px; }
 .channel-total strong { font-size:25px; font-weight:550; letter-spacing:-.6px; font-variant-numeric:tabular-nums; }
 .channel-total span { color:var(--muted); font-size:11px; }
@@ -388,6 +420,8 @@ footer { font-size:11px; }
 @media (max-width:700px) {
   .reporting-grid { grid-template-columns:1fr; }
   .channel-panel { width:100%; }
+  .consistency-heading { align-items:flex-start; flex-direction:column; }
+  .streak-summary { width:100%; max-width:430px; justify-content:space-between; }
   .subject-grid { grid-template-columns:repeat(2,1fr); }
   .table-filters { align-items:stretch; flex-direction:column; }
   .table-search { width:100%; }
@@ -413,6 +447,7 @@ footer { font-size:11px; }
   .period-controls>span { display:none; }
   .chart-context { align-items:flex-start; flex-direction:column; }
   .chart-wrap { min-height:215px; }
+  .heatmap-footer { align-items:flex-start; flex-direction:column; }
   .table-footer { align-items:flex-start; flex-direction:column; }
   .filter-group select { flex:1; min-width:110px; }
   .detail-grid { grid-template-columns:1fr; }

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const data = window.STUDY_DATA || { subjects: [], subtopics: [], suggestions: [], anomalies: [], activity: [], artifacts: [], source_links: {} };
+  const data = window.STUDY_DATA || { subjects: [], subtopics: [], suggestions: [], anomalies: [], activity: [], daily_activity: [], artifacts: [], source_links: {} };
   const $ = (id) => document.getElementById(id);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
   const icon = (name, className = "icon") => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -16,9 +16,11 @@
     revise: { label: "Revision", color: "var(--pink)", light: "var(--pink-light)" },
     interview: { label: "Interviews", color: "var(--blue)", light: "var(--blue-light)" },
   };
+  const assessmentSeries = { label: "Assessments", color: "var(--green)" };
   const tableState = { subject: "all", tier: "all", evidence: "all", query: "", page: 1, pageSize: 5, sort: null };
-  const chartVisible = new Set(Object.keys(modes));
+  const chartVisible = new Set([...Object.keys(modes), "assessments"]);
   let currentBuckets = [];
+  let heatmapDays = [];
   let toastTimer;
 
   function dateLabel(value, includeYear = false) {
@@ -42,6 +44,32 @@
     const hours = Math.floor(total / 60);
     const remainder = total % 60;
     return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+  }
+
+  function dayKey(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  function parseDay(value) {
+    const [year, month, day] = value.split("-").map(Number);
+    return new Date(year, month - 1, day, 12);
+  }
+
+  function addDays(date, amount) {
+    const next = new Date(date);
+    next.setDate(next.getDate() + amount);
+    return next;
+  }
+
+  function dailySeconds(day) {
+    return (day.learn_seconds || 0) + (day.revise_seconds || 0) + (day.interview_seconds || 0);
+  }
+
+  function fullDateLabel(value) {
+    return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(parseDay(value));
   }
 
   function formatPriority(value) {
@@ -163,14 +191,14 @@
     }));
   }
 
-  function bucketize(range, events) {
+  function bucketize(range, events, assessments) {
     const buckets = [];
     const weekly = range.days === 90;
     const stepDays = weekly ? 7 : 1;
     for (let cursor = new Date(range.start); cursor <= range.end; cursor.setDate(cursor.getDate() + stepDays)) {
       const start = new Date(cursor);
       const end = new Date(Math.min(start.getTime() + (stepDays - 1) * 86400000 + 86399999, range.end.getTime()));
-      buckets.push({ start, end, seconds: Object.fromEntries(Object.keys(modes).map((mode) => [mode, 0])) });
+      buckets.push({ start, end, seconds: Object.fromEntries(Object.keys(modes).map((mode) => [mode, 0])), assessments: 0 });
     }
     events.forEach((event) => {
       const timestamp = new Date(event.timestamp);
@@ -178,6 +206,11 @@
       if (!bucket) return;
       const mode = event.mode === "revise" ? "revise" : event.mode === "interview" ? "interview" : "learn";
       bucket.seconds[mode] += eventSeconds(event) / 60;
+    });
+    assessments.forEach((event) => {
+      const timestamp = new Date(event.timestamp);
+      const bucket = buckets.find((item) => timestamp >= item.start && timestamp <= item.end);
+      if (bucket) bucket.assessments += 1;
     });
     return buckets;
   }
@@ -190,9 +223,14 @@
   function renderChart() {
     const weekly = period().days === 90;
     const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
+    const showAssessments = chartVisible.has("assessments");
     const totals = currentBuckets.map((bucket) => visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0));
     const maximum = Math.max(60, Math.ceil(Math.max(...totals, 0) / 60) * 60);
-    const width = 720, left = 45, right = 10, top = 28, baseline = 215, plotHeight = 182;
+    const assessmentMaximum = Math.max(4, Math.ceil(Math.max(...currentBuckets.map((bucket) => bucket.assessments), 0) / 4) * 4);
+    const width = Math.max(280, Math.round($("chart-wrap").clientWidth || 720));
+    const left = width < 480 ? 34 : 45;
+    const right = width < 480 ? 32 : 44;
+    const top = 28, baseline = 215, plotHeight = 182;
     const plotWidth = width - left - right;
     const step = plotWidth / Math.max(1, currentBuckets.length);
     const barWidth = Math.min(22, step * 0.55);
@@ -201,10 +239,11 @@
       <pattern id="current-${mode}" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="url(#gradient-${mode})"/><path d="M-2 2 2-2M0 7 7 0M5 9 9 5" stroke="var(--chart-stripe)" stroke-opacity=".42" stroke-width="1.2"/></pattern>`).join("");
     const ticks = Array.from({ length: 5 }, (_, index) => {
       const value = maximum * index / 4;
+      const assessmentValue = assessmentMaximum * index / 4;
       const y = baseline - plotHeight * index / 4;
-      return `<line class="chart-grid" x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text class="chart-label" x="${left - 8}" y="${y + 3}" text-anchor="end">${Math.round(value)}m</text>`;
+      return `<line class="chart-grid" x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text class="chart-label" x="${left - 8}" y="${y + 3}" text-anchor="end">${Math.round(value)}m</text>${showAssessments ? `<text class="chart-label chart-assessment-label" x="${width - right + 8}" y="${y + 3}" text-anchor="start">${assessmentValue}</text>` : ""}`;
     }).join("");
-    const every = Math.max(1, Math.ceil(currentBuckets.length / 7));
+    const every = Math.max(1, Math.ceil(currentBuckets.length / (width < 480 ? 5 : 7)));
     const bars = currentBuckets.map((bucket, index) => {
       const center = left + step * index + step / 2;
       const isCurrent = Date.now() >= bucket.start.getTime() && Date.now() <= bucket.end.getTime();
@@ -217,12 +256,22 @@
         const height = Math.max(0.5, fullHeight - 2);
         return `<rect x="${center - barWidth / 2}" y="${cursor + 1}" width="${barWidth}" height="${height}" rx="3" fill="${isCurrent ? `url(#current-${mode})` : `url(#gradient-${mode})`}"/>`;
       }).join("");
-      const description = `${bucketTitle(bucket, weekly)}. ${visibleModes.map((mode) => `${modes[mode].label} ${Math.round(bucket.seconds[mode])} minutes`).join(", ")}. Total ${Math.round(totals[index])} minutes.`;
-      const label = index % every === 0 || index === currentBuckets.length - 1 ? `<text class="chart-label" x="${center}" y="${baseline + 20}" text-anchor="middle">${weekly ? dateLabel(bucket.start) : dateLabel(bucket.start)}</text>` : "";
-      const currentTag = isCurrent ? `<text class="chart-label chart-now" x="${center}" y="${Math.max(11, cursor - 7)}" text-anchor="middle">NOW</text>` : "";
+      const assessmentDescription = showAssessments ? ` Assessments ${bucket.assessments}.` : "";
+      const description = `${bucketTitle(bucket, weekly)}. ${visibleModes.map((mode) => `${modes[mode].label} ${Math.round(bucket.seconds[mode])} minutes`).join(", ")}. Total ${Math.round(totals[index])} minutes.${assessmentDescription}`;
+      const scheduledLabel = index % every === 0 && !(currentBuckets.length > 2 && index === currentBuckets.length - 2);
+      const label = scheduledLabel || index === currentBuckets.length - 1 ? `<text class="chart-label" x="${center}" y="${baseline + 20}" text-anchor="middle">${dateLabel(bucket.start)}</text>` : "";
+      const currentY = totals[index] ? Math.max(11, cursor - 7) : 14;
+      const currentTag = isCurrent ? `<text class="chart-label chart-now" x="${center}" y="${currentY}" text-anchor="middle">NOW</text>` : "";
       return `<line class="chart-guide" x1="${center}" y1="${top}" x2="${center}" y2="${baseline}"/><g class="activity-bar" data-bucket="${index}" tabindex="0" role="button" aria-label="${esc(description)}"><rect class="bar-hit" x="${Math.max(left, center - step / 2)}" y="${top}" width="${Math.min(step, width - right)}" height="${plotHeight}" rx="4"/>${segments}${currentTag}</g>${label}`;
     }).join("");
-    $("activity-chart").innerHTML = `<title id="chart-title">Active study minutes</title><desc id="chart-description">Stacked learning, revision, and interview minutes. Focus a bar for exact figures.</desc><defs>${defs}</defs>${ticks}${bars}<line class="chart-baseline" x1="${left}" y1="${baseline}" x2="${width - right}" y2="${baseline}"/>`;
+    const assessmentPoints = currentBuckets.map((bucket, index) => ({
+      x: left + step * index + step / 2,
+      y: baseline - bucket.assessments / assessmentMaximum * plotHeight,
+      value: bucket.assessments,
+    }));
+    const assessmentLine = showAssessments ? `<polyline class="assessment-line" points="${assessmentPoints.map((point) => `${point.x},${point.y}`).join(" ")}"/>${assessmentPoints.map((point) => `<circle class="assessment-point" cx="${point.x}" cy="${point.y}" r="${point.value ? 3.5 : 2.3}"/>`).join("")}` : "";
+    $("activity-chart").setAttribute("viewBox", `0 0 ${width} 250`);
+    $("activity-chart").innerHTML = `<title id="chart-title">Active study minutes and assessments</title><desc id="chart-description">Stacked learning, revision, and interview minutes with assessment counts on a secondary axis. Focus a bar for exact figures.</desc><defs>${defs}</defs>${ticks}${bars}${assessmentLine}<line class="chart-baseline" x1="${left}" y1="${baseline}" x2="${width - right}" y2="${baseline}"/>`;
     $("activity-chart").querySelectorAll(".activity-bar").forEach((bar) => {
       const index = Number(bar.dataset.bucket);
       bar.addEventListener("mouseenter", () => showChartTooltip(index));
@@ -242,7 +291,8 @@
     const weekly = period().days === 90;
     const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
     const total = visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0);
-    $("chart-tooltip").innerHTML = `<strong>${esc(bucketTitle(bucket, weekly))}</strong>${visibleModes.map((mode) => `<div class="tooltip-row"><span>${esc(modes[mode].label)}</span><b>${minutes(bucket.seconds[mode])}</b></div>`).join("")}<div class="tooltip-row"><span>Total</span><b>${minutes(total)}</b></div>`;
+    const assessmentRow = chartVisible.has("assessments") ? `<div class="tooltip-row"><span>Assessments</span><b>${bucket.assessments}</b></div>` : "";
+    $("chart-tooltip").innerHTML = `<strong>${esc(bucketTitle(bucket, weekly))}</strong>${visibleModes.map((mode) => `<div class="tooltip-row"><span>${esc(modes[mode].label)}</span><b>${minutes(bucket.seconds[mode])}</b></div>`).join("")}<div class="tooltip-row"><span>Total</span><b>${minutes(total)}</b></div>${assessmentRow}`;
     const wrap = $("chart-wrap").getBoundingClientRect();
     const hit = $("activity-chart").querySelector(`[data-bucket="${index}"] .bar-hit`).getBoundingClientRect();
     $("chart-tooltip").hidden = false;
@@ -257,7 +307,8 @@
   }
 
   function renderLegend() {
-    $("chart-legend").innerHTML = Object.entries(modes).map(([mode, meta]) => `<button class="legend-button" data-series="${mode}" aria-pressed="${chartVisible.has(mode)}" style="--series:${meta.color}"><span class="legend-swatch"></span>${esc(meta.label)}</button>`).join("");
+    const series = { ...modes, assessments: assessmentSeries };
+    $("chart-legend").innerHTML = Object.entries(series).map(([mode, meta]) => `<button class="legend-button" data-series="${mode}" aria-pressed="${chartVisible.has(mode)}" style="--series:${meta.color}"><span class="legend-swatch ${mode === "assessments" ? "line-swatch" : ""}"></span>${esc(meta.label)}</button>`).join("");
     $("chart-legend").querySelectorAll("[data-series]").forEach((button) => button.addEventListener("click", () => {
       const mode = button.dataset.series;
       if (chartVisible.has(mode) && chartVisible.size === 1) { toast("Keep at least one activity series visible."); return; }
@@ -291,12 +342,158 @@
   function renderActivity() {
     const range = period();
     const events = studyEvents(range.start, range.end);
-    currentBuckets = bucketize(range, events);
+    const assessments = assessmentEvents(range.start, range.end);
+    currentBuckets = bucketize(range, events, assessments);
     const total = totalSeconds(events) / 60;
     $("chart-total").textContent = `${minutes(total)} active time`;
     $("chart-range").innerHTML = `${icon("clock")}${range.days === 90 ? "Weekly · 90 days" : `Daily · ${range.days} days`}`;
     renderChart();
     renderChannels(range, events);
+  }
+
+  function streakSummary(days) {
+    const todayKey = dayKey(new Date());
+    const qualifying = days.filter((day) => day.date <= todayKey && dailySeconds(day) > 0).map((day) => day.date).sort();
+    const active = new Set(qualifying);
+    let longest = 0;
+    let run = 0;
+    let previous = null;
+    qualifying.forEach((date) => {
+      const consecutive = previous && Math.round((parseDay(date) - parseDay(previous)) / 86400000) === 1;
+      run = consecutive ? run + 1 : 1;
+      longest = Math.max(longest, run);
+      previous = date;
+    });
+    let cursor = new Date();
+    cursor.setHours(12, 0, 0, 0);
+    if (!active.has(dayKey(cursor))) cursor = addDays(cursor, -1);
+    let current = 0;
+    while (active.has(dayKey(cursor))) {
+      current += 1;
+      cursor = addDays(cursor, -1);
+    }
+    return { current, longest, activeDays: qualifying.length };
+  }
+
+  function renderConsistency() {
+    const days = data.daily_activity || [];
+    const byDay = new Map(days.map((day) => [day.date, day]));
+    const stats = streakSummary(days);
+    const dayLabel = (value) => `${value} day${value === 1 ? "" : "s"}`;
+    $("current-streak").textContent = dayLabel(stats.current);
+    $("longest-streak").textContent = dayLabel(stats.longest);
+    $("active-days").textContent = dayLabel(stats.activeDays);
+
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    const todayKey = dayKey(today);
+    const currentMonday = addDays(today, -((today.getDay() + 6) % 7));
+    const start = addDays(currentMonday, -52 * 7);
+    const end = addDays(currentMonday, 6);
+    const weeks = 53;
+    const cell = 12;
+    const step = 15;
+    const left = 31;
+    const top = 25;
+    const width = left + weeks * step;
+    const height = top + 7 * step;
+    heatmapDays = [];
+    const monthLabels = [];
+    let previousMonth = null;
+    let previousMonthX = -100;
+    for (let week = 0; week < weeks; week += 1) {
+      const date = addDays(start, week * 7);
+      const x = left + week * step;
+      if ((previousMonth === null || date.getMonth() !== previousMonth) && x - previousMonthX >= 42) {
+        monthLabels.push(`<text class="chart-label" x="${x}" y="12">${new Intl.DateTimeFormat(undefined, { month: "short" }).format(date)}</text>`);
+        previousMonth = date.getMonth();
+        previousMonthX = x;
+      }
+    }
+    const cells = [];
+    for (let week = 0; week < weeks; week += 1) {
+      for (let weekday = 0; weekday < 7; weekday += 1) {
+        const index = week * 7 + weekday;
+        const date = addDays(start, index);
+        const key = dayKey(date);
+        const future = key > todayKey;
+        const record = byDay.get(key) || { date: key, learn_seconds: 0, revise_seconds: 0, interview_seconds: 0, assessments: 0 };
+        const seconds = dailySeconds(record);
+        const activeMinutes = seconds / 60;
+        const level = future ? -1 : seconds === 0 ? 0 : activeMinutes < 30 ? 1 : activeMinutes < 60 ? 2 : activeMinutes < 90 ? 3 : 4;
+        const x = left + week * step;
+        const y = top + weekday * step;
+        heatmapDays.push({ ...record, date: key, seconds, future, x, y });
+        if (future) {
+          cells.push(`<rect class="heatmap-day heatmap-future" x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" aria-hidden="true"/>`);
+          continue;
+        }
+        const description = `${fullDateLabel(key)}. ${minutes(activeMinutes)} active. Learning ${minutes((record.learn_seconds || 0) / 60)}, revision ${minutes((record.revise_seconds || 0) / 60)}, interviews ${minutes((record.interview_seconds || 0) / 60)}, ${record.assessments || 0} assessments.`;
+        cells.push(`<rect class="heatmap-day heatmap-level-${level}${key === todayKey ? " is-today" : ""}" data-heatmap-index="${index}" x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" tabindex="${key === todayKey ? 0 : -1}" role="button" aria-label="${esc(description)}"/>`);
+      }
+    }
+    const weekdays = [0, 2, 4].map((weekday) => `<text class="chart-label" x="${left - 8}" y="${top + weekday * step + cell / 2}" text-anchor="end" dominant-baseline="middle">${["Mon", "Wed", "Fri"][weekday / 2]}</text>`).join("");
+    const svg = $("activity-heatmap");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.innerHTML = `<title id="heatmap-title">Daily study activity</title><desc id="heatmap-description">A 52-week activity heatmap. Use arrow keys on a day cell to move between days and inspect exact activity.</desc>${monthLabels.join("")}${weekdays}${cells.join("")}`;
+    $("heatmap-summary").textContent = `${dateLabel(start, true)} – ${dateLabel(end, true)} · active minutes`;
+    const scroller = document.querySelector(".heatmap-scroll");
+    scroller.scrollLeft = scroller.scrollWidth;
+    svg.querySelectorAll("[data-heatmap-index]").forEach((dayCell) => {
+      const index = Number(dayCell.dataset.heatmapIndex);
+      dayCell.addEventListener("mouseenter", () => showHeatmapTooltip(index));
+      dayCell.addEventListener("mouseleave", hideHeatmapTooltip);
+      dayCell.addEventListener("focus", () => showHeatmapTooltip(index));
+      dayCell.addEventListener("blur", () => {
+        dayCell.setAttribute("tabindex", "-1");
+        hideHeatmapTooltip();
+      });
+      dayCell.addEventListener("click", () => dayCell.focus());
+      dayCell.addEventListener("keydown", (event) => {
+        const offsets = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 };
+        if (event.key in offsets) {
+          event.preventDefault();
+          const nextIndex = index + offsets[event.key];
+          const next = heatmapDays[nextIndex];
+          const target = svg.querySelector(`[data-heatmap-index="${nextIndex}"]`);
+          if (next && !next.future && target) target.focus();
+        } else if (["Enter", " "].includes(event.key)) {
+          event.preventDefault();
+          showHeatmapTooltip(index);
+        } else if (event.key === "Escape") {
+          hideHeatmapTooltip();
+        }
+      });
+    });
+  }
+
+  function showHeatmapTooltip(index) {
+    const day = heatmapDays[index];
+    if (!day || day.future) return;
+    $("heatmap-tooltip").innerHTML = `<strong>${esc(fullDateLabel(day.date))}</strong><div class="tooltip-row"><span>Learning</span><b>${minutes((day.learn_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Revision</span><b>${minutes((day.revise_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Interviews</span><b>${minutes((day.interview_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Total active</span><b>${minutes(day.seconds / 60)}</b></div><div class="tooltip-row"><span>Assessments</span><b>${day.assessments || 0}</b></div><div class="heatmap-status">${day.seconds > 0 ? "Qualifying streak day" : "No active study"}</div>`;
+    const wrap = $("heatmap-wrap").getBoundingClientRect();
+    const hit = $("activity-heatmap").querySelector(`[data-heatmap-index="${index}"]`).getBoundingClientRect();
+    const tooltip = $("heatmap-tooltip");
+    tooltip.hidden = false;
+    const tooltipWidth = tooltip.offsetWidth;
+    const tooltipHeight = tooltip.offsetHeight;
+    const gap = 8;
+    const spaceBelow = window.innerHeight - hit.bottom;
+    const spaceAbove = hit.top;
+    const placement = spaceBelow >= tooltipHeight + gap || spaceBelow >= spaceAbove ? "bottom" : "top";
+    const alignRight = hit.left + hit.width / 2 >= wrap.left + wrap.width / 2;
+    const desiredLeft = alignRight ? hit.right - wrap.left - tooltipWidth : hit.left - wrap.left;
+    const left = Math.max(4, Math.min(Math.max(4, wrap.width - tooltipWidth - 4), desiredLeft));
+    const top = placement === "bottom" ? hit.bottom - wrap.top + gap : hit.top - wrap.top - tooltipHeight - gap;
+    const arrowLeft = Math.max(12, Math.min(tooltipWidth - 12, hit.left + hit.width / 2 - wrap.left - left));
+    tooltip.dataset.placement = placement;
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+    tooltip.style.setProperty("--arrow-left", `${arrowLeft}px`);
+  }
+
+  function hideHeatmapTooltip() {
+    $("heatmap-tooltip").hidden = true;
   }
 
   function renderSubjects() {
@@ -485,6 +682,8 @@
 
   function initializeEvents() {
     $("period-select").addEventListener("change", () => { renderKpis(); renderActivity(); });
+    document.querySelector(".heatmap-scroll").addEventListener("scroll", hideHeatmapTooltip);
+    window.addEventListener("resize", () => { renderChart(); hideChartTooltip(); hideHeatmapTooltip(); });
     $("download-progress").addEventListener("click", downloadProgress);
     $("study-next").addEventListener("click", (event) => openStudyDialog(0, event.currentTarget));
     document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
@@ -550,6 +749,7 @@
   renderKpis();
   renderLegend();
   renderActivity();
+  renderConsistency();
   renderSubjects();
   renderSuggestions();
   renderAnomalies();

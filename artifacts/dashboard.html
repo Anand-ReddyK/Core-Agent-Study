@@ -106,7 +106,7 @@
           <div class="panel-heading"><div><h2>Learning activity</h2><p>Active time by session type</p></div><span id="chart-range" class="quiet-label"><svg class="icon"><use href="#i-clock"/></svg>14 days</span></div>
           <div class="chart-context"><span id="chart-total">0 active minutes</span><div id="chart-legend" class="chart-legend" aria-label="Toggle activity series"></div></div>
           <div id="chart-wrap" class="chart-wrap">
-            <svg id="activity-chart" viewBox="0 0 720 250" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Active study minutes</title><desc id="chart-description">Stacked bars showing learning, revision, and interview time. Each bar is keyboard focusable for exact figures.</desc></svg>
+            <svg id="activity-chart" viewBox="0 0 720 250" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Active study minutes and assessments</title><desc id="chart-description">Stacked bars showing learning, revision, and interview time, with assessment counts on a secondary axis. Each bar is keyboard focusable for exact figures.</desc></svg>
             <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden></div>
           </div>
         </article>
@@ -116,6 +116,17 @@
           <div id="channel-rows" class="channel-rows"></div>
           <div class="next-note"><span class="note-icon"><svg class="icon"><use href="#i-compass"/></svg></span><div><span>Recommended next</span><strong id="next-note-title">Loading…</strong><small id="next-note-detail"></small></div></div>
         </article>
+      </section>
+
+      <section id="consistency" class="panel consistency-panel" aria-labelledby="consistency-title">
+        <div class="panel-heading consistency-heading"><div><h2 id="consistency-title">Study consistency</h2><p>Finished active study across all recorded history</p></div><div class="streak-summary" aria-label="Study streak summary"><div><strong id="current-streak">0 days</strong><span>Current streak</span></div><div><strong id="longest-streak">0 days</strong><span>Longest streak</span></div><div><strong id="active-days">0 days</strong><span>Active days</span></div></div></div>
+        <div id="heatmap-wrap" class="heatmap-wrap">
+          <div class="heatmap-scroll" tabindex="0" role="region" aria-label="Daily activity heatmap; scroll horizontally to explore all weeks">
+            <svg id="activity-heatmap" role="group" aria-labelledby="heatmap-title heatmap-description"><title id="heatmap-title">Daily study activity</title><desc id="heatmap-description">A 52-week activity heatmap. Use arrow keys on a day cell to move between days and inspect exact activity.</desc></svg>
+          </div>
+          <div id="heatmap-tooltip" class="chart-tooltip heatmap-tooltip" role="tooltip" hidden></div>
+        </div>
+        <div class="heatmap-footer"><span id="heatmap-summary">Last 52 weeks · active minutes</span><div class="heatmap-legend" aria-label="Heatmap intensity from less to more active time"><span>Less</span><i class="heatmap-level-0"></i><i class="heatmap-level-1"></i><i class="heatmap-level-2"></i><i class="heatmap-level-3"></i><i class="heatmap-level-4"></i><span>More</span></div></div>
       </section>
 
       <section aria-labelledby="milestones-title" class="milestones-section">
