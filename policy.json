@@ -61,6 +61,8 @@
       "unassessed_study": 85,
       "stale_evidence": 70,
       "new_learning": 50,
+      "topic_continuity_bonus": 18,
+      "prerequisite_continuity_bonus": 8,
       "overdue_per_day": 2,
       "weakness_bonus": 15,
       "study_count_bonus": 3,

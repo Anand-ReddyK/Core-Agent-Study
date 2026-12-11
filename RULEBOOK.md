@@ -42,7 +42,7 @@ Recommend **INTERVIEW** when previous assessment evidence is older than the re-e
 
 ### 7. Learn the next subtopic
 
-Recommend **LEARN_NEXT** only when prerequisites are met and higher-priority work does not dominate. Choose curriculum order within the least-recently-studied eligible subject to reduce neglect. Limit new subtopics per session.
+Recommend **LEARN_NEXT** only when prerequisites are met and higher-priority work does not dominate. Give a bounded continuity bonus to candidates in the most recently studied topic and a smaller bonus to direct successors of the last studied subtopic; when both apply, use only the larger bonus. Retain subject rotation for untouched or least-recently-studied subjects and use curriculum order to break ties. This encourages coherent topic completion without displacing assessment, review, or repair. Limit new subtopics per session.
 
 ## Interview protocol
 

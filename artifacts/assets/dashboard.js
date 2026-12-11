@@ -44,6 +44,19 @@
     return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
   }
 
+  function formatPriority(value) {
+    const number = Number(value || 0);
+    return Number.isInteger(number) ? String(number) : String(Math.round(number * 100) / 100);
+  }
+
+  function subjectName(item) {
+    return item.subject_title || colors[item.subject]?.name || item.subject || "Unknown subject";
+  }
+
+  function priorityBreakdown(item) {
+    return (item.priority_breakdown || []).map((part) => `${part.label} ${formatPriority(part.value)}`).join(" + ");
+  }
+
   function empty(text) {
     return `<div class="empty-state">${esc(text)}</div>`;
   }
@@ -317,7 +330,7 @@
     const item = data.suggestions[index];
     const prompt = studyPrompt(item);
     $("next-dialog").dataset.prompt = prompt;
-    $("next-dialog-content").innerHTML = item ? `<p class="eyebrow">${esc(item.action)} · ${esc(item.skill)}</p><h2>${esc(item.title)}</h2><p>${esc(item.reason)}</p><div class="next-prompt"><strong>Continue this in your agent</strong><p>The dashboard cannot honestly start a study session. Copy this request into your agent; <code>coach</code> or the named skill will use the recorder.</p><code>${esc(prompt)}</code></div><div class="dialog-actions"><a class="button secondary" href="../curriculum.json" target="_blank" rel="noopener">Open curriculum</a><button id="copy-study-prompt" class="button primary">Copy study request</button></div>` : `<h2>No default action remains</h2><p>Your Safe Target may be complete. Ask <code>coach</code> for a status review or explicitly request Prepared or Expert material.</p>`;
+    $("next-dialog-content").innerHTML = item ? `<p class="eyebrow">${esc(item.action)} · ${esc(item.skill)} · ${esc(subjectName(item))}</p><h2>${esc(item.title)}</h2><p><strong>Priority ${esc(formatPriority(item.priority))}</strong>${priorityBreakdown(item) ? ` · ${esc(priorityBreakdown(item))}` : ""}</p><p>${esc(item.reason)}</p><div class="next-prompt"><strong>Continue this in your agent</strong><p>The dashboard cannot honestly start a study session. Copy this request into your agent; <code>coach</code> or the named skill will use the recorder.</p><code>${esc(prompt)}</code></div><div class="dialog-actions"><a class="button secondary" href="../curriculum.json" target="_blank" rel="noopener">Open curriculum</a><button id="copy-study-prompt" class="button primary">Copy study request</button></div>` : `<h2>No default action remains</h2><p>Your Safe Target may be complete. Ask <code>coach</code> for a status review or explicitly request Prepared or Expert material.</p>`;
     openDialog($("next-dialog"), trigger);
     $("copy-study-prompt")?.addEventListener("click", async () => {
       try {
@@ -336,11 +349,14 @@
 
   function renderSuggestions() {
     $("nav-action-count").textContent = data.suggestions.length;
-    $("suggestions").innerHTML = data.suggestions.length ? data.suggestions.map((item, index) => `<article class="suggestion"><div><span class="action-label">${esc(item.action)} · ${esc(item.skill)}</span><button class="subtopic-button suggestion-title" data-study-index="${index}"><strong>${esc(item.title)}</strong></button></div><span class="suggestion-meta">~${item.estimated_minutes}m</span><p class="suggestion-reason">${esc(item.reason)}</p></article>`).join("") : empty("No default actions remain. Prepared or Expert work requires an explicit request.");
+    $("suggestions").innerHTML = data.suggestions.length ? data.suggestions.map((item, index) => {
+      const breakdown = priorityBreakdown(item);
+      return `<article class="suggestion"><div class="suggestion-main"><div class="suggestion-context"><span class="action-label">${esc(item.action)} · ${esc(item.skill)}</span><span class="suggestion-subject">${esc(subjectName(item))}</span></div><button class="subtopic-button suggestion-title" data-study-index="${index}"><strong>${esc(item.title)}</strong></button></div><div class="suggestion-side"><div class="suggestion-score" aria-label="Priority score ${esc(item.priority)}"><strong>${esc(formatPriority(item.priority))}</strong><span>priority</span></div><span class="suggestion-meta">~${item.estimated_minutes}m</span></div><p class="suggestion-reason">${esc(item.reason)}</p>${breakdown ? `<p class="suggestion-breakdown"><strong>Priority breakdown</strong><span>${esc(breakdown)}</span></p>` : ""}</article>`;
+    }).join("") : empty("No default actions remain. Prepared or Expert work requires an explicit request.");
     $("suggestions").querySelectorAll("[data-study-index]").forEach((button) => button.addEventListener("click", () => openStudyDialog(Number(button.dataset.studyIndex), button)));
     const next = data.suggestions[0];
     $("next-note-title").textContent = next?.title || "Safe Target complete";
-    $("next-note-detail").textContent = next ? `${next.action} · ~${next.estimated_minutes} min · ${next.skill}` : "Ask coach for a status review";
+    $("next-note-detail").textContent = next ? `${subjectName(next)} · ${formatPriority(next.priority)} priority · ~${next.estimated_minutes} min` : "Ask coach for a status review";
   }
 
   function renderAnomalies() {

@@ -640,43 +640,84 @@ class Study:
         known_recency = [value for value in recency.values() if value]
         oldest = min(known_recency) if known_recency and len(known_recency) == len(recency) else None
         candidates = []
+        study_history = []
+        for target, entry in self.progress["subtopics"].items():
+            if target not in self.index:
+                continue
+            studied_at = parse_time(entry.get("last_studied_at"))
+            if studied_at is not None:
+                study_history.append((studied_at, self.order[target], target))
+        last_study = max(study_history, default=None)
+        last_studied_target = last_study[2] if last_study else None
+        last_topic = self.index[last_studied_target][1] if last_studied_target else None
+        last_subtopic = self.index[last_studied_target][2] if last_studied_target else None
 
-        def add(action, target, priority, reason):
+        def add(action, target, priority, reason, breakdown):
             subject, topic, subtopic = self.index[target]
+            breakdown = list(breakdown)
             if recency[subject["id"]] is None or recency[subject["id"]] == oldest:
-                priority += weights["subject_rotation_bonus"]
+                rotation_bonus = weights["subject_rotation_bonus"]
+                priority += rotation_bonus
+                breakdown.append(("Subject rotation", rotation_bonus))
             candidates.append({
                 "action": action, "skill": ACTION_SKILL[action], "target": target, "targets": [target],
-                "subject": subject["id"], "topic": topic["id"], "title": subtopic["title"],
-                "priority": round(priority, 2), "reason": reason,
-                "estimated_minutes": estimates[action], "curriculum_order": self.order[target],
+                "subject": subject["id"], "subject_title": subject["title"], "topic": topic["id"], "title": subtopic["title"],
+                "priority": round(priority, 2),
+                "priority_breakdown": [{"label": label, "value": round(value, 2)} for label, value in breakdown],
+                "reason": reason, "estimated_minutes": estimates[action], "curriculum_order": self.order[target],
             })
 
-        for target, (subject, _, subtopic) in self.index.items():
+        for target, (subject, topic, subtopic) in self.index.items():
             entry = self.progress["subtopics"].get(target, blank_progress())
             mastery = entry.get("mastery", 0)
             assessments = entry.get("assessments", 0)
             studied = entry.get("study_sessions", 0)
             if assessments and mastery < self.policy["mastery"]["weak_level"]:
-                add("RELEARN", target, weights["critical_repair"] + (2 - mastery) * weights["weakness_bonus"],
-                    f"Last evidence is weak ({mastery:.2f}/4); repair the misconception before adding scope.")
+                weakness_bonus = (2 - mastery) * weights["weakness_bonus"]
+                add("RELEARN", target, weights["critical_repair"] + weakness_bonus,
+                    f"Last evidence is weak ({mastery:.2f}/4); repair the misconception before adding scope.",
+                    [("Critical repair", weights["critical_repair"]), ("Weakness bonus", weakness_bonus)])
             elif entry.get("next_review_at") and assessments:
                 overdue = days_old(entry["next_review_at"], at)
                 if overdue is not None and overdue >= -self.policy["review"]["due_soon_days"]:
-                    add("REVIEW", target, weights["overdue_review"] + max(0, overdue) * weights["overdue_per_day"],
-                        f"Retrieval is due (mastery {mastery:.2f}/4); test recall before rereading.")
+                    overdue_bonus = max(0, overdue) * weights["overdue_per_day"]
+                    breakdown = [("Due review", weights["overdue_review"])]
+                    if overdue_bonus:
+                        breakdown.append(("Overdue time", overdue_bonus))
+                    add("REVIEW", target, weights["overdue_review"] + overdue_bonus,
+                        f"Retrieval is due (mastery {mastery:.2f}/4); test recall before rereading.", breakdown)
             if studied and not assessments:
-                add("INTERVIEW", target, weights["unassessed_study"] + studied * weights["study_count_bonus"],
-                    f"Studied in {studied} session(s) but has no assessment evidence.")
+                study_count_bonus = studied * weights["study_count_bonus"]
+                add("INTERVIEW", target, weights["unassessed_study"] + study_count_bonus,
+                    f"Studied in {studied} session(s) but has no assessment evidence.",
+                    [("Unassessed study", weights["unassessed_study"]), ("Study sessions", study_count_bonus)])
             elif assessments and days_old(entry.get("last_assessed_at"), at) is not None and days_old(entry["last_assessed_at"], at) >= self.policy["mastery"]["reevaluation_days"]:
                 age = days_old(entry["last_assessed_at"], at)
-                add("INTERVIEW", target, weights["stale_evidence"] + min(age, 60),
-                    f"Assessment evidence is {int(age)} days old; re-evaluate rather than assuming retention.")
+                age_bonus = min(age, 60)
+                add("INTERVIEW", target, weights["stale_evidence"] + age_bonus,
+                    f"Assessment evidence is {int(age)} days old; re-evaluate rather than assuming retention.",
+                    [("Stale evidence", weights["stale_evidence"]), ("Evidence age", age_bonus)])
             prerequisites = subtopic.get("prerequisites", [])
             prerequisites_met = all(self.progress["subtopics"].get(req, blank_progress()).get("mastery", 0) >= 2 for req in prerequisites)
             if subtopic["tier"] == "core" and not studied and not assessments and prerequisites_met:
-                add("LEARN_NEXT", target, weights["new_learning"],
-                    "Prerequisites are met and this is the next unstudied core subtopic.")
+                same_topic = last_topic is not None and topic["id"] == last_topic["id"]
+                builds_on_last = last_studied_target in prerequisites
+                continuity_options = []
+                if same_topic:
+                    continuity_options.append(("Topic continuity", weights["topic_continuity_bonus"]))
+                if builds_on_last:
+                    continuity_options.append(("Prerequisite continuity", weights["prerequisite_continuity_bonus"]))
+                continuity = max(continuity_options, key=lambda option: option[1], default=None)
+                continuity_bonus = continuity[1] if continuity else 0
+                reason = "Prerequisites are met and this is the next unstudied core subtopic."
+                if same_topic:
+                    reason += f" It continues {topic['title']} after {last_subtopic['title']}, reinforcing that lesson in a related context."
+                if builds_on_last:
+                    reason += f" It directly builds on the most recently studied subtopic, {last_subtopic['title']}."
+                breakdown = [("New learning", weights["new_learning"])]
+                if continuity:
+                    breakdown.append(continuity)
+                add("LEARN_NEXT", target, weights["new_learning"] + continuity_bonus, reason, breakdown)
 
         for subject in self.curriculum["subjects"]:
             for milestone in ("interview-ready", "prepared"):
@@ -687,8 +728,10 @@ class Study:
                     target = required_targets[0]
                     candidate = {
                         "action": "MILESTONE_INTERVIEW", "skill": "interview", "target": target, "targets": required_targets,
-                        "subject": subject["id"], "topic": "mixed", "title": f"{subject['title']} {milestone} gate",
-                        "priority": weights["milestone"], "reason": f"All {milestone} competency coverage is present; only the gate remains.",
+                        "subject": subject["id"], "subject_title": subject["title"], "topic": "mixed", "title": f"{subject['title']} {milestone} gate",
+                        "priority": weights["milestone"],
+                        "priority_breakdown": [{"label": "Milestone gate", "value": weights["milestone"]}],
+                        "reason": f"All {milestone} competency coverage is present; only the gate remains.",
                         "estimated_minutes": estimates["MILESTONE_INTERVIEW"], "curriculum_order": -1,
                     }
                     candidates.append(candidate)

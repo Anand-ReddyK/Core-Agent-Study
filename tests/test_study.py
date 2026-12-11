@@ -45,6 +45,62 @@ class StudyTestCase(unittest.TestCase):
         targets = {item["target"] for item in suggestions}
         self.assertIn(TARGET, targets)
         self.assertNotIn(NEXT, targets)
+        for item in suggestions:
+            self.assertEqual(item["subject_title"], self.study.index[item["target"]][0]["title"])
+            self.assertAlmostEqual(sum(part["value"] for part in item["priority_breakdown"]), item["priority"])
+
+    def test_topic_continuity_outweighs_untouched_subject_rotation(self):
+        now = datetime.now(timezone.utc)
+        entry = self.study.progress["subtopics"][TARGET]
+        entry.update({
+            "study_sessions": 1,
+            "assessments": 1,
+            "mastery": 2,
+            "last_studied_at": iso(now),
+            "last_assessed_at": iso(now),
+            "next_review_at": iso(now + timedelta(days=7)),
+        })
+        self.study.save_progress()
+
+        suggestions = self.study.suggestions()
+        continuation = next(item for item in suggestions if item["target"] == NEXT)
+        untouched = next(item for item in suggestions if item["target"] == "os.foundations.role")
+        self.assertEqual(suggestions[0]["target"], NEXT)
+        self.assertEqual(continuation["priority"], 68)
+        self.assertEqual(continuation["priority_breakdown"], [
+            {"label": "New learning", "value": 50},
+            {"label": "Topic continuity", "value": 18},
+        ])
+        self.assertEqual(untouched["priority"], 62)
+        self.assertEqual(untouched["priority_breakdown"], [
+            {"label": "New learning", "value": 50},
+            {"label": "Subject rotation", "value": 12},
+        ])
+        self.assertIn("continues Database Foundations", continuation["reason"])
+
+    def test_direct_prerequisite_gets_smaller_continuity_bonus_across_topics(self):
+        now = datetime.now(timezone.utc)
+        for target, studied_at in ((TARGET, now - timedelta(days=1)), (NEXT, now)):
+            entry = self.study.progress["subtopics"][target]
+            entry.update({
+                "study_sessions": 1,
+                "assessments": 1,
+                "mastery": 2,
+                "last_studied_at": iso(studied_at),
+                "last_assessed_at": iso(now),
+                "next_review_at": iso(now + timedelta(days=7)),
+            })
+        self.study.save_progress()
+
+        suggestions = self.study.suggestions()
+        continuation = next(item for item in suggestions if item["target"] == "db.modeling.er")
+        self.assertEqual(continuation["priority"], 58)
+        self.assertEqual(continuation["priority_breakdown"], [
+            {"label": "New learning", "value": 50},
+            {"label": "Prerequisite continuity", "value": 8},
+        ])
+        self.assertIn("directly builds on the most recently studied subtopic", continuation["reason"])
+        self.assertNotIn("continues Database Foundations", continuation["reason"])
 
     def test_learning_and_interview_update_different_evidence(self):
         self.study.start("learn", [TARGET])
