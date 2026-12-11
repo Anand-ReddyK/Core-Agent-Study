@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-10T06:52:57Z",
+ "generated_at": "2026-12-11T06:52:07Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -586,6 +586,46 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-10T06:45:47Z"
+  },
+  {
+   "id": "card-7676b43f81",
+   "target": "os.foundations.system-calls",
+   "front": "Does every system call require a context switch? What changes on a simple call-and-return path?",
+   "back": "No. A simple system call requires user→kernel→user mode transitions while usually the same thread executes. A context switch requires scheduler involvement to run a different thread, for example if the caller blocks or is preempted.",
+   "due_at": "2026-12-11T06:20:59Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-11T06:20:59Z"
+  },
+  {
+   "id": "card-7d18c6d7ac",
+   "target": "os.foundations.system-calls",
+   "front": "How does an ordinary user-space function call differ from a system call in control transfer and privilege?",
+   "back": "An ordinary call jumps to a function while retaining user-mode privilege and usually saves return state on the user stack. A system call executes a controlled CPU entry instruction, preserves resumable user state, elevates to kernel mode, and enters a fixed kernel entry point for validation and dispatch.",
+   "due_at": "2026-12-11T06:27:51Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-11T06:27:51Z"
+  },
+  {
+   "id": "card-0d489c9a11",
+   "target": "os.foundations.system-calls",
+   "front": "How do a system call, an exception, and a hardware interrupt differ by origin and timing?",
+   "back": "System call: the current instruction deliberately requests a kernel service; synchronous. Exception: the current instruction causes a condition needing attention; synchronous. Hardware interrupt: a device or timer signals independently; asynchronous with the current instruction stream.",
+   "due_at": "2026-12-11T06:35:11Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-11T06:35:11Z"
+  },
+  {
+   "id": "card-21ec0cc50a",
+   "target": "os.foundations.system-calls",
+   "front": "Why can batching many small write() calls improve performance, and why is the speedup not necessarily proportional to the reduction in calls?",
+   "back": "Batching reduces repeated user↔kernel transitions, state preservation, dispatch, and validation. Actual I/O, caching, buffering, data copying, blocking, and device costs remain, so total speedup is workload-dependent rather than automatically proportional.",
+   "due_at": "2026-12-11T06:51:55Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-11T06:51:55Z"
   }
  ],
  "mastery": {
@@ -910,11 +950,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "os.foundations.system-calls": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.2,
+   "confidence": 0.8647,
+   "last_score": 3.0,
+   "last_assessed_at": "2026-12-11T06:51:49Z",
+   "recall_streak": 6,
    "lapses": 0
   },
   "os.foundations.virtualization": {

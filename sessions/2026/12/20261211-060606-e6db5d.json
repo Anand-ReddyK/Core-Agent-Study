@@ -1,0 +1,377 @@
+{
+  "schema_version": 1,
+  "id": "20261211-060606-e6db5d",
+  "path": "sessions/2026/12/20261211-060606-e6db5d.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "os.foundations.system-calls"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-11T06:06:06Z",
+  "ended_at": "2026-12-11T06:52:07Z",
+  "closed_at": "2026-12-11T06:52:07Z",
+  "active_seconds": 2761,
+  "segments": [
+    {
+      "started_at": "2026-12-11T06:06:06Z",
+      "ended_at": "2026-12-11T06:52:07Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "1dbf43d3a802",
+      "timestamp": "2026-12-11T06:06:06Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "8a3d93bd27ad",
+      "timestamp": "2026-12-11T06:11:43Z",
+      "type": "artifact",
+      "message": "Created artifacts/lessons/os/os.foundations.system-calls.html",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "path": "artifacts/lessons/os/os.foundations.system-calls.html",
+        "evidence": false
+      }
+    },
+    {
+      "event_id": "b3bcbe9e3232",
+      "timestamp": "2026-12-11T06:11:48Z",
+      "type": "note",
+      "message": "System call trace: a user-space wrapper places the syscall number and arguments in ABI-defined locations and executes a special trap/syscall instruction. Hardware plus kernel entry code preserve resumable user state, enter kernel mode at a controlled entry point, validate and dispatch the request, then use a privileged return mechanism to restore user state and user mode. A mode switch does not imply a context switch: usually the same thread executes kernel code; blocking/preemption and scheduler involvement are needed to run a different thread.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "6bd60c897c29",
+      "timestamp": "2026-12-11T06:20:54Z",
+      "type": "assessment",
+      "message": "If write() completes without blocking or preemption, is a context switch required? What changes if the running thread stays the same?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correctly identified that a context switch is not required and that saved user state is restored on return to user mode; noted a switch may occur if the thread waits. Needed terminology correction: system call rather than interrupt caller, and a different thread on the same core rather than a different processor.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "b4cd8618a73e",
+      "timestamp": "2026-12-11T06:20:59Z",
+      "type": "flashcard",
+      "message": "Does every system call require a context switch? What changes on a simple call-and-return path?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-7676b43f81"
+      }
+    },
+    {
+      "event_id": "39bac7c4e021",
+      "timestamp": "2026-12-11T06:21:10Z",
+      "type": "note",
+      "message": "An ordinary function call changes the program counter and usually places a return address on the user stack, but caller and callee retain the same privilege. A system call uses a controlled CPU entry mechanism to elevate privilege and enter a fixed kernel entry point; user code cannot obtain kernel mode by an arbitrary jump. Pure user-space library functions such as strlen need no kernel entry, whereas write needs kernel mediation for protected files/devices and permission checks.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "21daa9c3e6f5",
+      "timestamp": "2026-12-11T06:27:46Z",
+      "type": "assessment",
+      "message": "Why does strlen() not require kernel mode while write() does, and why cannot user code jump directly to the kernel write handler?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Explained that strlen operates on process-accessible user memory while write requires kernel mediation; distinguished library wrappers from implementations; correctly stated that jumping to a kernel address cannot elevate privilege and that controlled entry plus validation is required. Minor terminology issues: system-call instruction rather than system-call interrupt, and process permissions rather than programmer permissions.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T06:20:54Z"
+      }
+    },
+    {
+      "event_id": "c2cd15731a36",
+      "timestamp": "2026-12-11T06:27:51Z",
+      "type": "flashcard",
+      "message": "How does an ordinary user-space function call differ from a system call in control transfer and privilege?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-7d18c6d7ac"
+      }
+    },
+    {
+      "event_id": "85f45361ec7b",
+      "timestamp": "2026-12-11T06:28:24Z",
+      "type": "note",
+      "message": "A hardware interrupt is asynchronous with the running instruction stream: a timer or device signals an event the current instruction did not request. At an instruction boundary, hardware and kernel entry code preserve interrupted state and enter a fixed kernel handler; return-from-interrupt can resume the same thread. Interrupts can arrive while already in kernel mode, and interrupt handling causes a context switch only if the scheduler separately selects another thread.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "c95154344218",
+      "timestamp": "2026-12-11T06:34:45Z",
+      "type": "assessment",
+      "message": "A network packet arrives while a user program executes arithmetic. Why is this an interrupt rather than a system call, and does it force a context switch?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correctly identified an externally triggered hardware interrupt, preserved resumable state, kernel handler entry, return to the interrupted thread, and an optional scheduler-driven context switch. Minor wording imprecision: the network controller raises the interrupt; the packet itself does not execute it.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T06:27:46Z"
+      }
+    },
+    {
+      "event_id": "5f1408503e0d",
+      "timestamp": "2026-12-11T06:35:05Z",
+      "type": "note",
+      "message": "Exceptions are synchronous conditions caused by the current instruction, such as divide errors, invalid opcodes, privileged-instruction attempts, or page faults. The CPU enters a fixed kernel exception handler; the kernel may resolve and retry, report an error, or terminate the process. Key distinction: system call = deliberate and synchronous; exception = instruction-caused and synchronous; hardware interrupt = external and asynchronous. Ordinary function calls do not inherently change privilege.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "30aea8807f71",
+      "timestamp": "2026-12-11T06:35:11Z",
+      "type": "flashcard",
+      "message": "How do a system call, an exception, and a hardware interrupt differ by origin and timing?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-0d489c9a11"
+      }
+    },
+    {
+      "event_id": "122651ee2a89",
+      "timestamp": "2026-12-11T06:40:52Z",
+      "type": "assessment",
+      "message": "A user-mode CPU divide instruction has divisor zero and transfers into the kernel. Classify the event, give two reasons, and state one possible outcome.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correctly identified an instruction-caused synchronous exception rather than a hardware interrupt, described kernel exception handling, and stated that the process—not the whole OS—may crash. Uncertainty remained about why arithmetic enters the kernel, and the Python runtime exception path was conflated with automatic return from a kernel-handled CPU exception.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T06:34:45Z"
+      }
+    },
+    {
+      "event_id": "73c7604041c0",
+      "timestamp": "2026-12-11T06:41:05Z",
+      "type": "note",
+      "message": "Ordinary arithmetic executes directly in user mode; division is not inherently privileged. A real CPU divide exception occurs when hardware cannot complete the instruction normally, causing controlled kernel exception entry. This differs from a language-level exception: a runtime may raise and handle something like ZeroDivisionError entirely in user space, without a kernel transition. The kernel does not directly resume into a language try/except block; restarting an unchanged faulting divide would normally retrigger the exception.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "abd8a7f30f03",
+      "timestamp": "2026-12-11T06:46:32Z",
+      "type": "assessment",
+      "message": "If Python catches ZeroDivisionError and continues, can we conclude that the CPU entered kernel mode? Which layer may raise and handle it?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correctly answered no and identified user-space Python exception handling. Residual misconception: suggested a CPU exception occurs only when language-level handling is absent; actual CPU exception entry depends on the machine instruction and is independent of whether a Python try/except exists.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T06:40:52Z"
+      }
+    },
+    {
+      "event_id": "b57cc80e5ddd",
+      "timestamp": "2026-12-11T06:46:43Z",
+      "type": "note",
+      "message": "System-call overhead can include controlled entry/return, state preservation, dispatch, validation, and user/kernel data copying; exact costs are architecture- and operation-dependent. Batching many small operations into fewer system calls reduces boundary crossings and repeated dispatch/validation, but does not remove actual I/O cost or guarantee proportional speedup. Blocking, device waits, and context switches may add cost but are not inherent to every call.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.foundations/os.foundations.system-calls.md"
+      }
+    },
+    {
+      "event_id": "41d7480b6780",
+      "timestamp": "2026-12-11T06:51:49Z",
+      "type": "assessment",
+      "message": "Program A makes 100,000 successful one-byte write() system calls; Program B buffers and makes one successful 100,000-byte write(). Neither blocks or is preempted. Trace one write, explain B's overhead advantage, and state whether a context switch is required.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Independently traced user→kernel entry with resumable state preservation, handler validation, return to user mode, and continuation; explained that batching removes repeated per-call overhead and correctly stated that no context switch is required without blocking or scheduling. Minor wording correction: write() is a library wrapper that makes a system call. Overstated the resulting speedup as necessarily significant; total performance still depends on I/O and other costs.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T06:46:32Z"
+      }
+    },
+    {
+      "event_id": "2ae295237abf",
+      "timestamp": "2026-12-11T06:51:55Z",
+      "type": "flashcard",
+      "message": "Why can batching many small write() calls improve performance, and why is the speedup not necessarily proportional to the reduction in calls?",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-21ec0cc50a"
+      }
+    },
+    {
+      "event_id": "09c00bf77c19",
+      "timestamp": "2026-12-11T06:52:07Z",
+      "type": "session_finish",
+      "message": "Traced system calls through user/kernel mode transitions, controlled dispatch, validation, and return; distinguished mode switches from context switches and ordinary calls from system calls, exceptions, and hardware interrupts. Clarified that language-level exceptions need not enter the kernel. Applied the model to batching 100,000 writes: final application scored 3 with no hints, while minor wording and speedup-qualification corrections remain. Saved four durable notes, four flashcards, and an interactive two-trace HTML lesson; further mixed application evidence is needed for consistent Prepared mastery.",
+      "session_id": "20261211-060606-e6db5d",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.system-calls"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 2761
+      }
+    }
+  ],
+  "summary": "Traced system calls through user/kernel mode transitions, controlled dispatch, validation, and return; distinguished mode switches from context switches and ordinary calls from system calls, exceptions, and hardware interrupts. Clarified that language-level exceptions need not enter the kernel. Applied the model to batching 100,000 writes: final application scored 3 with no hints, while minor wording and speedup-qualification corrections remain. Saved four durable notes, four flashcards, and an interactive two-trace HTML lesson; further mixed application evidence is needed for consistent Prepared mastery."
+}
