@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>OSI and TCP/IP models</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    /* Lesson-specific styles: aligned two-stack grid and the layer drill. */
+    .stack-controls { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+    .stack-controls button { min-height:36px; padding:5px 14px; font-size:16px; }
+    .stack-controls .group-label { color:var(--muted); font:700 20px/1 "Caveat",cursive; margin-right:2px; }
+    .stack-grid { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr); gap:10px 16px; align-items:stretch; }
+    .stack-grid[data-single] { grid-template-columns:minmax(0,1fr); }
+    .osi-card,.tcp-block { border:2px solid var(--pencil); border-radius:14px 19px 13px 18px / 18px 13px 19px 14px; padding:10px 14px; box-shadow:2px 3px 0 color-mix(in srgb, var(--pencil) 18%, transparent); }
+    .osi-card { background:var(--paper-card); display:grid; grid-template-columns:34px minmax(0,1fr); gap:4px 10px; align-items:start; }
+    .osi-card .num { grid-row:1 / span 2; display:grid; place-items:center; width:32px; height:32px; border:1.6px solid var(--pencil); border-radius:50%; font:700 22px/1 "Caveat",cursive; background:var(--yellow-wash); }
+    .osi-card .name { font:700 24px/1.1 "Caveat",cursive; }
+    .osi-card .job { font-size:16px; line-height:1.4; color:var(--pencil-soft); }
+    .osi-card .ex { grid-column:2; font-size:16px; line-height:1.35; color:var(--muted); }
+    .osi-card[data-masked] .name { color:var(--accent-dark); }
+    .osi-card .tcp-chip { display:none; grid-column:2; justify-self:start; margin-top:3px; padding:2px 10px; border:1.5px solid var(--pencil); border-radius:9px 12px 8px 11px; background:var(--blue-wash); font:700 18px/1.3 "Caveat",cursive; }
+    .reveal-btn { justify-self:start; min-height:30px; padding:2px 11px; font-size:15px; }
+    .tcp-block { background:var(--blue-wash); display:flex; flex-direction:column; justify-content:center; }
+    .tcp-block .tname { font:700 25px/1.1 "Caveat",cursive; }
+    /* Secondary text on a wash is tinted from that wash, never plain gray. */
+    .tcp-block .tnote { font-size:16px; line-height:1.35; color:color-mix(in srgb, var(--pencil) 82%, var(--blue-wash)); }
+    .tcp-block[data-mapped="1"] { background:var(--green-wash); }
+    .tcp-block[data-mapped="1"] .tnote { color:color-mix(in srgb, var(--pencil) 82%, var(--green-wash)); }
+    .stack-note { margin:14px 0 0; color:var(--pencil-soft); font-size:17px; line-height:1.5; }
+    .drill { margin:0; }
+    .drill-symptom { margin:0 0 14px; padding:16px 18px; border:1.5px dashed var(--pencil-soft); border-radius:15px 22px 16px 20px; background:var(--blue-wash); font-size:19px; line-height:1.5; }
+    .drill-options { display:flex; flex-wrap:wrap; gap:9px; margin-bottom:14px; }
+    .drill-options button { min-height:38px; padding:5px 13px; font-size:16px; }
+    .drill-options button[data-state="correct"] { background:var(--green-wash); }
+    .drill-options button[data-state="wrong"] { background:var(--rose-wash); color:var(--accent-dark); }
+    .drill-feedback { min-height:56px; margin:0 0 14px; padding:12px 14px; border:1.5px dashed var(--pencil-soft); border-radius:12px 17px 11px 15px; background:var(--paper-card); font-size:17px; line-height:1.45; }
+    .drill-feedback[data-verdict="correct"] { border-style:solid; background:var(--green-wash); }
+    .drill-feedback[data-verdict="wrong"] { border-style:solid; background:var(--rose-wash); }
+    .drill-feedback[data-verdict="idle"] { color:var(--muted); }
+    .drill-status { color:var(--muted); font:700 21px/1 "Caveat",cursive; }
+    .drill-nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .map-table { width:100%; border-collapse:collapse; margin-top:6px; }
+    .map-table th,.map-table td { border:1.4px solid var(--pencil); padding:8px 12px; text-align:left; vertical-align:top; }
+    .map-table th { background:var(--paper-deep); font:700 20px/1.2 "Caveat",cursive; }
+    .map-table td { font-size:16.5px; line-height:1.45; }
+    @media (max-width:760px) {
+      /* One column: the aligned grouping cannot span rows, so each OSI layer carries its TCP/IP tag instead. */
+      .stack-grid { grid-template-columns:minmax(0,1fr); }
+      .tcp-block { display:none; }
+      .osi-card .tcp-chip { display:inline-block; }
+    }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">Computer Networks · cn.foundations.models</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>OSI and TCP/IP: two models, one Internet</h1>
+        <p class="outcome">By the end, you should be able to <mark>name every layer with its responsibility and one example protocol</mark>, map OSI onto TCP/IP, and say which layer a failure belongs to.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Predict before you reveal.</strong>
+        <p>Write the seven OSI layers from memory, bottom-up. Then press <em>Hide names</em> below and check yourself against the stack.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">Each layer only knows the layers next to it.</span>
+      <h2>Why the work is split into layers</h2>
+      <p>Moving one web page across the Internet means solving several different problems at once: what the bytes <em>mean</em>, how to make sure nothing is lost, how to find a path across many networks, and how to push bits across this particular wire. Those problems change independently — your Wi-Fi link changes constantly, the format of a web page does not.</p>
+      <p>So networking is split into <strong>layers</strong>. Each layer:</p>
+      <ul>
+        <li>provides a <strong>service</strong> to the layer above it,</li>
+        <li>uses the service of the layer below it,</li>
+        <li>talks to its <strong>peer layer on the other machine</strong> using an agreed <strong>protocol</strong>.</li>
+      </ul>
+      <p>The <strong>interface</strong> between two adjacent layers is the contract. Keep the interface and you can replace a layer's implementation — swap Wi-Fi for Ethernet — without touching anything above it.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Picture 1: the two stacks, lined up</h2>
+      <div class="stack-controls">
+        <span class="group-label">Show:</span>
+        <button type="button" data-model="osi" aria-pressed="false">OSI only</button>
+        <button type="button" data-model="tcp4" aria-pressed="true">TCP/IP · 4 layers</button>
+        <button type="button" data-model="tcp5" aria-pressed="false">TCP/IP · 5-layer variant</button>
+        <button type="button" id="toggle-names" aria-pressed="false">Hide names</button>
+      </div>
+      <div class="stack-grid" id="stack" aria-describedby="stack-caption"></div>
+      <p class="caption" id="stack-caption">Read the TCP/IP side as <strong>groupings</strong>, not new layers: its application layer is OSI layers 5, 6 and 7 stacked together. On a narrow screen, where the columns cannot line up, each OSI layer carries its TCP/IP tag instead. Switch to the 5-layer variant and watch Link split into Link and Physical — some textbooks name it that way, and neither version is wrong.</p>
+      <details class="text-equivalent">
+        <summary>Read the mapping as a table</summary>
+        <table class="map-table">
+          <thead><tr><th scope="col">OSI layer</th><th scope="col">Responsibility</th><th scope="col">TCP/IP layer</th></tr></thead>
+          <tbody>
+            <tr><td>7 Application</td><td>Network services for applications; message meaning</td><td rowspan="3">Application</td></tr>
+            <tr><td>6 Presentation</td><td>Data representation: encoding, compression, encryption</td></tr>
+            <tr><td>5 Session</td><td>Establish, manage and tear down dialogs</td></tr>
+            <tr><td>4 Transport</td><td>Process-to-process delivery; ports; reliability</td><td>Transport</td></tr>
+            <tr><td>3 Network</td><td>Logical addressing and routing across networks</td><td>Internet (or Network)</td></tr>
+            <tr><td>2 Data Link</td><td>One-hop delivery: framing, MAC, error detection</td><td rowspan="2">Link (or Link + Physical in the 5-layer variant)</td></tr>
+            <tr><td>1 Physical</td><td>Raw bits on the medium</td></tr>
+          </tbody>
+        </table>
+      </details>
+    </section>
+
+    <section class="concept-block">
+      <h2>Why two models exist</h2>
+      <p><strong>OSI</strong> is a <em>reference model</em>: seven layers, defined independently of any particular protocol, intended as a precise vocabulary for describing responsibilities. <strong>TCP/IP</strong> is an <em>implementation model</em>: it describes the stack the Internet actually runs, and its layers are defined by the protocols themselves.</p>
+      <p>OSI has separate Session and Presentation layers because those concerns are real. The Internet's protocols never implemented them as separate layers — HTTP manages its own dialog, encoding and compression are application-level conventions, and TLS is used <em>by</em> applications. So in TCP/IP those two layers are folded into the application layer.</p>
+      <p><strong>The line to remember:</strong> OSI won the vocabulary, TCP/IP won the deployment. When an engineer says "that's a layer 3 problem", they are using OSI numbering to describe a TCP/IP stack.</p>
+      <p class="stack-note">Mnemonic for the seven, top-down: <strong>P</strong>lease <strong>D</strong>o <strong>N</strong>ot <strong>T</strong>hrow <strong>S</strong>ausage <strong>P</strong>izza <strong>A</strong>way.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Picture 2: which layer does this failure belong to?</h2>
+      <p>Diagnosing a network problem is mostly the question "how far up the stack did it get?". Pick the layer you think owns each symptom.</p>
+      <div class="drill" id="drill">
+        <p class="drill-symptom" id="drill-symptom"></p>
+        <div class="drill-options" id="drill-options" role="group" aria-label="Choose the responsible layer"></div>
+        <p class="drill-feedback" id="drill-feedback" role="status" aria-live="polite"></p>
+        <div class="drill-nav">
+          <button type="button" id="drill-next">Next symptom</button>
+          <button type="button" id="drill-restart">Restart</button>
+          <span class="drill-status" id="drill-status"></span>
+        </div>
+        <details class="text-equivalent">
+          <summary>Read all seven with answers</summary>
+          <ol>
+            <li>The Wi-Fi link keeps dropping because the signal is too weak to carry bits reliably. — <strong>Physical (1)</strong>: transmitting raw bits over the medium.</li>
+            <li>A received frame has a bad checksum and is discarded. — <strong>Data Link (2)</strong>: framing and error detection on one link.</li>
+            <li>The laptop reaches its own router, but a host on another network is unreachable and the routing table has no matching route. — <strong>Network (3)</strong>: addressing and routing across networks.</li>
+            <li>The server is up, but the connection is refused because nothing is listening on port 443. — <strong>Transport (4)</strong>: delivery to a process, identified by port.</li>
+            <li>A long-running dialog between two applications is torn down and must be re-established. — <strong>Session (5)</strong>: managing dialogs. In TCP/IP there is no separate layer; the application handles it.</li>
+            <li>The two sides disagree about whether the response body is UTF-8 text or gzip-compressed. — <strong>Presentation (6)</strong>: data representation. Also folded into the application layer in TCP/IP.</li>
+            <li>The server answers HTTP 404 for a page that exists. — <strong>Application (7)</strong>: the message itself; everything below it did its job.</li>
+          </ol>
+        </details>
+      </div>
+    </section>
+
+    <section class="concept-block">
+      <h2>Layers that lean on each other</h2>
+      <p>Real problems cross layer boundaries. Three you will meet later in the course:</p>
+      <ul>
+        <li><strong>Name before route:</strong> you cannot route to <code>example.com</code>. An application-layer lookup (DNS) must produce an IP address before the network layer has anything to route. Layers 7 → 3.</li>
+        <li><strong>Link asks for a link address:</strong> to send an IP packet onto a local link, the sender needs the next hop's MAC address — the link layer has to resolve it. Layers 3 → 2.</li>
+        <li><strong>NAT edits two layers at once:</strong> a router rewriting a private address to a public one changes the IP address <em>and</em> the port number. One box, layers 3 and 4.</li>
+      </ul>
+      <p>That is the practical use of the models: not "which box is this", but <em>which responsibility failed</em>, and which other layer it depends on.</p>
+    </section>
+
+    <details class="flashcard">
+      <summary>Self-check: what is the difference between a layer's service and a protocol?</summary>
+      <div class="flashcard-answer">
+        <p>A <strong>service</strong> is what a layer offers to the layer above it on the <em>same</em> machine ("I will deliver your bytes reliably, in order"). A <strong>protocol</strong> is the agreement between <em>peer</em> layers on <em>different</em> machines about format and rules. The service is vertical; the protocol is horizontal.</p>
+      </div>
+    </details>
+
+    <section class="sources">
+      <h2>Look it up, check the idea</h2>
+      <ul>
+        <li>[CNP3] — <a href="https://www.computer-networking.info/">Computer Networking: Principles, Protocols and Practice</a> — layer responsibilities, encapsulation, and how the Internet stack is organised.</li>
+        <li>[GFG-CN-QUESTIONS] — <a href="https://www.geeksforgeeks.org/computer-networks/commonly-asked-computer-networks-interview-questions-set-1">Computer Networks interview questions</a> — used for question style and coverage only; verify claims against CNP3 and the RFCs.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Rough notes are welcome. Clear thinking is the point.</footer>
+  </main>
+  <script src="../../assets/lesson.js"></script>
+  <script>
+    // Aligned OSI / TCP-IP stack with grouping toggles, plus a layer-attribution drill.
+    (() => {
+      "use strict";
+
+      const OSI = [
+        { n: 7, name: "Application", job: "Network services for applications; what the message means", ex: "HTTP, DNS" },
+        { n: 6, name: "Presentation", job: "Data representation: encoding, compression, encryption", ex: "UTF-8, gzip" },
+        { n: 5, name: "Session", job: "Establish, manage and tear down dialogs between applications", ex: "RPC" },
+        { n: 4, name: "Transport", job: "Process-to-process delivery; ports; reliability and ordering", ex: "TCP, UDP" },
+        { n: 3, name: "Network", job: "Logical addressing and routing across many networks", ex: "IP, ICMP" },
+        { n: 2, name: "Data Link", job: "One-hop delivery on a link: framing, MAC, error detection", ex: "Ethernet, Wi-Fi" },
+        { n: 1, name: "Physical", job: "Raw bits on the medium: signals, cables, radio", ex: "cable, radio" }
+      ];
+
+      const MODELS = {
+        tcp4: [
+          { name: "Application", layers: [7, 6, 5], note: "HTTP, DNS, TLS" },
+          { name: "Transport", layers: [4], note: "TCP, UDP" },
+          { name: "Internet", layers: [3], note: "IP, ICMP" },
+          { name: "Link", layers: [2, 1], note: "Ethernet, Wi-Fi, cables" }
+        ],
+        tcp5: [
+          { name: "Application", layers: [7, 6, 5], note: "HTTP, DNS, TLS" },
+          { name: "Transport", layers: [4], note: "TCP, UDP" },
+          { name: "Network", layers: [3], note: "IP, ICMP" },
+          { name: "Link", layers: [2], note: "Ethernet, Wi-Fi" },
+          { name: "Physical", layers: [1], note: "cables, radio" }
+        ]
+      };
+
+      const stack = document.getElementById("stack");
+      const modelButtons = [...document.querySelectorAll("[data-model]")];
+      const toggleNames = document.getElementById("toggle-names");
+      const revealed = new Set();
+      let model = "tcp4";
+      let hideNames = false;
+
+      function renderStack() {
+        stack.textContent = "";
+        stack.toggleAttribute("data-single", model === "osi");
+
+        OSI.forEach((layer) => {
+          const card = document.createElement("div");
+          card.className = "osi-card";
+          card.style.gridRow = String(8 - layer.n);
+          card.style.gridColumn = "1";
+
+          const num = document.createElement("span");
+          num.className = "num";
+          num.textContent = String(layer.n);
+          card.appendChild(num);
+
+          const masked = hideNames && !revealed.has(layer.n);
+          card.toggleAttribute("data-masked", masked);
+
+          if (masked) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "reveal-btn";
+            button.textContent = "reveal layer " + layer.n;
+            button.setAttribute("aria-label", "Reveal the name of OSI layer " + layer.n);
+            button.addEventListener("click", () => { revealed.add(layer.n); renderStack(); });
+            card.appendChild(button);
+          } else {
+            const name = document.createElement("span");
+            name.className = "name";
+            name.textContent = layer.name;
+            card.appendChild(name);
+          }
+
+          const job = document.createElement("span");
+          job.className = "job";
+          job.textContent = layer.job;
+          card.appendChild(job);
+
+          const ex = document.createElement("span");
+          ex.className = "ex";
+          ex.textContent = "e.g. " + layer.ex;
+          card.appendChild(ex);
+
+          if (model !== "osi") {
+            const group = MODELS[model].find((block) => block.layers.includes(layer.n));
+            if (group) {
+              const chip = document.createElement("span");
+              chip.className = "tcp-chip";
+              chip.textContent = "TCP/IP: " + group.name;
+              card.appendChild(chip);
+            }
+          }
+
+          stack.appendChild(card);
+        });
+
+        if (model !== "osi") {
+          MODELS[model].forEach((block) => {
+            const el = document.createElement("div");
+            el.className = "tcp-block";
+            el.dataset.mapped = String(block.layers.length);
+            el.style.gridColumn = "2";
+            el.style.gridRow = (8 - Math.max(...block.layers)) + " / span " + block.layers.length;
+
+            const name = document.createElement("span");
+            name.className = "tname";
+            name.textContent = block.name;
+            el.appendChild(name);
+
+            const note = document.createElement("span");
+            note.className = "tnote";
+            note.textContent = block.layers.length > 1
+              ? "OSI " + block.layers.join(" + ") + " · " + block.note
+              : "OSI " + block.layers[0] + " · " + block.note;
+            el.appendChild(note);
+
+            stack.appendChild(el);
+          });
+        }
+
+        modelButtons.forEach((button) => {
+          button.setAttribute("aria-pressed", String(button.dataset.model === model));
+        });
+        toggleNames.setAttribute("aria-pressed", String(hideNames));
+        toggleNames.textContent = hideNames ? "Show names" : "Hide names";
+      }
+
+      modelButtons.forEach((button) => {
+        button.addEventListener("click", () => { model = button.dataset.model; renderStack(); });
+      });
+      toggleNames.addEventListener("click", () => {
+        hideNames = !hideNames;
+        revealed.clear();
+        renderStack();
+      });
+
+      renderStack();
+
+      // Drill: one symptom, seven layer buttons, immediate reason.
+      const SYMPTOMS = [
+        { layer: 1, text: "The Wi-Fi link keeps dropping because the signal is too weak to carry bits reliably.", why: "Transmitting raw bits over the medium is the physical layer's job. Nothing above it can fix a signal that cannot be decoded." },
+        { layer: 2, text: "A received frame has a bad checksum and is discarded.", why: "Framing and error detection on a single link belong to the data link layer." },
+        { layer: 3, text: "The laptop reaches its own router, but a host on another network is unreachable and the routing table has no matching route.", why: "Choosing a path across networks, using IP addresses, is the network layer. The data link layer only knows about the next hop." },
+        { layer: 4, text: "The server is up, but the connection is refused because nothing is listening on port 443.", why: "Delivery to a specific process, identified by a port, is the transport layer. The machine was reachable; the process was not." },
+        { layer: 5, text: "A long-running dialog between two applications is torn down and must be re-established.", why: "Managing dialogs is the session layer. Worth noting: TCP/IP has no separate session layer, so the application handles this itself." },
+        { layer: 6, text: "The two sides disagree about whether the response body is UTF-8 text or gzip-compressed.", why: "Encoding, compression and encryption are presentation-layer concerns — also folded into the application layer in TCP/IP." },
+        { layer: 7, text: "The server answers HTTP 404 for a page that exists.", why: "The message meaning is the application layer's business. Every layer below it delivered correctly; the answer is an application-level statement." }
+      ];
+      const ORDER = [6, 2, 7, 1, 4, 3, 5];
+
+      const symptomEl = document.getElementById("drill-symptom");
+      const optionsEl = document.getElementById("drill-options");
+      const feedbackEl = document.getElementById("drill-feedback");
+      const nextBtn = document.getElementById("drill-next");
+      const restartBtn = document.getElementById("drill-restart");
+      const statusEl = document.getElementById("drill-status");
+
+      let index = 0;
+      let score = 0;
+      let answered = false;
+
+      function renderQuestion() {
+        const current = SYMPTOMS[ORDER[index]];
+        answered = false;
+        symptomEl.textContent = "Symptom " + (index + 1) + " of " + ORDER.length + ": " + current.text;
+        optionsEl.textContent = "";
+        OSI.forEach((layer) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = layer.n + " " + layer.name;
+          button.dataset.layer = String(layer.n);
+          button.addEventListener("click", () => choose(layer.n, button));
+          optionsEl.appendChild(button);
+        });
+        feedbackEl.textContent = "Pick the layer you think owns this symptom.";
+        feedbackEl.dataset.verdict = "idle";
+        nextBtn.disabled = true;
+        nextBtn.textContent = index === ORDER.length - 1 ? "Finish" : "Next symptom";
+        statusEl.textContent = "Score: " + score + " / " + index;
+      }
+
+      function choose(picked, button) {
+        if (answered) return;
+        answered = true;
+        const current = SYMPTOMS[ORDER[index]];
+        const correct = picked === current.layer;
+        if (correct) score += 1;
+        const right = optionsEl.querySelector('[data-layer="' + current.layer + '"]');
+        if (right) right.dataset.state = "correct";
+        if (!correct) button.dataset.state = "wrong";
+        feedbackEl.dataset.verdict = correct ? "correct" : "wrong";
+        feedbackEl.textContent = (correct ? "Correct — " : "Not quite — it is layer " + current.layer + ", " + OSI.find(l => l.n === current.layer).name + ". ") + current.why;
+        nextBtn.disabled = false;
+        statusEl.textContent = "Score: " + score + " / " + (index + 1);
+      }
+
+      nextBtn.addEventListener("click", () => {
+        if (index < ORDER.length - 1) {
+          index += 1;
+          renderQuestion();
+          return;
+        }
+        // Last symptom already answered: show the closing result instead of re-asking it.
+        feedbackEl.dataset.verdict = "";
+        feedbackEl.textContent = "Drill complete: " + score + " / " + ORDER.length + ". Press Restart to run it again, or hide the names in Picture 1 and practise recall.";        nextBtn.disabled = true;
+      });
+      restartBtn.addEventListener("click", () => { index = 0; score = 0; renderQuestion(); });
+
+      renderQuestion();
+    })();
+  </script>
+</body>
+</html>
