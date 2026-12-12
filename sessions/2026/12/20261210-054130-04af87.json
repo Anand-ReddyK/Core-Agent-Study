@@ -11,7 +11,7 @@
   "started_at": "2026-12-10T05:41:30Z",
   "ended_at": "2026-12-10T06:46:07Z",
   "closed_at": "2026-12-10T06:46:07Z",
-  "active_seconds": 3877,
+  "active_seconds": 2672,
   "segments": [
     {
       "started_at": "2026-12-10T05:41:30Z",
@@ -298,7 +298,36 @@
         "interrupted": false,
         "active_seconds": 3877
       }
+    },
+    {
+      "event_id": "e4d3b01c7ad8",
+      "timestamp": "2026-12-11T11:52:17Z",
+      "type": "time_correction",
+      "message": "Active time corrected 3877s -> 2672s (idle-gap cap applied (policy session.idle_gap_minutes=10))",
+      "session_id": "20261210-054130-04af87",
+      "mode": "learn",
+      "targets": [
+        "os.foundations.role"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "old_seconds": 3877,
+        "new_seconds": 2672,
+        "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+        "source": "backfill"
+      }
     }
   ],
-  "summary": "Learned os.foundations.role end to end: OS as resource manager/arbitrator/virtualization provider; kernel vs whole OS; CPU time-sharing via timer interrupt, scheduler, context switch; virtual memory with per-process page tables and MMU translation; dual-mode operation (user/kernel), the three kernel entries (interrupt, exception/fault, system call), trap mechanics, and process lifecycle (fork/exec, brk/mmap + demand paging teaser, exit and reclamation). Built artifacts/lessons/os/os.foundations.role.html (3 SVG visuals incl. animated scheduler sim, terminology reviewed to standard interview vocabulary per new AGENTS.md rule). 5 assessments: 2.0, 2.5, 3.0, 3.5, 2.0 — solid Part A explanation, process lifecycle and demand paging still weak. 5 flashcards, 2 durable notes. Next: os.foundations.system-calls."
+  "summary": "Learned os.foundations.role end to end: OS as resource manager/arbitrator/virtualization provider; kernel vs whole OS; CPU time-sharing via timer interrupt, scheduler, context switch; virtual memory with per-process page tables and MMU translation; dual-mode operation (user/kernel), the three kernel entries (interrupt, exception/fault, system call), trap mechanics, and process lifecycle (fork/exec, brk/mmap + demand paging teaser, exit and reclamation). Built artifacts/lessons/os/os.foundations.role.html (3 SVG visuals incl. animated scheduler sim, terminology reviewed to standard interview vocabulary per new AGENTS.md rule). 5 assessments: 2.0, 2.5, 3.0, 3.5, 2.0 — solid Part A explanation, process lifecycle and demand paging still weak. 5 flashcards, 2 durable notes. Next: os.foundations.system-calls.",
+  "time_corrections": [
+    {
+      "timestamp": "2026-12-11T11:52:17Z",
+      "old_seconds": 3877,
+      "new_seconds": 2672,
+      "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+      "source": "backfill"
+    }
+  ]
 }

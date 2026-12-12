@@ -11,7 +11,7 @@
   "started_at": "2026-12-09T13:07:50Z",
   "ended_at": "2026-12-09T13:43:01Z",
   "closed_at": "2026-12-09T13:43:01Z",
-  "active_seconds": 2111,
+  "active_seconds": 1284,
   "segments": [
     {
       "started_at": "2026-12-09T13:07:50Z",
@@ -198,7 +198,36 @@
         "interrupted": false,
         "active_seconds": 2111
       }
+    },
+    {
+      "event_id": "24038a62b2d1",
+      "timestamp": "2026-12-11T11:52:17Z",
+      "type": "time_correction",
+      "message": "Active time corrected 2111s -> 1284s (idle-gap cap applied (policy session.idle_gap_minutes=10))",
+      "session_id": "20261209-130750-115870",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.purpose"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "old_seconds": 2111,
+        "new_seconds": 1284,
+        "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+        "source": "backfill"
+      }
     }
   ],
-  "summary": "Taught DBMS purpose and advantages via a library app orientation and a bank-transfer application check. Learner independently identified lost-update races, missing schema enforcement, and crash risk; taught recovery/durability (transactions, log-before-commit), redundancy/single source of truth, access control, and audit value (constraints + log, not query speed). Scored 3/4 on both checks (recall and application); gaps closed in teaching: naming atomicity explicitly and audit-trail reasoning. 3 notes, 3 flashcards, 1 step-trace + comparison lesson artifact recorded."
+  "summary": "Taught DBMS purpose and advantages via a library app orientation and a bank-transfer application check. Learner independently identified lost-update races, missing schema enforcement, and crash risk; taught recovery/durability (transactions, log-before-commit), redundancy/single source of truth, access control, and audit value (constraints + log, not query speed). Scored 3/4 on both checks (recall and application); gaps closed in teaching: naming atomicity explicitly and audit-trail reasoning. 3 notes, 3 flashcards, 1 step-trace + comparison lesson artifact recorded.",
+  "time_corrections": [
+    {
+      "timestamp": "2026-12-11T11:52:17Z",
+      "old_seconds": 2111,
+      "new_seconds": 1284,
+      "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+      "source": "backfill"
+    }
+  ]
 }

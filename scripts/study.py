@@ -97,7 +97,16 @@ def blank_progress() -> dict:
     }
 
 
-def active_seconds(segments: list[dict]) -> int:
+def active_seconds(segments: list[dict], events: list[dict] | None = None,
+                   idle_gap_seconds: float | None = None) -> int:
+    """Active time inside a session's segments.
+
+    Without events and a cap this is plain wall-clock time. With them, every gap
+    between recorded events counts as at most the cap, so idle time is not
+    recorded as study time.
+    """
+    if events is not None and idle_gap_seconds is not None:
+        return int(engaged_seconds(segments, events, idle_gap_seconds))
     total = 0.0
     for segment in segments:
         start = parse_time(segment.get("started_at"))
@@ -105,6 +114,23 @@ def active_seconds(segments: list[dict]) -> int:
         if start and end:
             total += max(0.0, (end - start).total_seconds())
     return int(total)
+
+
+def engaged_seconds(segments: list[dict], events: list[dict], idle_gap_seconds: float) -> float:
+    """Segment time with each gap between recorded events capped."""
+    if idle_gap_seconds <= 0:
+        raise ValueError("idle gap cap must be positive")
+    stamps = sorted({stamp for stamp in (parse_time(event.get("timestamp")) for event in events) if stamp})
+    total = 0.0
+    for segment in segments:
+        start = parse_time(segment.get("started_at"))
+        end = parse_time(segment.get("ended_at"))
+        if not start or not end:
+            continue
+        points = [start, *[stamp for stamp in stamps if start < stamp < end], end]
+        for earlier, later in zip(points, points[1:]):
+            total += min(max((later - earlier).total_seconds(), 0.0), idle_gap_seconds)
+    return total
 
 
 class Study:
@@ -238,6 +264,29 @@ class Study:
 
     def session_path(self, session: dict) -> Path:
         return self.root / session["path"]
+
+    def idle_gap_seconds(self) -> float | None:
+        minutes = self.policy.get("session", {}).get("idle_gap_minutes")
+        return None if minutes is None else float(minutes) * 60
+
+    def find_session(self, session_id: str) -> dict:
+        for path in sorted((self.root / "sessions").glob("**/*.json")):
+            session = load_json(path)
+            if session and session.get("id") == session_id:
+                return session
+        raise ValueError(f"unknown session {session_id}")
+
+    def time_corrections(self) -> dict[str, int]:
+        """Latest corrected active seconds per session id."""
+        corrections: dict[str, int] = {}
+        for event in self.activity():
+            if event.get("type") != "time_correction":
+                continue
+            session_id = event.get("session_id")
+            seconds = event.get("data", {}).get("new_seconds")
+            if session_id and isinstance(seconds, (int, float)):
+                corrections[session_id] = int(seconds)
+        return corrections
 
     def current_session(self) -> dict | None:
         pointer = load_json(self.current_path, {"active": None}).get("active")
@@ -503,7 +552,10 @@ class Study:
         effective_iso = iso(effective)
         if session["segments"] and session["segments"][-1]["ended_at"] is None:
             session["segments"][-1]["ended_at"] = effective_iso
-        session["active_seconds"] = active_seconds(session["segments"])
+        session["wall_seconds"] = active_seconds(session["segments"])
+        session["active_seconds"] = active_seconds(
+            session["segments"], session.get("events", []), self.idle_gap_seconds()
+        )
         session["ended_at"] = effective_iso
         session["closed_at"] = iso(now_utc())
         session["status"] = "interrupted" if interrupted else "finished"
@@ -518,12 +570,63 @@ class Study:
         self.save_progress()
         self.log_activity(session, "session_finish", summary.strip(), session["targets"], {
             "interrupted": interrupted, "active_seconds": session["active_seconds"],
+            "wall_seconds": session["wall_seconds"],
         }, timestamp=iso(now_utc()))
         self.write_session(session)
         write_json(self.current_path, {"active": None})
         self.generate_dashboard()
         self.generate_flashcards_data()
         return session
+
+    def apply_time_correction(self, session: dict, new_seconds: int, reason: str, source: str) -> dict:
+        """Append a time correction; the original value stays in the record."""
+        old_seconds = int(session.get("active_seconds") or 0)
+        if new_seconds == old_seconds:
+            return {"session_id": session["id"], "old_seconds": old_seconds, "new_seconds": new_seconds, "changed": False}
+        session.setdefault("time_corrections", []).append({
+            "timestamp": iso(now_utc()), "old_seconds": old_seconds,
+            "new_seconds": new_seconds, "reason": reason, "source": source,
+        })
+        session["active_seconds"] = new_seconds
+        self.log_activity(
+            session, "time_correction",
+            f"Active time corrected {old_seconds}s -> {new_seconds}s ({reason})",
+            session.get("targets", []),
+            {"old_seconds": old_seconds, "new_seconds": new_seconds, "reason": reason, "source": source},
+        )
+        return {"session_id": session["id"], "old_seconds": old_seconds, "new_seconds": new_seconds, "changed": True}
+
+    def retime(self, session_id: str | None, minutes: int | None, reason: str, apply_all: bool = False) -> list[dict]:
+        """Correct recorded active time. Corrections are appended, never rewritten."""
+        results = []
+        if apply_all:
+            cap = self.idle_gap_seconds()
+            if cap is None:
+                raise ValueError("policy session.idle_gap_minutes is not set; there is nothing to recompute")
+            for path in sorted((self.root / "sessions").glob("**/*.json")):
+                session = load_json(path)
+                if not session or session.get("status") not in {"finished", "interrupted"}:
+                    continue
+                if session.get("mode") == "external":
+                    continue  # declared minutes, not measured segments
+                new_seconds = active_seconds(session["segments"], session.get("events", []), cap)
+                results.append(self.apply_time_correction(
+                    session, new_seconds, reason.strip() or "idle-gap cap applied", "backfill"
+                ))
+        else:
+            if not session_id:
+                raise ValueError("--session is required unless --all is used")
+            if minutes is None or minutes <= 0:
+                raise ValueError("minutes must be a positive integer")
+            if not reason.strip():
+                raise ValueError("a reason is required for a manual retime")
+            session = self.find_session(session_id)
+            if session.get("status") not in {"finished", "interrupted"}:
+                raise ValueError("only closed sessions can be retimed; finish the session first")
+            results.append(self.apply_time_correction(session, minutes * 60, reason.strip(), "manual"))
+        self.generate_dashboard()
+        self.generate_flashcards_data()
+        return results
 
     def external(self, targets: list[str], minutes: int, text: str) -> dict:
         self.require_targets(targets)
@@ -768,6 +871,7 @@ class Study:
             warnings.append({"kind": "interview-loop", "title": "Interview loop", "detail": f"{interview_count} interviews in {settings['analysis_window_days']} days with no learn/revise session."})
         subject_sessions = Counter()
         subject_seconds = Counter()
+        corrections = self.time_corrections()
         for event in starts:
             for subject in event.get("subjects", []):
                 subject_sessions[subject] += 1
@@ -775,6 +879,7 @@ class Study:
             if event["type"] not in {"session_finish", "external_study"}:
                 continue
             seconds = event.get("data", {}).get("active_seconds", event.get("data", {}).get("minutes", 0) * 60)
+            seconds = corrections.get(event.get("session_id"), seconds)
             for subject in event.get("subjects", []):
                 subject_seconds[subject] += seconds
         total = sum(subject_sessions.values())
@@ -809,6 +914,7 @@ class Study:
 
     def dashboard_daily_activity(self) -> list[dict]:
         daily = {}
+        corrections = self.time_corrections()
         for event in self.activity():
             timestamp = parse_time(event.get("timestamp"))
             if timestamp is None:
@@ -817,8 +923,10 @@ class Study:
             seconds = 0
             if event_type == "session_finish":
                 seconds = int(event.get("data", {}).get("active_seconds") or 0)
+                seconds = corrections.get(event.get("session_id"), seconds)
             elif event_type == "external_study":
                 seconds = int(event.get("data", {}).get("minutes") or 0) * 60
+                seconds = corrections.get(event.get("session_id"), seconds)
             is_assessment = event_type == "assessment"
             if seconds <= 0 and not is_assessment:
                 continue
@@ -858,6 +966,8 @@ class Study:
             "generated_at": iso(now_utc()), "target": self.policy["default_target"],
             "subjects": subjects, "subtopics": topics, "suggestions": self.suggestions(),
             "anomalies": self.anomalies(), "activity": activity[-limit:], "daily_activity": self.dashboard_daily_activity(),
+            "time_corrections": self.time_corrections(),
+            "policy": {"idle_gap_minutes": self.policy.get("session", {}).get("idle_gap_minutes")},
             "artifacts": lessons, "source_links": self.source_links(),
             "current_session": load_json(self.current_path, {"active": None})["active"],
         }
@@ -953,6 +1063,11 @@ def build_parser() -> argparse.ArgumentParser:
     event.add_argument("--message", required=True)
     event.add_argument("--targets", type=comma_targets, default=[])
     event.add_argument("--standalone", action="store_true")
+    retime = sub.add_parser("retime")
+    retime.add_argument("--session")
+    retime.add_argument("--minutes", type=int)
+    retime.add_argument("--reason", default="")
+    retime.add_argument("--all", action="store_true")
     sub.add_parser("dashboard")
     return parser
 
@@ -1016,6 +1131,8 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "event":
             study.event(args.type, args.message, args.targets, args.standalone)
             print("Event recorded")
+        elif args.command == "retime":
+            print_json(study.retime(args.session, args.minutes, args.reason, args.all))
         elif args.command == "dashboard":
             print(study.generate_dashboard().relative_to(study.root))
     except (ValueError, KeyError, json.JSONDecodeError) as error:

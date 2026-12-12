@@ -5,6 +5,7 @@
     "default_minutes": 30,
     "short_minutes": 15,
     "long_minutes": 45,
+    "idle_gap_minutes": 10,
     "max_new_subtopics_per_session": 1,
     "action_estimates_minutes": {
       "LEARN_NEXT": 25,

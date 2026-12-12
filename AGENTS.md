@@ -66,6 +66,7 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 | `external` | `--targets` (comma-separated), `--minutes` (int), `--note` | all required |
 | `artifact` | `--target`, `--path`; `--standalone` (flag) | |
 | `event` | `--type`, `--message`; `--targets` (comma-separated); `--standalone` (flag) | |
+| `retime` | `--session` (id) with `--minutes` (int) and `--reason`; or `--all` (flag) | appends a `time_correction` event and updates the session; `--all` recomputes closed sessions under `session.idle_gap_minutes` |
 
 Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. Keep `state/activity.jsonl` as the combined chronological record; do not rewrite history to hide anomalies.
 

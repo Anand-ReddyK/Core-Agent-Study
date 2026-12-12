@@ -274,6 +274,97 @@ class StudyTestCase(unittest.TestCase):
         self.assertEqual(self.study.progress["subtopics"][NEXT]["assessments"], 0)
         self.study.finish("Scope check")
 
+    def test_engaged_time_caps_idle_gaps_between_events(self):
+        segments = [{"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z"}]
+        events = [
+            {"timestamp": "2026-01-01T10:00:00Z"},
+            {"timestamp": "2026-01-01T10:05:00Z"},
+            {"timestamp": "2026-01-01T11:30:00Z"},
+            {"timestamp": "2026-01-01T11:35:00Z"},
+        ]
+        # 5 min + 85 min capped to 10 + 5 min + 25 min capped to 10 = 30 minutes.
+        self.assertEqual(active_seconds(segments, events, 600), 1800)
+        self.assertEqual(active_seconds(segments), 7200)
+
+    def test_engaged_time_handles_multiple_segments_and_rejects_bad_cap(self):
+        segments = [
+            {"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T10:10:00Z"},
+            {"started_at": "2026-01-01T12:00:00Z", "ended_at": "2026-01-01T12:10:00Z"},
+        ]
+        events = [{"timestamp": "2026-01-01T10:10:00Z"}, {"timestamp": "2026-01-01T12:00:00Z"}]
+        self.assertEqual(active_seconds(segments, events, 600), 1200)
+        with self.assertRaises(ValueError):
+            active_seconds(segments, events, 0)
+
+    def test_finish_records_engaged_and_wall_time(self):
+        self.study.start("learn", [TARGET])
+        session = self.study.current_session()
+        session["segments"][-1]["ended_at"] = "2026-01-01T12:00:00Z"
+        session["segments"][-1]["started_at"] = "2026-01-01T10:00:00Z"
+        session["events"] = [
+            {"timestamp": "2026-01-01T10:00:00Z", "type": "session_start"},
+            {"timestamp": "2026-01-01T10:04:00Z", "type": "note"},
+        ]
+        self.study.write_session(session)
+        finished = self.study.finish("Engaged time check")
+        self.assertEqual(finished["wall_seconds"], 7200)
+        # 4 minutes of recorded activity plus a capped 2-hour tail.
+        self.assertEqual(finished["active_seconds"], 840)
+
+    def test_manual_retime_appends_correction_and_dashboard_uses_it(self):
+        self.study.start("learn", [TARGET])
+        session = self.study.current_session()
+        session["segments"][-1] = {"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z"}
+        session["events"] = [
+            {"timestamp": "2026-01-01T10:00:00Z", "type": "session_start"},
+            {"timestamp": "2026-01-01T10:03:00Z", "type": "note"},
+        ]
+        self.study.write_session(session)
+        finished = self.study.finish("Retime check")
+        self.assertEqual(self.study.dashboard_payload()["daily_activity"][-1]["learn_seconds"], finished["active_seconds"])
+        results = self.study.retime(finished["id"], 20, "Real study time was 20 minutes")
+        self.assertTrue(results[0]["changed"])
+        stored = self.study.find_session(finished["id"])
+        self.assertEqual(stored["active_seconds"], 1200)
+        self.assertEqual(len(stored["time_corrections"]), 1)
+        self.assertEqual(self.study.activity()[-1]["type"], "time_correction")
+        self.assertEqual(self.study.time_corrections()[finished["id"]], 1200)
+        self.assertEqual(self.study.dashboard_payload()["daily_activity"][-1]["learn_seconds"], 1200)
+
+    def test_retime_rejects_open_sessions_and_bad_input(self):
+        session = self.study.start("learn", [TARGET])
+        with self.assertRaises(ValueError):
+            self.study.retime(session["id"], 20, "Still open")
+        with self.assertRaises(ValueError):
+            self.study.retime("does-not-exist", 20, "Unknown session")
+        self.study.finish("Closed")
+        with self.assertRaises(ValueError):
+            self.study.retime(session["id"], 0, "Zero minutes")
+        with self.assertRaises(ValueError):
+            self.study.retime(session["id"], 20, "")
+
+    def test_retime_all_recomputes_closed_sessions_and_skips_external(self):
+        legacy = {
+            "schema_version": 1, "id": "20260101-100000-abc123",
+            "path": "sessions/2026/01/20260101-100000-abc123.json",
+            "mode": "learn", "owner": "learn", "targets": [TARGET], "status": "finished",
+            "started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z",
+            "closed_at": "2026-01-01T12:00:00Z", "active_seconds": 7200,
+            "segments": [{"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z"}],
+            "events": [
+                {"timestamp": "2026-01-01T10:00:00Z", "type": "session_start"},
+                {"timestamp": "2026-01-01T10:03:00Z", "type": "note"},
+            ],
+            "summary": "Recorded before the idle-gap cap existed",
+        }
+        write_json(self.root / legacy["path"], legacy)
+        external = self.study.external([TARGET], 45, "Read a chapter")
+        results = self.study.retime(None, None, "", True)
+        self.assertTrue(any(item["session_id"] == legacy["id"] and item["changed"] for item in results))
+        self.assertEqual(self.study.find_session(legacy["id"])["active_seconds"], 780)
+        self.assertFalse(any(item["session_id"] == external["id"] for item in results))
+        self.assertEqual(self.study.find_session(external["id"])["active_seconds"], 45 * 60)
+
 
 if __name__ == "__main__":
     unittest.main()

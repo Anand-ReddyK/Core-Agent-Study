@@ -11,7 +11,7 @@
   "started_at": "2026-12-09T18:06:55Z",
   "ended_at": "2026-12-09T18:33:52Z",
   "closed_at": "2026-12-09T18:33:52Z",
-  "active_seconds": 1617,
+  "active_seconds": 1484,
   "segments": [
     {
       "started_at": "2026-12-09T18:06:55Z",
@@ -168,7 +168,36 @@
         "interrupted": false,
         "active_seconds": 1617
       }
+    },
+    {
+      "event_id": "b6988bbea297",
+      "timestamp": "2026-12-11T11:52:17Z",
+      "type": "time_correction",
+      "message": "Active time corrected 1617s -> 1484s (idle-gap cap applied (policy session.idle_gap_minutes=10))",
+      "session_id": "20261209-180655-ead0d1",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.objects"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "old_seconds": 1617,
+        "new_seconds": 1484,
+        "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+        "source": "backfill"
+      }
     }
   ],
-  "summary": "Learned oop.foundations.objects: class vs objects, per-object state vs shared behaviour, identity vs value equality (assessed recall 3, reference-aliasing application 4, ShoppingCart design application 3). Covered derived state, quantity ownership, entity vs value object. Misconceptions fixed: methods are not copied per instance; identity question initially skipped. Next: encapsulation (oop.foundations.encapsulation) or spaced review of this subtopic."
+  "summary": "Learned oop.foundations.objects: class vs objects, per-object state vs shared behaviour, identity vs value equality (assessed recall 3, reference-aliasing application 4, ShoppingCart design application 3). Covered derived state, quantity ownership, entity vs value object. Misconceptions fixed: methods are not copied per instance; identity question initially skipped. Next: encapsulation (oop.foundations.encapsulation) or spaced review of this subtopic.",
+  "time_corrections": [
+    {
+      "timestamp": "2026-12-11T11:52:17Z",
+      "old_seconds": 1617,
+      "new_seconds": 1484,
+      "reason": "idle-gap cap applied (policy session.idle_gap_minutes=10)",
+      "source": "backfill"
+    }
+  ]
 }

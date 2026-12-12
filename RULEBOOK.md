@@ -64,6 +64,14 @@ Every learning, revision, external-study, and interview session uses the recorde
 
 The session file is the detailed record; `state/activity.jsonl` is the cross-session learning graph. Progress is current derived state, not a replacement for history.
 
+## Engaged time and corrections
+
+Active time measures engagement, not wall-clock. Within a session, each gap between recorded events counts as at most `session.idle_gap_minutes` from `policy.json`; the head before the first event and the tail after the last event are capped the same way. `pause`/`resume` remain available for a deliberate break but are no longer required to keep idle time out of the record. `finish` stores both values: `active_seconds` (engaged) and `wall_seconds` (raw segments).
+
+External study is a declared duration and is never recomputed.
+
+Recorded time can be corrected without rewriting history. `retime` appends a `time_correction` event carrying the old value, the new value, and the reason, and the session file keeps a `time_corrections` list. The dashboard and anomaly totals use the newest correction for a session. `retime --all` recomputes every closed session under the current idle-gap cap and appends a correction wherever the value changes.
+
 ## Review scheduling
 
 A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json`.
