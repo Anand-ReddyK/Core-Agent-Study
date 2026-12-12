@@ -134,6 +134,96 @@
       "due_at": "2026-12-11T06:51:55Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-9f9af9cd47",
+      "target": "cn.foundations.models",
+      "front": "Name the 7 OSI layers, bottom-up.",
+      "back": "Physical, Data Link, Network, Transport, Session, Presentation, Application. (Top-down mnemonic: Please Do Not Throw Sausage Pizza Away.)",
+      "created_at": "2026-12-11T11:01:10Z",
+      "due_at": "2026-12-11T11:01:10Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-1caa231fd3",
+      "target": "cn.foundations.models",
+      "front": "Which OSI layers collapse into the TCP/IP application layer?",
+      "back": "Session, Presentation and Application (5, 6, 7). TCP/IP has no separate session or presentation layer; those concerns are handled by application protocols and libraries such as TLS.",
+      "created_at": "2026-12-11T11:01:10Z",
+      "due_at": "2026-12-11T11:01:10Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-f9cf18fcc3",
+      "target": "cn.foundations.models",
+      "front": "OSI model vs TCP/IP model: what distinguishes them?",
+      "back": "OSI = 7-layer reference model, protocol-independent, used as the vocabulary for describing responsibilities and failures. TCP/IP = 4- or 5-layer implementation model describing the stack the Internet actually runs. OSI won the vocabulary; TCP/IP won deployment.",
+      "created_at": "2026-12-11T11:01:10Z",
+      "due_at": "2026-12-11T11:01:10Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-5754accb71",
+      "target": "cn.foundations.models",
+      "front": "What question does the network layer answer, and what does the transport layer answer?",
+      "back": "Network: which machine (IP address). Transport: which process on that machine (port number).",
+      "created_at": "2026-12-11T11:01:10Z",
+      "due_at": "2026-12-11T11:01:10Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-d44cc1bc99",
+      "target": "cn.foundations.models",
+      "front": "How does the scope of delivery differ between the data link layer and the network layer?",
+      "back": "Data link: delivery across one link/hop using MAC addresses, with framing and error detection. Network: delivery across many networks using IP addresses and routing. A router rebuilds the link frame at every hop while the IP packet survives.",
+      "created_at": "2026-12-11T11:01:10Z",
+      "due_at": "2026-12-11T11:01:10Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-67a50d8653",
+      "target": "db.foundations.relational",
+      "front": "Relational term for a row / column / header definition?",
+      "back": "Tuple / attribute / relation schema",
+      "created_at": "2026-12-12T05:46:13Z",
+      "due_at": "2026-12-12T05:46:13Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-ec160bb6c4",
+      "target": "db.foundations.relational",
+      "front": "How do you find rows where a column is missing (NULL) in SQL?",
+      "back": "WHERE col IS NULL (not = NULL, because NULL is unknown and comparisons with it are UNKNOWN)",
+      "created_at": "2026-12-12T06:07:56Z",
+      "due_at": "2026-12-12T06:07:56Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-99480a22c6",
+      "target": "db.foundations.relational",
+      "front": "Terminology (good to know): super key vs candidate key?",
+      "back": "Super key: any set of attributes that uniquely identifies a tuple. Candidate key: a minimal super key (remove any attribute and uniqueness breaks).",
+      "created_at": "2026-12-12T06:07:56Z",
+      "due_at": "2026-12-12T06:07:56Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-7de29a98a8",
+      "target": "db.foundations.relational",
+      "front": "Terminology (good to know): degree vs cardinality of a relation?",
+      "back": "Degree = number of attributes (columns). Cardinality = number of tuples (rows).",
+      "created_at": "2026-12-12T06:07:56Z",
+      "due_at": "2026-12-12T06:07:56Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }

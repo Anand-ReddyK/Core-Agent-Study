@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "id": "20261212-054029-ac9af7",
+  "path": "sessions/2026/12/20261212-054029-ac9af7.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "db.foundations.relational"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-12T05:40:29Z",
+  "ended_at": "2026-12-12T06:07:56Z",
+  "closed_at": "2026-12-12T06:07:56Z",
+  "active_seconds": 1211,
+  "segments": [
+    {
+      "started_at": "2026-12-12T05:40:29Z",
+      "ended_at": "2026-12-12T06:07:56Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "0df9c7955b41",
+      "timestamp": "2026-12-12T05:40:29Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "317339d25ea6",
+      "timestamp": "2026-12-12T05:46:11Z",
+      "type": "assessment",
+      "message": "Map spreadsheet row/column/table/header to database terms",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "score": 2.5,
+        "answer_summary": "Said row=record, column=field, table=table, header=names and types; did not use tuple/attribute/relation/schema; correctly guessed constraints sit on top of type",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "854c0da8b474",
+      "timestamp": "2026-12-12T05:46:11Z",
+      "type": "assessment",
+      "message": "Degree and cardinality of student relation with 5 students",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "3 attributes, 5 tuples, called cardinality; did not name degree explicitly",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T05:46:11Z"
+      }
+    },
+    {
+      "event_id": "9236afef1465",
+      "timestamp": "2026-12-12T05:46:13Z",
+      "type": "note",
+      "message": "Relational terms: row=tuple, column=attribute, table=relation (SQL: table), header=relation schema, type=domain. Degree=number of attributes; cardinality=number of tuples. Constraints (NOT NULL, UNIQUE, PRIMARY KEY) sit on top of the domain.",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "note_path": "notes/db/db.foundations/db.foundations.relational.md"
+      }
+    },
+    {
+      "event_id": "80586b150fde",
+      "timestamp": "2026-12-12T05:46:13Z",
+      "type": "flashcard",
+      "message": "Relational term for a row / column / header definition?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "card_id": "card-67a50d8653"
+      }
+    },
+    {
+      "event_id": "a5a14fc695d3",
+      "timestamp": "2026-12-12T06:03:29Z",
+      "type": "assessment",
+      "message": "Which of name, age, student_id can be the primary key of student, and why?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "score": 3.5,
+        "answer_summary": "student_id: every student has one, unique per student. name/age repeat. PK must be unique and NOT NULL; nullable fields cannot be PK. Used primary key, unique, NULL correctly.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T05:46:11Z"
+      }
+    },
+    {
+      "event_id": "5f366191b45a",
+      "timestamp": "2026-12-12T06:05:34Z",
+      "type": "assessment",
+      "message": "Does SELECT * FROM student WHERE age = NULL return rows where age is NULL?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "score": 1.0,
+        "answer_summary": "Said yes: treated = NULL as a search for null values. Did not recognise that comparison with NULL yields UNKNOWN, so no rows match.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T06:03:29Z"
+      }
+    },
+    {
+      "event_id": "d0a20eb47557",
+      "timestamp": "2026-12-12T06:07:55Z",
+      "type": "assessment",
+      "message": "Which query finds processes with no parent: parent_pid = NULL or parent_pid IS NULL?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "score": 3.5,
+        "answer_summary": "IS NULL. NULL is unknown, not a value, so = cannot match it; WHERE keeps only TRUE rows. Wording said 'ease' for IS.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T06:05:34Z"
+      }
+    },
+    {
+      "event_id": "c84c23f8474a",
+      "timestamp": "2026-12-12T06:07:56Z",
+      "type": "note",
+      "message": "NULL means unknown/missing, not a value. Comparisons with NULL (= NULL, <> NULL) are UNKNOWN, so WHERE returns no rows. Use IS NULL / IS NOT NULL. PRIMARY KEY requires unique and NOT NULL; UNIQUE alone allows NULLs.",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "note_path": "notes/db/db.foundations/db.foundations.relational.md"
+      }
+    },
+    {
+      "event_id": "34e6d56ac674",
+      "timestamp": "2026-12-12T06:07:56Z",
+      "type": "flashcard",
+      "message": "How do you find rows where a column is missing (NULL) in SQL?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "card_id": "card-ec160bb6c4"
+      }
+    },
+    {
+      "event_id": "e37385d306ba",
+      "timestamp": "2026-12-12T06:07:56Z",
+      "type": "flashcard",
+      "message": "Terminology (good to know): super key vs candidate key?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "card_id": "card-99480a22c6"
+      }
+    },
+    {
+      "event_id": "de25d9282917",
+      "timestamp": "2026-12-12T06:07:56Z",
+      "type": "flashcard",
+      "message": "Terminology (good to know): degree vs cardinality of a relation?",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "card_id": "card-7de29a98a8"
+      }
+    },
+    {
+      "event_id": "6fdbefb310d6",
+      "timestamp": "2026-12-12T06:07:56Z",
+      "type": "session_finish",
+      "message": "Covered relational terms (relation/tuple/attribute/schema, must-know tier), degree/cardinality and super/candidate key as recognise-tier, primary key rules, NULL semantics and IS NULL. Q1 2.5, Q2 3.0, Q3 3.5, Q4 1.0 (fixed later), Q5 3.5. Remaining: foreign key (must-know, not yet taught) and Q3-style primary key scenarios with nullable fields.",
+      "session_id": "20261212-054029-ac9af7",
+      "mode": "learn",
+      "targets": [
+        "db.foundations.relational"
+      ],
+      "subjects": [
+        "db"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 1211,
+        "wall_seconds": 1647
+      }
+    }
+  ],
+  "summary": "Covered relational terms (relation/tuple/attribute/schema, must-know tier), degree/cardinality and super/candidate key as recognise-tier, primary key rules, NULL semantics and IS NULL. Q1 2.5, Q2 3.0, Q3 3.5, Q4 1.0 (fixed later), Q5 3.5. Remaining: foreign key (must-know, not yet taught) and Q3-style primary key scenarios with nullable fields.",
+  "wall_seconds": 1647
+}
