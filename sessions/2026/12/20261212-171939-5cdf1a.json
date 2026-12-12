@@ -1,0 +1,361 @@
+{
+  "schema_version": 1,
+  "id": "20261212-171939-5cdf1a",
+  "path": "sessions/2026/12/20261212-171939-5cdf1a.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "oop.foundations.encapsulation"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-12T17:19:39Z",
+  "ended_at": "2026-12-12T18:01:59Z",
+  "closed_at": "2026-12-12T18:01:59Z",
+  "active_seconds": 2500,
+  "segments": [
+    {
+      "started_at": "2026-12-12T17:19:39Z",
+      "ended_at": "2026-12-12T18:01:59Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "10bedc6f2f3a",
+      "timestamp": "2026-12-12T17:19:39Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "cbd3deb161da",
+      "timestamp": "2026-12-12T17:25:54Z",
+      "type": "assessment",
+      "message": "Public fields BankAccount.balance/owner with acc.balance -= 500: name one problem about wrong data and one about changeability.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 2.5,
+        "answer_summary": "Correctly identified invariant break (balance can go negative; owner details become stale) and the fix: private fields plus deposit/withdraw that check rules in one place. Not sure about the changeability/coupling half.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "1219abb1ead8",
+      "timestamp": "2026-12-12T17:25:54Z",
+      "type": "note",
+      "message": "Encapsulation = bundle state with the behaviour that maintains it; expose only that behaviour. Public fields let any caller write invalid state (balance < 0) and scatter the validity check across every write site. Fix: private fields + methods (deposit/withdraw) that enforce the rules in one place.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.encapsulation.md"
+      }
+    },
+    {
+      "event_id": "99944e183550",
+      "timestamp": "2026-12-12T17:32:30Z",
+      "type": "assessment",
+      "message": "Requirement changes (balance stored as long paise, audit-log every change, overdraft limit): what must a developer do in the public-field version vs the private + deposit/withdraw version, and what breaks if a call site is missed?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Private version: all three changes live inside BankAccount's deposit/withdraw; callers untouched. Public version: every write site must be found and updated; a missed site silently keeps old behaviour. Minor slip: said the type changes to double instead of long.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T17:25:54Z"
+      }
+    },
+    {
+      "event_id": "c0a8132d8ec8",
+      "timestamp": "2026-12-12T17:32:30Z",
+      "type": "flashcard",
+      "message": "What is encapsulation?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-685bbbfa39"
+      }
+    },
+    {
+      "event_id": "917f14456b0b",
+      "timestamp": "2026-12-12T17:32:30Z",
+      "type": "flashcard",
+      "message": "What is an invariant in OOP, and who is responsible for keeping it?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-a120058cbd"
+      }
+    },
+    {
+      "event_id": "a604d102cbd4",
+      "timestamp": "2026-12-12T17:32:31Z",
+      "type": "note",
+      "message": "Public fields create coupling: every call site depends on the field's name, type and meaning. Requirement changes (store balance in paise, audit-log every change, add overdraft limit) then touch every call site and a missed site is a silent bug. With private state + deposit/withdraw, all three changes stay inside one class and callers do not change.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.encapsulation.md"
+      }
+    },
+    {
+      "event_id": "b0eec70fa778",
+      "timestamp": "2026-12-12T17:38:34Z",
+      "type": "assessment",
+      "message": "Visibility trace: TcpConnection (private seq, protected onAck, package-private resetCounters, public send) accessed from same-package TcpProbe and from subclass SecureTcpConnection in another package - which of A-F compile?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "All six correct with correct reasons: A private fails, B package-private ok in same package, C public ok, D private fails in subclass, E protected ok in subclass, F package-private fails across packages.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T17:32:30Z"
+      }
+    },
+    {
+      "event_id": "650b70f7f156",
+      "timestamp": "2026-12-12T17:38:34Z",
+      "type": "note",
+      "message": "Access levels: private = same class only; package-private (no modifier) = same package; protected = same package plus subclasses in other packages; public = everywhere. Default choice for fields is private; protected exists for subclasses, not convenience.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.encapsulation.md"
+      }
+    },
+    {
+      "event_id": "38927e0e169f",
+      "timestamp": "2026-12-12T17:38:34Z",
+      "type": "flashcard",
+      "message": "What are Java's four access levels and who can see each?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-74a679c292"
+      }
+    },
+    {
+      "event_id": "399c9834cf2c",
+      "timestamp": "2026-12-12T17:38:34Z",
+      "type": "flashcard",
+      "message": "Terminology (good to know): What is package-private access in Java?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-032cc99b1b"
+      }
+    },
+    {
+      "event_id": "672bd078f662",
+      "timestamp": "2026-12-12T17:44:58Z",
+      "type": "assessment",
+      "message": "Leaky getter: BankAccount.getHistory() returns the internal List. What can a caller do? Is getBalance() returning a double the same problem?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Correct: getHistory hands out the same list object, so a caller can mutate private state (clear/add); fix is a copy or unmodifiable view. getBalance returns a copied primitive value, so the caller cannot change the field. Framed the rule as object-vs-primitive; the real rule is mutable-vs-immutable.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T17:38:34Z"
+      }
+    },
+    {
+      "event_id": "0ea82ff54853",
+      "timestamp": "2026-12-12T17:44:58Z",
+      "type": "note",
+      "message": "Getters/setters alone are not encapsulation. A pass-through setBalance() is a public field with extra steps; expose deposit/withdraw instead. A getter that returns a reference to a mutable internal object (List, Date) leaks the private state: the caller mutates it directly. Return an unmodifiable view or a copy. The rule is mutable vs immutable, not object vs primitive: a double, String or immutable value object is safe to return.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.encapsulation.md"
+      }
+    },
+    {
+      "event_id": "698a40e3f637",
+      "timestamp": "2026-12-12T17:44:58Z",
+      "type": "flashcard",
+      "message": "Does a getter break encapsulation? When?",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-d337af8d1f"
+      }
+    },
+    {
+      "event_id": "cf3f769ae224",
+      "timestamp": "2026-12-12T17:55:38Z",
+      "type": "assessment",
+      "message": "Repair ProcessTable (public processes list + public nextPid) so invariants hold: (a) two invalid states callers can create, (b) rewritten public API with checks, (c) what callers lose.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Made fields private and routed callers through add/remove/reset - correct direction. But (a) both points were the same break (nextPid = 0 with live processes); missed that processes.add(new Process) inserts a PID never taken from nextPid. (b) reset() still re-issues PIDs when the table is non-empty, and add() does not assign nextPid or validate. (c) correct.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T17:44:58Z"
+      }
+    },
+    {
+      "event_id": "1ad84ea1e109",
+      "timestamp": "2026-12-12T18:01:59Z",
+      "type": "assessment",
+      "message": "Revision of the ProcessTable repair: guard reset() on a non-empty table, assign PIDs from nextPid in add(), remove via a method.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 2.5,
+        "answer_summary": "reset() now refuses while processes exist and add() takes the PID from nextPid and increments it, so invariants 1 and 3 hold. Still missing: add() accepts an already-terminated or null process (invariant 2), and the replacement for processes.remove(0) was not answered.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-12T17:55:38Z"
+      }
+    },
+    {
+      "event_id": "07b2e89d5737",
+      "timestamp": "2026-12-12T18:01:59Z",
+      "type": "note",
+      "message": "Repairing a leaky design: private fields alone are not enough - every state change must go through a method that checks the invariant and refuses transitions that would break it (reset() on a non-empty table throws; add() takes the PID from nextPid and rejects null or already-terminated processes; removal goes through terminate(pid) so a running process cannot vanish).",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.encapsulation.md"
+      }
+    },
+    {
+      "event_id": "bcc088a4fd0b",
+      "timestamp": "2026-12-12T18:01:59Z",
+      "type": "session_finish",
+      "message": "Encapsulation and access control covered: invariant protection via private state + validating methods, coupling cost of public fields under requirement changes, the four Java access levels (package-private as recognise tier), why pass-through setters and mutable-returning getters leak, and a ProcessTable repair exercise. Evidence: orientation 2.5 recall; requirement-change 3.0, visibility trace 3.0, leaky getter 3.0, repair first attempt 2.0, revision 2.5 (application). Remaining: add() must reject terminated/null processes and removal should be terminate(pid); protected-through-superclass-reference nuance not assessed. No visual artifact needed.",
+      "session_id": "20261212-171939-5cdf1a",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.encapsulation"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 2500,
+        "wall_seconds": 2540
+      }
+    }
+  ],
+  "summary": "Encapsulation and access control covered: invariant protection via private state + validating methods, coupling cost of public fields under requirement changes, the four Java access levels (package-private as recognise tier), why pass-through setters and mutable-returning getters leak, and a ProcessTable repair exercise. Evidence: orientation 2.5 recall; requirement-change 3.0, visibility trace 3.0, leaky getter 3.0, repair first attempt 2.0, revision 2.5 (application). Remaining: add() must reject terminated/null processes and removal should be terminate(pid); protected-through-superclass-reference nuance not assessed. No visual artifact needed.",
+  "wall_seconds": 2540
+}

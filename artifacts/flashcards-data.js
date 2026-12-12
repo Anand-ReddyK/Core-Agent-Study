@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-12T06:07:56Z",
+ "generated_at": "2026-12-12T18:01:59Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -716,6 +716,56 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-12T06:07:56Z"
+  },
+  {
+   "id": "card-685bbbfa39",
+   "target": "oop.foundations.encapsulation",
+   "front": "What is encapsulation?",
+   "back": "Bundling state with the behaviour that maintains it, and exposing only that behaviour. In simple words: keep the data private and let the class's own methods be the only way to read or change it, so the rules live in one place.",
+   "due_at": "2026-12-12T17:32:30Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-12T17:32:30Z"
+  },
+  {
+   "id": "card-a120058cbd",
+   "target": "oop.foundations.encapsulation",
+   "front": "What is an invariant in OOP, and who is responsible for keeping it?",
+   "back": "A condition that must hold for every object at every observable point (e.g. balance >= 0). The class that owns the state enforces it, inside its own methods, so no caller can break it.",
+   "due_at": "2026-12-12T17:32:30Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-12T17:32:30Z"
+  },
+  {
+   "id": "card-74a679c292",
+   "target": "oop.foundations.encapsulation",
+   "front": "What are Java's four access levels and who can see each?",
+   "back": "| Modifier | Same class | Same package | Subclass in another package | Everywhere |\n|---|---|---|---|---|\n| private | yes | no | no | no |\n| (none) package-private | yes | yes | no | no |\n| protected | yes | yes | yes | no |\n| public | yes | yes | yes | yes |\n\nFields default to private; protected exists for subclasses, not convenience.",
+   "due_at": "2026-12-12T17:38:34Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-12T17:38:34Z"
+  },
+  {
+   "id": "card-032cc99b1b",
+   "target": "oop.foundations.encapsulation",
+   "front": "Terminology (good to know): What is package-private access in Java?",
+   "back": "Access with no modifier written: the member is visible to every class in the same package and to nothing outside it.",
+   "due_at": "2026-12-12T17:38:34Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-12T17:38:34Z"
+  },
+  {
+   "id": "card-d337af8d1f",
+   "target": "oop.foundations.encapsulation",
+   "front": "Does a getter break encapsulation? When?",
+   "back": "Only when it returns a reference to mutable internal state (List, Date, a mutable object): the caller can then change private fields through it. Fix: return an unmodifiable view or a copy. Returning a primitive or an immutable object is safe.",
+   "due_at": "2026-12-12T17:44:58Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-12T17:44:58Z"
   }
  ],
  "mastery": {
@@ -896,11 +946,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "oop.foundations.encapsulation": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.5762,
+   "confidence": 0.8647,
+   "last_score": 2.5,
+   "last_assessed_at": "2026-12-12T18:01:59Z",
+   "recall_streak": 6,
    "lapses": 0
   },
   "oop.foundations.abstraction": {

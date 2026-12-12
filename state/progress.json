@@ -454,19 +454,71 @@
       "archived": false
     },
     "oop.foundations.encapsulation": {
-      "mastery": 0.0,
-      "confidence": 0.0,
-      "study_sessions": 0,
-      "assessments": 0,
-      "last_studied_at": null,
-      "last_assessed_at": null,
-      "last_score": null,
-      "next_review_at": null,
-      "recall_streak": 0,
+      "mastery": 2.5762,
+      "confidence": 0.8647,
+      "study_sessions": 1,
+      "assessments": 6,
+      "last_studied_at": "2026-12-12T18:01:59Z",
+      "last_assessed_at": "2026-12-12T18:01:59Z",
+      "last_score": 2.5,
+      "next_review_at": "2027-02-07T18:01:59Z",
+      "recall_streak": 6,
       "lapses": 0,
       "total_hints": 0,
-      "dimensions": {},
-      "history": [],
+      "dimensions": {
+        "recall": {
+          "count": 1,
+          "score": 2.5
+        },
+        "application": {
+          "count": 5,
+          "score": 2.7399999999999998
+        }
+      },
+      "history": [
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T17:25:54Z",
+          "score": 2.5,
+          "kind": "recall",
+          "hints": 0
+        },
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T17:32:30Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T17:38:34Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T17:44:58Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T17:55:38Z",
+          "score": 2.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261212-171939-5cdf1a",
+          "timestamp": "2026-12-12T18:01:59Z",
+          "score": 2.5,
+          "kind": "application",
+          "hints": 0
+        }
+      ],
       "archived": false
     },
     "oop.foundations.abstraction": {
@@ -1575,5 +1627,5 @@
       }
     }
   },
-  "updated_at": "2026-12-12T06:07:56Z"
+  "updated_at": "2026-12-12T18:01:59Z"
 }
