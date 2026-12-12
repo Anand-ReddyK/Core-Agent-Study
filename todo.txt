@@ -1,0 +1,2 @@
+- Maybe add a type field to flashcards. I just wanted to add a falshcard with terminology Q and A which are not that strict to know. 
+    So maybe we can all type, priority to flashcards.

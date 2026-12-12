@@ -19,6 +19,8 @@
   const assessmentSeries = { label: "Assessments", color: "var(--green)" };
   const tableState = { subject: "all", tier: "all", evidence: "all", query: "", page: 1, pageSize: 5, sort: null };
   const chartVisible = new Set([...Object.keys(modes), "assessments"]);
+  const chartSubjectVisible = new Set([...Object.keys(colors), "assessments"]);
+  let chartView = "mode";
   let currentBuckets = [];
   let heatmapDays = [];
   let toastTimer;
@@ -97,7 +99,10 @@
     toastTimer = setTimeout(() => { $("toast").hidden = true; }, 2800);
   }
 
+  const timeCorrections = data.time_corrections || {};
   function eventSeconds(event) {
+    const corrected = event.session_id ? timeCorrections[event.session_id] : undefined;
+    if (typeof corrected === "number") return corrected;
     return event.data?.active_seconds ?? (event.data?.minutes || 0) * 60;
   }
 
@@ -160,7 +165,7 @@
       {
         id: "study-time", label: "Active study", iconName: "clock", value: minutes(currentMinutes), color: "var(--orange)", ratio: currentMinutes / (300 * range.days / 30),
         comparison: studyDelta, comparisonLabel: `vs previous ${range.days}d`,
-        info: `Active minutes come only from finished session segments, excluding pauses and abandoned gaps. The tick target is 300 minutes per 30 days, prorated for this ${range.days}-day view. Headline totals include every session type.`,
+        info: `Active minutes are engaged time: each gap between recorded events in a session counts as at most ${data.policy?.idle_gap_minutes ?? 10} minutes, and corrected sessions use their corrected value. The tick target is 300 minutes per 30 days, prorated for this ${range.days}-day view. Headline totals include every session type.`,
       },
       {
         id: "assessments", label: "Assessments", iconName: "check", value: String(currentAssessments.length), color: "var(--blue)", ratio: currentAssessments.length / (40 * range.days / 30),
@@ -191,6 +196,19 @@
     }));
   }
 
+  function chartSeries() {
+    if (chartView !== "subject") return modes;
+    return Object.fromEntries(Object.entries(colors).map(([id, meta]) => [id, { label: meta.short, name: meta.name, color: meta.color, light: meta.light }]));
+  }
+
+  function chartVisibleSet() {
+    return chartView === "subject" ? chartSubjectVisible : chartVisible;
+  }
+
+  function bucketValue(bucket, key) {
+    return chartView === "subject" ? (bucket.subjectSeconds[key] || 0) : bucket.seconds[key];
+  }
+
   function bucketize(range, events, assessments) {
     const buckets = [];
     const weekly = range.days === 90;
@@ -198,14 +216,20 @@
     for (let cursor = new Date(range.start); cursor <= range.end; cursor.setDate(cursor.getDate() + stepDays)) {
       const start = new Date(cursor);
       const end = new Date(Math.min(start.getTime() + (stepDays - 1) * 86400000 + 86399999, range.end.getTime()));
-      buckets.push({ start, end, seconds: Object.fromEntries(Object.keys(modes).map((mode) => [mode, 0])), assessments: 0 });
+      buckets.push({ start, end, seconds: Object.fromEntries(Object.keys(modes).map((mode) => [mode, 0])), subjectSeconds: {}, assessments: 0 });
     }
     events.forEach((event) => {
       const timestamp = new Date(event.timestamp);
       const bucket = buckets.find((item) => timestamp >= item.start && timestamp <= item.end);
       if (!bucket) return;
       const mode = event.mode === "revise" ? "revise" : event.mode === "interview" ? "interview" : "learn";
-      bucket.seconds[mode] += eventSeconds(event) / 60;
+      const eventMinutes = eventSeconds(event) / 60;
+      bucket.seconds[mode] += eventMinutes;
+      const subjects = (event.subjects || []).filter((subject) => colors[subject]);
+      if (subjects.length) {
+        const share = eventMinutes / subjects.length;
+        subjects.forEach((subject) => { bucket.subjectSeconds[subject] = (bucket.subjectSeconds[subject] || 0) + share; });
+      }
     });
     assessments.forEach((event) => {
       const timestamp = new Date(event.timestamp);
@@ -222,9 +246,11 @@
 
   function renderChart() {
     const weekly = period().days === 90;
-    const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
-    const showAssessments = chartVisible.has("assessments");
-    const totals = currentBuckets.map((bucket) => visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0));
+    const series = chartSeries();
+    const visible = chartVisibleSet();
+    const visibleKeys = Object.keys(series).filter((key) => visible.has(key));
+    const showAssessments = visible.has("assessments");
+    const totals = currentBuckets.map((bucket) => visibleKeys.reduce((sum, key) => sum + bucketValue(bucket, key), 0));
     const maximum = Math.max(60, Math.ceil(Math.max(...totals, 0) / 60) * 60);
     const assessmentMaximum = Math.max(4, Math.ceil(Math.max(...currentBuckets.map((bucket) => bucket.assessments), 0) / 4) * 4);
     const width = Math.max(280, Math.round($("chart-wrap").clientWidth || 720));
@@ -234,9 +260,9 @@
     const plotWidth = width - left - right;
     const step = plotWidth / Math.max(1, currentBuckets.length);
     const barWidth = Math.min(22, step * 0.55);
-    const defs = Object.entries(modes).map(([mode, meta]) => `
-      <linearGradient id="gradient-${mode}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${meta.light}"/><stop offset="1" stop-color="${meta.color}"/></linearGradient>
-      <pattern id="current-${mode}" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="url(#gradient-${mode})"/><path d="M-2 2 2-2M0 7 7 0M5 9 9 5" stroke="var(--chart-stripe)" stroke-opacity=".42" stroke-width="1.2"/></pattern>`).join("");
+    const defs = Object.entries(series).map(([key, meta]) => `
+      <linearGradient id="gradient-${key}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${meta.light}"/><stop offset="1" stop-color="${meta.color}"/></linearGradient>
+      <pattern id="current-${key}" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="url(#gradient-${key})"/><path d="M-2 2 2-2M0 7 7 0M5 9 9 5" stroke="var(--chart-stripe)" stroke-opacity=".42" stroke-width="1.2"/></pattern>`).join("");
     const ticks = Array.from({ length: 5 }, (_, index) => {
       const value = maximum * index / 4;
       const assessmentValue = assessmentMaximum * index / 4;
@@ -248,16 +274,16 @@
       const center = left + step * index + step / 2;
       const isCurrent = Date.now() >= bucket.start.getTime() && Date.now() <= bucket.end.getTime();
       let cursor = baseline;
-      const segments = visibleModes.map((mode) => {
-        const value = bucket.seconds[mode];
+      const segments = visibleKeys.map((key) => {
+        const value = bucketValue(bucket, key);
         if (!value) return "";
         const fullHeight = value / maximum * plotHeight;
         cursor -= fullHeight;
         const height = Math.max(0.5, fullHeight - 2);
-        return `<rect x="${center - barWidth / 2}" y="${cursor + 1}" width="${barWidth}" height="${height}" rx="3" fill="${isCurrent ? `url(#current-${mode})` : `url(#gradient-${mode})`}"/>`;
+        return `<rect x="${center - barWidth / 2}" y="${cursor + 1}" width="${barWidth}" height="${height}" rx="3" fill="${isCurrent ? `url(#current-${key})` : `url(#gradient-${key})`}"/>`;
       }).join("");
       const assessmentDescription = showAssessments ? ` Assessments ${bucket.assessments}.` : "";
-      const description = `${bucketTitle(bucket, weekly)}. ${visibleModes.map((mode) => `${modes[mode].label} ${Math.round(bucket.seconds[mode])} minutes`).join(", ")}. Total ${Math.round(totals[index])} minutes.${assessmentDescription}`;
+      const description = `${bucketTitle(bucket, weekly)}. ${visibleKeys.map((key) => `${series[key].name || series[key].label} ${Math.round(bucketValue(bucket, key))} minutes`).join(", ")}. Total ${Math.round(totals[index])} minutes.${assessmentDescription}`;
       const scheduledLabel = index % every === 0 && !(currentBuckets.length > 2 && index === currentBuckets.length - 2);
       const label = scheduledLabel || index === currentBuckets.length - 1 ? `<text class="chart-label" x="${center}" y="${baseline + 20}" text-anchor="middle">${dateLabel(bucket.start)}</text>` : "";
       const currentY = totals[index] ? Math.max(11, cursor - 7) : 14;
@@ -271,7 +297,8 @@
     }));
     const assessmentLine = showAssessments ? `<polyline class="assessment-line" points="${assessmentPoints.map((point) => `${point.x},${point.y}`).join(" ")}"/>${assessmentPoints.map((point) => `<circle class="assessment-point" cx="${point.x}" cy="${point.y}" r="${point.value ? 3.5 : 2.3}"/>`).join("")}` : "";
     $("activity-chart").setAttribute("viewBox", `0 0 ${width} 250`);
-    $("activity-chart").innerHTML = `<title id="chart-title">Active study minutes and assessments</title><desc id="chart-description">Stacked learning, revision, and interview minutes with assessment counts on a secondary axis. Focus a bar for exact figures.</desc><defs>${defs}</defs>${ticks}${bars}${assessmentLine}<line class="chart-baseline" x1="${left}" y1="${baseline}" x2="${width - right}" y2="${baseline}"/>`;
+    const breakdown = chartView === "subject" ? "subject" : "session type";
+    $("activity-chart").innerHTML = `<title id="chart-title">Active study minutes and assessments</title><desc id="chart-description">Stacked active minutes by ${breakdown} with assessment counts on a secondary axis. Focus a bar for exact figures.</desc><defs>${defs}</defs>${ticks}${bars}${assessmentLine}<line class="chart-baseline" x1="${left}" y1="${baseline}" x2="${width - right}" y2="${baseline}"/>`;
     $("activity-chart").querySelectorAll(".activity-bar").forEach((bar) => {
       const index = Number(bar.dataset.bucket);
       bar.addEventListener("mouseenter", () => showChartTooltip(index));
@@ -289,10 +316,12 @@
   function showChartTooltip(index) {
     const bucket = currentBuckets[index];
     const weekly = period().days === 90;
-    const visibleModes = Object.keys(modes).filter((mode) => chartVisible.has(mode));
-    const total = visibleModes.reduce((sum, mode) => sum + bucket.seconds[mode], 0);
-    const assessmentRow = chartVisible.has("assessments") ? `<div class="tooltip-row"><span>Assessments</span><b>${bucket.assessments}</b></div>` : "";
-    $("chart-tooltip").innerHTML = `<strong>${esc(bucketTitle(bucket, weekly))}</strong>${visibleModes.map((mode) => `<div class="tooltip-row"><span>${esc(modes[mode].label)}</span><b>${minutes(bucket.seconds[mode])}</b></div>`).join("")}<div class="tooltip-row"><span>Total</span><b>${minutes(total)}</b></div>${assessmentRow}`;
+    const series = chartSeries();
+    const visible = chartVisibleSet();
+    const visibleKeys = Object.keys(series).filter((key) => visible.has(key));
+    const total = visibleKeys.reduce((sum, key) => sum + bucketValue(bucket, key), 0);
+    const assessmentRow = visible.has("assessments") ? `<div class="tooltip-row"><span>Assessments</span><b>${bucket.assessments}</b></div>` : "";
+    $("chart-tooltip").innerHTML = `<strong>${esc(bucketTitle(bucket, weekly))}</strong>${visibleKeys.map((key) => `<div class="tooltip-row"><span>${esc(series[key].name || series[key].label)}</span><b>${minutes(bucketValue(bucket, key))}</b></div>`).join("")}<div class="tooltip-row"><span>Total</span><b>${minutes(total)}</b></div>${assessmentRow}`;
     const wrap = $("chart-wrap").getBoundingClientRect();
     const hit = $("activity-chart").querySelector(`[data-bucket="${index}"] .bar-hit`).getBoundingClientRect();
     $("chart-tooltip").hidden = false;
@@ -307,16 +336,30 @@
   }
 
   function renderLegend() {
-    const series = { ...modes, assessments: assessmentSeries };
-    $("chart-legend").innerHTML = Object.entries(series).map(([mode, meta]) => `<button class="legend-button" data-series="${mode}" aria-pressed="${chartVisible.has(mode)}" style="--series:${meta.color}"><span class="legend-swatch ${mode === "assessments" ? "line-swatch" : ""}"></span>${esc(meta.label)}</button>`).join("");
+    const series = { ...chartSeries(), assessments: assessmentSeries };
+    const visible = chartVisibleSet();
+    $("chart-legend").innerHTML = Object.entries(series).map(([key, meta]) => `<button class="legend-button" data-series="${key}" aria-pressed="${visible.has(key)}" style="--series:${meta.color}"><span class="legend-swatch ${key === "assessments" ? "line-swatch" : ""}"></span>${esc(meta.label)}</button>`).join("");
     $("chart-legend").querySelectorAll("[data-series]").forEach((button) => button.addEventListener("click", () => {
-      const mode = button.dataset.series;
-      if (chartVisible.has(mode) && chartVisible.size === 1) { toast("Keep at least one activity series visible."); return; }
-      chartVisible.has(mode) ? chartVisible.delete(mode) : chartVisible.add(mode);
+      const key = button.dataset.series;
+      if (visible.has(key) && visible.size === 1) { toast("Keep at least one activity series visible."); return; }
+      visible.has(key) ? visible.delete(key) : visible.add(key);
       renderLegend();
       renderChart();
       hideChartTooltip();
     }));
+  }
+
+  function setChartView(view) {
+    if (view !== "mode" && view !== "subject") return;
+    chartView = view;
+    document.querySelectorAll("[data-chart-view]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.chartView === view));
+    });
+    const subtitle = $("chart-subtitle");
+    if (subtitle) subtitle.textContent = view === "subject" ? "Active time by subject" : "Active time by session type";
+    renderLegend();
+    renderChart();
+    hideChartTooltip();
   }
 
   function renderChannels(range, events) {
@@ -749,6 +792,9 @@
   renderKpis();
   renderLegend();
   renderActivity();
+  document.querySelectorAll("[data-chart-view]").forEach((button) => {
+    button.addEventListener("click", () => setChartView(button.dataset.chartView));
+  });
   renderConsistency();
   renderSubjects();
   renderSuggestions();
