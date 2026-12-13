@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-12T18:01:59Z",
+ "generated_at": "2026-12-13T06:13:19Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -766,6 +766,86 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-12T17:44:58Z"
+  },
+  {
+   "id": "card-092593bb9b",
+   "target": "oop.foundations.abstraction",
+   "front": "Encapsulation vs abstraction - one line each",
+   "back": "Encapsulation: hide and protect internal state; all mutation goes through methods that enforce invariants. Abstraction: expose only the essential behaviour, in the caller's terms, leaving out how. Independent axes.",
+   "due_at": "2026-12-13T05:42:44Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T05:42:44Z"
+  },
+  {
+   "id": "card-5d8228341f",
+   "target": "oop.foundations.abstraction",
+   "front": "What must an abstraction never hide?",
+   "back": "The contract: that an operation can fail and how it reports failure (named exception or boolean), plus its preconditions. Hide how and why, not what is guaranteed.",
+   "due_at": "2026-12-13T05:42:44Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T05:42:44Z"
+  },
+  {
+   "id": "card-aa5db62c0d",
+   "target": "oop.foundations.abstraction",
+   "front": "What makes a public method a leaky abstraction?",
+   "back": "Its signature exposes the implementation mechanism (Connection, ResultSet, SQL strings, file handles, internal arrays) or returns internal storage, so callers end up depending on how the class is built.",
+   "due_at": "2026-12-13T05:42:45Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T05:42:45Z"
+  },
+  {
+   "id": "card-b1e0545750",
+   "target": "oop.foundations.abstraction",
+   "front": "Terminology (good to know): leaky abstraction",
+   "back": "An abstraction whose interface exposes details of its implementation, so callers depend on those details. Example: a repository with a public runQuery(String sql).",
+   "due_at": "2026-12-13T05:42:45Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T05:42:45Z"
+  },
+  {
+   "id": "card-cabffd1a5f",
+   "target": "oop.foundations.abstraction",
+   "front": "Should rotateFile() be public, protected, or private in a logger?",
+   "back": "Private. When to rotate is internal policy (size or date threshold) configured at construction (maxBytes). If an operator must force it, expose a domain-level operation such as flush() or close(), not the mechanism.",
+   "due_at": "2026-12-13T06:00:13Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T06:00:13Z"
+  },
+  {
+   "id": "card-98f389810c",
+   "target": "oop.foundations.abstraction",
+   "front": "getBytesWritten() vs a record count - which belongs in a logger's interface, and why?",
+   "back": "Record count. Bytes measure the file mechanism; the number of records written survives moving to a network log service. If no caller needs either, expose neither.",
+   "due_at": "2026-12-13T06:00:13Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T06:00:13Z"
+  },
+  {
+   "id": "card-45eb5f04b7",
+   "target": "oop.foundations.abstraction",
+   "front": "Terminology (good to know): fragile base class",
+   "back": "A superclass whose internal details subclasses depend on (through protected fields or methods), so changing the superclass breaks subclasses you never wrote.",
+   "due_at": "2026-12-13T06:00:13Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T06:00:13Z"
+  },
+  {
+   "id": "card-cb9a1175d8",
+   "target": "oop.foundations.abstraction",
+   "front": "Where do retries belong in OrderService.placeOrder, and what does the contract need?",
+   "back": "Inside the class, so callers must not retry again; the interface must state how final failure is reported (e.g. throws OrderPlacementException). Retries require an idempotency key (the order id) so a redelivered order is placed exactly once.",
+   "due_at": "2026-12-13T06:13:14Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-13T06:13:14Z"
   }
  ],
  "mastery": {
@@ -954,11 +1034,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "oop.foundations.abstraction": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 3.344,
+   "confidence": 0.7364,
+   "last_score": 4.0,
+   "last_assessed_at": "2026-12-13T06:13:14Z",
+   "recall_streak": 4,
    "lapses": 0
   },
   "oop.relationships.inheritance": {

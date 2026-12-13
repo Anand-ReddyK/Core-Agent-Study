@@ -1,0 +1,402 @@
+{
+  "schema_version": 1,
+  "id": "20261213-052650-56b0f4",
+  "path": "sessions/2026/12/20261213-052650-56b0f4.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "oop.foundations.abstraction"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-13T05:26:50Z",
+  "ended_at": "2026-12-13T06:13:18Z",
+  "closed_at": "2026-12-13T06:13:18Z",
+  "active_seconds": 1805,
+  "segments": [
+    {
+      "started_at": "2026-12-13T05:26:50Z",
+      "ended_at": "2026-12-13T06:13:18Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "a58ab3a56e6f",
+      "timestamp": "2026-12-13T05:26:50Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "e557ca71c6c5",
+      "timestamp": "2026-12-13T05:42:44Z",
+      "type": "note",
+      "message": "Encapsulation protects the inside (private state; every mutation goes through methods that enforce invariants). Abstraction chooses what the outside sees (the public method set, named in caller terms, with the how left out). They are independent axes, so 'encapsulated, therefore well abstracted' does not follow.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "00843aad596f",
+      "timestamp": "2026-12-13T05:42:44Z",
+      "type": "note",
+      "message": "Hide how and why; never hide the contract. withdraw(double) throws Exception hides the failure mode; boolean withdraw(double) or a named checked exception makes 'it can fail, and here is how it reports' part of the interface.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "37c9fe2ec879",
+      "timestamp": "2026-12-13T05:42:44Z",
+      "type": "note",
+      "message": "Leaky abstraction: a public signature exposes the implementation mechanism (Connection, ResultSet, SQL strings, file handles, internal arrays), so callers depend on how it is built. UserRepository.getConnection()/runQuery(String) leak; findById(int)/save(User) do not. Swapping PostgreSQL for an in-memory Map then forces edits at every caller that wrote SQL or caught SQLException.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "c4321b972c59",
+      "timestamp": "2026-12-13T05:42:44Z",
+      "type": "flashcard",
+      "message": "Encapsulation vs abstraction - one line each",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-092593bb9b"
+      }
+    },
+    {
+      "event_id": "f1a7f91f7a32",
+      "timestamp": "2026-12-13T05:42:44Z",
+      "type": "flashcard",
+      "message": "What must an abstraction never hide?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-5d8228341f"
+      }
+    },
+    {
+      "event_id": "47b2e702379c",
+      "timestamp": "2026-12-13T05:42:45Z",
+      "type": "flashcard",
+      "message": "What makes a public method a leaky abstraction?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-aa5db62c0d"
+      }
+    },
+    {
+      "event_id": "03a33c89dd85",
+      "timestamp": "2026-12-13T05:42:45Z",
+      "type": "flashcard",
+      "message": "Terminology (good to know): leaky abstraction",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-b1e0545750"
+      }
+    },
+    {
+      "event_id": "87273f8e31ee",
+      "timestamp": "2026-12-13T05:42:45Z",
+      "type": "assessment",
+      "message": "In UserRepository {getConnection(), runQuery(String sql), findById(int), save(User)}, which methods are the abstraction and what breaks when swapping PostgreSQL for an in-memory store?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Identified findById/save as the caller-facing behaviour and getConnection/runQuery as the leak; correctly predicted caller edits on swap and that findById/save callers survive. Mislabel: called runQuery an abstraction because it reports SQL errors; exposing SQL in the signature is the leak. Needed sharpening on why callers bypass (missing findByIds capability).",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "afb63f950a16",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "assessment",
+      "message": "Redesign LogWriter {writeToFile(String) throws IOException, getStream(), rotateFile(), getBytesWritten()} into a minimal interface and predict caller impact when logs move to a network service.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.5,
+        "answer_summary": "Proposed Logger { writeLog(String) throws LoggerException; read-back of recent lines }, dropped getStream as an encapsulation break, hid rotateFile as internal policy, and predicted zero caller changes under the new interface while the old class forces renames and loses IOException. Gaps: suggested protected for rotation (still a leak to subclasses), getBytesWritten resolution was uncertain, and the read method was added without checking whether any caller needs it.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-13T05:42:45Z"
+      }
+    },
+    {
+      "event_id": "127cd48f4bd9",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "note",
+      "message": "Policy belongs inside the class, mechanism is never a public method. Rotation is policy (size/date threshold) passed as constructor config: new FileLogger(dir, maxBytes). Callers state what they want; the class decides how. If an operator must force it, expose a domain operation (flush/close), not rotateFile().",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "06718add1ef1",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "note",
+      "message": "protected is not a hiding level: it exposes internals to every subclass author, who then depend on them (fragile base class). Give subclasses a narrow documented hook, never field access.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "ad469a4487df",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "note",
+      "message": "Prefer domain-level measurements over mechanism-level ones: getBytesWritten() measures the file, a record count survives moving to a network log service. Minimality: a method earns a place in the interface only if a current caller needs it - log writers never read, so split Logger (write) from LogReader (read).",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "901261911372",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "flashcard",
+      "message": "Should rotateFile() be public, protected, or private in a logger?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-cabffd1a5f"
+      }
+    },
+    {
+      "event_id": "d1ac6a8085b5",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "flashcard",
+      "message": "getBytesWritten() vs a record count - which belongs in a logger's interface, and why?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-98f389810c"
+      }
+    },
+    {
+      "event_id": "c533612f0968",
+      "timestamp": "2026-12-13T06:00:13Z",
+      "type": "flashcard",
+      "message": "Terminology (good to know): fragile base class",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-45eb5f04b7"
+      }
+    },
+    {
+      "event_id": "cdc0fefa4443",
+      "timestamp": "2026-12-13T06:13:14Z",
+      "type": "assessment",
+      "message": "Explain the difference between abstraction and encapsulation, with a Java example of a class that is well encapsulated but poorly abstracted.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 3.5,
+        "answer_summary": "Abstraction = choosing what callers see and keeping the how away; encapsulation = owning state plus the behaviour that updates it, so invariants hold. Example: UserRepository.runQuery(String sql) returning a SQL result and throwing a SQL error keeps DB access inside the class but leaks the mechanism, so swapping to an in-memory store breaks every caller. Slight imprecision: described the DB as the class's state rather than the connection field.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-13T06:00:13Z"
+      }
+    },
+    {
+      "event_id": "a9abeff9a74d",
+      "timestamp": "2026-12-13T06:13:14Z",
+      "type": "assessment",
+      "message": "OrderService {getConn(), postJson(String url, String json) throws IOException, placeOrder(Order)}: add retries and later replace HTTP with a message queue - which methods survive and what does the interface become?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "score": 4.0,
+        "answer_summary": "placeOrder survives; getConn is both an encapsulation and an abstraction break; postJson leaks URL/JSON/IOException and must go. Retries go inside the class, and the learner raised idempotency unprompted - repeated sends must place one order. Did not write the interface signature explicitly, and retry ownership (callers must not also retry) was not stated.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-13T06:13:14Z"
+      }
+    },
+    {
+      "event_id": "bd62fd0a2155",
+      "timestamp": "2026-12-13T06:13:14Z",
+      "type": "note",
+      "message": "Retry ownership and idempotency: if a service class retries internally, callers must be told not to retry again and the contract must state how final failure is reported (throws OrderPlacementException). Retries need an idempotency key - the order's own id - so a redelivered order is placed once.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "note_path": "notes/oop/oop.foundations/oop.foundations.abstraction.md"
+      }
+    },
+    {
+      "event_id": "1a6693e76405",
+      "timestamp": "2026-12-13T06:13:14Z",
+      "type": "flashcard",
+      "message": "Where do retries belong in OrderService.placeOrder, and what does the contract need?",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "card_id": "card-cb9a1175d8"
+      }
+    },
+    {
+      "event_id": "835c62f36c35",
+      "timestamp": "2026-12-13T06:13:18Z",
+      "type": "session_finish",
+      "message": "Abstraction vs encapsulation taught and checked. Learner separates the two axes, spots leaky signatures (mechanism types, mechanism exceptions, handing out resources), hides policy behind constructor config, and predicts caller blast radius on an implementation swap. Three redesigns worked through: UserRepository (SQL leak), LogWriter (file stream, rotation policy, bytes vs record count), OrderService (HTTP connection, postJson, retry + idempotency). Scores 3.0 / 3.5 / 3.5 / 4.0, no hints. Remaining: write the interface signature explicitly under time pressure; retry ownership was raised by the learner but not stated as a contract rule. No visual artifact used; a boundary diagram is still available if wanted.",
+      "session_id": "20261213-052650-56b0f4",
+      "mode": "learn",
+      "targets": [
+        "oop.foundations.abstraction"
+      ],
+      "subjects": [
+        "oop"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 1805,
+        "wall_seconds": 2788
+      }
+    }
+  ],
+  "summary": "Abstraction vs encapsulation taught and checked. Learner separates the two axes, spots leaky signatures (mechanism types, mechanism exceptions, handing out resources), hides policy behind constructor config, and predicts caller blast radius on an implementation swap. Three redesigns worked through: UserRepository (SQL leak), LogWriter (file stream, rotation policy, bytes vs record count), OrderService (HTTP connection, postJson, retry + idempotency). Scores 3.0 / 3.5 / 3.5 / 4.0, no hints. Remaining: write the interface signature explicitly under time pressure; retry ownership was raised by the learner but not stated as a contract rule. No visual artifact used; a boundary diagram is still available if wanted.",
+  "wall_seconds": 2788
+}
