@@ -1004,19 +1004,50 @@
       "archived": false
     },
     "os.processes.threads": {
-      "mastery": 0.0,
-      "confidence": 0.0,
-      "study_sessions": 0,
-      "assessments": 0,
-      "last_studied_at": null,
-      "last_assessed_at": null,
-      "last_score": null,
-      "next_review_at": null,
-      "recall_streak": 0,
+      "mastery": 2.26,
+      "confidence": 0.6321,
+      "study_sessions": 1,
+      "assessments": 3,
+      "last_studied_at": "2026-12-15T16:36:23Z",
+      "last_assessed_at": "2026-12-15T16:36:23Z",
+      "last_score": 2.5,
+      "next_review_at": "2026-12-25T16:36:23Z",
+      "recall_streak": 3,
       "lapses": 0,
       "total_hints": 0,
-      "dimensions": {},
-      "history": [],
+      "dimensions": {
+        "recall": {
+          "count": 1,
+          "score": 2.0
+        },
+        "application": {
+          "count": 2,
+          "score": 2.9
+        }
+      },
+      "history": [
+        {
+          "session_id": "20261215-160529-4d8d6a",
+          "timestamp": "2026-12-15T16:22:04Z",
+          "score": 2.0,
+          "kind": "recall",
+          "hints": 0
+        },
+        {
+          "session_id": "20261215-160529-4d8d6a",
+          "timestamp": "2026-12-15T16:31:12Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261215-160529-4d8d6a",
+          "timestamp": "2026-12-15T16:36:23Z",
+          "score": 2.5,
+          "kind": "application",
+          "hints": 0
+        }
+      ],
       "archived": false
     },
     "os.processes.context": {
@@ -1692,5 +1723,5 @@
       }
     }
   },
-  "updated_at": "2026-12-15T05:00:09Z"
+  "updated_at": "2026-12-15T16:36:23Z"
 }

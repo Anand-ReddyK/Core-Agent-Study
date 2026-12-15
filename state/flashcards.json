@@ -384,6 +384,26 @@
       "due_at": "2026-12-15T05:00:09Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-3dede221c4",
+      "target": "os.processes.threads",
+      "front": "What is shared vs private across threads in one process?",
+      "back": "Shared: address space (code, globals, heap), open file descriptors, PID. Private: stack (locals, call frames), registers (PC, SP), thread ID.",
+      "created_at": "2026-12-15T16:22:04Z",
+      "due_at": "2026-12-15T16:22:04Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-c57251d6c4",
+      "target": "os.processes.threads",
+      "front": "Why do threads in one process lack failure isolation, while processes have it?",
+      "back": "Threads share one address space; a segfault or heap corruption in one thread can terminate the whole process. Separate processes have separate address spaces, so a crash kills only that process.",
+      "created_at": "2026-12-15T16:31:12Z",
+      "due_at": "2026-12-15T16:31:12Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }

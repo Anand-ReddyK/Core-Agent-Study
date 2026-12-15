@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>Processes versus threads: what is shared and what is not</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    .mode-switch { display:flex; flex-wrap:wrap; gap:12px; margin:18px 0 22px; }
+    .mode-switch button[aria-pressed="true"] { background:var(--yellow-wash); border-style:solid; font-weight:700; box-shadow:1px 2px 0 color-mix(in srgb, var(--pencil) 30%, transparent); }
+    .design-stage { display:flex; flex-wrap:wrap; gap:22px; align-items:flex-start; }
+    .proc-box { flex:1 1 260px; padding:16px 18px; border:2px solid var(--pencil); border-radius:16px 22px 14px 20px; background:var(--paper-card); box-shadow:var(--pencil-shadow); }
+    .proc-box h3 { margin:0 0 4px; }
+    .proc-meta { margin:0 0 12px; font-size:15px; color:var(--muted); }
+    .region { margin:8px 0; padding:9px 12px; border:1.5px dashed var(--pencil-soft); border-radius:10px 14px 9px 13px; font-size:16px; }
+    .region strong { display:block; font-size:17px; }
+    .shared { background:var(--blue-wash); border-style:solid; }
+    .stack { background:var(--green-wash); }
+    .thread-private { background:var(--yellow-wash); }
+    .stack-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; }
+    .stack-grid .region { margin:0; font-size:14px; }
+    .crash-demo { margin-top:18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+    .crash-demo p { flex:1 1 240px; margin:0; font-size:16px; }
+    .crash-result { margin-top:12px; padding:12px 15px; border:1.5px solid var(--pencil); border-radius:12px 16px 10px 14px; background:var(--rose-wash); font-size:17px; min-height:3em; }
+    .crash-result[data-safe="true"] { background:var(--green-wash); }
+    .pill { display:inline-block; padding:1px 9px; border:1.4px solid var(--pencil); border-radius:9px; font-size:14px; font-weight:700; background:var(--paper-card); }
+    @media (max-width:680px) { .design-stage { flex-direction:column; } .proc-box { width:100%; } }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">Operating Systems · os.processes.threads</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>One address space, many execution streams</h1>
+        <p class="outcome">By the end, you should be able to <mark>compare processes and threads</mark> on address space, resources, stacks, scheduling, sharing, and failure isolation.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Switch between the two designs.</strong>
+        <p>Ask which boxes are duplicated per connection before clicking. Notice what is <em>not</em> duplicated in the thread design.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">A process is a protection boundary; a thread is an execution boundary.</span>
+      <h2>The core distinction</h2>
+      <p>A <strong>process</strong> owns an <strong>address space</strong> and OS resources (open files, a PID). A <strong>thread</strong> is one flow of execution inside a process. Threads in the same process share the address space and files, but each has its own <strong>stack</strong> (locals and call frames) and <strong>registers</strong> (program counter, stack pointer).</p>
+      <p>The OS scheduler dispatches <strong>threads</strong>, not processes. Rule of thumb: process = unit of resource allocation and protection; thread = unit of scheduling.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Same server, two designs</h2>
+      <div class="mode-switch" role="group" aria-label="Compare the two server designs">
+        <button type="button" data-mode="processes" aria-pressed="true">Design A · 3 processes (1 per connection)</button>
+        <button type="button" data-mode="threads" aria-pressed="false">Design B · 1 process · 3 threads</button>
+      </div>
+      <div class="design-stage" id="design-stage" aria-live="polite"></div>
+      <details class="text-equivalent">
+        <summary>Read both designs as text</summary>
+        <ul>
+          <li><strong>Design A:</strong> three separate processes. Each duplicates code, globals, heap, open files, its own stack, and its own registers.</li>
+          <li><strong>Design B:</strong> one process with three threads. Code, globals, heap, and open files exist once and are shared. Each thread privately owns its stack and register state.</li>
+          <li>In both designs, the three connections can run on different CPUs at the same time.</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="visual-block">
+      <h2>Failure isolation: what happens when one worker crashes?</h2>
+      <p>Suppose connection 2 hits a null-pointer dereference (or corrupts memory). In the diagram above, select a design, then trigger the crash.</p>
+      <div class="crash-demo">
+        <button type="button" id="crash-processes">Crash a worker in Design A</button>
+        <button type="button" id="crash-threads">Crash a worker in Design B</button>
+      </div>
+      <p class="crash-result" id="crash-result" role="status">Pick a design and trigger one crash. Predict first: which other workers survive?</p>
+      <p class="caption">A process fault kills only that process; its memory is separate. A thread fault (segfault, stack overflow, corrupting the heap) can take down the whole process — every thread dies with it. A thread calling <code>exit()</code> terminates all threads, not just itself.</p>
+    </section>
+
+    <section class="concept-block">
+      <span class="margin-note">Communication cost follows from the address space split.</span>
+      <h2>Sharing, communication, and switching</h2>
+      <ul>
+        <li><strong>Communication:</strong> threads communicate through shared variables (fast, but needs synchronization such as locks to avoid races). Processes must use IPC — pipes, sockets, shared memory — which is slower and explicit.</li>
+        <li><strong>Context switch:</strong> switching between threads of the same process is cheaper because the address space (page tables) stays the same. Switching processes also switches address spaces.</li>
+        <li><strong>Creation cost:</strong> a thread is much cheaper to create than a process because the address space is not duplicated.</li>
+        <li><strong>Parallelism:</strong> threads of one process can run simultaneously on multiple CPU cores.</li>
+      </ul>
+    </section>
+
+    <section class="concept-block">
+      <h2>Quick comparison</h2>
+      <div class="comparison-grid">
+        <article>
+          <h3>Process</h3>
+          <dl>
+            <div><dt>Owns</dt><dd>Own address space, page tables, open files, PID</dd></div>
+            <div><dt>Failure</dt><dd>Isolated — a crash kills only this process</dd></div>
+            <div><dt>Communication</dt><dd>IPC (pipes, sockets, shared memory)</dd></div>
+            <div><dt>Cost</dt><dd>Heavier creation and context switch</dd></div>
+          </dl>
+        </article>
+        <article>
+          <h3>Thread</h3>
+          <dl>
+            <div><dt>Owns</dt><dd>Own stack and registers; shares the process address space and files</dd></div>
+            <div><dt>Failure</dt><dd>Not isolated — a bad fault or memory corruption can kill all sibling threads</dd></div>
+            <div><dt>Communication</dt><dd>Shared memory variables, needs synchronization</dd></div>
+            <div><dt>Cost</dt><dd>Lighter creation and same-process context switch</dd></div>
+          </dl>
+        </article>
+      </div>
+      <p class="caption">Interview rule of thumb: choose <strong>threads</strong> for lightweight concurrent work sharing data in one task; choose <strong>processes</strong> for fault isolation and untrusted plugins or workers.</p>
+    </section>
+
+    <section class="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>[OSTEP] — <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/threads-intro.pdf">Operating Systems: Three Easy Pieces, “Concurrency: An Introduction”</a> and <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf">“Processes”</a>: threads share an address space and open files; each has private register state and stack.</li>
+        <li>[GFG-OS-QUESTIONS] — <a href="https://www.geeksforgeeks.org/operating-systems/operating-systems-interview-questions/">Operating Systems Interview Questions</a>: question coverage only; technical explanations follow OSTEP.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Shared memory buys speed and costs isolation.</footer>
+  </main>
+  <script src="../../assets/lesson.js"></script>
+  <script>
+    (() => {
+      const stage = document.getElementById("design-stage");
+      const crashResult = document.getElementById("crash-result");
+      let mode = "processes";
+
+      function box(title, meta, inner) {
+        return `<article class="proc-box"><h3>${title}</h3><p class="proc-meta">${meta}</p>${inner}</article>`;
+      }
+
+      function processDesign() {
+        return [1, 2, 3].map(n => box(
+          `Process ${n}`,
+          `PID ${100 + n} · own address space`,
+          `<div class="region shared"><strong>Code + globals + heap</strong>duplicated copy</div>
+           <div class="region shared"><strong>Open files</strong>own descriptor table</div>
+           <div class="region stack"><strong>Stack</strong>this process's locals</div>
+           <div class="region thread-private"><strong>Registers</strong>PC + SP</div>`
+        )).join("");
+      }
+
+      function threadDesign() {
+        return box(
+          "Process 4200",
+          "one address space · one open-file table · one PID",
+          `<div class="region shared"><strong>Code + globals + heap</strong>shared by all threads</div>
+           <div class="region shared"><strong>Open files</strong>shared descriptor table</div>
+           <div class="stack-grid">
+             <div class="region stack"><strong>Stack T1</strong>private</div>
+             <div class="region stack"><strong>Stack T2</strong>private</div>
+             <div class="region stack"><strong>Stack T3</strong>private</div>
+           </div>
+           <div class="stack-grid">
+             <div class="region thread-private"><strong>Regs T1</strong>PC + SP</div>
+             <div class="region thread-private"><strong>Regs T2</strong>PC + SP</div>
+             <div class="region thread-private"><strong>Regs T3</strong>PC + SP</div>
+           </div>`
+        );
+      }
+
+      function render() {
+        stage.innerHTML = mode === "processes" ? processDesign() : threadDesign();
+        document.querySelectorAll("[data-mode]").forEach(btn => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
+        });
+      }
+
+      document.querySelectorAll("[data-mode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          mode = btn.dataset.mode;
+          crashResult.dataset.safe = "false";
+          crashResult.textContent = "Pick a design and trigger one crash. Predict first: which other workers survive?";
+          render();
+        });
+      });
+
+      document.getElementById("crash-processes").addEventListener("click", () => {
+        crashResult.dataset.safe = "true";
+        crashResult.innerHTML = `<span class="pill">Design A</span> Connection 2's process dies and the OS reclaims its address space. Connections 1 and 3 keep serving in their own processes — <strong>faults stay isolated</strong>.`;
+      });
+
+      document.getElementById("crash-threads").addEventListener("click", () => {
+        crashResult.dataset.safe = "false";
+        crashResult.innerHTML = `<span class="pill">Design B</span> Thread T2 faults, but all three threads share one address space. The fault typically terminates the entire process, so <strong>connections 1 and 3 die too</strong>.`;
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

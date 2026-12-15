@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "id": "20261215-160529-4d8d6a",
+  "path": "sessions/2026/12/20261215-160529-4d8d6a.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "os.processes.threads"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-15T16:05:29Z",
+  "ended_at": "2026-12-15T16:36:23Z",
+  "closed_at": "2026-12-15T16:36:23Z",
+  "active_seconds": 1460,
+  "segments": [
+    {
+      "started_at": "2026-12-15T16:05:29Z",
+      "ended_at": "2026-12-15T16:36:23Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "26c2936daec8",
+      "timestamp": "2026-12-15T16:05:30Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "dcc8b86e223c",
+      "timestamp": "2026-12-15T16:22:04Z",
+      "type": "assessment",
+      "message": "Classify heap object, local variable, global, open file descriptor, program counter, and machine code as shared or private across threads in one process; are shared writes visible to sibling threads?",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correct on all six: heap/global/machine code/fd shared; local variable and PC private. Understood shared globals are visible across threads.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "84d9344ff286",
+      "timestamp": "2026-12-15T16:23:02Z",
+      "type": "artifact",
+      "message": "Created artifacts/lessons/os/os.processes.threads.html",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "path": "artifacts/lessons/os/os.processes.threads.html",
+        "evidence": false
+      }
+    },
+    {
+      "event_id": "51c39de3dfac",
+      "timestamp": "2026-12-15T16:31:12Z",
+      "type": "assessment",
+      "message": "Untrusted PDF parser + payment handler: threads in one process or separate processes? Explain trade-off and crash consequences.",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Chose separate processes: thread sharing would couple failures; parser crash would kill payment requests. Separate processes isolate faults and can restart parser independently.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-15T16:22:04Z"
+      }
+    },
+    {
+      "event_id": "556f14293c65",
+      "timestamp": "2026-12-15T16:31:12Z",
+      "type": "flashcard",
+      "message": "Why do threads in one process lack failure isolation, while processes have it?",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-c57251d6c4"
+      }
+    },
+    {
+      "event_id": "95d4e70c25b2",
+      "timestamp": "2026-12-15T16:31:12Z",
+      "type": "note",
+      "message": "Process = protection/resource boundary (own address space, page tables, open files, PID). Thread = execution boundary (own stack, registers/PC/SP, shared address space+files). Threads=unit of scheduling; lighter creation/switch; shared-memory communication needs synchronization; no failure isolation across threads. Use processes for untrusted/isolated workloads, threads for shared-data concurrent work.",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.threads.md"
+      }
+    },
+    {
+      "event_id": "729d34607c7f",
+      "timestamp": "2026-12-15T16:36:23Z",
+      "type": "assessment",
+      "message": "2 cores + 4 CPU-bound threads: how many run at once, what is saved on switch, why is same-process thread switch cheaper?",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.5,
+        "answer_summary": "2 run at once; scheduler rotates. Listed PC, stack, registers (correct) but also thought address-space references saved per thread switch. Explained same-process switch avoids reloading address space/open files.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-15T16:31:12Z"
+      }
+    },
+    {
+      "event_id": "8bd62b557b57",
+      "timestamp": "2026-12-15T16:36:23Z",
+      "type": "session_finish",
+      "message": "Covered process vs thread: shared address space/files/globals/heap vs private stack/registers/PC; thread as schedulable unit; failure isolation (process crash isolates, thread fault can kill whole process); communication and switch cost; chose separate processes for untrusted parser vs payments (score 3). Remaining: be precise that address space/page tables are per-process, not saved per thread switch; 2/4 threads scheduling explanation scored 2.5, minor misconception on address-space references in thread context.",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 1460,
+        "wall_seconds": 1854
+      }
+    }
+  ],
+  "summary": "Covered process vs thread: shared address space/files/globals/heap vs private stack/registers/PC; thread as schedulable unit; failure isolation (process crash isolates, thread fault can kill whole process); communication and switch cost; chose separate processes for untrusted parser vs payments (score 3). Remaining: be precise that address space/page tables are per-process, not saved per thread switch; 2/4 threads scheduling explanation scored 2.5, minor misconception on address-space references in thread context.",
+  "wall_seconds": 1854
+}

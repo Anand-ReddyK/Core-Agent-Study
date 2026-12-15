@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-15T05:00:09Z",
+ "generated_at": "2026-12-15T16:36:23Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -876,6 +876,26 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-15T05:00:09Z"
+  },
+  {
+   "id": "card-3dede221c4",
+   "target": "os.processes.threads",
+   "front": "What is shared vs private across threads in one process?",
+   "back": "Shared: address space (code, globals, heap), open file descriptors, PID. Private: stack (locals, call frames), registers (PC, SP), thread ID.",
+   "due_at": "2026-12-15T16:22:04Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-15T16:22:04Z"
+  },
+  {
+   "id": "card-c57251d6c4",
+   "target": "os.processes.threads",
+   "front": "Why do threads in one process lack failure isolation, while processes have it?",
+   "back": "Threads share one address space; a segfault or heap corruption in one thread can terminate the whole process. Separate processes have separate address spaces, so a crash kills only that process.",
+   "due_at": "2026-12-15T16:31:12Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-15T16:31:12Z"
   }
  ],
  "mastery": {
@@ -1224,11 +1244,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "os.processes.threads": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.26,
+   "confidence": 0.6321,
+   "last_score": 2.5,
+   "last_assessed_at": "2026-12-15T16:36:23Z",
+   "recall_streak": 3,
    "lapses": 0
   },
   "os.processes.context": {
