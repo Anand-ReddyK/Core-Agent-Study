@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>Processes, PCB, and process states</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    .pcb-table { width:100%; margin-top:18px; border-collapse:collapse; font-size:17px; }
+    .pcb-table th,.pcb-table td { padding:12px 14px; border-bottom:1.5px dashed var(--pencil-soft); text-align:left; vertical-align:top; }
+    .pcb-table th { width:29%; color:var(--accent-dark); font:700 23px/1.2 "Caveat",cursive; }
+    .state-key { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-top:18px; }
+    .state-key article { padding:15px 17px; border:1.7px solid var(--pencil); border-radius:14px 19px 13px 18px; background:var(--blue-wash); }
+    .state-key article:nth-child(2) { background:var(--green-wash); }
+    .state-key article:nth-child(3) { background:var(--rose-wash); }
+    .state-key h3 { margin-bottom:5px; }
+    .state-key p { margin:0; font-size:16px; }
+    .trace-state { display:inline-block; margin:0 0 8px; padding:2px 10px; border:1.5px solid var(--pencil); border-radius:10px 14px 9px 13px; background:var(--yellow-wash); font-weight:700; }
+    .step-detail { margin:0; font-size:18px; }
+    .key-point { margin:14px 0 0; padding-top:11px; border-top:1.5px dashed var(--pencil-soft); color:var(--accent-dark); font-size:17px; }
+    @media (max-width:680px) {
+      .state-key { grid-template-columns:1fr; }
+      .pcb-table th { width:38%; }
+    }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">Operating Systems · os.processes.states</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>A process has a life, not just code</h1>
+        <p class="outcome">By the end, you should be able to <mark>describe process state and PCB contents</mark>, then trace <mark>ready, running, and blocked transitions</mark>.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Predict the next state.</strong>
+        <p>In the editor trace, pause before each Next. Ask whether the editor can run now, is running now, or is waiting for an event.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">One executable can have many active instances.</span>
+      <h2>Program versus process</h2>
+      <p>A <strong>program</strong> is passive code, such as an editor executable stored on disk. A <strong>process</strong> is an active instance of a program: it has execution state and OS-managed resources such as an address space and open files.</p>
+      <p>Launching the same editor twice normally creates <strong>two processes</strong> from one program. They have distinct process IDs and execution contexts even if they execute the same code.</p>
+    </section>
+
+    <section class="concept-block">
+      <span class="margin-note">The PCB is how the kernel knows and resumes the process.</span>
+      <h2>Process Control Block (PCB)</h2>
+      <p>The <strong>PCB</strong> is a kernel data structure that records the information the OS needs to manage a process. Exact fields vary by OS; the interview-ready groups are:</p>
+      <table class="pcb-table">
+        <thead><tr><th scope="col">PCB information</th><th scope="col">Representative contents</th><th scope="col">Why the OS needs it</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Identity + state</th><td>Process ID (PID), parent identity, current process state</td><td>Identify the process and decide whether it is ready, running, or blocked</td></tr>
+          <tr><th scope="row">Saved CPU context</th><td>Program counter, general registers, stack pointer</td><td>Resume execution at the correct instruction with the correct values</td></tr>
+          <tr><th scope="row">Scheduling + accounting</th><td>Priority, queue information, CPU-time accounting</td><td>Choose work and account for resource use</td></tr>
+          <tr><th scope="row">Memory + resources</th><td>Address-space/page-table information, open-file records, pending I/O information</td><td>Restore the right memory view and track resources held or awaited</td></tr>
+        </tbody>
+      </table>
+      <p class="caption">The PCB lives in kernel-managed memory, not as an ordinary variable inside the user program. Modern kernels also maintain per-thread execution information; this lesson uses the simpler single-threaded-process model.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>The core process-state map</h2>
+      <pre class="mermaid">stateDiagram-v2
+  [*] --> New : create
+  New --> Ready : admission complete
+  Ready --> Running : scheduler dispatch
+  Running --> Ready : preempted / time slice ends
+  Running --> Blocked : waits for I/O or event
+  Blocked --> Ready : I/O completes / event occurs
+  Running --> Terminated : exit
+  Terminated --> [*] : reclaimed</pre>
+      <div class="state-key" aria-label="Core state definitions">
+        <article><h3>Ready</h3><p>Able to use the CPU, but waiting for the scheduler to select it. It is not waiting for I/O.</p></article>
+        <article><h3>Running</h3><p>Its instructions are currently executing on a CPU, in user mode or kernel mode.</p></article>
+        <article><h3>Blocked</h3><p>Cannot make progress until some event occurs, such as disk I/O completing. It must not be dispatched merely because a CPU is free.</p></article>
+      </div>
+      <details class="text-equivalent">
+        <summary>Read the transitions as text</summary>
+        <ul>
+          <li>Creation builds the process; admission makes it ready.</li>
+          <li>Dispatch changes ready to running. Preemption changes running back to ready because the process can still run.</li>
+          <li>Waiting for I/O changes running to blocked. Completion changes blocked to ready—not directly to running.</li>
+          <li>Normal exit changes running to terminated. This core model omits OS-specific suspension and termination paths.</li>
+        </ul>
+      </details>
+      <p class="caption">The crucial fork is the reason a process leaves the CPU: <strong>preemption → ready</strong>; <strong>waiting for an event → blocked</strong>. An event wakes a process, but only the scheduler dispatches it.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Trace the editor’s disk read</h2>
+      <p>Assume the data is not immediately available from cache. The browser is another ready process on the same single CPU.</p>
+      <div class="step-sequence" data-sequence>
+        <div class="sequence-stage" aria-live="polite">
+          <article data-step>
+            <span class="trace-state">EDITOR: RUNNING</span>
+            <p class="step-detail">The editor executes user-mode instructions, then calls <code>read()</code> to request file data.</p>
+            <p class="key-point">A running process has a live execution context, not just executable code on disk.</p>
+          </article>
+          <article data-step hidden>
+            <span class="trace-state">EDITOR: RUNNING · KERNEL MODE</span>
+            <p class="step-detail">The system-call instruction enters the kernel. The same process executes trusted kernel code on its behalf while the kernel validates the request.</p>
+            <p class="key-point"><strong>Privilege mode and process state are different.</strong> Entering kernel mode does not itself change the process to blocked.</p>
+          </article>
+          <article data-step hidden>
+            <span class="trace-state">EDITOR: BLOCKED · BROWSER: RUNNING</span>
+            <p class="step-detail">The disk data is not ready, so the editor cannot continue. The kernel preserves its resumable context, records that it awaits this I/O, marks it blocked, and dispatches the ready browser.</p>
+            <p class="key-point">The editor is not terminated and is not ready: even a free CPU cannot satisfy its missing disk data.</p>
+          </article>
+          <article data-step hidden>
+            <span class="trace-state">EDITOR: BLOCKED · DISK: WORKING</span>
+            <p class="step-detail">The browser executes while the disk operates independently. The editor’s PCB retains its state, saved execution information, and resource records.</p>
+            <p class="key-point">Blocking lets the CPU do useful work instead of idling with a process that cannot advance.</p>
+          </article>
+          <article data-step hidden>
+            <span class="trace-state">EDITOR: READY · BROWSER: RUNNING</span>
+            <p class="step-detail">The disk completes and raises an interrupt. The kernel handles completion and wakes the editor by moving it from blocked to ready.</p>
+            <p class="key-point"><strong>Ready does not mean running.</strong> The browser can continue until a later scheduling decision.</p>
+          </article>
+          <article data-step hidden>
+            <span class="trace-state">EDITOR: RUNNING</span>
+            <p class="step-detail">The scheduler eventually dispatches the editor. Its saved context and address-space information are restored, the system call returns, and its user code continues after <code>read()</code>.</p>
+            <p class="key-point">The full wait path is <strong>running → blocked → ready → running</strong>.</p>
+          </article>
+        </div>
+        <div class="sequence-controls">
+          <button type="button" data-previous><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Previous</button>
+          <span data-position aria-label="Current step">1 / 6</span>
+          <button type="button" data-next>Next<svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.6 11.9 14.8.3m-5.6 6.1 5.6-6.1-5.8-6"/></svg></button>
+        </div>
+        <details class="text-equivalent">
+          <summary>Read the whole editor trace</summary>
+          <ol>
+            <li>The running editor requests file data with <code>read()</code>.</li>
+            <li>It enters kernel mode through a system call; initially it is still the running process.</li>
+            <li>Because the data is unavailable, the editor becomes blocked and the ready browser is dispatched.</li>
+            <li>The editor remains blocked while the disk and browser make progress independently.</li>
+            <li>Disk completion causes an interrupt; the kernel wakes the editor into the ready state.</li>
+            <li>A later dispatch restores the editor’s context and resumes it in the running state.</li>
+          </ol>
+        </details>
+      </div>
+    </section>
+
+    <section class="concept-block">
+      <span class="margin-note">These distinctions answer most basic process-state interview questions.</span>
+      <h2>Keep four ideas separate</h2>
+      <ul>
+        <li><strong>System call vs context switch:</strong> a system call enters the kernel; a context switch selects different execution. The first can occur without the second.</li>
+        <li><strong>Ready vs blocked:</strong> ready needs a CPU; blocked needs an event first and then a CPU.</li>
+        <li><strong>Event completion vs dispatch:</strong> I/O completion makes a process ready; the scheduler makes it running.</li>
+        <li><strong>Saving state vs changing state:</strong> preserving registers supports resumption; the PCB’s process-state field separately records ready, running, or blocked.</li>
+      </ul>
+    </section>
+
+    <section class="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>[OSTEP] — <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf">Operating Systems: Three Easy Pieces, “Processes”</a>: process abstraction, execution state, process states, and kernel process accounting.</li>
+        <li>[GFG-OS-QUESTIONS] — <a href="https://www.geeksforgeeks.org/operating-systems/operating-systems-interview-questions/">Operating Systems Interview Questions</a>: coverage and question style only; technical explanations above follow OSTEP.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Ready needs a CPU. Blocked needs an event first.</footer>
+  </main>
+  <script src="../../vendor/mermaid/mermaid.min.js"></script>
+  <script src="../../assets/lesson.js"></script>
+</body>
+</html>

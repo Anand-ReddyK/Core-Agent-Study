@@ -354,6 +354,36 @@
       "due_at": "2026-12-13T06:13:14Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-63b78e29a9",
+      "target": "os.processes.states",
+      "front": "What is the difference between ready and blocked?",
+      "back": "Ready can execute but needs a CPU; blocked cannot execute until a required event occurs, after which it becomes ready.",
+      "created_at": "2026-12-15T04:33:46Z",
+      "due_at": "2026-12-15T04:33:46Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-4682bd96e0",
+      "target": "os.processes.states",
+      "front": "What saved CPU context does a PCB need so a process can resume?",
+      "back": "At minimum, the program counter, CPU register values, and stack pointer, alongside the process's memory/address-space information.",
+      "created_at": "2026-12-15T04:33:46Z",
+      "due_at": "2026-12-15T04:33:46Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-baf7a64dd5",
+      "target": "os.processes.states",
+      "front": "What is the difference between a program and a process?",
+      "back": "A program is passive executable code; a process is an active instance with execution state and OS-managed resources. One program can have multiple processes.",
+      "created_at": "2026-12-15T05:00:09Z",
+      "due_at": "2026-12-15T05:00:09Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }

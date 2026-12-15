@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "id": "20261215-042850-b2f495",
+  "path": "sessions/2026/12/20261215-042850-b2f495.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "os.processes.states"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-15T04:28:50Z",
+  "ended_at": "2026-12-15T05:00:09Z",
+  "closed_at": "2026-12-15T05:00:09Z",
+  "active_seconds": 1708,
+  "segments": [
+    {
+      "started_at": "2026-12-15T04:28:50Z",
+      "ended_at": "2026-12-15T05:00:09Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "85d886e24162",
+      "timestamp": "2026-12-15T04:28:50Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "2f3e7749186a",
+      "timestamp": "2026-12-15T04:33:45Z",
+      "type": "artifact",
+      "message": "Created artifacts/lessons/os/os.processes.states.html",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "path": "artifacts/lessons/os/os.processes.states.html",
+        "evidence": false
+      }
+    },
+    {
+      "event_id": "68cc249dbf07",
+      "timestamp": "2026-12-15T04:33:45Z",
+      "type": "note",
+      "message": "Program = passive executable code; process = active program instance with execution state and OS-managed resources. The PCB is a kernel data structure holding identity/state, saved CPU context (PC, registers, stack pointer), scheduling/accounting, and memory/open-file/I/O information.",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.states.md"
+      }
+    },
+    {
+      "event_id": "9d72d13c0813",
+      "timestamp": "2026-12-15T04:33:45Z",
+      "type": "note",
+      "message": "Ready needs a CPU; running is executing; blocked awaits an event. Preemption: running→ready. Wait for I/O: running→blocked. Event completion: blocked→ready. Scheduler dispatch: ready→running.",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.states.md"
+      }
+    },
+    {
+      "event_id": "0716f7929eae",
+      "timestamp": "2026-12-15T04:33:46Z",
+      "type": "flashcard",
+      "message": "What is the difference between ready and blocked?",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-63b78e29a9"
+      }
+    },
+    {
+      "event_id": "d5938711e8c3",
+      "timestamp": "2026-12-15T04:33:46Z",
+      "type": "flashcard",
+      "message": "What saved CPU context does a PCB need so a process can resume?",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-4682bd96e0"
+      }
+    },
+    {
+      "event_id": "579b6d24a599",
+      "timestamp": "2026-12-15T04:46:37Z",
+      "type": "assessment",
+      "message": "Disk finishes while the browser is running. What are the editor and browser states after the interrupt, and why is the editor not necessarily running?",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Explained that the editor changes from blocked to ready because its I/O wait is over; the browser continues running until the scheduler later dispatches the editor. Event completion does not itself allocate the CPU.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "2aa5914e41a9",
+      "timestamp": "2026-12-15T04:51:10Z",
+      "type": "assessment",
+      "message": "A CPU-only editor is preempted when its time slice expires. What is its next state, and which PCB information must be preserved for later resumption?",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Correctly identified running to ready and listed PCB contents including program counter, registers, stack pointer, address-space data, identity/state, resources, and accounting. Needed refinement distinguishing CPU-resume-critical fields from general management/resource fields.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-15T04:46:37Z"
+      }
+    },
+    {
+      "event_id": "06a3bbe8948b",
+      "timestamp": "2026-12-15T05:00:09Z",
+      "type": "assessment",
+      "message": "Trace P through creation, a blocking network receive, packet arrival while Q runs, later dispatch, receive completion, and exit. Name each transition and trigger, and explain two PCB roles.",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Independently traced new to ready after process/PCB creation, running to blocked for unavailable network data, blocked to ready on packet-completion interrupt, ready to running on scheduler dispatch, and running to terminated on exit. Distinguished PCB resumable execution/address-space context from OS identity, state, scheduling/accounting, resource, and pending-I/O management information. Minor wording refinement: a timer tick is not required before rescheduling.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-15T04:51:10Z"
+      }
+    },
+    {
+      "event_id": "a9f3e1d79694",
+      "timestamp": "2026-12-15T05:00:09Z",
+      "type": "flashcard",
+      "message": "What is the difference between a program and a process?",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-baf7a64dd5"
+      }
+    },
+    {
+      "event_id": "0bcfd8f3e73c",
+      "timestamp": "2026-12-15T05:00:09Z",
+      "type": "session_finish",
+      "message": "Covered program versus process, PCB contents and purposes, and new/ready/running/blocked/terminated transitions. Learner correctly distinguished preemption from blocking and event completion from dispatch across disk, timer, and network scenarios. Final independent trace scored 3/4; earlier application checks scored 2/4. Remaining interview precision: blocked means that process cannot progress, and packet arrival need not wait for a timer tick before rescheduling. No formal milestone gate attempted.",
+      "session_id": "20261215-042850-b2f495",
+      "mode": "learn",
+      "targets": [
+        "os.processes.states"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 1708,
+        "wall_seconds": 1879
+      }
+    }
+  ],
+  "summary": "Covered program versus process, PCB contents and purposes, and new/ready/running/blocked/terminated transitions. Learner correctly distinguished preemption from blocking and event completion from dispatch across disk, timer, and network scenarios. Final independent trace scored 3/4; earlier application checks scored 2/4. Remaining interview precision: blocked means that process cannot progress, and packet arrival need not wait for a timer tick before rescheduling. No formal milestone gate attempted.",
+  "wall_seconds": 1879
+}

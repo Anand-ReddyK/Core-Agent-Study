@@ -961,19 +961,46 @@
       "archived": false
     },
     "os.processes.states": {
-      "mastery": 0.0,
-      "confidence": 0.0,
-      "study_sessions": 0,
-      "assessments": 0,
-      "last_studied_at": null,
-      "last_assessed_at": null,
-      "last_score": null,
-      "next_review_at": null,
-      "recall_streak": 0,
+      "mastery": 2.2,
+      "confidence": 0.6321,
+      "study_sessions": 1,
+      "assessments": 3,
+      "last_studied_at": "2026-12-15T05:00:09Z",
+      "last_assessed_at": "2026-12-15T05:00:09Z",
+      "last_score": 3.0,
+      "next_review_at": "2027-01-07T05:00:09Z",
+      "recall_streak": 3,
       "lapses": 0,
       "total_hints": 0,
-      "dimensions": {},
-      "history": [],
+      "dimensions": {
+        "application": {
+          "count": 3,
+          "score": 2.2
+        }
+      },
+      "history": [
+        {
+          "session_id": "20261215-042850-b2f495",
+          "timestamp": "2026-12-15T04:46:37Z",
+          "score": 2.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261215-042850-b2f495",
+          "timestamp": "2026-12-15T04:51:10Z",
+          "score": 2.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261215-042850-b2f495",
+          "timestamp": "2026-12-15T05:00:09Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        }
+      ],
       "archived": false
     },
     "os.processes.threads": {
@@ -1665,5 +1692,5 @@
       }
     }
   },
-  "updated_at": "2026-12-13T06:13:18Z"
+  "updated_at": "2026-12-15T05:00:09Z"
 }

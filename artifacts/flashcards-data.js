@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-13T06:13:19Z",
+ "generated_at": "2026-12-15T05:00:09Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -846,6 +846,36 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-13T06:13:14Z"
+  },
+  {
+   "id": "card-63b78e29a9",
+   "target": "os.processes.states",
+   "front": "What is the difference between ready and blocked?",
+   "back": "Ready can execute but needs a CPU; blocked cannot execute until a required event occurs, after which it becomes ready.",
+   "due_at": "2026-12-15T04:33:46Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-15T04:33:46Z"
+  },
+  {
+   "id": "card-4682bd96e0",
+   "target": "os.processes.states",
+   "front": "What saved CPU context does a PCB need so a process can resume?",
+   "back": "At minimum, the program counter, CPU register values, and stack pointer, alongside the process's memory/address-space information.",
+   "due_at": "2026-12-15T04:33:46Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-15T04:33:46Z"
+  },
+  {
+   "id": "card-baf7a64dd5",
+   "target": "os.processes.states",
+   "front": "What is the difference between a program and a process?",
+   "back": "A program is passive executable code; a process is an active instance with execution state and OS-managed resources. One program can have multiple processes.",
+   "due_at": "2026-12-15T05:00:09Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-15T05:00:09Z"
   }
  ],
  "mastery": {
@@ -1186,11 +1216,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "os.processes.states": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.2,
+   "confidence": 0.6321,
+   "last_score": 3.0,
+   "last_assessed_at": "2026-12-15T05:00:09Z",
+   "recall_streak": 3,
    "lapses": 0
   },
   "os.processes.threads": {
