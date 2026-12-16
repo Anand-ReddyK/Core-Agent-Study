@@ -457,6 +457,19 @@ footer { font-size:11px; }
   .detail-grid { grid-template-columns:1fr; }
   .toast { right:12px; bottom:12px; left:12px; max-width:none; }
 }
+/* Compact glossary navigation card; glossary content stays on generated pages. */
+.glossary-panel { margin-bottom:20px; }
+.glossary-link-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
+.glossary-link { display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--surface); transition:background .15s ease, border-color .15s ease; }
+.glossary-link:hover { border-color:var(--line-strong); background:var(--hover); }
+.glossary-link>span:nth-child(2) { display:grid; gap:2px; min-width:0; }
+.glossary-link strong { font-size:12px; font-weight:550; line-height:1.3; }
+.glossary-link small { color:var(--muted); font-size:11px; }
+.glossary-link>.icon { margin-left:auto; width:14px; height:14px; color:var(--subtle); flex:none; }
+.glossary-link:hover>.icon { color:var(--action); }
+@media (max-width:550px) { .glossary-link-grid { grid-template-columns:1fr; } }
+@media (prefers-reduced-motion:reduce) { .glossary-link { transition:none; } }
+
 /* On-page usage guide: structured documentation, not a second dashboard. */
 .help-panel { margin-bottom:20px; }
 .help-heading { align-items:center; margin-bottom:20px; }
