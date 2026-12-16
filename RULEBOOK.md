@@ -76,6 +76,17 @@ Recorded time can be corrected without rewriting history. `retime` appends a `ti
 
 A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json`.
 
+## Glossary and terminology
+
+Each subject maintains an authoritative glossary in `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`). It records vocabulary exposure only: adding, using, or viewing glossary entries never changes mastery, progress, or recommendations.
+
+- One canonical entry per term per subject (case-insensitive); the same term may appear in different subjects.
+- Every entry has a 1–2 sentence subject-specific definition, a tier (`must-know`, `recognise`, `incidental`), valid `source_ids`, `introduced_in` provenance, and `used_in` subtopics. `aliases` are genuinely accepted equivalents; `avoid` lists discouraged substitutes with a `why`. An optional `card_id` links a flashcard without merging the two records.
+- Terminology tiers still govern teaching: recognise-tier terms keep one-line definition flashcards prefixed `Terminology (good to know):`; they are not scored alone.
+- `learn` and `revise` may add terms during an active session covering the target and may mark reuse with `glossary use`. `interview`, `coach`, and `syllabus` are read-only for glossary content.
+- Canonical terms, aliases, and avoid guidance shape agent prompts and explanations. Avoided wording may be corrected gently during learning. **Interview scoring never considers glossary terms or wording** — neither credit nor penalty; only conceptual accuracy, reasoning, and application count.
+- Generated pages in `artifacts/glossaries/` are derived views of the JSON and must not be hand-edited. Changes are validated by `validate` and tests.
+
 ## Dashboard anomalies
 
 The dashboard computes warnings rather than storing contradictory flags:

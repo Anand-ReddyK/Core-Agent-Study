@@ -22,21 +22,21 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 
 ### `learn` — understand and apply
 
-- **What it does:** teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, and an end-of-lesson application check.
+- **What it does:** teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, a per-subject terminology glossary, and an end-of-lesson application check.
 - **Use when:** beginning a prerequisite-ready topic, asking for an explanation, or repairing a fundamental misconception.
 - **Example:** “Teach me database normalization from the basics, with a small example.”
 - **Typical chain:** `learn` → `visualize` when a diagram or simulation would help → scored learning check → later `revise` or `interview`.
 
 ### `revise` — retrieve and retain
 
-- **What it does:** starts with recall through flashcards, explanations, comparisons, tiny traces, and practical checks; reveals notes only after an attempt and schedules the next review.
+- **What it does:** starts with recall through flashcards, explanations, comparisons, tiny traces, and practical checks; reveals notes only after an attempt and schedules the next review. It can repair or add missed glossary terms.
 - **Use when:** reviews are due, details feel forgotten, you want a short refresher, or you need recall repair before an interview.
 - **Example:** “Give me a 15-minute revision session on indexing and ask before showing the answers.”
 - **Good to know:** revision is retrieval-first, not rereading. A fundamental misunderstanding is handed back to `learn`.
 
 ### `interview` — measure interview readiness
 
-- **What it does:** asks one adaptive question at a time, follows up, scores evidence honestly, updates mastery, and conducts eligible subject milestone gates.
+- **What it does:** asks one adaptive question at a time, follows up, scores evidence honestly, updates mastery, and conducts eligible subject milestone gates. Interviewer prompts use canonical glossary terms, but answers are never scored on vocabulary or wording.
 - **Use when:** checking your level, practising a mixed mock, testing SQL/Java/design/problem skills, re-evaluating stale evidence, or attempting a milestone.
 - **Example:** “Interview me on transactions. Include one scenario and one follow-up, and don’t reveal answers first.”
 - **Good to know:** scores use the project’s 0–4 rubric, not an employer cutoff. Prepared milestones require spaced evidence.
@@ -54,6 +54,14 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 - **Use when:** a topic is missing, prerequisites need changing, Safe Target scope should change, or source coverage needs improvement.
 - **Example:** “Add database transactions isolation anomalies as a core subtopic after ACID, then validate the curriculum.”
 - **Good to know:** studied nodes with history are archived rather than silently deleted. Validation, synchronization, tests, and dashboard generation follow curriculum edits.
+
+## Per-subject glossary
+
+Each subject has an authoritative terminology file at `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`). It defines canonical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes with reasons, source IDs, and where each term was introduced/used. It records vocabulary exposure only — never mastery or progress.
+
+Agents read the compact glossaries at the start of a relevant session, reuse canonical terms, and define any unlisted technical term briefly inline on first use. `learn` records newly taught terms with `study.py glossary add`; `revise` may repair or add missed terms; both can record reuse with `glossary use`. `interview`, `coach`, and `syllabus` only read the glossary. During interviews, wording is never scored: only conceptual accuracy matters.
+
+Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Regenerate them from glossary JSON; do not hand-edit generated pages.
 
 ## Example study-flow roadmaps
 
@@ -116,6 +124,7 @@ These are illustrative sequences, not mandatory scripts. `coach` can skip, reord
 - `learn`, `revise`, and `interview` own timestamped sessions through `python3 scripts/study.py`.
 - Scored retrieval, explanation, application, and problem-solving update evidence; hints and weak answers remain visible.
 - Notes, flashcards, artifacts, sessions, and activity are separate records with different purposes.
+- `glossary/<subject>.json` records terminology introduction/exposure (with sources and provenance), not mastery evidence or scores.
 - `visualize` can log artifact creation but never mastery by itself.
 - `coach` can refresh the dashboard and study recency context without manufacturing learning evidence.
 - `syllabus` changes curriculum structure, not historical scores.

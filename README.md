@@ -50,9 +50,19 @@ The research rationale and citations are in `resources.md`.
 | `resources.md` | Required annotated source registry and evidence-quality rules |
 | `state/progress.json` | Current evidence; normally updated by the recorder |
 | `state/flashcards.json` | Flashcards and their review schedules |
+| `glossary/<subject>.json` | Authoritative per-subject terminology (`db`, `oop`, `os`, `cn`); exposure only, never mastery |
+| `artifacts/glossaries/<subject>.html` | Generated glossary views linked from the dashboard |
 | `artifacts/library/manifest.json` | Reusable visual patterns and fit boundaries |
 
 Do not hand-edit generated `artifacts/dashboard-data.js`. Prefer recorder commands over manually changing scores or timestamps.
+
+## Glossary
+
+Each subject has an authoritative glossary at `glossary/<subject>.json` holding canonical technical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes (`avoid`), source IDs, and introduction/use provenance. It records vocabulary exposure only and never changes mastery or scores.
+
+Agents read the compact index (`glossary list --subject <subject>`), fetch details only when needed (`glossary show` / `glossary search`), record newly taught terms during `learn`/`revise` sessions (`glossary add`), and mark reuse (`glossary use`). `interview`, `coach`, and `syllabus` are read-only for glossary content. Interview scoring never rewards or penalises terminology or wording; only conceptual accuracy matters.
+
+Generated HTML glossary pages live at `artifacts/glossaries/<subject>.html`, use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Regenerate them from the JSON with `python3 scripts/study.py glossary render [--subject <subject>]`; never hand-edit generated pages.
 
 ## Session recorder
 
@@ -96,5 +106,5 @@ These signals inform recommendations; they never reduce mastery automatically.
 - `resources.md` — research and provenance
 - `COMPATIBILITY.md` — cross-agent design and limitations
 - `workflows/` — shared session and interview protocols
-- `scripts/study.py` — deterministic recorder, suggestions, and dashboard data
+- `scripts/study.py` — deterministic recorder, glossary, suggestions, and dashboard data
 - `tests/` — isolated automated verification
