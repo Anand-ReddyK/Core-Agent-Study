@@ -28,11 +28,11 @@ The mechanism a neighbouring product could not truthfully copy: teaching, assess
 - The learner asks naturally ("continue", "teach me X", "interview me", "revise") and the skills route themselves.
 - Every learning, revision, and interview session is timestamped and scored through `python3 scripts/study.py`.
 - Artifacts are static HTML opened from disk in the browser inside VS Code. No local server, no dev server, no build step, no install.
-- Durable records live in the repository: `sessions/`, `notes/`, `state/`, `curriculum.json`, and the generated `artifacts/*-data.js` files.
+- Durable records live in the repository: `sessions/`, `notes/`, `state/`, `curriculum.json`, `glossary/<subject>.json`, and the generated `artifacts/*-data.js` files.
 
 ## Capabilities and Constraints
 
-Capabilities: `coach`, `learn`, `interview`, `revise`, `visualize`, and `syllabus` skills; the recorder CLI for sessions, notes, flashcards, assessments, milestone gates, artifacts, and activity; a generated dashboard and flashcard page; local HTML lessons with vendored assets; an editable curriculum with validation and tests.
+Capabilities: `coach`, `learn`, `interview`, `revise`, `visualize`, and `syllabus` skills; the recorder CLI for sessions, notes, flashcards, assessments, milestone gates, artifacts, activity, and per-subject glossaries; a generated dashboard, flashcard page, and glossary pages; local HTML lessons with vendored assets; an editable curriculum with validation and tests.
 
 Constraints:
 
@@ -58,7 +58,7 @@ Open, deliberately undecided: the target interview context. No company, role, or
 ## Evidence on Hand
 
 - `resources.md`: the annotated source registry with stable IDs, types, intended uses, cautions, and access dates.
-- Learner evidence: `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `sessions/YYYY/MM/`, `notes/`, and linked lesson artifacts.
+- Learner evidence: `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `sessions/YYYY/MM/`, `notes/`, and linked lesson artifacts. Glossaries (`glossary/<subject>.json`) record terminology exposure with sources, not mastery evidence.
 - Absences future work must not fabricate: no testimonials, customers, benchmarks, pricing, press, or usage analytics.
 
 ## Product Principles

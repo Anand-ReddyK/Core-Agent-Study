@@ -284,7 +284,7 @@ Recent activity uses compact chronological rows, not large cards. Visual lessons
 
 # Lesson Surface: Sketch Notebook
 
-This is a **separate design system** for HTML lessons (`artifacts/lessons/`) and the flashcard practice page (`artifacts/flashcards.html`). It never applies to the dashboard, and the dashboard's Quiet Evidence Ledger styles never apply to lessons. Shared assets live in `artifacts/assets/lesson.css` and `artifacts/assets/lesson.js`; the canonical shell is `artifacts/library/templates/lesson-shell.html`; the direction contracts are `.impeccable/surfaces/lessons.md` and `.impeccable/surfaces/flashcards.md`.
+This is a **separate design system** for HTML lessons (`artifacts/lessons/`), the flashcard practice page (`artifacts/flashcards.html`), and generated glossary pages (`artifacts/glossaries/<subject>.html`). It never applies to the dashboard, and the dashboard's Quiet Evidence Ledger styles never apply to lessons. Shared assets live in `artifacts/assets/lesson.css` and `artifacts/assets/lesson.js`; the canonical shell is `artifacts/library/templates/lesson-shell.html`; the direction contracts are `.impeccable/surfaces/lessons.md` and `.impeccable/surfaces/flashcards.md`.
 
 ## Overview
 
@@ -334,6 +334,7 @@ Restrained and playful: hand-drawn arrows draw in with `stroke-dashoffset`, butt
 - **Comparison grid:** rotated marker-wash cards comparing alternatives.
 - **Step sequence:** accessible staged trace with controls, live position, and a full text equivalent.
 - **Flashcard practice tray** (`artifacts/flashcards.html` + `assets/flashcards.js`): smart-group buttons with live counts (due-now, due-soon, weak recall, brand-new, at-risk, mixed-20 — thresholds from `policy.json`), subject quick buttons, cascading subject/topic/subtopic selects, a single-card cycle with Show answer and practice-only Again/Good marks in localStorage, and a round summary. Data comes from generated `artifacts/flashcards-data.js`; the page never writes learning evidence.
+- **Glossary pages** (`artifacts/glossaries/<subject>.html`): generated from `glossary/<subject>.json` in the Sketch Notebook lesson style, with search/filter, tier labels, source links, and expandable alias/avoid chips. They link back to the dashboard and never act as mastery evidence.
 - **Mermaid diagrams:** sketch theme with Kalam labels and pencil strokes, re-themed on switch.
 - **Code blocks:** paper-deep panels with pencil borders and theme-token Highlight.js colours.
 
