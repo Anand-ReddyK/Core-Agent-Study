@@ -1,0 +1,741 @@
+{
+  "schema_version": 1,
+  "subject": "oop",
+  "terms": [
+    {
+      "term": "class",
+      "aliases": [],
+      "definition": "A declaration of attributes and methods from which its objects are created; method definitions are stored once in the class and shared by all its instances.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:11:41Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "object",
+      "aliases": [
+        "instance"
+      ],
+      "definition": "A concrete instance of a class with its own per-object field values; assigning it (b = a) copies only the reference, never the object.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:11:41Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation"
+      ]
+    },
+    {
+      "term": "state",
+      "aliases": [
+        "object state",
+        "instance state"
+      ],
+      "definition": "The per-object field values held by each instance; each object has its own state even though its class's methods are shared.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-aafe727058"
+    },
+    {
+      "term": "behaviour",
+      "aliases": [
+        "behavior"
+      ],
+      "definition": "What an object can do, implemented by the methods defined once in its class and shared across instances.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "method",
+      "aliases": [
+        "method definition"
+      ],
+      "definition": "A behaviour defined once in a class and shared by all its instances; calls execute on that single definition with this bound to the receiver.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "identity",
+      "aliases": [
+        "reference identity",
+        "object identity"
+      ],
+      "definition": "The reference-based sameness of objects compared by == and default equals(); distinct objects with equal field values are not identical unless value-equality is defined.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "reference",
+      "aliases": [
+        "object reference"
+      ],
+      "definition": "A variable's handle to an object; assignment copies the reference, so two variables can point at the same object rather than copying it.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation"
+      ]
+    },
+    {
+      "term": "aliasing",
+      "aliases": [
+        "reference aliasing"
+      ],
+      "definition": "Two or more references to the same object, e.g. after b = a, so a mutation through one reference is visible through the others.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "value equality",
+      "aliases": [
+        "value-based equality"
+      ],
+      "definition": "Equality determined by an object's field values rather than reference identity, implemented by overriding equals() (and hashCode() for value objects).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "equals()",
+      "aliases": [
+        "equals method"
+      ],
+      "definition": "Method that compares references by default like == and is overridden for value-equality; value objects override equals() and hashCode() together.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "this",
+      "aliases": [
+        "this reference"
+      ],
+      "definition": "The implicit reference to the receiver object inside an instance method, bound to the object on which the method was called.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:23:54Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "entity",
+      "aliases": [],
+      "definition": "An object whose identity is its reference rather than its field values, such as a ShoppingCart or BankAccount.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:33:52Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "value object",
+      "aliases": [],
+      "definition": "An object that defines equality by its values by overriding equals/hashCode instead of keeping reference identity, such as Money.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:33:52Z"
+      },
+      "used_in": [
+        "oop.foundations.objects",
+        "oop.foundations.encapsulation"
+      ]
+    },
+    {
+      "term": "derived state",
+      "aliases": [],
+      "definition": "State that can be computed from other fields (such as a cart total) and should not be stored separately, to avoid drift.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "GFG-OOP-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.objects",
+        "session_id": "20261209-180655-ead0d1",
+        "timestamp": "2026-12-09T18:33:52Z"
+      },
+      "used_in": [
+        "oop.foundations.objects"
+      ]
+    },
+    {
+      "term": "encapsulation",
+      "aliases": [],
+      "definition": "Bundling state with the behaviour that maintains it and exposing only that behaviour, with private state and methods that enforce the class's rules in one place.",
+      "tier": "must-know",
+      "avoid": [
+        {
+          "term": "getters and setters",
+          "why": "Accessors alone do not protect invariants; encapsulation bundles state with behaviour that enforces its rules."
+        }
+      ],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:25:54Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-685bbbfa39"
+    },
+    {
+      "term": "invariant",
+      "aliases": [],
+      "definition": "A condition that must hold for every object at every observable point, such as balance >= 0, enforced by the owning class inside its methods so no caller can break it.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:25:54Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-a120058cbd"
+    },
+    {
+      "term": "coupling",
+      "aliases": [],
+      "definition": "Dependence of callers on a class's exposed details; public fields couple every call site to the field's name, type, and meaning so changes touch every call site.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:32:31Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation"
+      ]
+    },
+    {
+      "term": "access level",
+      "aliases": [
+        "access modifier",
+        "visibility"
+      ],
+      "definition": "One of Java's four visibility levels for members: private, package-private, protected, or public.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:38:34Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation"
+      ],
+      "card_id": "card-74a679c292"
+    },
+    {
+      "term": "private",
+      "aliases": [],
+      "definition": "Access level visible only within the same class; the default choice for fields.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:38:34Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "package-private",
+      "aliases": [],
+      "definition": "Access level with no modifier written, visible to every class in the same package and to nothing outside it.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:38:34Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation"
+      ],
+      "card_id": "card-032cc99b1b"
+    },
+    {
+      "term": "protected",
+      "aliases": [],
+      "definition": "Access level visible to the same package plus subclasses in other packages; it exists for subclasses, not convenience.",
+      "tier": "must-know",
+      "avoid": [
+        {
+          "term": "hiding level",
+          "why": "It exposes internals to every subclass author (fragile base class); give subclasses a narrow documented hook instead."
+        }
+      ],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:38:34Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "public",
+      "aliases": [],
+      "definition": "Access level visible everywhere; in design, public signatures should expose essential behaviour rather than implementation mechanism.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:38:34Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation",
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "leaky getter",
+      "aliases": [],
+      "definition": "A getter that returns a reference to mutable internal state such as a List or Date, letting callers mutate private fields directly. Fix by returning an unmodifiable view or a copy; the rule is mutable versus immutable, not object versus primitive.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:44:58Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation"
+      ],
+      "card_id": "card-d337af8d1f"
+    },
+    {
+      "term": "pass-through setter",
+      "aliases": [],
+      "definition": "A setter that merely assigns a caller-supplied value, which is a public field with extra steps rather than encapsulation.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.encapsulation",
+        "session_id": "20261212-171939-5cdf1a",
+        "timestamp": "2026-12-12T17:44:58Z"
+      },
+      "used_in": [
+        "oop.foundations.encapsulation"
+      ]
+    },
+    {
+      "term": "abstraction",
+      "aliases": [],
+      "definition": "Choosing what the outside sees - the public method set named in caller terms - while leaving out how it is implemented.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T05:42:44Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-092593bb9b"
+    },
+    {
+      "term": "contract",
+      "aliases": [
+        "interface contract"
+      ],
+      "definition": "The guarantees an interface makes to callers, including whether and how an operation can fail and its preconditions; hide how and why, never the contract.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T05:42:44Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-5d8228341f"
+    },
+    {
+      "term": "leaky abstraction",
+      "aliases": [],
+      "definition": "An abstraction whose public signature exposes implementation mechanism details - such as Connection, ResultSet, SQL strings, file handles, or internal arrays - so callers depend on how it is built.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T05:42:44Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-b1e0545750"
+    },
+    {
+      "term": "fragile base class",
+      "aliases": [],
+      "definition": "A superclass whose internal details subclasses depend on through protected fields or methods, so changing the superclass breaks subclasses you never wrote.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-45eb5f04b7"
+    },
+    {
+      "term": "policy",
+      "aliases": [],
+      "definition": "Internal decision rules, such as when a logger rotates based on size or date threshold, that belong inside the class and are supplied as constructor configuration.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-cabffd1a5f"
+    },
+    {
+      "term": "mechanism",
+      "aliases": [
+        "implementation mechanism"
+      ],
+      "definition": "An implementation detail such as file streams, SQL queries, or a rotateFile() operation; mechanism is never a public method in a good abstraction.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "domain operation",
+      "aliases": [],
+      "definition": "A caller-facing operation named in domain terms, such as flush() or close(), exposed instead of an internal mechanism such as rotateFile().",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "interface minimality",
+      "aliases": [
+        "minimality"
+      ],
+      "definition": "The rule that a method earns a place in an interface only if a current caller needs it, e.g. splitting Logger (write) from LogReader (read).",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ]
+    },
+    {
+      "term": "domain-level measurement",
+      "aliases": [],
+      "definition": "An interface measurement expressed in domain terms, such as a record count, rather than implementation terms like bytes written to a file, so it survives backend changes.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:00:13Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-98f389810c"
+    },
+    {
+      "term": "retry ownership",
+      "aliases": [],
+      "definition": "The principle that if a service class retries internally, callers must be told not to retry again and the contract must state how final failure is reported.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:13:14Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ],
+      "card_id": "card-cb9a1175d8"
+    },
+    {
+      "term": "idempotency key",
+      "aliases": [],
+      "definition": "A key such as the order's own id attached to retried requests so that a redelivered order is placed exactly once.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "ORACLE-JAVA-OOP",
+        "TCS-PRIME-2024"
+      ],
+      "introduced_in": {
+        "subtopic": "oop.foundations.abstraction",
+        "session_id": "20261213-052650-56b0f4",
+        "timestamp": "2026-12-13T06:13:14Z"
+      },
+      "used_in": [
+        "oop.foundations.abstraction"
+      ]
+    }
+  ]
+}
