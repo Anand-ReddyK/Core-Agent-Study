@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "id": "20261216-051453-e34434",
+  "path": "sessions/2026/12/20261216-051453-e34434.json",
+  "mode": "learn",
+  "owner": "learn",
+  "targets": [
+    "os.processes.context"
+  ],
+  "status": "finished",
+  "started_at": "2026-12-16T05:14:53Z",
+  "ended_at": "2026-12-16T06:08:31Z",
+  "closed_at": "2026-12-16T06:08:31Z",
+  "active_seconds": 2202,
+  "segments": [
+    {
+      "started_at": "2026-12-16T05:14:53Z",
+      "ended_at": "2026-12-16T06:08:31Z"
+    }
+  ],
+  "events": [
+    {
+      "event_id": "fe318f58a6f7",
+      "timestamp": "2026-12-16T05:14:53Z",
+      "type": "session_start",
+      "message": "learn session started",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "913a24d8e87d",
+      "timestamp": "2026-12-16T05:21:35Z",
+      "type": "artifact",
+      "message": "Created artifacts/lessons/os/os.processes.context.html",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "path": "artifacts/lessons/os/os.processes.context.html",
+        "evidence": false
+      }
+    },
+    {
+      "event_id": "15319c706e9a",
+      "timestamp": "2026-12-16T05:21:35Z",
+      "type": "note",
+      "message": "Timer interrupt traps to kernel mode on a kernel stack. OS saves CPU context (PC, SP, flags, registers) into the thread's TCB/PCB in kernel memory, then restores another thread's. Thread switch = save/restore CPU context only (same page tables/TLB). Process switch additionally loads new page-table base register (e.g. CR3) from PCB and invalidates/tags TLB. TLB miss is not a 'cache fault'; page tables live in RAM, translations cached in TLB.",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.context.md"
+      }
+    },
+    {
+      "event_id": "867480f09884",
+      "timestamp": "2026-12-16T05:42:57Z",
+      "type": "assessment",
+      "message": "Compare a same-process thread switch (T1→T2) with a process switch (T1→T3): what is saved/restored, what extra step occurs, and why is the process switch more expensive?",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Correctly traced trap to kernel mode, saving PC/SP/registers into TCB, restoring target TCB; same-process keeps page tables and TLB valid, different-process reloads MMU address-space info (page-table base register), invalidates/flushes TLB, and subsequent TLB misses/rebuild are the extra cost even though page tables remain in RAM.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
+      "event_id": "72ec28a75626",
+      "timestamp": "2026-12-16T05:42:57Z",
+      "type": "flashcard",
+      "message": "What extra work does a process context switch do beyond a same-process thread switch, and what costs does it create?",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-72a945ee42"
+      }
+    },
+    {
+      "event_id": "a6c7cb7b7295",
+      "timestamp": "2026-12-16T05:42:57Z",
+      "type": "note",
+      "message": "Switch overhead = direct (trap/mode switch, save/restore registers, scheduler bookkeeping) + indirect (TLB flush/refill misses, cold instruction/data caches, predictor state). Amortization trade-off: longer quantum lowers overhead but hurts responsiveness; PCID/ASID tags reduce TLB cost; cache affinity matters in scheduling.",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.context.md"
+      }
+    },
+    {
+      "event_id": "617052eeb518",
+      "timestamp": "2026-12-16T05:55:30Z",
+      "type": "assessment",
+      "message": "1 ms quantum, 20 µs direct switch cost, 200 µs extra per process switch: compute overhead fractions for two processes vs two threads of one process, and explain effect of doubling quantum.",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 2.0,
+        "answer_summary": "Qualitative trade-off correct: process switch overhead much higher due to TLB/cache penalty, doubling quantum roughly halves overhead but worsens responsiveness/latency, too-short quantum wastes CPU. Misread units: guessed 1 ms = 1000 ns and 20 µs = 20 ns, so direct overhead percentage was wrong; did not compute exact per-cycle fractions.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-16T05:42:57Z"
+      }
+    },
+    {
+      "event_id": "82b5f9f2e49e",
+      "timestamp": "2026-12-16T05:55:30Z",
+      "type": "flashcard",
+      "message": "What is a scheduler quantum (time slice)?",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-9622665ed9"
+      }
+    },
+    {
+      "event_id": "e9db7ca4ed9e",
+      "timestamp": "2026-12-16T05:55:30Z",
+      "type": "note",
+      "message": "Units: 1 ms = 1000 µs = 1,000,000 ns. Quantum = time slice before timer preemption. Overhead fraction per cycle = switch overhead / (quantum + overhead). With 1 ms quantum, 20 µs direct + 200 µs indirect: process switch ≈ 220/1220 ≈ 18%; thread switch ≈ 20/1020 ≈ 2%. Doubling quantum halves overhead fraction; worst-case wait for N runnable threads grows ≈ (N−1)×quantum.",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "note_path": "notes/os/os.processes/os.processes.context.md"
+      }
+    },
+    {
+      "event_id": "16865ad6fda5",
+      "timestamp": "2026-12-16T06:08:31Z",
+      "type": "assessment",
+      "message": "Two CPU-bound processes round-robin on one core with 1 ms quantum and 220 µs process-switch overhead. What is the worst-case wait for a newly-ready process, and how does it change at 2 ms quantum?",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "score": 3.0,
+        "answer_summary": "Worst case is becoming ready just after the other process is dispatched: wait = quantum + switch overhead = 1 ms + 220 µs = 1220 µs. With 2 ms quantum: 2000 + 220 = 2220 µs (overhead fixed, quantum doubled); responsiveness drops.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-16T05:55:30Z"
+      }
+    },
+    {
+      "event_id": "8088ec17571c",
+      "timestamp": "2026-12-16T06:08:31Z",
+      "type": "session_finish",
+      "message": "Covered context switching and CPU state: trap to kernel mode, saving/restoring PC/SP/registers in TCB/PCB kernel memory; MMU and TLB definitions; thread switch vs process switch (page-table base register/CR3 load, TLB invalidation/refill, cold caches); direct vs indirect switch overhead; quantum definition, time-unit conversions, overhead-fraction calculation, and responsiveness trade-off when doubling quantum. Learner reached Interview Ready; prepared calculation initially had unit-conversion error and was corrected in follow-up.",
+      "session_id": "20261216-051453-e34434",
+      "mode": "learn",
+      "targets": [
+        "os.processes.context"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "interrupted": false,
+        "active_seconds": 2202,
+        "wall_seconds": 3218
+      }
+    }
+  ],
+  "summary": "Covered context switching and CPU state: trap to kernel mode, saving/restoring PC/SP/registers in TCB/PCB kernel memory; MMU and TLB definitions; thread switch vs process switch (page-table base register/CR3 load, TLB invalidation/refill, cold caches); direct vs indirect switch overhead; quantum definition, time-unit conversions, overhead-fraction calculation, and responsiveness trade-off when doubling quantum. Learner reached Interview Ready; prepared calculation initially had unit-conversion error and was corrected in follow-up.",
+  "wall_seconds": 3218
+}

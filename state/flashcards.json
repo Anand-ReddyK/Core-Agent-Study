@@ -404,6 +404,26 @@
       "due_at": "2026-12-15T16:31:12Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-72a945ee42",
+      "target": "os.processes.context",
+      "front": "What extra work does a process context switch do beyond a same-process thread switch, and what costs does it create?",
+      "back": "Loads the new process's page-table base register (e.g. CR3) into the MMU; old TLB entries become invalid (flush or address-space tag), causing TLB misses/refills and cold caches. Page tables themselves stay in RAM.",
+      "created_at": "2026-12-16T05:42:57Z",
+      "due_at": "2026-12-16T05:42:57Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-9622665ed9",
+      "target": "os.processes.context",
+      "front": "What is a scheduler quantum (time slice)?",
+      "back": "The maximum continuous CPU time a runnable thread gets before the timer interrupt forces the scheduler to reconsider. A thread can leave earlier by blocking, yielding, or finishing. Typical values: 1–100 ms. Shorter = more responsive but more switch overhead.",
+      "created_at": "2026-12-16T05:55:30Z",
+      "due_at": "2026-12-16T05:55:30Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }
