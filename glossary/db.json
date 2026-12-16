@@ -1,0 +1,653 @@
+{
+  "schema_version": 1,
+  "subject": "db",
+  "terms": [
+    {
+      "term": "DBMS",
+      "aliases": [
+        "Database Management System"
+      ],
+      "definition": "Software that manages shared, structured data centrally, providing concurrency control, transactions, schema and constraints, access control, and declarative SQL.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Concurrency control",
+      "aliases": [],
+      "definition": "DBMS feature that serializes conflicting access so concurrent users cannot both win the same row or overwrite each other's updates, preventing lost updates.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ],
+      "card_id": "card-f6e9d0d572"
+    },
+    {
+      "term": "Locking",
+      "aliases": [
+        "Lock"
+      ],
+      "definition": "Concurrency-control mechanism that makes a conflicting request wait while a row is modified, preventing lost updates.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Lost update",
+      "aliases": [],
+      "definition": "Anomaly where two concurrent readers work from the same old value and overwrite each other, losing one update (e.g. final 90 instead of 80).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ],
+      "card_id": "card-f6e9d0d572"
+    },
+    {
+      "term": "Transaction",
+      "aliases": [],
+      "definition": "A unit of work treated as all-or-nothing (e.g. deduct A and credit B together) whose committed changes survive crashes.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Atomicity",
+      "aliases": [],
+      "definition": "Transaction property that all its writes happen or none do; a crash after debiting A rolls back so A stays unchanged.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ],
+      "card_id": "card-7c4fcc83ba"
+    },
+    {
+      "term": "Durability",
+      "aliases": [],
+      "definition": "Transaction property that once committed, a change survives a crash because the log is written before commit.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ],
+      "card_id": "card-7c4fcc83ba"
+    },
+    {
+      "term": "Crash recovery",
+      "aliases": [],
+      "definition": "DBMS recovery after a crash: restart uses the log to roll back uncommitted work and preserve committed changes.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ],
+      "card_id": "card-4450a053ec"
+    },
+    {
+      "term": "Write-ahead log",
+      "aliases": [
+        "Log"
+      ],
+      "definition": "Durable log written before table changes; used for crash recovery and as a chronological audit trail.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:41:53Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Rollback",
+      "aliases": [],
+      "definition": "Undoing an uncommitted transaction's partial changes on crash recovery (e.g. leaving A at 100).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:41:53Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Commit",
+      "aliases": [],
+      "definition": "Making a transaction's changes permanent; once committed, the change is durable across crashes.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:41:53Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Schema",
+      "aliases": [],
+      "definition": "Defined structure and types of database data, with constraints such as NOT NULL, CHECK, and foreign keys enforced centrally.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose",
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "Constraint",
+      "aliases": [
+        "Integrity constraint"
+      ],
+      "definition": "Rule enforced centrally by the DBMS—such as types, NOT NULL, CHECK, UNIQUE, PRIMARY KEY, or foreign keys—that rejects invalid data.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose",
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "CHECK",
+      "aliases": [],
+      "definition": "A constraint enforcing a condition on column values, e.g. CHECK (balance >= 0).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:41:53Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Access control",
+      "aliases": [],
+      "definition": "DBMS permissions per table, row, or column (per role), so only authorized users can read or change data.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Single source of truth",
+      "aliases": [],
+      "definition": "One shared authoritative copy of data managed by the DBMS, avoiding redundant copies that drift apart across applications.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "SQL",
+      "aliases": [],
+      "definition": "Declarative language for querying databases: you state what you want, and the DBMS determines how.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:18:52Z"
+      },
+      "used_in": [
+        "db.foundations.purpose",
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "Audit trail",
+      "aliases": [],
+      "definition": "Chronological record of who changed what and when, provided by the write-ahead log together with access control and constraints.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.purpose",
+        "session_id": "20261209-130750-115870",
+        "timestamp": "2026-12-09T13:41:53Z"
+      },
+      "used_in": [
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "Relation",
+      "aliases": [
+        "Table"
+      ],
+      "definition": "A table of rows (tuples) over named columns (attributes) in the relational model; SQL calls it a table.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "Tuple",
+      "aliases": [
+        "Row"
+      ],
+      "definition": "One row of a relation.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-67a50d8653"
+    },
+    {
+      "term": "Attribute",
+      "aliases": [
+        "Column"
+      ],
+      "definition": "A named column of a relation.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-67a50d8653"
+    },
+    {
+      "term": "Relation schema",
+      "aliases": [
+        "Header"
+      ],
+      "definition": "The header of a relation: its named attributes with their domains/types.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-67a50d8653"
+    },
+    {
+      "term": "Domain",
+      "aliases": [
+        "Type"
+      ],
+      "definition": "The type of values an attribute may take (type = domain); constraints sit on top of the domain.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "Degree",
+      "aliases": [],
+      "definition": "The number of attributes (columns) in a relation.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-7de29a98a8"
+    },
+    {
+      "term": "Cardinality",
+      "aliases": [],
+      "definition": "The number of tuples (rows) in a relation.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T05:46:13Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-7de29a98a8"
+    },
+    {
+      "term": "Super key",
+      "aliases": [
+        "Superkey"
+      ],
+      "definition": "Any set of attributes that uniquely identifies each tuple in a relation.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-99480a22c6"
+    },
+    {
+      "term": "Candidate key",
+      "aliases": [],
+      "definition": "A minimal super key: removing any of its attributes breaks uniqueness.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-99480a22c6"
+    },
+    {
+      "term": "PRIMARY KEY",
+      "aliases": [
+        "PK"
+      ],
+      "definition": "Constraint that uniquely identifies each row and requires both UNIQUE and NOT NULL; nullable columns cannot be a primary key.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "NOT NULL",
+      "aliases": [],
+      "definition": "Constraint requiring a column to contain a value; PRIMARY KEY requires it, while UNIQUE alone does not.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational",
+        "db.foundations.purpose"
+      ]
+    },
+    {
+      "term": "UNIQUE",
+      "aliases": [],
+      "definition": "Constraint requiring values in a column to be distinct; UNIQUE alone still allows NULLs.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ]
+    },
+    {
+      "term": "NULL",
+      "aliases": [],
+      "definition": "Unknown/missing marker in SQL, not a value; comparisons with it yield UNKNOWN, so filter with IS NULL / IS NOT NULL instead of = NULL.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ],
+      "card_id": "card-ec160bb6c4"
+    },
+    {
+      "term": "UNKNOWN",
+      "aliases": [],
+      "definition": "The SQL truth result of comparing with NULL; WHERE keeps only TRUE rows, so conditions like = NULL match nothing.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "POSTGRES-TUTORIAL",
+        "GFG-DBMS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "db.foundations.relational",
+        "session_id": "20261212-054029-ac9af7",
+        "timestamp": "2026-12-12T06:07:56Z"
+      },
+      "used_in": [
+        "db.foundations.relational"
+      ]
+    }
+  ]
+}
