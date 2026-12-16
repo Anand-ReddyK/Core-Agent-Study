@@ -1,0 +1,355 @@
+"""Mastery assessment, review scheduling, gates, suggestions, and anomalies."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from datetime import datetime, timedelta
+
+from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_time
+
+
+class AssessmentMixin:
+    def review_interval(self, score: float, streak: int) -> int:
+        review = self.policy["review"]
+        bucket = str(max(0, min(4, int(round(score)))))
+        base = review["base_interval_days_by_score"][bucket]
+        if score >= 2 and streak > 1:
+            base *= review["streak_multiplier"] ** (streak - 1)
+        return min(review["maximum_interval_days"], max(1, int(round(base))))
+
+    def assess(self, target: str, score: float, question: str, answer: str,
+               kind: str, hints: int, card_id: str | None) -> dict:
+        self.require_targets([target])
+        if not 0 <= score <= 4:
+            raise ValueError("score must be between 0 and 4")
+        if hints < 0:
+            raise ValueError("hints cannot be negative")
+        session = self.current_session()
+        if not session or session["status"] != "active":
+            raise ValueError("assessments require an active session")
+        if session["mode"] == "external":
+            raise ValueError("external study is unverified and cannot update mastery")
+        if target not in session["targets"]:
+            raise ValueError("assessment target is outside the active session scope")
+        card = None
+        if card_id:
+            matches = [item for item in self.cards["cards"] if item["id"] == card_id]
+            if not matches:
+                raise ValueError(f"unknown flashcard {card_id}")
+            card = matches[0]
+            if card["target"] != target:
+                raise ValueError("flashcard target does not match assessment target")
+        timestamp = now_utc()
+        entry = self.progress["subtopics"].setdefault(target, blank_progress())
+        previous_count = entry.get("assessments", 0)
+        previous = float(entry.get("mastery", 0))
+        alpha = self.policy["mastery"]["mode_alpha"].get(session["mode"], 0.35)
+        updated = score if previous_count == 0 else previous + alpha * (score - previous)
+        previous_assessed = entry.get("last_assessed_at")
+        if score >= 2:
+            entry["recall_streak"] = entry.get("recall_streak", 0) + 1
+        else:
+            entry["recall_streak"] = 0
+            entry["lapses"] = entry.get("lapses", 0) + 1
+        entry.update({
+            "mastery": round(updated, 4),
+            "assessments": previous_count + 1,
+            "last_assessed_at": iso(timestamp),
+            "last_score": score,
+            "confidence": round(1 - math.exp(-(previous_count + 1) / self.policy["mastery"]["confidence_evidence_scale"]), 4),
+            "total_hints": entry.get("total_hints", 0) + hints,
+        })
+        interval = self.review_interval(score, entry["recall_streak"])
+        entry["next_review_at"] = iso(timestamp + timedelta(days=interval))
+        dimension = entry["dimensions"].setdefault(kind, {"count": 0, "score": 0.0})
+        dimension["score"] = score if dimension["count"] == 0 else dimension["score"] + alpha * (score - dimension["score"])
+        dimension["count"] += 1
+        entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints})
+        entry["history"] = entry["history"][-12:]
+        self.save_progress()
+
+        if card:
+            card["streak"] = card.get("streak", 0) + 1 if score >= 2 else 0
+            card["interval_days"] = self.review_interval(score, card["streak"])
+            card["due_at"] = iso(timestamp + timedelta(days=card["interval_days"]))
+            card["last_score"] = score
+            card["last_reviewed_at"] = iso(timestamp)
+            self.save_cards()
+        self.log_activity(session, "assessment", question.strip(), [target], {
+            "score": score, "answer_summary": answer.strip(), "kind": kind,
+            "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
+        })
+        self.generate_dashboard()
+        self.generate_flashcards_data()
+        return entry
+
+    def coverage(self, subject_id: str, milestone: str) -> tuple[bool, list[str]]:
+        required_level = 2 if milestone == "interview-ready" else 3
+        missing = []
+        for subject, _, subtopic in self.index.values():
+            if subject["id"] != subject_id:
+                continue
+            if milestone == "interview-ready" and subtopic["tier"] != "core":
+                continue
+            if milestone == "prepared" and subtopic["tier"] == "expert":
+                continue
+            entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
+            if entry.get("assessments", 0) == 0 or entry.get("mastery", 0) < required_level:
+                missing.append(subtopic["id"])
+        return not missing, missing
+
+    def gate(self, subject_id: str, milestone: str, score: float, notes: str) -> dict:
+        if not 0 <= score <= 4:
+            raise ValueError("score must be between 0 and 4")
+        session = self.current_session()
+        if not session or session["mode"] != "interview" or session["status"] != "active":
+            raise ValueError("a gate requires an active interview session")
+        if not any(self.index[target][0]["id"] == subject_id for target in session["targets"]):
+            raise ValueError("gate subject is outside the active interview scope")
+        if subject_id not in {subject["id"] for subject in self.curriculum["subjects"]}:
+            raise ValueError("unknown subject")
+        if milestone not in {"interview-ready", "prepared"}:
+            raise ValueError("milestone must be interview-ready or prepared")
+        eligible, missing = self.coverage(subject_id, milestone)
+        gates = self.progress["milestones"].setdefault(subject_id, {})
+        gate = gates.setdefault(milestone, {"passed": False, "attempts": []})
+        threshold = self.policy["milestones"]["gate_pass_scores"][milestone]
+        gate_satisfied = eligible and score >= threshold
+        timestamp = now_utc()
+        qualifying = False
+        if milestone == "interview-ready":
+            qualifying = gate_satisfied
+        elif gate_satisfied:
+            spacing = self.policy["milestones"]["prepared_gate_minimum_spacing_days"]
+            prior_passes = [parse_time(item["timestamp"]) for item in gate["attempts"] if item.get("gate_satisfied")]
+            qualifying = any((timestamp - prior).days >= spacing for prior in prior_passes)
+        attempt = {
+            "timestamp": iso(timestamp), "session_id": session["id"], "score": score,
+            "eligible": eligible, "missing": missing, "gate_satisfied": gate_satisfied,
+            "notes": notes.strip(),
+        }
+        gate["attempts"].append(attempt)
+        gate["passed"] = bool(gate.get("passed") or qualifying)
+        gate["last_result"] = "passed" if qualifying else "recorded"
+        self.save_progress()
+        self.log_activity(session, "gate", f"{subject_id} {milestone} gate", [target for target in session["targets"] if self.index[target][0]["id"] == subject_id], attempt)
+        self.generate_dashboard()
+        self.generate_flashcards_data()
+        return attempt | {"milestone_passed": gate["passed"]}
+
+    def due_cards(self, include_future: bool = False) -> list[dict]:
+        threshold = now_utc() + timedelta(days=self.policy["review"]["due_soon_days"])
+        return sorted((card for card in self.cards["cards"] if include_future or parse_time(card["due_at"]) <= threshold), key=lambda card: card["due_at"])
+
+    def subject_summary(self, subject: dict) -> dict:
+        subtopics = [item for item in self.index.values() if item[0]["id"] == subject["id"]]
+        core = [item for item in subtopics if item[2]["tier"] == "core"]
+        safe_practical = [item for item in core if item[2].get("safe_practical")]
+        prepared = [item for item in subtopics if item[2]["tier"] in {"core", "prepared"}]
+
+        def meets(items, level):
+            count = 0
+            for _, _, subtopic in items:
+                entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
+                if entry.get("assessments", 0) and entry.get("mastery", 0) >= level:
+                    count += 1
+            return count
+
+        entries = [self.progress["subtopics"].get(item[2]["id"], blank_progress()) for item in subtopics]
+        studied = [entry["last_studied_at"] for entry in entries if entry.get("last_studied_at")]
+        assessed = [entry["last_assessed_at"] for entry in entries if entry.get("last_assessed_at")]
+        safe_missing = []
+        for _, _, subtopic in core:
+            required = 3 if subtopic.get("safe_practical") else 2
+            entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
+            if not entry.get("assessments") or entry.get("mastery", 0) < required:
+                safe_missing.append(subtopic["id"])
+        gates = self.progress["milestones"].get(subject["id"], {})
+        return {
+            "id": subject["id"], "title": subject["title"],
+            "core_ready": meets(core, 2), "core_total": len(core),
+            "safe_practical_ready": meets(safe_practical, 3), "safe_practical_total": len(safe_practical),
+            "prepared_ready": meets(prepared, 3), "prepared_total": len(prepared),
+            "safe_complete": not safe_missing, "safe_missing": safe_missing,
+            "average_mastery": round(sum(entry.get("mastery", 0) for entry in entries) / max(1, len(entries)), 2),
+            "last_studied_at": max(studied) if studied else None,
+            "last_assessed_at": max(assessed) if assessed else None,
+            "last_activity_at": max(studied + assessed) if studied or assessed else None,
+            "interview_ready_passed": gates.get("interview-ready", {}).get("passed", False),
+            "prepared_passed": gates.get("prepared", {}).get("passed", False),
+            "gate_attempts": {name: len(gates.get(name, {}).get("attempts", [])) for name in ("interview-ready", "prepared")},
+        }
+
+    def suggestions(self, available_minutes: int = 30) -> list[dict]:
+        if available_minutes <= 0:
+            raise ValueError("available minutes must be positive")
+        at = now_utc()
+        weights = self.policy["suggestions"]["weights"]
+        estimates = self.policy["session"]["action_estimates_minutes"]
+        recency = {}
+        for subject in self.curriculum["subjects"]:
+            summary = self.subject_summary(subject)
+            dates = [value for value in (summary["last_studied_at"], summary["last_assessed_at"]) if value]
+            recency[subject["id"]] = max(dates) if dates else None
+        known_recency = [value for value in recency.values() if value]
+        oldest = min(known_recency) if known_recency and len(known_recency) == len(recency) else None
+        candidates = []
+        study_history = []
+        for target, entry in self.progress["subtopics"].items():
+            if target not in self.index:
+                continue
+            studied_at = parse_time(entry.get("last_studied_at"))
+            if studied_at is not None:
+                study_history.append((studied_at, self.order[target], target))
+        last_study = max(study_history, default=None)
+        last_studied_target = last_study[2] if last_study else None
+        last_topic = self.index[last_studied_target][1] if last_studied_target else None
+        last_subtopic = self.index[last_studied_target][2] if last_studied_target else None
+
+        def add(action, target, priority, reason, breakdown):
+            subject, topic, subtopic = self.index[target]
+            breakdown = list(breakdown)
+            if recency[subject["id"]] is None or recency[subject["id"]] == oldest:
+                rotation_bonus = weights["subject_rotation_bonus"]
+                priority += rotation_bonus
+                breakdown.append(("Subject rotation", rotation_bonus))
+            candidates.append({
+                "action": action, "skill": ACTION_SKILL[action], "target": target, "targets": [target],
+                "subject": subject["id"], "subject_title": subject["title"], "topic": topic["id"], "title": subtopic["title"],
+                "priority": round(priority, 2),
+                "priority_breakdown": [{"label": label, "value": round(value, 2)} for label, value in breakdown],
+                "reason": reason, "estimated_minutes": estimates[action], "curriculum_order": self.order[target],
+            })
+
+        for target, (subject, topic, subtopic) in self.index.items():
+            entry = self.progress["subtopics"].get(target, blank_progress())
+            mastery = entry.get("mastery", 0)
+            assessments = entry.get("assessments", 0)
+            studied = entry.get("study_sessions", 0)
+            if assessments and mastery < self.policy["mastery"]["weak_level"]:
+                weakness_bonus = (2 - mastery) * weights["weakness_bonus"]
+                add("RELEARN", target, weights["critical_repair"] + weakness_bonus,
+                    f"Last evidence is weak ({mastery:.2f}/4); repair the misconception before adding scope.",
+                    [("Critical repair", weights["critical_repair"]), ("Weakness bonus", weakness_bonus)])
+            elif entry.get("next_review_at") and assessments:
+                overdue = days_old(entry["next_review_at"], at)
+                if overdue is not None and overdue >= -self.policy["review"]["due_soon_days"]:
+                    overdue_bonus = max(0, overdue) * weights["overdue_per_day"]
+                    breakdown = [("Due review", weights["overdue_review"])]
+                    if overdue_bonus:
+                        breakdown.append(("Overdue time", overdue_bonus))
+                    add("REVIEW", target, weights["overdue_review"] + overdue_bonus,
+                        f"Retrieval is due (mastery {mastery:.2f}/4); test recall before rereading.", breakdown)
+            if studied and not assessments:
+                study_count_bonus = studied * weights["study_count_bonus"]
+                add("INTERVIEW", target, weights["unassessed_study"] + study_count_bonus,
+                    f"Studied in {studied} session(s) but has no assessment evidence.",
+                    [("Unassessed study", weights["unassessed_study"]), ("Study sessions", study_count_bonus)])
+            elif assessments and days_old(entry.get("last_assessed_at"), at) is not None and days_old(entry["last_assessed_at"], at) >= self.policy["mastery"]["reevaluation_days"]:
+                age = days_old(entry["last_assessed_at"], at)
+                age_bonus = min(age, 60)
+                add("INTERVIEW", target, weights["stale_evidence"] + age_bonus,
+                    f"Assessment evidence is {int(age)} days old; re-evaluate rather than assuming retention.",
+                    [("Stale evidence", weights["stale_evidence"]), ("Evidence age", age_bonus)])
+            prerequisites = subtopic.get("prerequisites", [])
+            prerequisites_met = all(self.progress["subtopics"].get(req, blank_progress()).get("mastery", 0) >= 2 for req in prerequisites)
+            if subtopic["tier"] == "core" and not studied and not assessments and prerequisites_met:
+                same_topic = last_topic is not None and topic["id"] == last_topic["id"]
+                builds_on_last = last_studied_target in prerequisites
+                continuity_options = []
+                if same_topic:
+                    continuity_options.append(("Topic continuity", weights["topic_continuity_bonus"]))
+                if builds_on_last:
+                    continuity_options.append(("Prerequisite continuity", weights["prerequisite_continuity_bonus"]))
+                continuity = max(continuity_options, key=lambda option: option[1], default=None)
+                continuity_bonus = continuity[1] if continuity else 0
+                reason = "Prerequisites are met and this is the next unstudied core subtopic."
+                if same_topic:
+                    reason += f" It continues {topic['title']} after {last_subtopic['title']}, reinforcing that lesson in a related context."
+                if builds_on_last:
+                    reason += f" It directly builds on the most recently studied subtopic, {last_subtopic['title']}."
+                breakdown = [("New learning", weights["new_learning"])]
+                if continuity:
+                    breakdown.append(continuity)
+                add("LEARN_NEXT", target, weights["new_learning"] + continuity_bonus, reason, breakdown)
+
+        for subject in self.curriculum["subjects"]:
+            for milestone in ("interview-ready", "prepared"):
+                gate = self.progress["milestones"].get(subject["id"], {}).get(milestone, {})
+                eligible, missing = self.coverage(subject["id"], milestone)
+                if eligible and not gate.get("passed"):
+                    required_targets = [item[2]["id"] for item in self.index.values() if item[0]["id"] == subject["id"] and (milestone == "prepared" or item[2]["tier"] == "core") and (milestone == "interview-ready" or item[2]["tier"] != "expert")]
+                    target = required_targets[0]
+                    candidate = {
+                        "action": "MILESTONE_INTERVIEW", "skill": "interview", "target": target, "targets": required_targets,
+                        "subject": subject["id"], "subject_title": subject["title"], "topic": "mixed", "title": f"{subject['title']} {milestone} gate",
+                        "priority": weights["milestone"],
+                        "priority_breakdown": [{"label": "Milestone gate", "value": weights["milestone"]}],
+                        "reason": f"All {milestone} competency coverage is present; only the gate remains.",
+                        "estimated_minutes": estimates["MILESTONE_INTERVIEW"], "curriculum_order": -1,
+                    }
+                    candidates.append(candidate)
+
+        fits = [item for item in candidates if item["estimated_minutes"] <= available_minutes]
+        if fits:
+            candidates = fits
+        for item in candidates:
+            item["fits_time"] = item["estimated_minutes"] <= available_minutes
+        candidates.sort(key=lambda item: (-item["priority"], item["curriculum_order"]))
+        return candidates[:self.policy["suggestions"]["maximum_results"]]
+
+    def anomalies(self, at: datetime | None = None) -> list[dict]:
+        at = at or now_utc()
+        settings = self.policy["activity"]
+        start = at - timedelta(days=settings["analysis_window_days"])
+        events = self.activity()
+        recent = [event for event in events if parse_time(event["timestamp"]) >= start]
+        warnings = []
+        starts = [event for event in recent if event["type"] == "session_start"]
+        interview_count = sum(event["mode"] == "interview" for event in starts)
+        learning_count = sum(event["mode"] in {"learn", "revise"} for event in starts)
+        if interview_count >= settings["interview_loop_minimum_interviews"] and learning_count == 0:
+            warnings.append({"kind": "interview-loop", "title": "Interview loop", "detail": f"{interview_count} interviews in {settings['analysis_window_days']} days with no learn/revise session."})
+        subject_sessions = Counter()
+        subject_seconds = Counter()
+        corrections = self.time_corrections()
+        for event in starts:
+            for subject in event.get("subjects", []):
+                subject_sessions[subject] += 1
+        for event in recent:
+            if event["type"] not in {"session_finish", "external_study"}:
+                continue
+            seconds = event.get("data", {}).get("active_seconds", event.get("data", {}).get("minutes", 0) * 60)
+            seconds = corrections.get(event.get("session_id"), seconds)
+            for subject in event.get("subjects", []):
+                subject_seconds[subject] += seconds
+        total = sum(subject_sessions.values())
+        total_seconds = sum(subject_seconds.values())
+        if total >= settings["overfocus_minimum_sessions"] and subject_sessions:
+            if total_seconds:
+                subject, seconds = subject_seconds.most_common(1)[0]
+                share = seconds / total_seconds
+                detail = f"{subject} accounts for {share:.0%} of recent active time ({round(seconds / 60)} minutes)."
+            else:
+                subject, count = subject_sessions.most_common(1)[0]
+                share = count / total
+                detail = f"{subject} accounts for {count}/{total} recent sessions."
+            if share >= settings["overfocus_share"]:
+                warnings.append({"kind": "overfocus", "title": "Subject overfocus", "detail": detail})
+        for subject in self.curriculum["subjects"]:
+            summary = self.subject_summary(subject)
+            last = summary["last_activity_at"]
+            age = days_old(last, at)
+            if last and age >= settings["neglect_days"] and total:
+                warnings.append({"kind": "neglect", "title": f"{subject['title']} neglected", "detail": f"No recorded activity for {int(age)} days."})
+        overdue = sum(1 for entry in self.progress["subtopics"].values() if entry.get("next_review_at") and parse_time(entry["next_review_at"]) <= at)
+        if overdue:
+            warnings.append({"kind": "overdue", "title": "Overdue retrieval", "detail": f"{overdue} subtopic(s) have due reviews."})
+        stale = sum(1 for entry in self.progress["subtopics"].values() if (days_old(entry.get("last_assessed_at"), at) or 0) >= self.policy["mastery"]["stale_assessment_days"])
+        if stale:
+            warnings.append({"kind": "stale", "title": "Stale evidence", "detail": f"{stale} assessed subtopic(s) need re-evaluation consideration."})
+        stalled = [node for node, entry in self.progress["subtopics"].items() if len(entry.get("history", [])) >= 2 and all(item["score"] < 1.5 for item in entry["history"][-2:])]
+        if stalled:
+            warnings.append({"kind": "stalled", "title": "Repair is stalling", "detail": f"Repeated weak evidence in {len(stalled)} subtopic(s); change the teaching approach."})
+        return warnings
