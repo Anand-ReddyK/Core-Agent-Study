@@ -29,11 +29,16 @@ Skills are model-invocable. Invoke another skill natively when the host supports
 ## Teaching and assessment
 
 - Start at ground zero; no initial diagnostic is required.
-- **Terminology tiers:** teach with standard terms, but do not turn vocabulary into a memorisation target. Classify every term before teaching it:
-  - **Must-know:** terms that appear in everyday interview answers (e.g. primary key, foreign key, unique, NOT NULL, NULL, process, thread, deadlock, context switch, system call, TCP, DNS). The learner must know the definition, how it is used, and must use it correctly in their own answer. Score these on explanation and application, as normal.
-  - **Recognise:** terms that appear in lists or exams but rarely drive an interview answer (e.g. super key, candidate key, degree, cardinality, domain, attribute closure). Give a one-line definition and move on. Never score a recognise-tier term on its own. Mention it only when it helps the must-know answer.
-  - **Skip for now:** proof-level or exam-only terms (e.g. Armstrong axioms, minimal cover). Do not teach unless the learner asks or a target outcome requires them.
-  - Record one-line definitions for recognise-tier terms as flashcards with the front prefixed `Terminology (good to know):`. Use the `Terminology` prefix only for these cards; do not use it for must-know cards.
+- **Terminology tiers and glossary:** teach with standard terms, but do not turn vocabulary into a memorisation target. Each subject has an authoritative glossary at `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`) recording vocabulary introduction/exposure only — it is never mastery evidence and never changes progress or scores.
+  - **Glossary entries:** every explicitly taught or defined technical term gets one canonical entry per term per subject (case-insensitive; the same term may exist in multiple subjects) with a 1–2 sentence subject-specific definition, a tier, `source_ids`, and `introduced_in` provenance. `avoid` lists discouraged substitutes with a `why`; `aliases` lists genuinely accepted equivalents. An optional `card_id` links a flashcard; glossary and flashcards remain separate records.
+  - **Type classification before teaching:** each term is `must-know`, `recognise`, or `incidental`:
+    - **Must-know:** terms that appear in everyday interview answers (e.g. primary key, foreign key, unique, NOT NULL, NULL, process, thread, deadlock, context switch, system call, TCP, DNS). The learner must know the definition, how it is used, and must use it correctly in their own answer. Score these on explanation and application, as normal.
+    - **Recognise:** terms that appear in lists or exams but rarely drive an interview answer (e.g. super key, candidate key, degree, cardinality, domain, attribute closure). Give a one-line definition and move on. Never score a recognise-tier term on its own. Mention it only when it helps the must-know answer.
+    - **Skip for now:** proof-level or exam-only terms (e.g. Armstrong axioms, minimal cover). Do not teach unless the learner asks or a target outcome requires them.
+  - **Flashcards for recognise-tier:** record one-line definitions for recognise-tier terms as flashcards with the front prefixed `Terminology (good to know):`. Use the `Terminology` prefix only for these cards; do not use it for must-know cards.
+  - **Reading and using the glossary:** at the start of a relevant session read the compact index with `python3 scripts/study.py glossary list --subject <subject>` (optionally `--target <subtopic>` or `--tier <tier>`), and use `glossary show` / `glossary search` for details only as needed. Use known canonical terms directly with consistent casing. Any technical term not in the glossary must be defined briefly inline on first use before relying on it. `learn` records new terms with `glossary add` during the session; `revise` may repair or add missed terms; call `glossary use` when reusing terms in a new subtopic/session. `interview`, `coach`, and `syllabus` are read-only for glossary content.
+  - **Canonical wording and interviews:** canonical terms, aliases, and `avoid` guidance apply to interviewer/agent prompts and explanations. Interview scoring must **never** consider whether the learner's answer uses glossary terms or wording: do not penalize or reward vocabulary or form. If the learner uses an avoided term during learning, correct gently; during interviews only conceptual confusion matters, never glossary term compliance.
+  - **Glossary views:** generated HTML pages `artifacts/glossaries/<subject>.html` use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Generate them from `glossary/<subject>.json`; never hand-edit generated pages.
   - Use a metaphor (referee, magician, "lie") at most as a labelled aside after the correct term is established, never as a concept's name in lessons, notes, artifacts, or explanations.
   - Examples must mix subjects (e.g. a DB table next to a process table, a TCP handshake next to an HTTP request, a Java class next to a scheduler queue). Do not default to one subject's examples, and do not generalise from a single subject's illustration.
 - **Pacing:** keep learn sessions to ~25–35 minutes of active time unless the learner explicitly asks for longer. Survey-style subtopics are the learner's most overwhelming — frame them as a map, not a checklist: state up front which few items must be retained now and which details belong to later subtopics. When the learner's questions pull ahead of the current subtopic, teach the preview briefly but say explicitly that it is preview and will not be assessed as part of the current target.
@@ -73,6 +78,12 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 | `artifact` | `--target`, `--path`; `--standalone` (flag) | |
 | `event` | `--type`, `--message`; `--targets` (comma-separated); `--standalone` (flag) | |
 | `retime` | `--session` (id) with `--minutes` (int) and `--reason`; or `--all` (flag) | appends a `time_correction` event and updates the session; `--all` recomputes closed sessions under `session.idle_gap_minutes` |
+| `glossary list` | `--subject`; `--tier` (`must-know`\|`recognise`\|`incidental`); `--target` | prints compact canonical terms, one per line; read-only |
+| `glossary show` | `--subject`, `--terms` (comma-separated) and/or repeated `--term` | prints JSON with `subject`, `entries`, and `missing`; read-only |
+| `glossary search` | `--subject`, `--query` (comma-separated) and/or repeated `--query` | prints JSON `subject` and full matching `entries`; case-insensitive; read-only |
+| `glossary add` | `--subject`, `--term`, `--definition`, `--tier` (`must-know`\|`recognise`\|`incidental`), `--target`, `--source` (comma-separated, repeatable); `--alias` (repeatable); `--avoid` (`"term\|why"`, repeatable); `--card-id`; `--backfill` with `--session-id` and `--timestamp` (ISO) | normal mode requires an active learn/revise session covering `--target`; records introduction only, never mastery |
+| `glossary use` | `--subject`, `--terms` (comma-separated) and/or repeated `--term`, `--target` | requires an active learn/revise session covering `--target`; appends `--target` to `used_in` once; never mastery |
+| `glossary render` | `--subject` (optional) | generates `artifacts/glossaries/<subject>.html` from glossary JSON; linked from the dashboard |
 
 Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. Keep `state/activity.jsonl` as the combined chronological record; do not rewrite history to hide anomalies.
 
@@ -83,6 +94,7 @@ Standalone visualization and status checks may log activity but must not create 
 - Put a short **Sources** section with source IDs and links in substantial lessons and HTML artifacts.
 - Use primary documentation/textbooks for technical truth. Interview reports guide coverage and question style only; never present them as official company requirements or frequency statistics.
 - Preserve third-party licence notices under `artifacts/vendor` and record reused visual snippets in `artifacts/library/manifest.json`.
+- `glossary/<subject>.json` is authoritative terminology data; generated pages under `artifacts/glossaries/` are derived views and must not be hand-edited. Every glossary definition cites source IDs from `resources.md`, and each entry records its introducing subtopic/session/timestamp.
 - Choose visuals for the current lesson. Reuse useful code, but copy/adapt it when an abstraction does not fit; do not force a generic component.
 
 ## Sources of truth
@@ -96,6 +108,7 @@ Standalone visualization and status checks may log activity but must not create 
 | Combined chronological activity | `state/activity.jsonl` |
 | Flashcards | `state/flashcards.json` |
 | Durable learner notes | `notes/` |
+| Per-subject glossary terminology | `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`); generated views in `artifacts/glossaries/` |
 | Sources and evidence quality | `resources.md` |
 | Visual snippet guidance | `artifacts/library/manifest.json` |
 
