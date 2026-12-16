@@ -1,0 +1,708 @@
+{
+  "schema_version": 1,
+  "subject": "cn",
+  "terms": [
+    {
+      "term": "OSI model",
+      "aliases": [
+        "OSI",
+        "Open Systems Interconnection model"
+      ],
+      "definition": "A seven-layer reference model defined independently of any particular protocol, used as a precise vocabulary for describing networking responsibilities, failures, and debugging. It runs bottom-up from Physical to Application, while the TCP/IP model folds Session, Presentation, and Application into one Application layer.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS",
+        "INFOSYS-DSE-2022"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ],
+      "card_id": "card-f9cf18fcc3"
+    },
+    {
+      "term": "TCP/IP model",
+      "aliases": [
+        "TCP/IP",
+        "TCP/IP stack"
+      ],
+      "definition": "A 4- or 5-layer implementation model describing the stack the Internet actually runs, with its layers defined by the protocols themselves. Its Application layer groups OSI layers 5, 6, and 7 together; in the 5-layer variant, Link is split into Link and Physical.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T11:01:10Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ],
+      "card_id": "card-f9cf18fcc3"
+    },
+    {
+      "term": "Layering",
+      "aliases": [],
+      "definition": "Splitting networking into layers so each problem (meaning, reliability, addressing/routing, bit transfer) can change independently. Each layer provides a service to the layer above, uses the layer below, and talks to its peer layer on another host via a protocol.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Service",
+      "aliases": [],
+      "definition": "What a layer offers to the layer above it on the same machine, such as reliable, in-order delivery. The service relationship is vertical, whereas a protocol is the horizontal agreement between peer layers on different machines.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Protocol",
+      "aliases": [],
+      "definition": "An agreement between peer layers on different machines about message format and rules. A protocol communicates horizontally between peers, while a service is provided vertically to the layer above on the same machine.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Layer interface",
+      "aliases": [],
+      "definition": "The contract between two adjacent networking layers; as long as the interface holds, a layer's implementation can be replaced, such as Wi-Fi for Ethernet, without touching anything above it.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Peer layer",
+      "aliases": [],
+      "definition": "The corresponding layer on another host with which a layer communicates using an agreed protocol. Peer layers run on different machines, unlike the vertical service relationship between adjacent layers on one machine.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Reference model",
+      "aliases": [],
+      "definition": "A protocol-independent model, such as OSI, used as a precise vocabulary for describing responsibilities and failures. OSI is the reference model, while TCP/IP is the implementation model the Internet runs.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T11:01:10Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Implementation model",
+      "aliases": [],
+      "definition": "A model, such as TCP/IP, that describes the stack the Internet actually runs, with layers defined by the protocols themselves. Its layers are groupings of OSI responsibilities rather than new layers.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T11:01:10Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Physical layer",
+      "aliases": [
+        "Layer 1"
+      ],
+      "definition": "The bottom OSI layer (layer 1), responsible for transmitting raw bits over a medium such as a cable or radio signal. A weak Wi-Fi signal that cannot carry bits reliably is a Physical-layer failure.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Data Link layer",
+      "aliases": [
+        "Data Link",
+        "Data-link layer",
+        "Layer 2"
+      ],
+      "definition": "The OSI layer (layer 2) responsible for one-hop delivery on a link using framing, MAC addresses, and error detection, with Ethernet and Wi-Fi as examples. It delivers across one link, whereas the Network layer delivers across many networks using IP.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ],
+      "card_id": "card-d44cc1bc99"
+    },
+    {
+      "term": "Network layer",
+      "aliases": [
+        "Layer 3"
+      ],
+      "definition": "The OSI layer (layer 3) responsible for logical addressing and routing across networks, answering which machine via IP addresses. Routers forward IP packets across networks, rebuilding the link frame at each hop while the IP packet survives.",
+      "tier": "must-know",
+      "avoid": [
+        {
+          "term": "networking layer",
+          "why": "Recorded assessment vocabulary slip; use the canonical term Network layer."
+        }
+      ],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ],
+      "card_id": "card-5754accb71"
+    },
+    {
+      "term": "Transport layer",
+      "aliases": [
+        "Layer 4"
+      ],
+      "definition": "The OSI layer (layer 4) providing process-to-process delivery, ports, reliability, and ordering. It answers which process on a machine, whereas the Network layer answers which machine.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ],
+      "card_id": "card-5754accb71"
+    },
+    {
+      "term": "Session layer",
+      "aliases": [
+        "Layer 5"
+      ],
+      "definition": "The OSI layer (layer 5) that establishes, manages, and tears down dialogs between applications. TCP/IP has no separate Session layer, so application protocols and libraries handle such dialog concerns.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Presentation layer",
+      "aliases": [
+        "Layer 6"
+      ],
+      "definition": "The OSI layer (layer 6) responsible for data representation, including encoding, compression, and encryption. TCP/IP folds it into the Application layer; a disagreement over UTF-8 text versus gzip compression is a presentation-layer issue.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Application layer",
+      "aliases": [
+        "Layer 7"
+      ],
+      "definition": "The top OSI layer (layer 7) providing network services for applications and handling message meaning, with HTTP, DNS, and SMTP as examples. In TCP/IP, OSI layers 5, 6, and 7 collapse into this single Application layer.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Port",
+      "aliases": [
+        "Port number"
+      ],
+      "definition": "A Transport-layer number identifying which process on a host should receive data; the Network layer identifies which machine via IP, while Transport identifies the process via port. A browser opens a TCP connection to port 443, and a refusal because nothing is listening on port 443 is a Transport-layer failure.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "MAC address",
+      "aliases": [
+        "MAC",
+        "Media Access Control address"
+      ],
+      "definition": "A link-layer address used to deliver a frame across a single hop/link; a sender needs the next hop's MAC address, which the link layer resolves. Data Link uses MAC addresses while Network uses IP addresses across many networks.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "IP address",
+      "aliases": [],
+      "definition": "A logical Network-layer address identifying which machine/interface on a network, used for routing across networks. It is per-interface/per-network, so moving a laptop from Wi-Fi to Ethernet changes it, and DNS must resolve a name to an IP address before the Network layer can route.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Router",
+      "aliases": [],
+      "definition": "A Network-layer device that forwards IP packets across networks, rebuilding the link frame at each hop while the IP packet survives. In NAT, a router rewrites a private IP address to a public one and changes the port number, operating at layers 3 and 4.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Routing",
+      "aliases": [],
+      "definition": "Choosing a path across networks using IP addresses, a responsibility of the Network layer. A routing table with no matching route leaves a host on another network unreachable, while the Data Link layer only knows the next hop.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Hop",
+      "aliases": [],
+      "definition": "A single link traversal between adjacent network devices. The Data Link layer delivers across one hop, and a router rebuilds the link frame at each hop while the IP packet survives.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Frame",
+      "aliases": [
+        "Link frame"
+      ],
+      "definition": "The link-layer data unit delivered across one hop/link, with framing, MAC addressing, and error detection; Ethernet and Wi-Fi are examples. A router rebuilds the link frame at each hop while the IP packet survives, and a received frame with a bad checksum is discarded.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Packet",
+      "aliases": [
+        "IP packet"
+      ],
+      "definition": "The Network-layer data unit addressed with IP and routed across many networks. Routers rebuild the link frame at each hop while the IP packet survives.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Checksum",
+      "aliases": [],
+      "definition": "An error-detection check on a received frame at the Data Link layer; a bad checksum means the frame is discarded. A bad frame checksum is a Data Link-layer symptom, whereas a weak Wi-Fi signal that cannot carry bits is a Physical-layer failure.",
+      "tier": "incidental",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "IP",
+      "aliases": [
+        "Internet Protocol"
+      ],
+      "definition": "The Network-layer protocol that provides logical addressing and routing across networks. The Network layer answers which machine using an IP address.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "ICMP",
+      "aliases": [
+        "Internet Control Message Protocol"
+      ],
+      "definition": "A Network-layer protocol whose echo request is sent by ping as a layer 3 diagnostic.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Ping",
+      "aliases": [],
+      "definition": "An ICMP echo request used as a layer 3 diagnostic. A browser does not ping a server to load a page; it resolves the name via DNS, opens a TCP connection to port 443, completes a TLS handshake, then sends an HTTP request.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "TCP",
+      "aliases": [
+        "Transmission Control Protocol"
+      ],
+      "definition": "A Transport-layer protocol providing process-to-process delivery, ports, reliability, and ordering; a browser opens a TCP connection to port 443 and sends an HTTP request over it after the TLS handshake. TCP connections and ports stay the same when a laptop switches from Wi-Fi to Ethernet, while the IP address changes per interface/network.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "TLS",
+      "aliases": [
+        "Transport Layer Security"
+      ],
+      "definition": "A cryptographic protocol used by applications to provide confidentiality, integrity, and server authentication for HTTP traffic. Its handshake happens before an HTTP request over a TCP connection to port 443.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "MDN-HTTP"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "HTTP",
+      "aliases": [
+        "Hypertext Transfer Protocol"
+      ],
+      "definition": "An Application-layer protocol; a browser sends an HTTP request over a TCP connection to port 443 after DNS resolution and the TLS handshake. HTTP manages its own dialog, and an HTTP 404 response is an application-level message meaning layers below delivered correctly.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "DNS",
+      "aliases": [
+        "Domain Name System"
+      ],
+      "definition": "An Application-layer lookup that resolves a host name to an IP address. It must produce the IP address before the Network layer has anything to route.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:19:30Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Ethernet",
+      "aliases": [],
+      "definition": "A Data Link-layer technology that delivers frames across one hop on a link using MAC addresses, framing, and error detection.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    },
+    {
+      "term": "Wi-Fi",
+      "aliases": [
+        "WiFi"
+      ],
+      "definition": "A Data Link-layer technology that delivers frames across one hop on a link using MAC addresses, framing, and error detection. A weak Wi-Fi signal that cannot carry bits reliably is a Physical-layer failure.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "CNP3",
+        "GFG-CN-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "cn.foundations.models",
+        "session_id": "20261211-085832-fa9a11",
+        "timestamp": "2026-12-11T10:31:49Z"
+      },
+      "used_in": [
+        "cn.foundations.models"
+      ]
+    }
+  ]
+}
