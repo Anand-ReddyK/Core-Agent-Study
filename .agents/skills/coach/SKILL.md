@@ -19,6 +19,7 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
 4. If the user requested progress, history, milestones, anomalies, or a dashboard:
    - Run `python3 scripts/study.py dashboard`.
    - Give the `artifacts/dashboard.html` path and summarize subject balance, milestone gates, weak/stale evidence, overdue reviews, and anomalies.
+   - Generated per-subject glossary pages under `artifacts/glossaries/` are reference views linked from the dashboard; glossary exposure is not mastery evidence and never affects recommendations. Treat `glossary/` as read-only.
    - Stop here unless the user also asked to study.
 5. Otherwise run `python3 scripts/study.py suggest --available-minutes <minutes>` using 30 when unspecified. Explain the top recommendation and its evidence-based reasons. Include one alternative when useful.
 6. For “what next?” or “suggest something”, stop after the recommendation. For “start”, “continue”, or “study now”, proceed with the top eligible recommendation after one short sentence; the user may override it.

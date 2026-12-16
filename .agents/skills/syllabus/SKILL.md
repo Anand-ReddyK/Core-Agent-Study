@@ -24,8 +24,9 @@ Keep the curriculum editable without corrupting evidence or recommendations.
    python3 -m unittest discover -s tests -v
    python3 scripts/study.py dashboard
    ```
+   Validation also checks `glossary/<subject>.json` references (subjects, subtopics, sources, cards, tiers). Glossary content is read-only from `syllabus`: report any glossary errors to the user or repair them through the owning `learn`/`revise` workflow rather than hand-editing terminology here. Refresh generated glossary pages if the curriculum affects them.
 6. Report exactly what changed, how it affects Safe Target/milestone requirements, and whether any existing history was archived.
 
 ## Completion
 
-The JSON is valid, IDs and sources resolve, prerequisites are acyclic, progress is synchronized without losing history, tests pass, and the dashboard reflects the new curriculum.
+The JSON is valid, IDs and sources resolve, prerequisites are acyclic, progress is synchronized without losing history, any glossary reference errors are surfaced, tests pass, and the dashboard reflects the new curriculum.

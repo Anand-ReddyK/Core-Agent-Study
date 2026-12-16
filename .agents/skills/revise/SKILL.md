@@ -11,13 +11,22 @@ Use retrieval first and reading second. Revision is shorter and more targeted th
 
 1. Read `resources.md`, `workflows/session-protocol.md`, relevant notes, and `state/flashcards.json` through the CLI.
 2. Get due material with `python3 scripts/study.py due-cards`. If the user names a topic, prioritize its notes and weak evidence even when its cards are not due.
-3. Start once with `--mode revise` and the selected subtopic IDs.
-4. Ask one short retrieval prompt at a time. Mix flashcards, “explain in your own words”, comparisons, tiny traces, and one practical check. Do not begin by displaying every answer.
-5. Reveal the saved note/card after the attempt, correct only the gap, and reread a longer explanation only when needed. Invoke `visualize` for an existing linked artifact or when one targeted visual would repair the misconception faster.
-6. Record each retrieval with `assess`, using `kind=retention` when appropriate and `--card <card-id>` for a flashcard. Add or improve notes/cards when the old wording caused confusion.
-7. Stop when due items are covered or the time budget ends. Report what returned reliably, what still needs relearning, and the next review/interview recommendation.
-8. Finish with `finish --summary "..."`. Recommend `learn` for a fundamental gap or `interview` for stale formal evidence rather than repeatedly revising indefinitely.
+3. Read the compact glossary index for the subject(s) in scope before retrieving:
+   ```bash
+   python3 scripts/study.py glossary list --subject <subject>
+   ```
+   Use `glossary show` or `glossary search` only for full details, aliases, avoid guidance, or provenance. Reuse canonical terms in prompts and feedback; any unlisted technical term must be defined briefly inline on first use. The glossary never changes mastery by itself.
+4. Start once with `--mode revise` and the selected subtopic IDs.
+5. Ask one short retrieval prompt at a time. Mix flashcards, “explain in your own words”, definitions/canonical-term contrasts, comparisons, tiny traces, and one practical check. Do not begin by displaying every answer. If the learner uses an avoided term, correct it gently; this is learning, not interview scoring.
+6. Reveal the saved note/card after the attempt, correct only the gap, and reread a longer explanation only when needed. Invoke `visualize` for an existing linked artifact or when one targeted visual would repair the misconception faster.
+7. Record each retrieval with `assess`, using `kind=retention` when appropriate and `--card <card-id>` for a flashcard. Add or improve notes/cards when the old wording caused confusion. During an active revise session, repair or add glossary terms that were missed or defined imprecisely:
+   ```bash
+   python3 scripts/study.py glossary add --subject <subject> --term "<Term>" --definition "<1-2 sentence subject-specific definition>" --tier <must-know|recognise|incidental> --target <subtopic-id> --source <source-id>
+   ```
+   Add aliases (`--alias`), discouraged substitutes (`--avoid "term|why"`), or a linked card (`--card-id`) when needed. Mark reused glossary terms with `glossary use --subject <subject> --terms <terms> --target <subtopic-id>`. One canonical entry per term per subject; glossary exposure is not mastery evidence.
+8. Stop when due items are covered or the time budget ends. Report what returned reliably, what still needs relearning, and the next review/interview recommendation.
+9. Finish with `finish --summary "..."`. Recommend `learn` for a fundamental gap or `interview` for stale formal evidence rather than repeatedly revising indefinitely.
 
 ## Completion
 
-Due items were attempted before answers were shown, scores and next-review dates were recorded, notes/cards were repaired where needed, and the session was closed.
+Due items were attempted before answers were shown, scores and next-review dates were recorded, notes/cards were repaired where needed, glossary terms introduced or missed were recorded or repaired, and the session was closed.
