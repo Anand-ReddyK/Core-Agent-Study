@@ -1,0 +1,1375 @@
+{
+  "schema_version": 1,
+  "subject": "os",
+  "terms": [
+    {
+      "term": "OS",
+      "aliases": [
+        "operating system"
+      ],
+      "definition": "System software that sits between programs and hardware, arbitrates and protects shared resources, manages CPU/memory/devices/storage, and virtualizes the machine so each process sees a private computer.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:32Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Kernel",
+      "aliases": [],
+      "definition": "The always-resident, privileged core of the OS that owns direct hardware access and performs resource management, virtualization, scheduling, and protection; user programs can reach it only through controlled entries such as system calls.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:32Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.states",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Virtualization",
+      "aliases": [],
+      "definition": "The OS's provision of the illusion of a private machine to each process, such as owning the whole CPU or having memory starting at address zero, while the real hardware is shared and protected.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:32Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "Protection",
+      "aliases": [],
+      "definition": "The OS mechanisms that keep processes isolated from one another and prevent user code from touching kernel memory, devices, or other processes' memory; enforced through user/kernel modes, controlled entry, and address translation.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:32Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.threads"
+      ]
+    },
+    {
+      "term": "Time-sharing",
+      "aliases": [
+        "CPU time-sharing"
+      ],
+      "definition": "Sharing one CPU core among multiple runnable threads by firing timer interrupts and switching contexts so each process experiences simulated continuous progress while using only a fraction of the CPU.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "Virtual memory",
+      "aliases": [],
+      "definition": "The OS memory abstraction in which each process has its own virtual address space and its virtual addresses are translated to physical memory, so processes never hold pointers to physical pages.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "Virtual address",
+      "aliases": [],
+      "definition": "An address in a process's virtual address space that the CPU's MMU translates into a physical address on every memory access; a process holds only virtual addresses.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "Physical address",
+      "aliases": [],
+      "definition": "An address in actual RAM obtained when the MMU translates a process's virtual address using that process's page table.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "MMU",
+      "aliases": [
+        "memory management unit"
+      ],
+      "definition": "The CPU hardware unit that translates a virtual address to a physical one on every memory access, using the current process's page table maintained by the OS.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.context"
+      ],
+      "card_id": "card-7f05c647e2"
+    },
+    {
+      "term": "Page table",
+      "aliases": [],
+      "definition": "A per-process, OS-maintained data structure that maps virtual pages to physical memory and is used by the MMU for address translation; page tables live in RAM.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "TLB",
+      "aliases": [
+        "translation lookaside buffer"
+      ],
+      "definition": "A small, fast hardware translation cache inside the MMU holding recent virtual-to-physical page translations so address translation can usually avoid reading page tables in RAM.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Scheduler",
+      "aliases": [
+        "CPU scheduler",
+        "OS scheduler"
+      ],
+      "definition": "The kernel component that chooses which ready thread runs next, dispatches it onto a CPU core, and enforces time-sharing alongside timer interrupts.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Timer interrupt",
+      "aliases": [
+        "timer tick"
+      ],
+      "definition": "A hardware interrupt raised by an OS-programmed timer at an instruction boundary, forcing a trap to kernel mode so the scheduler can reconsider or preempt the running thread when its time slice ends.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Context switch",
+      "aliases": [],
+      "definition": "Saving the running thread's CPU context and restoring another thread's so execution can resume where that thread was last switched out; it requires scheduler involvement to run a different thread.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.threads",
+        "os.processes.context"
+      ],
+      "card_id": "card-7676b43f81"
+    },
+    {
+      "term": "CPU context",
+      "aliases": [
+        "thread context",
+        "execution context"
+      ],
+      "definition": "The CPU state needed to resume a thread's instruction stream: program counter, stack pointer, general-purpose registers, and status/flags; saved into kernel memory on a switch.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ],
+      "card_id": "card-de88913cf8"
+    },
+    {
+      "term": "PC",
+      "aliases": [
+        "program counter"
+      ],
+      "definition": "The CPU register holding the address of the next instruction to execute; it is part of a thread's saved context and is restored when the thread resumes.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "SP",
+      "aliases": [
+        "stack pointer"
+      ],
+      "definition": "The CPU register marking the current top of a thread's stack; it is part of the saved CPU context and is private to each thread.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Stack",
+      "aliases": [],
+      "definition": "A thread-private memory region holding local variables and call frames; the stack pointer marks its top and each thread has its own stack.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Dual-mode operation",
+      "aliases": [
+        "dual-mode"
+      ],
+      "definition": "CPU support for at least two privilege levels, user mode and kernel mode, tracked by a flag in a CPU status register and restricting privileged instructions to kernel mode.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "User mode",
+      "aliases": [],
+      "definition": "The restricted privilege level in which applications execute and cannot directly perform privileged operations or access kernel memory and devices; attempting a privileged instruction raises an exception.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Kernel mode",
+      "aliases": [],
+      "definition": "The privileged execution mode in which the kernel can execute privileged instructions, perform I/O, program the timer, edit page tables, and manage hardware.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.states",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Privileged instruction",
+      "aliases": [],
+      "definition": "An instruction such as direct I/O, timer programming, page-table editing, or halt that executes only in kernel mode; executing one in user mode raises an exception handled by the kernel.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Trap",
+      "aliases": [
+        "trap instruction"
+      ],
+      "definition": "A deliberate, controlled CPU entry mechanism by which the current instruction requests kernel mode and jumps to a fixed kernel entry point; a system call is a deliberate trap, not a hardware interrupt.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Trap handler",
+      "aliases": [],
+      "definition": "The fixed kernel entry point entered by the CPU on a trap; it validates and performs the requested privileged work before a return-from-trap restores user mode.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Return-from-trap",
+      "aliases": [],
+      "definition": "The privileged return instruction or mechanism that switches the CPU back to user mode and resumes execution at the instruction after the trap with the saved user state restored.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Interrupt",
+      "aliases": [
+        "hardware interrupt"
+      ],
+      "definition": "An asynchronous event signaled by an external device or timer, independent of the current instruction stream; at an instruction boundary the CPU preserves resumable state and enters a fixed kernel handler, causing a context switch only if the scheduler separately selects another thread.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Exception",
+      "aliases": [],
+      "definition": "A synchronous condition caused by the current instruction, such as a divide error, invalid opcode, privileged-instruction attempt, or page fault; the CPU enters a fixed kernel exception handler, which may resolve and retry, report an error, or terminate the process.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ],
+      "card_id": "card-0d489c9a11"
+    },
+    {
+      "term": "Page fault",
+      "aliases": [],
+      "definition": "A synchronous exception raised when a memory access refers to a page not resident in RAM; the kernel can handle it, for example mapping or loading the page under demand paging and retrying the instruction.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Demand paging",
+      "aliases": [],
+      "definition": "A lazy allocation strategy in which the kernel maps pages into a process's virtual address space on first touch via a page fault rather than allocating all physical memory eagerly up front.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:47Z"
+      },
+      "used_in": [
+        "os.foundations.role"
+      ]
+    },
+    {
+      "term": "System call",
+      "aliases": [
+        "syscall"
+      ],
+      "definition": "A deliberate, synchronous trap by which the running process requests a kernel service such as opening a file or allocating memory; the CPU elevates to kernel mode at a controlled entry point, the kernel validates and performs the work, and a privileged return restores user mode.",
+      "tier": "must-know",
+      "avoid": [
+        {
+          "term": "system-call interrupt",
+          "why": "Use system call; interrupts are asynchronous hardware events, whereas a system call is a deliberate trap."
+        }
+      ],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.foundations.system-calls"
+      ],
+      "card_id": "card-09f1c01a1d"
+    },
+    {
+      "term": "System-call wrapper",
+      "aliases": [
+        "library wrapper",
+        "syscall wrapper"
+      ],
+      "definition": "A user-space library function (for example write()) that places the system-call number and arguments in ABI-defined locations and executes the trap/system-call instruction; the wrapper call itself stays in user mode.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.system-calls",
+        "session_id": "20261211-060606-e6db5d",
+        "timestamp": "2026-12-11T06:11:48Z"
+      },
+      "used_in": [
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Mode switch",
+      "aliases": [
+        "mode change"
+      ],
+      "definition": "A change of the CPU's privilege level between user and kernel mode; it does not by itself change which thread is running or require a context switch, and usually the same thread executes kernel code.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.system-calls",
+        "session_id": "20261211-060606-e6db5d",
+        "timestamp": "2026-12-11T06:11:48Z"
+      },
+      "used_in": [
+        "os.foundations.system-calls",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "System-call overhead",
+      "aliases": [
+        "syscall overhead"
+      ],
+      "definition": "The cost of a system call beyond an ordinary user-space call, including controlled entry/return, state preservation, dispatch, argument and permission validation, and sometimes user/kernel data copying; exact costs depend on architecture and operation.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.system-calls",
+        "session_id": "20261211-060606-e6db5d",
+        "timestamp": "2026-12-11T06:46:43Z"
+      },
+      "used_in": [
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "System-call batching",
+      "aliases": [
+        "syscall batching"
+      ],
+      "definition": "Combining many small operations into fewer system calls to reduce repeated user-kernel boundary crossings and dispatch/validation; it does not remove actual I/O, caching, buffering, or blocking costs and does not guarantee proportional speedup.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.system-calls",
+        "session_id": "20261211-060606-e6db5d",
+        "timestamp": "2026-12-11T06:46:43Z"
+      },
+      "used_in": [
+        "os.foundations.system-calls"
+      ],
+      "card_id": "card-21ec0cc50a"
+    },
+    {
+      "term": "Interrupt handler",
+      "aliases": [],
+      "definition": "The fixed kernel routine entered asynchronously when a device or timer raises an interrupt; it preserves interrupted state, acknowledges and services the event, and can resume the interrupted thread unless the scheduler separately selects another thread.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.system-calls",
+        "session_id": "20261211-060606-e6db5d",
+        "timestamp": "2026-12-11T06:28:24Z"
+      },
+      "used_in": [
+        "os.foundations.system-calls"
+      ]
+    },
+    {
+      "term": "Program",
+      "aliases": [],
+      "definition": "Passive executable code or file on disk that is not itself executing; running one creates a process.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.states"
+      ],
+      "card_id": "card-baf7a64dd5"
+    },
+    {
+      "term": "Process",
+      "aliases": [],
+      "definition": "An active running instance of a program with execution state and OS-managed resources, including its own address space, page tables, open files, and PID; it is a protection and resource boundary.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ],
+      "card_id": "card-af10cf62bf"
+    },
+    {
+      "term": "Thread",
+      "aliases": [],
+      "definition": "One flow of execution inside a process that owns its stack and registers (PC, SP) while sharing the process's address space, open files, and PID; it is the unit the OS scheduler dispatches.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.threads",
+        "os.processes.context"
+      ],
+      "card_id": "card-3dede221c4"
+    },
+    {
+      "term": "Address space",
+      "aliases": [],
+      "definition": "A process's virtual memory view, made up of virtual addresses and mappings managed by the OS and translated through the process's page tables; threads in one process share it while separate processes have separate address spaces.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:07:41Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.states",
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Process lifecycle",
+      "aliases": [],
+      "definition": "Creation and termination of a process: a parent calls fork()/exec() and the kernel constructs the address space, page table, and first thread; exit() or a signal causes the kernel to close file descriptors, free pages, destroy the page table, remove the process from scheduler queues, and notify the parent via wait().",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:45:47Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.states"
+      ],
+      "card_id": "card-4747f8b001"
+    },
+    {
+      "term": "Heap",
+      "aliases": [],
+      "definition": "A user-space-managed memory region used for dynamic allocation such as malloc(); malloc() is a library allocator rather than a system call, invoking brk/mmap when the heap needs more room, and the heap is shared across threads in a process.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.foundations.role",
+        "session_id": "20261210-054130-04af87",
+        "timestamp": "2026-12-10T06:23:09Z"
+      },
+      "used_in": [
+        "os.foundations.role",
+        "os.processes.threads"
+      ]
+    },
+    {
+      "term": "PID",
+      "aliases": [
+        "process ID"
+      ],
+      "definition": "The process identifier stored in the PCB that identifies a process; threads within one process share the same PID.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states",
+        "os.processes.threads"
+      ]
+    },
+    {
+      "term": "PCB",
+      "aliases": [
+        "process control block"
+      ],
+      "definition": "A kernel-managed data structure that records the information needed to manage and resume a process: identity and state (including PID), saved CPU context (PC, registers, stack pointer), scheduling/accounting data, and memory, open-file, and pending-I/O information.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states",
+        "os.processes.context"
+      ],
+      "card_id": "card-4682bd96e0"
+    },
+    {
+      "term": "New",
+      "aliases": [],
+      "definition": "The initial process state during creation, after the process and PCB are constructed but before admission makes the process ready to run.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T05:00:09Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Ready",
+      "aliases": [],
+      "definition": "The process state in which the process can execute and only needs a CPU; it waits until the scheduler dispatches it, unlike a blocked process it is not waiting for an event.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Running",
+      "aliases": [],
+      "definition": "The process state in which the process's instructions are currently executing on a CPU, in user mode or kernel mode.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Blocked",
+      "aliases": [],
+      "definition": "The process state in which the process cannot make progress until some event occurs, such as I/O completion; when the event completes it moves to ready, not directly to running.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ],
+      "card_id": "card-63b78e29a9"
+    },
+    {
+      "term": "Terminated",
+      "aliases": [],
+      "definition": "The final process state reached when a running process exits, after which the kernel reclaims its resources.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T05:00:09Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Preemption",
+      "aliases": [],
+      "definition": "Forcibly taking the CPU from a running process when its time slice expires or the scheduler decides to switch, moving it from running back to ready rather than blocking it.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states",
+        "os.foundations.system-calls",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Dispatch",
+      "aliases": [
+        "scheduler dispatch"
+      ],
+      "definition": "The scheduler action of selecting a ready process or thread and assigning it the CPU, changing its state from ready to running.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.states",
+        "session_id": "20261215-042850-b2f495",
+        "timestamp": "2026-12-15T04:33:45Z"
+      },
+      "used_in": [
+        "os.processes.states"
+      ]
+    },
+    {
+      "term": "Thread ID",
+      "aliases": [],
+      "definition": "An identifier that is private to each thread, in contrast with the PID and address space shared by all threads in one process.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS",
+        "INFOSYS-DSE-2022"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.threads",
+        "session_id": "20261215-160529-4d8d6a",
+        "timestamp": "2026-12-15T16:22:04Z"
+      },
+      "used_in": [
+        "os.processes.threads"
+      ]
+    },
+    {
+      "term": "Failure isolation",
+      "aliases": [
+        "fault isolation"
+      ],
+      "definition": "The property that a fault or crash is contained to its own execution entity; processes have it because they have separate address spaces, whereas threads in one process lack it because a segfault or heap corruption can kill the whole process.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS",
+        "INFOSYS-DSE-2022"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.threads",
+        "session_id": "20261215-160529-4d8d6a",
+        "timestamp": "2026-12-15T16:31:12Z"
+      },
+      "used_in": [
+        "os.processes.threads"
+      ],
+      "card_id": "card-c57251d6c4"
+    },
+    {
+      "term": "TCB",
+      "aliases": [
+        "thread control block"
+      ],
+      "definition": "A per-thread kernel data structure, inside or referenced by the process's PCB, in which the OS saves the thread's CPU context so the thread can be resumed.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:21:35Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Thread switch",
+      "aliases": [
+        "same-process thread switch"
+      ],
+      "definition": "A switch between threads of the same process that saves and restores CPU context only; because the address space, page tables, and TLB are unchanged, it is cheaper and does not reload the page-table base register or flush the TLB.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS",
+        "INFOSYS-DSE-2022"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.threads",
+        "session_id": "20261215-160529-4d8d6a",
+        "timestamp": "2026-12-15T16:36:23Z"
+      },
+      "used_in": [
+        "os.processes.threads",
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Process switch",
+      "aliases": [
+        "process context switch"
+      ],
+      "definition": "A switch to a thread in a different process that, beyond saving/restoring CPU context, loads the new process's page-table base register from its PCB and invalidates or tags the TLB, making subsequent TLB misses/refills and cold caches the core extra cost.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:21:35Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ],
+      "card_id": "card-72a945ee42"
+    },
+    {
+      "term": "Page-table base register",
+      "aliases": [
+        "CR3"
+      ],
+      "definition": "The register loaded into the MMU on a process switch that tells the hardware where the current process's page table is; on x86 it is CR3 and its value is loaded from the PCB, while the page tables themselves stay in RAM.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:21:35Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "TLB miss",
+      "aliases": [],
+      "definition": "A lookup failure when the TLB holds no cached translation for a virtual address, so the MMU must consult page tables in RAM and refill the TLB; it is not a cache fault or page fault.",
+      "tier": "must-know",
+      "avoid": [
+        {
+          "term": "cache fault",
+          "why": "Use TLB miss; a page fault means the page is not resident in RAM, and cache misses are separate hardware events."
+        }
+      ],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:21:35Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "TLB flush",
+      "aliases": [
+        "TLB invalidation"
+      ],
+      "definition": "Discarding stale TLB translations belonging to the previous address space after a process switch (unless entries are tagged) so the new process starts with TLB misses until the TLB is refilled.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:42:57Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "PCID/ASID tags",
+      "aliases": [
+        "address-space tags"
+      ],
+      "definition": "Tags identifying which address space/process a TLB entry belongs to (process-context identifier or address-space identifier), allowing entries from different processes to coexist and reducing TLB flush/refill cost across context switches.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:42:57Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Switch overhead",
+      "aliases": [
+        "context-switch overhead"
+      ],
+      "definition": "The cost of a context switch, split into direct overhead (trap/mode switch, save/restore registers, scheduler bookkeeping) and indirect overhead (TLB flush/refill misses, cold instruction/data caches, predictor state).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:42:57Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Quantum",
+      "aliases": [
+        "time slice",
+        "scheduler quantum"
+      ],
+      "definition": "The maximum continuous CPU time a runnable thread receives before a timer interrupt forces the scheduler to reconsider; a thread can still leave earlier by blocking, yielding, or finishing.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:55:30Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ],
+      "card_id": "card-9622665ed9"
+    },
+    {
+      "term": "Overhead fraction",
+      "aliases": [],
+      "definition": "The per-cycle fraction switch overhead / (quantum + overhead), so doubling the quantum roughly halves the overhead fraction at the cost of longer worst-case waits and worse responsiveness.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:55:30Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Cache affinity",
+      "aliases": [],
+      "definition": "A scheduling preference for keeping a thread on the same CPU core so its warm instruction and data caches are reused, avoiding the cold-cache cost of switching to a different core.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:42:57Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    },
+    {
+      "term": "Kernel stack",
+      "aliases": [],
+      "definition": "The kernel-mode stack used when a trap or interrupt enters the kernel so that saving/restoring context and running handlers does not corrupt the user thread's stack.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.context",
+        "session_id": "20261216-051453-e34434",
+        "timestamp": "2026-12-16T05:21:35Z"
+      },
+      "used_in": [
+        "os.processes.context"
+      ]
+    }
+  ]
+}
