@@ -36,6 +36,12 @@ def quiet():
     return contextlib.redirect_stdout(io.StringIO())
 
 
+def preflight_start(study, target):
+    with quiet():
+        study.preflight(target)
+    return study.start("learn", [target])
+
+
 def make_empty_project(root: Path) -> None:
     for name in ("curriculum.json", "policy.json", "resources.md"):
         shutil.copy(PROJECT / name, root / name)
@@ -307,7 +313,7 @@ class MigrationTests(StorageTestCase):
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["difference_count"], 0)
-        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["schema_version"], 3)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual(report["reconciled"]["activity_session_events_missing_from_session_files"], 1)
         self.assertEqual(report["parity"]["reconciled"]["session_events_reconciled_from_activity"], ["evt-assessment-legacy"])
@@ -315,7 +321,7 @@ class MigrationTests(StorageTestCase):
         self.assertEqual(self.snapshot_sources(), before, "migration must not modify legacy JSON inputs")
 
         store = StudyStore(self.root)
-        self.assertEqual(store.schema_version(), 2)
+        self.assertEqual(store.schema_version(), 3)
         self.assertEqual(store.get_document("curriculum"), json.loads((self.root / "curriculum.json").read_text()))
         progress = store.get_progress()
         self.assertEqual(progress["updated_at"], "2026-01-02T04:05:06Z")
@@ -592,9 +598,9 @@ class RepositoryAndTransactionTests(StorageTestCase):
         self.assertEqual(store.apply_migrations(), [])
         with store._read_connection() as repo:
             versions = [row["version"] for row in repo.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        self.assertEqual(versions, [1, 2])
+        self.assertEqual(versions, [1, 2, 3])
 
-        # Create a v1-only database and prove the pending v2 migration applies.
+        # Create a v1-only database and prove the pending migrations apply.
         upgraded_root = Path(tempfile.mkdtemp(dir=self.temporary.name))
         shutil.copy2(PROJECT / "curriculum.json", upgraded_root / "curriculum.json")
         shutil.copy2(PROJECT / "policy.json", upgraded_root / "policy.json")
@@ -611,7 +617,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         conn.commit()
         conn.close()
         upgraded = StudyStore(upgraded_root)
-        self.assertEqual(upgraded.schema_version(), 2)
+        self.assertEqual(upgraded.schema_version(), 3)
         self.assertEqual(upgraded.apply_migrations(), [])
 
         calls = []
@@ -648,7 +654,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         with quiet():
             study = Study(self.root)
             study.sync()
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
             card = study.flashcard(TARGET, "Question?", "Answer.")
         store = StudyStore(self.root)
         version_before = store.state_version()
@@ -743,7 +749,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         with quiet():
             Study(self.root).sync()
             study = Study(self.root)
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
         out1, err1, out2, err2 = io.StringIO(), io.StringIO(), io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out1), contextlib.redirect_stderr(err1):
             code1 = main([
@@ -818,7 +824,7 @@ class ConcurrencyAndCutoverTests(StorageTestCase):
         with quiet():
             study = Study(self.root)
             study.sync()
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
         version_before = study.store.state_version()
         events_before = len(study.activity())
         worker = r"""
@@ -867,7 +873,7 @@ for i in range(4):
         with quiet():
             study = Study(self.root)
             study.sync()
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
 
         study_a = Study(self.root)
         study_b = Study(self.root)
@@ -933,7 +939,7 @@ for i in range(4):
         with quiet():
             study = Study(self.root)
             study.sync()
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
             study.note(TARGET, "A note.")
             card = study.flashcard(TARGET, "Q?", "A!")
             study.assess(TARGET, 3, "Q?", "A", "recall", 0, card["id"])
@@ -962,7 +968,7 @@ for i in range(4):
         with quiet():
             study = Study(self.root)
             study.sync()
-            study.start("learn", [TARGET])
+            preflight_start(study, TARGET)
         store = StudyStore(self.root)
         version_before = store.state_version()
         events_before = len(store.list_events())

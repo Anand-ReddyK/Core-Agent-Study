@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from study import Study, main, write_json
+from study import Study, iso, main, now_utc, write_json
 
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
@@ -33,6 +33,25 @@ class GlossaryRenderTestCase(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def start_learn(self, target):
+        changed = False
+        for prerequisite in self.study.index[target][2].get("prerequisites", []):
+            entry = self.study.progress["subtopics"][prerequisite]
+            if not entry.get("assessments") or entry.get("mastery", 0) < 2:
+                now = iso(now_utc())
+                entry.update({
+                    "assessments": 1,
+                    "mastery": 2.0,
+                    "last_score": 2,
+                    "last_assessed_at": now,
+                    "next_review_at": now,
+                })
+                changed = True
+        if changed:
+            self.study.save_progress()
+        self.study.preflight(target)
+        return self.study.start("learn", [target])
 
     def run_cli(self, *args):
         out = io.StringIO()
@@ -185,7 +204,7 @@ class GlossaryRenderTestCase(unittest.TestCase):
         text = self.page("db")
         self.assertIn(">BaseTerm</h2>", text)
 
-        self.study.start("learn", [NEXT])
+        self.start_learn(NEXT)
         self.study.glossary_use("db", ["BaseTerm"], NEXT)
         self.study.finish("Use refresh")
         text = self.page("db")

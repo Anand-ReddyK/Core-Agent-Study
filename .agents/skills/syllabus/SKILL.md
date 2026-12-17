@@ -24,8 +24,8 @@ Keep the curriculum editable without corrupting evidence or recommendations.
    python3 -m unittest discover -s tests -v
    python3 scripts/study.py dashboard
    ```
-   `sync` imports changed `curriculum.json`/`policy.json` into `state/study.db` and synchronizes progress in one transaction; `validate` checks authoritative database state. Validation also checks SQLite glossary references (subjects, subtopics, sources, cards, tiers). Glossary content is read-only from `syllabus`: report any glossary errors to the user or repair them through the owning `learn`/`revise` workflow rather than hand-editing terminology or compatibility JSON here. Refresh generated glossary pages if the curriculum affects them.
-6. Report exactly what changed, how it affects Safe Target/milestone requirements, and whether any existing history was archived.
+   `sync` imports changed `curriculum.json`/`policy.json` into `state/study.db` and synchronizes progress in one transaction; `validate` checks authoritative database state. Validation also checks SQLite glossary references (subjects, subtopics, sources, cards, tiers) and preflight record integrity. Curriculum edits change target/scope/source fingerprints, so any current preflight for an affected target becomes stale; `start --mode learn` refuses it until `python3 scripts/study.py preflight --target <id>` (with the intended `--depth`) is re-run. Existing preflight history is preserved for audit. Glossary content is read-only from `syllabus`: report any glossary errors to the user or repair them through the owning `learn`/`revise` workflow rather than hand-editing terminology or compatibility JSON here. Refresh generated glossary pages if the curriculum affects them.
+6. Report exactly what changed, how it affects Safe Target/milestone requirements, whether existing history was archived, and which preflights need refreshing.
 
 ## Completion
 

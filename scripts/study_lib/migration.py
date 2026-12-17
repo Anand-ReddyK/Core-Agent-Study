@@ -1237,12 +1237,51 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
             )
     checks["current_session_pointer"] = pointer_valid
 
+    # Lesson preflights: DB-authoritative records with no legacy JSON input.
+    preflights_normalized_ok = True
+    preflight_rows = []
+    with store._read_connection() as repo:
+        preflight_rows = repo.conn.execute(
+            "SELECT * FROM preflights ORDER BY target, version"
+        ).fetchall()
+        for row in preflight_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            expected_fingerprint = None
+            if isinstance(payload, dict) and isinstance(payload.get("context_checksums"), dict):
+                expected_fingerprint = data_checksum({
+                    "target": row["target"],
+                    "depth": row["depth"],
+                    "schema_version": row["schema_version"],
+                    "checksums": payload["context_checksums"],
+                })
+            if (
+                not isinstance(payload, dict)
+                or payload.get("preflight_id") != row["preflight_id"]
+                or payload.get("target") != row["target"]
+                or payload.get("version") != row["version"]
+                or payload.get("schema_version") != row["schema_version"]
+                or payload.get("depth") != row["depth"]
+                or payload.get("fingerprint") != row["fingerprint"]
+                or payload.get("recorded_at") != row["created_at"]
+                or expected_fingerprint != row["fingerprint"]
+                or data_checksum(payload) != row["payload_checksum"]
+            ):
+                preflights_normalized_ok = False
+                _append_difference(
+                    differences, "preflight", str(row["preflight_id"]), "inconsistent",
+                    "normalized preflight row disagrees with versioned payload",
+                )
+    checks["preflights_normalized"] = preflights_normalized_ok
+
     # Referential/duplicate event checks.
     unique_events = len(db_event_ids) == len(set(db_event_ids))
     checks["event_ids_unique"] = unique_events
     if not unique_events:
         _append_difference(differences, "events", "event_id", "duplicate", "duplicate event IDs present")
-    checks["schema_integrity"] = not store.integrity_check()
+    checks["schema_integrity"] = not store.integrity_check() and preflights_normalized_ok
 
     counts = {
         "documents": len(db_docs),
@@ -1255,6 +1294,7 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "glossary_terms": sum(len(data.get("terms") or []) for data in db_glossaries.values()),
         "sessions": len(db_sessions),
         "events": len(db_events),
+        "preflights": len(preflight_rows),
         "current_session": 1 if db_pointer.get("active") else 0,
     }
     return {

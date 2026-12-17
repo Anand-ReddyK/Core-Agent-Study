@@ -9,15 +9,52 @@ from pathlib import Path
 from .common import MODES, active_seconds, atomic_text, blank_progress, iso, now_utc, parse_time
 
 
+class _ReuseExistingSession(Exception):
+    def __init__(self, session: dict):
+        super().__init__("reuse existing active session")
+        self.session = session
+
+
 class RecorderMixin:
-    def start(self, mode: str, targets: list[str], request_id: str | None = None) -> dict:
+    def start(self, mode: str, targets: list[str], request_id: str | None = None,
+              depth: str | None = None) -> dict:
         def operation():
+            if hasattr(self, "_sync_config_from_store"):
+                self._sync_config_from_store()
             if mode not in MODES:
                 raise ValueError(f"mode must be one of {sorted(MODES)}")
+            if mode != "learn" and depth is not None:
+                raise ValueError("depth is only valid for learn sessions")
             self.require_targets(targets)
             clean_targets = list(dict.fromkeys(targets))
-            if self.current_session():
+            existing = self.current_session()
+            if existing:
+                if (
+                    mode == "learn"
+                    and existing.get("status") == "active"
+                    and existing.get("mode") == "learn"
+                    and set(clean_targets).issubset(set(existing.get("targets", [])))
+                    and (
+                        depth is None
+                        or existing.get("depth") in {None, depth, "mixed"}
+                    )
+                ):
+                    raise _ReuseExistingSession(existing)
                 raise ValueError("a session is already active or paused; resume or finish it first")
+            preflight_bindings = []
+            if mode == "learn":
+                for target in clean_targets:
+                    record = self.validate_preflight_for_start(target, depth=depth)
+                    preflight_bindings.append({
+                        "target": target,
+                        "preflight_id": record["preflight_id"],
+                        "version": record["version"],
+                        "schema_version": record["schema_version"],
+                        "depth": record["depth"],
+                        "effective_depth": record["curriculum"]["depth"]["effective"],
+                        "fingerprint": record["fingerprint"],
+                        "decision": record["decision"],
+                    })
             timestamp = iso(now_utc())
             session_id = f"{now_utc():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
             relative = Path("sessions") / f"{now_utc():%Y}" / f"{now_utc():%m}" / f"{session_id}.json"
@@ -37,12 +74,24 @@ class RecorderMixin:
                 "events": [],
                 "summary": None,
             }
+            if mode == "learn":
+                depths = {item["depth"] for item in preflight_bindings}
+                session["preflights"] = preflight_bindings
+                session["preflight_ids"] = {
+                    item["target"]: item["preflight_id"] for item in preflight_bindings
+                }
+                session["depth"] = depth if depth is not None else (
+                    next(iter(depths)) if len(depths) == 1 else "mixed"
+                )
             self.write_session(session)
             self.set_current_session(session)
             self.log_activity(session, "session_start", f"{mode} session started", clean_targets)
             return session
 
-        return self._mutate("start", operation, request_id=request_id)
+        try:
+            return self._mutate("start", operation, request_id=request_id)
+        except _ReuseExistingSession as reuse:
+            return {**reuse.session, "reused": True}
 
     def pause(self, request_id: str | None = None) -> dict:
         def operation():

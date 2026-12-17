@@ -40,6 +40,14 @@ from study_lib.glossary import (
     empty_glossary,
     validate_glossary_document,
 )
+from study_lib.preflight import (
+    KNOWLEDGE_PACK_INTEGRATION_VERSION,
+    PREFLIGHT_DEPTHS,
+    PREFLIGHT_SCHEMA_VERSION,
+    PreflightMixin,
+    evidence_quality,
+    resource_entries,
+)
 from study_lib.recorder import RecorderMixin
 from study_lib.store import StudyStore
 from study_lib.storage import StorageMixin
@@ -51,8 +59,12 @@ __all__ = [
     "DashboardMixin",
     "GLOSSARY_TIERS",
     "GlossaryMixin",
+    "KNOWLEDGE_PACK_INTEGRATION_VERSION",
     "MODES",
+    "PREFLIGHT_DEPTHS",
+    "PREFLIGHT_SCHEMA_VERSION",
     "Path",
+    "PreflightMixin",
     "ROOT",
     "RecorderMixin",
     "StorageMixin",
@@ -69,6 +81,7 @@ __all__ = [
     "days_old",
     "empty_glossary",
     "engaged_seconds",
+    "evidence_quality",
     "export_store",
     "inventory_documents",
     "iso",
@@ -79,6 +92,7 @@ __all__ = [
     "parity_report",
     "parse_time",
     "print_json",
+    "resource_entries",
     "validate_glossary_document",
     "write_json",
 ]

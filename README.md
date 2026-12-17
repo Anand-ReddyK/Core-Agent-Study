@@ -73,19 +73,24 @@ Generated HTML glossary pages live at `artifacts/glossaries/<subject>.html`, use
 ## Session recorder
 
 ```bash
-# Start a lesson
+# Gather and record the mandatory lesson preflight
+python3 scripts/study.py preflight --target db.foundations.purpose
+
+# Start the lesson (also available with --json structured preflight output)
 python3 scripts/study.py start --mode learn --targets db.foundations.purpose
 
 # Save durable material
 python3 scripts/study.py note --target db.foundations.purpose --text "A DBMS centralizes integrity, concurrency, recovery, and controlled access."
 python3 scripts/study.py flashcard --target db.foundations.purpose --front "Name two guarantees a DBMS adds beyond plain files." --back "Examples: integrity constraints and atomic transactions."
 
-# Record evidence after the learner answers
-python3 scripts/study.py assess --target db.foundations.purpose --score 2 --kind recall --question "Why use a DBMS instead of ad-hoc files?" --answer "Correct integrity and concurrency examples; needed a prompt for recovery."
+# Record evidence after the learner answers (concept from the preflight blueprint)
+python3 scripts/study.py assess --target db.foundations.purpose --concept outcome:db.foundations.purpose:interview_ready --score 2 --kind recall --question "Why use a DBMS instead of ad-hoc files?" --answer "Correct integrity and concurrency examples; needed a prompt for recovery."
 
 # Close and regenerate state/dashboard
 python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
 ```
+
+`preflight` returns a compact human summary by default and structured JSON with `--json`. `start --mode learn` refuses missing, stale, wrong-depth, or blocked preflights and requires one valid current preflight per target; use `--depth safe|interview-ready|prepared|expert` to make an explicit depth choice and refresh preflight when target/depth/sources change.
 
 Every command has `--help`. Other commands support interviews, milestone gates, revision, pause/resume, interrupted sessions, external study, artifacts, and generic activity.
 

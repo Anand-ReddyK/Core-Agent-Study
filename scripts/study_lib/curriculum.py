@@ -67,6 +67,7 @@ class CurriculumMixin:
                 errors.append("current session pointer path does not match the stored session")
         errors.extend(self.store.integrity_check())
         errors.extend(self.validate_glossaries())
+        errors.extend(self.validate_preflights())
         return errors
 
     def _import_changed_config(self) -> list[str]:

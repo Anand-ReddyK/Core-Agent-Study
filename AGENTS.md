@@ -42,6 +42,10 @@ Skills are model-invocable. Invoke another skill natively when the host supports
   - Use a metaphor (referee, magician, "lie") at most as a labelled aside after the correct term is established, never as a concept's name in lessons, notes, artifacts, or explanations.
   - Examples must mix subjects (e.g. a DB table next to a process table, a TCP handshake next to an HTTP request, a Java class next to a scheduler queue). Do not default to one subject's examples, and do not generalise from a single subject's illustration.
 - **Pacing:** keep learn sessions to ~25–35 minutes of active time unless the learner explicitly asks for longer. Survey-style subtopics are the learner's most overwhelming — frame them as a map, not a checklist: state up front which few items must be retained now and which details belong to later subtopics. When the learner's questions pull ahead of the current subtopic, teach the preview briefly but say explicitly that it is preview and will not be assessed as part of the current target.
+- **Lesson preflight (mandatory for `learn`):** before teaching, run `python3 scripts/study.py preflight --target <subtopic-id>` (add `--json` for structured output and `--depth safe|interview-ready|prepared|expert` only for an explicit depth choice; `safe` is the default). It records a versioned preflight artifact in `state/study.db` plus a `preflight` event and returns outcomes/tier/Safe Target constraints, prerequisite evidence with `ready`/`primer`/`blocker` decisions, canonical sources and the knowledge-pack integration boundary, compact target glossary context, previous notes/misconceptions, explicit core/deferred/non-assessable-preview scope, an outcome-linked assessment blueprint, pacing budget/checkpoints, and visual-library guidance.
+  - `start --mode learn` requires a valid current preflight for every target. It refuses missing, superseded, wrong-depth, stale (target/depth/source/policy/visual-manifest/knowledge-pack change), or blocked preflights; refresh preflight when any of these change. A `primer` decision may start with a bounded prerequisite primer; a `blocker` must be resolved and the preflight refreshed first.
+  - Only core preflight-approved concepts (or previously verified concepts) may be assessed during a learn session; pass `--concept <concept-id>` from the assessment blueprint. Deferred outcomes and cross-subject preview-only material are non-assessable. Interview, revise, and legacy active sessions keep their existing assessment flow.
+  - Reuse an active same-target learn session instead of starting a second one; refresh preflight only when target, depth, scope, or canonical sources change.
 - Keep normal sessions interactive. Ask one clear question at a time during interviews; mix general, specific, scenario, follow-up, and practical questions without dumping model answers.
 - Reading or opening an artifact is not mastery evidence. Update mastery only from scored retrieval, explanation, application, or problem-solving evidence.
 - Use the 0–4 rubric in `workflows/interview-rubric.md`.
@@ -54,11 +58,14 @@ Skills are model-invocable. Invoke another skill natively when the host supports
 Use the agent-neutral CLI rather than manually inventing timestamps or editing calculated metrics:
 
 ```bash
+python3 scripts/study.py preflight --target <subtopic-id>
 python3 scripts/study.py start --mode learn --targets <subtopic-id>
 python3 scripts/study.py note --target <subtopic-id> --text "Concise durable note"
-python3 scripts/study.py assess --target <subtopic-id> --score 3 --question "..." --answer "..."
+python3 scripts/study.py assess --target <subtopic-id> --concept <concept-id> --score 3 --question "..." --answer "..."
 python3 scripts/study.py finish --summary "What was covered and what remains"
 ```
+
+`preflight` returns a compact human summary by default and structured JSON with `--json`; it records the preflight artifact/event without changing mastery or progress evidence.
 
 ### CLI contract
 
@@ -70,11 +77,12 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 | `sync` | `--request-id` | imports changed `curriculum.json`/`policy.json` into SQLite and synchronizes progress in one transaction |
 | `suggest` | `--available-minutes` (int, default 30); `--json` (flag); `--request-id` | logs a suggestion event |
 | `pause`, `resume` | `--request-id` | |
-| `start` | `--mode` (`learn`\|`revise`\|`interview`\|`external`), `--targets` (comma-separated subtopic IDs), `--request-id` | mode and targets required |
+| `start` | `--mode` (`learn`\|`revise`\|`interview`\|`external`), `--targets` (comma-separated subtopic IDs); `--depth` (`safe`\|`interview-ready`\|`prepared`\|`expert`, learn only, optional); `--request-id` | mode and targets required; `learn` requires a valid current preflight for every target (refuses missing/gated/stale/blocked); same-target active learn session is reused; `--depth` must match the current preflight depth |
+| `preflight` | `--target`; `--depth` (`safe`\|`interview-ready`\|`prepared`\|`expert`, default `safe`); `--json` (flag); `--request-id` | gathers and records a versioned lesson preflight artifact + `preflight` event in SQLite; human summary by default, structured JSON with `--json`; never changes mastery |
 | `note` | `--target`, `--text`, `--request-id` | target and text required; Markdown note file + SQL event |
 | `flashcard` | `--target`, `--front`, `--back`, `--request-id` | all required |
 | `due-cards` | `--all` (flag) | |
-| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card`; `--request-id` | requires an active session covering the target |
+| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card`; `--concept`; `--request-id` | requires an active session covering the target; learn sessions validate `--concept` (or blueprint default) against preflight-approved or previously verified concepts; interview/revise/legacy flows remain compatible |
 | `gate` | `--subject`, `--milestone` (`interview-ready`\|`prepared`), `--score` (float); `--notes` (default ""); `--request-id` | |
 | `finish` | `--summary`; `--interrupted` (flag); `--request-id` | leaves a resumable session |
 | `external` | `--targets` (comma-separated), `--minutes` (int), `--note`, `--request-id` | all required |
@@ -106,15 +114,16 @@ Standalone visualization and status checks may log activity but must not create 
 
 | Data | Authoritative location |
 |---|---|
-| Structured state, configuration documents, progress/history, milestones, sessions/events, current session, flashcards, glossaries, transactions | `state/study.db` (SQLite; `StudyStore` API in `scripts/study_lib/store.py`) |
+| Structured state, configuration documents, progress/history, milestones, sessions/events, current session, flashcards, glossaries, versioned preflights, transactions | `state/study.db` (SQLite; `StudyStore` API in `scripts/study_lib/store.py`) |
 | Curriculum and policy authoring inputs | `curriculum.json`, `policy.json` (imported by `study.py sync`/migration; database documents are authoritative after import) |
 | Compatibility exports / migration inputs | `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `state/current_session.json`, `sessions/YYYY/MM/*.json`, `glossary/<subject>.json`; regenerate with `migrate_json_to_sqlite.py --export-json` |
+| Optional researched knowledge packs | `knowledge_packs/<subtopic-id>.json` (read through the preflight `knowledge_pack` boundary; not required) |
 | Durable learner notes | `notes/` (Markdown content) |
 | Generated dashboards, flashcard data, glossary views | `artifacts/dashboard-data.js`, `artifacts/flashcards-data.js`, `artifacts/glossaries/` |
 | Sources and evidence quality | `resources.md` |
 | Visual snippet guidance | `artifacts/library/manifest.json` |
 
-See `STORAGE.md` for the document inventory, schema/migrations, transaction guarantees, migration/parity checks, and rollback/export procedures.
+See `STORAGE.md` for the document inventory, schema/migrations (including v3 preflights), transaction guarantees, migration/parity checks, and rollback/export procedures.
 
 Derived topic/subject scores and dashboard aggregates are calculated, not independently maintained. Archive curriculum nodes with history instead of silently deleting their evidence.
 

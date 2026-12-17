@@ -285,6 +285,27 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_glossary_used_in_subtopic ON glossary_used_in(subtopic_id);
         """,
     ),
+    (
+        3,
+        "versioned lesson preflight records for learning sessions",
+        """
+        CREATE TABLE IF NOT EXISTS preflights (
+            preflight_id TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            current INTEGER NOT NULL DEFAULT 1,
+            schema_version INTEGER NOT NULL,
+            depth TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            payload_checksum TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data TEXT NOT NULL,
+            UNIQUE(target, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_preflights_target_version ON preflights(target, version);
+        CREATE INDEX IF NOT EXISTS idx_preflights_target_current ON preflights(target, current);
+        """,
+    ),
 )
 
 
@@ -569,6 +590,78 @@ class Repository:
                             attempt.get("session_id"), attempt.get("score"), canonical_json(attempt),
                         ),
                     )
+
+    # -- lesson preflights ----------------------------------------------
+    def next_preflight_version(self, target: str) -> int:
+        row = self.conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next FROM preflights WHERE target = ?",
+            (target,),
+        ).fetchone()
+        return int(row["next"])
+
+    def save_preflight(self, record: dict) -> dict:
+        preflight_id = record.get("preflight_id")
+        target = record.get("target")
+        version = int(record.get("version") or 0)
+        schema_version = int(record.get("schema_version") or 0)
+        depth = record.get("depth") or ""
+        fingerprint = record.get("fingerprint") or ""
+        created_at = record.get("recorded_at") or iso(now_utc())
+        if not preflight_id or not target or version < 1:
+            raise StoreError("preflight record is missing id, target, or positive version")
+        self.conn.execute(
+            "UPDATE preflights SET current = 0 WHERE target = ? AND current = 1",
+            (target,),
+        )
+        self.conn.execute(
+            "INSERT INTO preflights(preflight_id, target, version, current, schema_version, depth, "
+            "fingerprint, payload_checksum, created_at, data) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+            (
+                preflight_id, target, version, schema_version, depth,
+                fingerprint, data_checksum(record), created_at, canonical_json(record),
+            ),
+        )
+        return record
+
+    def _preflight_record(self, row: sqlite3.Row) -> dict:
+        data = json.loads(row["data"])
+        if "payload_checksum" in row.keys():
+            if data_checksum(data) != row["payload_checksum"]:
+                raise StoreError(
+                    f"preflight record {data.get('preflight_id')} payload checksum mismatch; repair state/study.db"
+                )
+        return data
+
+    def get_preflight(self, preflight_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data, payload_checksum FROM preflights WHERE preflight_id = ?", (preflight_id,)
+        ).fetchone()
+        return self._preflight_record(row) if row is not None else None
+
+    def get_current_preflight(self, target: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data, payload_checksum FROM preflights WHERE target = ? AND current = 1 "
+            "ORDER BY version DESC LIMIT 1",
+            (target,),
+        ).fetchone()
+        return self._preflight_record(row) if row is not None else None
+
+    def list_preflights(self, target: str | None = None, current_only: bool = False) -> list[dict]:
+        query = "SELECT data, payload_checksum FROM preflights"
+        clauses = []
+        params: list = []
+        if target is not None:
+            clauses.append("target = ?")
+            params.append(target)
+        if current_only:
+            clauses.append("current = 1")
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY target, version"
+        return [
+            self._preflight_record(row)
+            for row in self.conn.execute(query, params).fetchall()
+        ]
 
     # -- flashcards -----------------------------------------------------
     def get_cards(self) -> dict:
@@ -1068,6 +1161,18 @@ class StudyStore:
         with self._read_connection() as repo:
             return repo.get_glossary(subject_id)
 
+    def get_preflight(self, preflight_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_preflight(preflight_id)
+
+    def get_current_preflight(self, target: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_current_preflight(target)
+
+    def list_preflights(self, target: str | None = None, current_only: bool = False) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_preflights(target=target, current_only=current_only)
+
     def list_transactions(self, limit: int = 100) -> list[dict]:
         with self._read_connection() as repo:
             rows = repo.conn.execute(
@@ -1112,6 +1217,10 @@ class StudyStore:
         commit = self.execute_transaction(
             "save_glossary", lambda tx: tx.save_glossary(subject_id, data)
         )
+        return commit
+
+    def save_preflight(self, record: dict) -> dict:
+        commit = self.execute_transaction("save_preflight", lambda tx: tx.save_preflight(record))
         return commit
 
     def set_current_session(self, session: dict | None) -> dict:

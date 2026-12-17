@@ -22,9 +22,10 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 
 ### `learn` — understand and apply
 
-- **What it does:** teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, a per-subject terminology glossary, and an end-of-lesson application check.
+- **What it does:** records a mandatory lesson preflight (outcomes, prerequisites, canonical sources, glossary/notes context, scope, assessment blueprint, pacing, and visual guidance), then teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, a per-subject terminology glossary, and an end-of-lesson application check.
 - **Use when:** beginning a prerequisite-ready topic, asking for an explanation, or repairing a fundamental misconception.
 - **Example:** “Teach me database normalization from the basics, with a small example.”
+- **Good to know:** `preflight --target <id>` runs before teaching and records a versioned plan in `state/study.db`; `start --mode learn` refuses a missing/stale/blocked preflight. A blocker routes to prerequisite learning first; a primer starts the lesson with bounded prerequisite repair. Deferred and cross-subject preview material is not assessed. Refresh preflight when target, depth, or curriculum/source scope changes.
 - **Typical chain:** `learn` → `visualize` when a diagram or simulation would help → scored learning check → later `revise` or `interview`.
 
 ### `revise` — retrieve and retain

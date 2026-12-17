@@ -42,7 +42,7 @@ Constraints:
 - **Must look good on a phone-sized viewport**, and must work inside a narrow embedded browser.
 - **Numbers live in `policy.json`** as the editable authoring input; `study.py sync` imports it into `state/study.db`, whose policy document is authoritative for thresholds, weights, and intervals after cutover.
 - **Claims need provenance.** Learning content cites source IDs from `resources.md`, with primary references for technical truth and interview reports for coverage and question style only.
-- **Depth is locked by default.** The destination is Safe Target: every `core` subtopic at level 2 plus subtopics marked `safe_practical` at level 3. Deeper material requires an explicit request for that request and is logged.
+- **Depth is locked by default.** The destination is Safe Target: every `core` subtopic at level 2 plus subtopics marked `safe_practical` at level 3. Deeper material requires an explicit request for that request and is logged. Every `learn` session starts from a versioned preflight that enforces prerequisite primer/blocker decisions, core/deferred/non-assessable preview scope, and preflight-approved assessment concepts.
 - **Generated files are not hand-edited**, and history is archived rather than rewritten.
 
 Open, deliberately undecided: the target interview context. No company, role, or date is set; candidate reports in `resources.md` inform coverage only and must not be presented as requirements.

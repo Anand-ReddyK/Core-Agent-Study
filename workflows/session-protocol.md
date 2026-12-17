@@ -6,15 +6,16 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 
 1. Read `resources.md` when creating or modifying content.
 2. Run `python3 scripts/study.py status` and inspect the active session through `python3 scripts/study.py current` (authoritative state lives in `state/study.db`; `state/current_session.json` is a derived export).
-3. If a session is active or paused, offer to resume it or close it as interrupted. Do not silently start another.
+3. If a session is active or paused, offer to resume it or close it as interrupted. Do not silently start another. A same-target active learn session is reused by `learn` rather than duplicated.
 4. Run `python3 scripts/study.py suggest --available-minutes <minutes>` when the next action is not explicit.
-5. Start with the appropriate mode and stable subtopic IDs. Use `--help` for command syntax.
+5. For every `learn` session, run `python3 scripts/study.py preflight --target <subtopic-id>` (with `--depth` for an explicit depth choice) and apply its prerequisite primer/blocker decision and core/deferred/preview scope before `start --mode learn`. Refresh preflight when target, depth, curriculum scope, or canonical source context changes; `start --mode learn` refuses missing/stale/blocked preflights.
+6. Start with the appropriate mode and stable subtopic IDs. Use `--help` for command syntax.
 
 ## During the session
 
 - Record durable notes as they emerge with `note`; keep each note concise and tied to a subtopic.
 - Add only genuinely useful retrieval cards with `flashcard`.
-- Record each scored question with `assess`, including the question, a short answer summary, score, kind, and hints. Do not batch-invent evidence after the conversation.
+- Record each scored question with `assess`, including the question, a short answer summary, score, kind, hints, and `--concept` (preflight-approved or previously verified) during learn sessions. Do not batch-invent evidence after the conversation.
 - Record artifacts with `artifact` and other meaningful transitions with `event`.
 - Use `pause` for a deliberate break and `resume` when work continues. All timestamps come from the CLI.
 

@@ -34,8 +34,9 @@ No host can be guaranteed to choose a skill autonomously in every conversation: 
 - Concurrent recorder writers serialize read-modify-write transactions instead of overwriting stale snapshots.
 - Structured commit results include transaction ID, event IDs, and state version; `--request-id` retries are idempotent.
 - JSON/JSONL compatibility exports are regenerated atomically from SQLite; migration backfills legacy records once and parity-checks counts, history, provenance, and event IDs. See `STORAGE.md`.
-- One active session per project prevents duplicate metric updates.
-- Standard-library unit tests cover timing, scoring, prerequisites, suggestions, migration, rollback, retries, crash recovery, concurrency, and persistence.
+- One active session per project prevents duplicate metric updates; a same-target active learn session is reused by `start`.
+- Every learn session requires a valid current versioned preflight per target; stale/missing/blocked preflights are refused, preflight records/events commit transactionally with `--request-id` idempotency, and learn assessments validate preflight-approved or previously verified concepts while legacy/interview/revise flows remain compatible.
+- Standard-library unit tests cover timing, scoring, prerequisites, suggestions, migration, rollback, retries, crash recovery, concurrency, preflight lifecycle/staleness/scope/assessment guards, and persistence.
 - Dashboard data is generated JavaScript, so `artifacts/dashboard.html` works over `file://` without CORS or a local server.
 
 ## Host limitations

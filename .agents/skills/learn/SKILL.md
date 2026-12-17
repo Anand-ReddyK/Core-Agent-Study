@@ -10,42 +10,55 @@ Teach toward the curriculum outcome, not toward a long information dump.
 ## Workflow
 
 1. Read `resources.md`, the relevant entry in `curriculum.json`, and `workflows/session-protocol.md`.
-2. Resolve the target subject and subtopic from the user's request or the `coach` recommendation. Confirm its prerequisites and whether the requested depth exceeds the Safe Target. Log any explicit depth override with `event`.
-3. If no learn session is active, run:
+2. Resolve the target subject and subtopic from the user's request or the `coach` recommendation. **Run the mandatory lesson preflight before any teaching or session start:**
+   ```bash
+   python3 scripts/study.py preflight --target <subtopic-id>
+   ```
+   Add `--json` for structured data and `--depth interview-ready|prepared|expert` only when the learner explicitly chooses a deeper or narrower depth (default `safe`). Re-run preflight whenever the target, depth, curriculum outcomes/scope, canonical sources, policy pacing, or visual manifest changes. If the preflight is for a different target or depth, refresh it instead of teaching from the old plan.
+3. Apply the preflight decisions and scope:
+   - `prerequisites.decision == "blocker"`: do not start or teach the target; explain the missing prerequisite evidence and route to learning/verifying those prerequisites first, then refresh preflight.
+   - `prerequisites.decision == "primer"`: open the lesson with the bounded prerequisite primer(s) from `prerequisites.primer_plan` and record any evidence under the prerequisite target.
+   - Respect `curriculum.safe_target` and `curriculum.depth` constraints. Teach `scope.core` only; never assess `scope.deferred` or cross-subject `scope.preview_only` material. Explicit depth overrides are recorded in the preflight.
+   - If the learner's question pulls ahead into preview/deferred material, teach it only as labelled preview and do not assess it in this session.
+4. If no learn session is active, start once with the validated target(s):
    ```bash
    python3 scripts/study.py start --mode learn --targets <subtopic-id>
    ```
-   If `coach` already opened the correct session, reuse it. Never create a second active session.
-4. Read the compact glossary index before teaching:
+   Pass `--depth <depth>` when an explicit depth was chosen; it must match the current preflight. If `coach` already opened the correct active learn session, reuse it—`start` returns the existing session and never creates a second active session. `start --mode learn` itself refuses missing, stale, wrong-depth, or blocked preflights for any target.
+5. Use the preflight compact glossary context (`glossary` section) and, when you need more detail, the CLI glossary:
    ```bash
    python3 scripts/study.py glossary list --subject <subject> --target <subtopic-id>
    ```
    Use the compact list to conserve context; call `glossary show --subject <subject> --terms <terms>` or `glossary search --subject <subject> --query <query>` only when you need full definitions, aliases, avoid guidance, or provenance. Reuse known canonical terms and casing. Any technical term not in the glossary must be defined briefly inline on first use before relying on it. The glossary records vocabulary exposure, never mastery evidence.
-5. Begin with a small orientation question or concrete problem to reveal the learner's current model. This is not a diagnostic for the whole curriculum.
-6. Teach in short cycles:
-   - Introduce one idea with a concrete example.
-   - Ask a specific check or let the learner predict an outcome.
+6. Use the preflight context instead of ad-hoc file inspection: prior notes and misconception signals (`previous_context`), relevant canonical sources and their cautions (`sources`), pacing budget/checkpoints (`pacing`), visual-library fit boundaries (`visuals`), and the knowledge-pack integration boundary (`knowledge_pack`). Begin with the preflight orientation check or a concrete problem to reveal the learner's current model; this is not a diagnostic for the whole curriculum.
+7. Teach in short cycles:
+   - Introduce one idea with a concrete example, following the preflight `scope.core` and assessment blueprint.
+   - Ask a specific check or let the learner predict an outcome, using the preflight pacing checkpoints as a guide.
    - Correct the misconception precisely and adapt the next chunk.
-   - Connect the idea to the subtopic's Interview Ready outcome before adding Prepared detail.
+   - Connect the idea to the subtopic's Interview Ready outcome before adding Prepared detail allowed by the chosen depth.
    - When a new technical term is explicitly taught, record it during the active session:
      ```bash
      python3 scripts/study.py glossary add --subject <subject> --term "<Term>" --definition "<1-2 sentence subject-specific definition>" --tier <must-know|recognise|incidental> --target <subtopic-id> --source <source-id>
      ```
      Add `--alias` for genuinely accepted equivalents, `--avoid "term|why"` for discouraged substitutes, and `--card-id <id>` when linked to a flashcard. One canonical entry per term per subject. If correcting an existing entry is needed, report/handle through revision rather than duplicating it. When reusing existing glossary terms in a new subtopic or session, mark them with `glossary use --subject <subject> --terms <terms> --target <subtopic-id>`. Keep canonical terms/aliases/avoid guidance in your explanations; correct avoided wording gently.
-7. **Automatically invoke `visualize`** when a process, state transition, hierarchy, packet path, memory layout, relation, timing, or simulation would make the idea clearer. Invoke it natively or read `.agents/skills/visualize/SKILL.md`. Reuse the active session and record the artifact with `artifact`. Do not generate decoration when a concise text example teaches better.
-8. Save concise durable material as you go:
+8. **Automatically invoke `visualize`** when a preflight `visuals` pattern matches the teaching goal or a process, state transition, hierarchy, packet path, memory layout, relation, timing, or simulation would make the idea clearer. Invoke it natively or read `.agents/skills/visualize/SKILL.md`. Reuse the active session and record the artifact with `artifact`. Respect each pattern's `good_for`/`not_good_for`; do not generate decoration when a concise text example teaches better.
+9. Save concise durable material as you go:
    ```bash
    python3 scripts/study.py note --target <id> --text "..."
    python3 scripts/study.py flashcard --target <id> --front "..." --back "..."
    ```
    Flashcards must test one useful recall unit, not whole paragraphs. Recognise-tier terms still get one-line definition flashcards prefixed `Terminology (good to know):`; glossary entries are separate and may link a card with `card_id`.
-9. End with a short interview-style check containing an explanation and an application/question follow-up. Record each item honestly with `assess`; learning checks use lower mastery weight than formal interviews automatically.
-10. Summarize what the learner can now do, remaining misconceptions, and the next evidence needed. Finish:
+10. End with the preflight outcome-linked interval check containing an explanation and an application/question follow-up. Record each item honestly with `assess` and the preflight blueprint concept:
+    ```bash
+    python3 scripts/study.py assess --target <subtopic-id> --concept <blueprint-concept-id> --score <0-4> --kind <recall|application> --question "..." --answer "..."
+    ```
+    During learn sessions, only preflight-approved core concepts or previously verified concepts are accepted; deferred/preview concepts are rejected by the recorder. If preflight must be refreshed mid-session because depth/scope changed, finish the current session first and start from the refreshed preflight rather than assessing out-of-scope material. Learning checks use lower mastery weight than formal interviews automatically.
+11. Summarize what the learner can now do, remaining misconceptions, and the next evidence needed. Finish:
     ```bash
     python3 scripts/study.py finish --summary "..."
     ```
-11. Run `suggest` and offer the next action without automatically starting another session unless the user asked for a longer continuous session.
+12. Run `suggest` and offer the next action without automatically starting another session unless the user asked for a longer continuous session.
 
 ## Completion
 
-The learner has attempted the target outcome, misconceptions and useful notes are saved, visual artifacts are linked when used, new/reused glossary terms are recorded, assessments are recorded, and the session is closed or deliberately left resumable.
+The preflight was recorded and respected (including primer/blocker decisions and core/deferred/preview boundaries), the learner has attempted the target outcome, misconceptions and useful notes are saved, visual artifacts are linked when used, new/reused glossary terms are recorded, assessments reference approved or previously verified concepts, and the session is closed or deliberately left resumable.

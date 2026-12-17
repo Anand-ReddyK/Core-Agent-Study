@@ -33,6 +33,10 @@ class StudyTestCase(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def start_learn(self, target):
+        self.study.preflight(target)
+        return self.study.start("learn", [target])
+
     def test_curriculum_sync_and_validation(self):
         self.assertEqual(len(self.study.index), 81)
         self.assertEqual(len(self.study.progress["subtopics"]), 81)
@@ -103,7 +107,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertNotIn("continues Database Foundations", continuation["reason"])
 
     def test_learning_and_interview_update_different_evidence(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         self.study.note(TARGET, "DBMS manages integrity and concurrency.")
         self.study.assess(TARGET, 2, "Why a DBMS?", "Correct standard examples", "recall", 0, None)
         finished = self.study.finish("Initial DBMS lesson")
@@ -197,7 +201,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertLess(earlier["date"], later["date"])
 
     def test_flashcard_regenerates_flashcards_data(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         card = self.study.flashcard(TARGET, "Front?", "Back!")
         self.study.finish("done")
         path = self.root / "artifacts" / "flashcards-data.js"
@@ -247,7 +251,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertIn("overfocus", {warning["kind"] for warning in warnings})
 
     def test_pause_resume_and_single_active_session(self):
-        session = self.study.start("learn", [TARGET])
+        session = self.start_learn(TARGET)
         with self.assertRaises(ValueError):
             self.study.start("learn", [NEXT])
         self.study.pause()
@@ -261,7 +265,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertIsNone(self.study.current_session())
 
     def test_interrupted_session_ends_at_last_recorded_event(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         self.study.note(TARGET, "Last useful event")
         last_event_time = self.study.current_session()["events"][-1]["timestamp"]
         finished = self.study.finish("Recovered later", interrupted=True)
@@ -298,7 +302,7 @@ class StudyTestCase(unittest.TestCase):
             active_seconds(segments, events, 0)
 
     def test_finish_records_engaged_and_wall_time(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         session = self.study.current_session()
         session["segments"][-1]["ended_at"] = "2026-01-01T12:00:00Z"
         session["segments"][-1]["started_at"] = "2026-01-01T10:00:00Z"
@@ -313,7 +317,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertEqual(finished["active_seconds"], 840)
 
     def test_manual_retime_appends_correction_and_dashboard_uses_it(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         session = self.study.current_session()
         session["segments"][-1] = {"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z"}
         session["events"] = [
@@ -333,7 +337,7 @@ class StudyTestCase(unittest.TestCase):
         self.assertEqual(self.study.dashboard_payload()["daily_activity"][-1]["learn_seconds"], 1200)
 
     def test_retime_rejects_open_sessions_and_bad_input(self):
-        session = self.study.start("learn", [TARGET])
+        session = self.start_learn(TARGET)
         with self.assertRaises(ValueError):
             self.study.retime(session["id"], 20, "Still open")
         with self.assertRaises(ValueError):

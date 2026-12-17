@@ -53,6 +53,22 @@ Recommend **LEARN_NEXT** only when prerequisites are met and higher-priority wor
 - Interview Ready means accurate familiar answers and standard application. Prepared means independent transfer and follow-up handling across spaced mixed interviews.
 - Finish with strengths, misconceptions, missing evidence, updated metrics, and the next sensible action.
 
+## Lesson preflight
+
+Every `learn` session begins with a mandatory recorded preflight:
+
+```bash
+python3 scripts/study.py preflight --target <subtopic-id>
+```
+
+- The command writes a versioned preflight artifact and `preflight` event in `state/study.db` in one transaction without changing mastery. Use `--json` for structured agent output; human output is a compact summary.
+- Preflight centralizes curriculum outcomes/tier/Safe Target constraints, prerequisite evidence with `met`/`primer`/`blocker` decisions, relevant canonical sources and the knowledge-pack integration boundary, compact target glossary context, previous notes/misconceptions, explicit core/deferred/non-assessable-preview scope, an outcome-linked assessment blueprint, pacing budget/checkpoints, and visual-library guidance.
+- `safe` is the default depth: core subtopics use Interview Ready, with `safe_practical` subtopics including the Prepared application outcome. Prepared/expert tiers and explicit deeper scopes require an explicit `--depth`; deeper or narrower choices are recorded as overrides. Deferred and cross-subject preview material is never assessed in the current target.
+- A missing prerequisite with evidence below threshold or stale evidence produces a `primer` plan; completely unassessed prerequisites produce a `blocker`. `start --mode learn` refuses blocked preflights; primer plans open the lesson before target material.
+- `start --mode learn` requires a valid current preflight for every target. Changing the target definition, outcomes, tier, `safe_practical`, prerequisites, relevant sources, preflight policy values, visual manifest, or knowledge pack makes the preflight stale; refreshing creates a new version and marks the previous row non-current. Target/depth mismatches are refused.
+- Learn-session assessments may reference only preflight-approved core concepts or previously verified concepts (score ≥ 2 evidence) via `--concept`; `assess` defaults to the blueprint's default concept when omitted. Deferred/preview/unapproved concepts are rejected. Legacy active learn sessions without a preflight binding plus `revise` and `interview` sessions keep their existing flow.
+- An active same-target learn session is reused instead of starting a duplicate. Preflight records are preserved as history; see `STORAGE.md` for schema v3 and staleness details.
+
 ## Session and event logging
 
 Every learning, revision, external-study, and interview session uses the recorder:

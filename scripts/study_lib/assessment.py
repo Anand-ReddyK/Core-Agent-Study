@@ -10,6 +10,101 @@ from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_
 
 
 class AssessmentMixin:
+    def _session_preflight_binding(self, session: dict, target: str) -> dict | None:
+        for item in session.get("preflights") or []:
+            if isinstance(item, dict) and item.get("target") == target:
+                return item
+        ids = session.get("preflight_ids")
+        if isinstance(ids, dict) and target in ids:
+            return {"target": target, "preflight_id": ids[target]}
+        return None
+
+    def _previously_verified_concepts(self, target: str, entry: dict) -> set[str]:
+        concepts: set[str] = set()
+        default_concept = f"outcome:{target}:interview_ready"
+        had_legacy_evidence = False
+        for item in entry.get("history") or []:
+            if not isinstance(item, dict):
+                continue
+            score = item.get("score")
+            if score is None or float(score) < 2:
+                continue
+            if item.get("concept"):
+                concepts.add(str(item["concept"]))
+            else:
+                had_legacy_evidence = True
+        events = (
+            self._active_tx.list_events()
+            if self._active_tx is not None
+            else self.store.list_events()
+        )
+        for event in events:
+            if event.get("type") != "assessment" or target not in event.get("targets", []):
+                continue
+            data = event.get("data") or {}
+            score = data.get("score")
+            if score is None or float(score) < 2:
+                continue
+            if data.get("concept"):
+                concepts.add(str(data["concept"]))
+            else:
+                had_legacy_evidence = True
+        if had_legacy_evidence:
+            concepts.add(default_concept)
+        return concepts
+
+    def _resolve_assessment_concept(
+        self, session: dict, target: str, entry: dict, concept: str | None
+    ) -> str:
+        raw = concept
+        if raw is not None:
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError("concept must be a non-empty string when provided")
+            raw = raw.strip()
+        default_concept = f"outcome:{target}:interview_ready"
+        if session.get("mode") != "learn":
+            return raw or default_concept
+        binding = self._session_preflight_binding(session, target)
+        if not binding:
+            # Legacy active learn sessions predating the preflight feature remain usable.
+            return raw or default_concept
+        preflight_id = binding.get("preflight_id")
+        record = (
+            self._active_tx.get_preflight(preflight_id)
+            if self._active_tx is not None and preflight_id
+            else self.store.get_preflight(preflight_id) if preflight_id else None
+        )
+        if record is None:
+            raise ValueError(
+                f"session preflight record {preflight_id!r} for {target} is missing; "
+                "finish the session and record a fresh preflight"
+            )
+        blueprint = record.get("assessment_blueprint") or {}
+        approved = list(blueprint.get("approved_concepts") or [])
+        previously = self._previously_verified_concepts(target, entry)
+        allowed = list(dict.fromkeys([*approved, *sorted(previously)]))
+        non_assessable: dict[str, str] = {}
+        scope = record.get("scope") or {}
+        for item in scope.get("deferred", []):
+            if isinstance(item, dict) and item.get("id"):
+                non_assessable[item["id"]] = "deferred"
+        for item in scope.get("preview_only", []):
+            if isinstance(item, dict) and item.get("id"):
+                non_assessable[item["id"]] = "preview-only"
+        if raw is None:
+            return blueprint.get("default_concept") or (approved[0] if approved else default_concept)
+        if raw not in allowed:
+            if raw in non_assessable:
+                raise ValueError(
+                    f"concept {raw!r} is {non_assessable[raw]} in preflight {preflight_id} "
+                    f"and is non-assessable in this learn lesson"
+                )
+            raise ValueError(
+                f"concept {raw!r} is not approved by preflight {preflight_id} for {target}; "
+                f"allowed concepts: {', '.join(allowed) or 'none'}"
+            )
+        return raw
+
     def review_interval(self, score: float, streak: int) -> int:
         review = self.policy["review"]
         bucket = str(max(0, min(4, int(round(score)))))
@@ -20,7 +115,7 @@ class AssessmentMixin:
 
     def assess(self, target: str, score: float, question: str, answer: str,
                kind: str, hints: int, card_id: str | None,
-               request_id: str | None = None) -> dict:
+               request_id: str | None = None, concept: str | None = None) -> dict:
         def operation():
             self.require_targets([target])
             if not 0 <= score <= 4:
@@ -44,6 +139,7 @@ class AssessmentMixin:
                     raise ValueError("flashcard target does not match assessment target")
             timestamp = now_utc()
             entry = self.progress["subtopics"].setdefault(target, blank_progress())
+            resolved_concept = self._resolve_assessment_concept(session, target, entry, concept)
             previous_count = entry.get("assessments", 0)
             previous = float(entry.get("mastery", 0))
             alpha = self.policy["mastery"]["mode_alpha"].get(session["mode"], 0.35)
@@ -67,7 +163,7 @@ class AssessmentMixin:
             dimension = entry["dimensions"].setdefault(kind, {"count": 0, "score": 0.0})
             dimension["score"] = score if dimension["count"] == 0 else dimension["score"] + alpha * (score - dimension["score"])
             dimension["count"] += 1
-            entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints})
+            entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints, "concept": resolved_concept})
             entry["history"] = entry["history"][-12:]
             self.save_progress()
 
@@ -81,6 +177,7 @@ class AssessmentMixin:
             self.log_activity(session, "assessment", question.strip(), [target], {
                 "score": score, "answer_summary": answer.strip(), "kind": kind,
                 "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
+                "concept": resolved_concept,
             })
             return entry
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from .common import MODES, ROOT
 from .core import Study
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
+from .preflight import PREFLIGHT_DEPTHS
 from .store import StoreError
 
 
@@ -39,7 +40,19 @@ def build_parser() -> argparse.ArgumentParser:
     start = sub.add_parser("start")
     start.add_argument("--mode", required=True, choices=sorted(MODES))
     start.add_argument("--targets", required=True, type=comma_targets)
+    start.add_argument(
+        "--depth", choices=list(PREFLIGHT_DEPTHS), default=None,
+        help="optional learn-session depth; must match a current preflight for every learn target",
+    )
     add_request_id(start)
+    preflight = sub.add_parser("preflight", help="gather and record mandatory lesson preflight context")
+    preflight.add_argument("--target", required=True)
+    preflight.add_argument(
+        "--depth", default="safe", choices=list(PREFLIGHT_DEPTHS),
+        help="requested lesson depth (default: safe)",
+    )
+    preflight.add_argument("--json", action="store_true")
+    add_request_id(preflight)
     add_request_id(sub.add_parser("pause"))
     add_request_id(sub.add_parser("resume"))
     note = sub.add_parser("note")
@@ -61,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     assess.add_argument("--kind", default="recall", choices=["recall", "application", "retention"])
     assess.add_argument("--hints", type=int, default=0)
     assess.add_argument("--card")
+    assess.add_argument("--concept", default=None, help="preflight-approved or previously verified concept id")
     add_request_id(assess)
     gate = sub.add_parser("gate")
     gate.add_argument("--subject", required=True)
@@ -131,8 +145,14 @@ def main(argv=None, root: Path = ROOT) -> int:
             else:
                 for index, item in enumerate(suggestions, 1):
                     print(f"{index}. {item['action']} [{item['skill']}] {item['title']} ({item['target']}) — {item['reason']} ~{item['estimated_minutes']}m")
+        elif args.command == "preflight":
+            record = study.preflight(args.target, args.depth, request_id=args.request_id)
+            if args.json:
+                print_json(record)
+            else:
+                print(study.preflight_summary(record))
         elif args.command == "start":
-            print_json(study.start(args.mode, args.targets, request_id=args.request_id))
+            print_json(study.start(args.mode, args.targets, request_id=args.request_id, depth=args.depth))
         elif args.command == "pause":
             print_json(study.pause(request_id=args.request_id))
         elif args.command == "resume":
@@ -145,7 +165,7 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "due-cards":
             print_json(study.due_cards(args.all))
         elif args.command == "assess":
-            print_json(study.assess(args.target, args.score, args.question, args.answer, args.kind, args.hints, args.card, request_id=args.request_id))
+            print_json(study.assess(args.target, args.score, args.question, args.answer, args.kind, args.hints, args.card, request_id=args.request_id, concept=args.concept))
         elif args.command == "gate":
             print_json(study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id))
         elif args.command == "finish":

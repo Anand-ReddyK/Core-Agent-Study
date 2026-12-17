@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from study import Study, main, write_json
+from study import Study, iso, main, now_utc, write_json
 
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
@@ -37,6 +37,25 @@ class GlossaryTestCase(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def start_learn(self, target):
+        changed = False
+        for prerequisite in self.study.index[target][2].get("prerequisites", []):
+            entry = self.study.progress["subtopics"][prerequisite]
+            if not entry.get("assessments") or entry.get("mastery", 0) < 2:
+                now = iso(now_utc())
+                entry.update({
+                    "assessments": 1,
+                    "mastery": 2.0,
+                    "last_score": 2,
+                    "last_assessed_at": now,
+                    "next_review_at": now,
+                })
+                changed = True
+        if changed:
+            self.study.save_progress()
+        self.study.preflight(target)
+        return self.study.start("learn", [target])
+
     def run_cli(self, *args):
         out = io.StringIO()
         err = io.StringIO()
@@ -60,7 +79,7 @@ class GlossaryTestCase(unittest.TestCase):
         return json.loads((self.root / "glossary" / f"{subject}.json").read_text(encoding="utf-8"))
 
     def test_add_in_active_session_creates_file_and_activity_without_mastery_change(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         session = self.study.current_session()
         progress_before = (self.root / "state/progress.json").read_text(encoding="utf-8")
         self.assertFalse((self.root / "glossary").exists())
@@ -107,7 +126,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.study.finish("Glossary add test")
 
     def test_add_card_id_validation(self):
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         card = self.study.flashcard(TARGET, "Front?", "Back!")
         code, _, err = self.run_cli(
             "glossary", "add", "--subject", "db", "--term", "Base term",
@@ -193,7 +212,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.study.finish("Interview")
 
         # Target outside active scope.
-        self.study.start("learn", [NEXT])
+        self.start_learn(NEXT)
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.assertIn("outside", err)
@@ -223,7 +242,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(out.splitlines(), ["Beta"])
 
         # used_in also participates in target filtering.
-        self.study.start("learn", [NEXT])
+        self.start_learn(NEXT)
         self.study.glossary_use("db", ["alpha"], NEXT)
         self.study.finish("Use alpha")
         code, out, err = self.run_cli("glossary", "search", "--subject", "db", "--query", "alpha")
@@ -286,7 +305,7 @@ class GlossaryTestCase(unittest.TestCase):
     def test_use_updates_used_in_uniquely_logs_event_and_preserves_mastery(self):
         self.add_backfill("db", "ACID")
         self.add_backfill("db", "BASE")
-        self.study.start("learn", [NEXT])
+        self.start_learn(NEXT)
         session = self.study.current_session()
         progress_before = (self.root / "state/progress.json").read_text(encoding="utf-8")
         code, out, err = self.run_cli(
@@ -320,7 +339,7 @@ class GlossaryTestCase(unittest.TestCase):
 
     def test_use_missing_term_does_not_partially_modify_glossary(self):
         self.add_backfill("db", "ACID")
-        self.study.start("learn", [TARGET])
+        self.start_learn(TARGET)
         before = self.read_glossary("db")
         code, _, err = self.run_cli(
             "glossary", "use", "--subject", "db", "--terms", "ACID,ghost",
@@ -341,7 +360,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("learn or revise", err)
         self.study.finish("Interview")
-        self.study.start("learn", [NEXT])
+        self.start_learn(NEXT)
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.assertIn("outside", err)
@@ -524,7 +543,7 @@ class GlossaryTestCase(unittest.TestCase):
 
     def test_cli_rejects_cross_subject_target_even_in_active_session(self):
         self.add_backfill("db", "ACID")
-        self.study.start("learn", [self.os_target])
+        self.start_learn(self.os_target)
         db_path = self.root / "glossary/db.json"
         db_before = db_path.read_text(encoding="utf-8")
 

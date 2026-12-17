@@ -10,6 +10,7 @@ from .curriculum import CurriculumMixin
 from .dashboard import DashboardMixin
 from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
+from .preflight import PreflightMixin
 from .recorder import RecorderMixin
 from .storage import StorageMixin
 
@@ -17,6 +18,7 @@ from .storage import StorageMixin
 class Study(
     StorageMixin,
     CurriculumMixin,
+    PreflightMixin,
     RecorderMixin,
     AssessmentMixin,
     DashboardMixin,
