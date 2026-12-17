@@ -274,6 +274,8 @@ def inventory_documents(root: Path) -> dict:
         {"path": "notes/**", "format": "markdown", "destination": "durable human-readable content (not SQL)"},
         {"path": "resources.md", "format": "markdown", "destination": "generated human-readable source registry view from SQLite (do not hand-edit)"},
         {"path": "resources.json", "format": "json", "destination": "reproducible structured source registry compatibility export/migration input; authoritative sources live in SQLite"},
+        {"path": "knowledge_packs/export.json", "format": "json", "destination": "reproducible reviewed knowledge-pack export/rollback representation; authoritative packs/revisions/reviews live in SQLite"},
+        {"path": "knowledge_packs/*.json", "format": "json", "destination": "authored knowledge-pack import input (draft; reviewed/published state lives in SQLite)"},
         {"path": "artifacts/lessons/**", "format": "html", "destination": "lesson artifacts (not SQL)"},
         {"path": "workflows/**", "format": "markdown", "destination": "agent workflow content (not SQL)"},
     ]
@@ -328,6 +330,9 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
             "current_session": 0,
             "content_items": 0,
             "sources": 0,
+            "knowledge_packs": 0,
+            "knowledge_pack_revisions": 0,
+            "knowledge_pack_reviews": 0,
         }
         skipped = {
             "documents": 0,
@@ -389,6 +394,27 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
         inserted["sources"] += source_import["inserted"]
         skipped["sources"] += source_import["skipped"]
         differences.extend(source_import["differences"])
+
+        # Reviewed knowledge packs: initial/rollback bootstrap imports the
+        # reproducible export document; an existing DB retains its own rows.
+        pack_export_path = root / "knowledge_packs" / "export.json"
+        if pack_export_path.is_file():
+            existing_packs = tx.conn.execute(
+                "SELECT COUNT(*) AS n FROM knowledge_packs"
+            ).fetchone()
+            existing_pack_count = int(
+                existing_packs[0] if isinstance(existing_packs, tuple) else existing_packs["n"]
+            )
+            if existing_pack_count == 0:
+                from .knowledge_packs import import_export_document_conn
+                try:
+                    document = load_json(pack_export_path)
+                    pack_inserted = import_export_document_conn(tx.conn, document, merge=True)
+                except Exception as error:
+                    raise StoreError(f"knowledge pack export import failed: {error}") from error
+                inserted["knowledge_packs"] += pack_inserted["knowledge_packs"]
+                inserted["knowledge_pack_revisions"] += pack_inserted["knowledge_pack_revisions"]
+                inserted["knowledge_pack_reviews"] += pack_inserted["knowledge_pack_reviews"]
 
         # Progress subtopics, history, milestones and gate attempts.
         db_progress = tx.get_progress()
@@ -1545,6 +1571,21 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                     differences, "content_items", str(row["content_id"]), "inconsistent",
                     "normalized content item row is malformed",
                 )
+            else:
+                binding = payload.get("knowledge_pack") if isinstance(payload.get("knowledge_pack"), dict) else None
+                expected_pack_id = binding.get("pack_id") if binding else None
+                expected_pack_revision = binding.get("revision") if binding else None
+                expected_pack_digest = binding.get("digest") if binding else None
+                if (
+                    row["pack_id"] != expected_pack_id
+                    or row["pack_revision"] != expected_pack_revision
+                    or row["pack_digest"] != expected_pack_digest
+                ):
+                    content_normalized_ok = False
+                    _append_difference(
+                        differences, "content_items", str(row["content_id"]), "inconsistent",
+                        "normalized content pack provenance columns disagree with payload",
+                    )
         try:
             finding_rows = repo.conn.execute(
                 "SELECT * FROM verification_findings ORDER BY finding_id"
@@ -1800,6 +1841,233 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
     checks["assessment_evidence_normalized"] = evidence_normalized_ok and not evidence_diffs
     checks["assessment_recomputations_normalized"] = _recompute_ok
 
+    # Reviewed knowledge pack normalized rows, digests, and export view parity.
+    knowledge_packs_ok = True
+    knowledge_pack_export_ok = True
+    pack_count = 0
+    revision_count = 0
+    review_count = 0
+    with store._read_connection() as repo:
+        try:
+            pack_rows = repo.conn.execute(
+                "SELECT * FROM knowledge_packs ORDER BY pack_id"
+            ).fetchall()
+            revision_rows = repo.conn.execute(
+                "SELECT * FROM knowledge_pack_revisions ORDER BY pack_id, revision"
+            ).fetchall()
+            review_rows = repo.conn.execute(
+                "SELECT * FROM knowledge_pack_reviews ORDER BY review_id"
+            ).fetchall()
+            claim_rows = repo.conn.execute(
+                "SELECT * FROM knowledge_pack_claims ORDER BY pack_id, revision, position"
+            ).fetchall()
+            dependency_rows = repo.conn.execute(
+                "SELECT * FROM knowledge_pack_dependencies ORDER BY pack_id, revision, position"
+            ).fetchall()
+        except sqlite3.Error:
+            pack_rows = revision_rows = review_rows = claim_rows = dependency_rows = []
+            knowledge_packs_ok = False
+            _append_difference(
+                differences, "knowledge_packs", "table", "inconsistent",
+                "knowledge pack tables are unavailable or unreadable",
+            )
+        pack_count = len(pack_rows)
+        revision_count = len(revision_rows)
+        review_count = len(review_rows)
+        for row in pack_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("pack_id") != row["pack_id"]
+                or payload.get("target") != row["target"]
+                or payload.get("active_revision") != row["active_revision"]
+                or int(payload.get("latest_revision") or 0) != int(row["latest_revision"])
+                or payload.get("status") != row["status"]
+                or row["status"] not in {"draft", "reviewed", "active", "stale", "quarantined", "superseded"}
+            ):
+                knowledge_packs_ok = False
+                _append_difference(
+                    differences, "knowledge_packs", str(row["pack_id"]), "inconsistent",
+                    "normalized knowledge pack row disagrees with payload",
+                )
+        for row in revision_rows:
+            try:
+                payload = json.loads(row["data"])
+                source_checksums = json.loads(row["source_checksums_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+                source_checksums = None
+            # Lazy import to keep migration module dependencies acyclic.
+            from .knowledge_packs import pack_content_digest, pack_revision_digest
+            if not isinstance(payload, dict):
+                knowledge_packs_ok = False
+                _append_difference(
+                    differences, "knowledge_pack_revisions", f"{row['pack_id']} r{row['revision']}", "inconsistent",
+                    "normalized knowledge pack revision payload is unreadable",
+                )
+            else:
+                expected_content = pack_content_digest(payload)
+                expected_digest = pack_revision_digest(
+                    row["pack_id"], row["target"], int(row["revision"]), expected_content
+                )
+                if (
+                    payload.get("pack_id") != row["pack_id"]
+                    or payload.get("target") != row["target"]
+                    or int(payload.get("revision") or 0) != int(row["revision"])
+                    or payload.get("status") != row["status"]
+                    or payload.get("author") != row["author"]
+                    or payload.get("content_digest") != row["content_digest"]
+                    or payload.get("digest") != row["digest"]
+                    or row["content_digest"] != expected_content
+                    or row["digest"] != expected_digest
+                    or payload.get("curriculum_fingerprint") != row["curriculum_fingerprint"]
+                    or payload.get("valid_until") != row["valid_until"]
+                    or payload.get("reviewed_at") != row["reviewed_at"]
+                    or payload.get("published_at") != row["published_at"]
+                    or payload.get("superseded_at") != row["superseded_at"]
+                    or payload.get("stale_at") != row["stale_at"]
+                    or payload.get("stale_reason") != row["stale_reason"]
+                    or payload.get("stale_by_correction") != row["stale_by_correction"]
+                    or not isinstance(source_checksums, dict)
+                    or source_checksums != (payload.get("source_checksums") or {})
+                ):
+                    knowledge_packs_ok = False
+                    _append_difference(
+                        differences, "knowledge_pack_revisions",
+                        f"{row['pack_id']} r{row['revision']}", "inconsistent",
+                        "normalized knowledge pack revision row disagrees with payload/digest",
+                    )
+            # Child rows.
+            try:
+                if payload is not None:
+                    claims = payload.get("claims") or []
+                    deps = payload.get("dependencies") or []
+                    stored_claims = repo.conn.execute(
+                        "SELECT * FROM knowledge_pack_claims WHERE pack_id = ? AND revision = ? ORDER BY position",
+                        (row["pack_id"], row["revision"]),
+                    ).fetchall()
+                    if len(stored_claims) != len(claims):
+                        knowledge_packs_ok = False
+                        _append_difference(
+                            differences, "knowledge_pack_claims",
+                            f"{row['pack_id']} r{row['revision']}", "inconsistent",
+                            "normalized claim rows count disagrees with revision payload",
+                        )
+                    for claim_row, claim in zip(stored_claims, claims):
+                        if not isinstance(claim, dict) or (
+                            claim_row["claim_id"] != claim.get("claim_id")
+                            or claim_row["claim_type"] != claim.get("claim_type")
+                            or claim_row["statement"] != claim.get("statement")
+                            or json.loads(claim_row["scope_json"]) != (claim.get("scope") or {})
+                            or json.loads(claim_row["source_ids_json"]) != (claim.get("source_ids") or [])
+                            or json.loads(claim_row["locators_json"]) != (claim.get("locators") or [])
+                        ):
+                            knowledge_packs_ok = False
+                            _append_difference(
+                                differences, "knowledge_pack_claims", str(claim_row["claim_id"]), "inconsistent",
+                                "normalized claim row disagrees with revision payload",
+                            )
+                    stored_deps = repo.conn.execute(
+                        "SELECT * FROM knowledge_pack_dependencies WHERE pack_id = ? AND revision = ? ORDER BY position",
+                        (row["pack_id"], row["revision"]),
+                    ).fetchall()
+                    if len(stored_deps) != len(deps):
+                        knowledge_packs_ok = False
+                        _append_difference(
+                            differences, "knowledge_pack_dependencies",
+                            f"{row['pack_id']} r{row['revision']}", "inconsistent",
+                            "normalized dependency rows count disagrees with revision payload",
+                        )
+                    for dep_row, dep in zip(stored_deps, deps):
+                        if not isinstance(dep, dict) or (
+                            dep_row["relation"] != (dep.get("relation") or "related")
+                            or dep_row["target"] != dep.get("target")
+                            or dep_row["dep_pack_id"] != (dep.get("pack_id") or dep.get("target"))
+                            or dep_row["dep_revision"] != dep.get("revision")
+                            or dep_row["dep_digest"] != dep.get("digest")
+                        ):
+                            knowledge_packs_ok = False
+                            _append_difference(
+                                differences, "knowledge_pack_dependencies", str(dep_row["dep_pack_id"]), "inconsistent",
+                                "normalized dependency row disagrees with revision payload",
+                            )
+            except sqlite3.Error:
+                knowledge_packs_ok = False
+                _append_difference(
+                    differences, "knowledge_pack_claims", "table", "inconsistent",
+                    "normalized knowledge pack child tables are unreadable",
+                )
+        for row in review_rows:
+            try:
+                payload = json.loads(row["data"])
+                findings = json.loads(row["findings_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+                findings = None
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(findings, list)
+                or payload.get("review_id") != row["review_id"]
+                or payload.get("pack_id") != row["pack_id"]
+                or int(payload.get("revision") or 0) != int(row["revision"])
+                or payload.get("content_digest") != row["content_digest"]
+                or payload.get("decision") != row["decision"]
+                or payload.get("reviewed_at") != row["reviewed_at"]
+                or row["decision"] not in {"approve", "reject", "changes_requested"}
+                or not row["reviewer_identity"]
+                or findings != (payload.get("findings") or [])
+            ):
+                knowledge_packs_ok = False
+                _append_difference(
+                    differences, "knowledge_pack_reviews", str(row["review_id"]), "inconsistent",
+                    "normalized knowledge pack review row disagrees with payload",
+                )
+        try:
+            from .knowledge_packs import export_knowledge_packs_document
+            expected_pack_export = export_knowledge_packs_document(repo)
+        except Exception:
+            expected_pack_export = None
+        if expected_pack_export is not None:
+            export_path = root / "knowledge_packs" / "export.json"
+            if expected_pack_export.get("packs"):
+                if not export_path.is_file():
+                    knowledge_pack_export_ok = False
+                    _append_difference(
+                        differences, "knowledge_pack_export", "knowledge_packs/export.json", "missing",
+                        "knowledge pack export view is missing; run research render",
+                    )
+                else:
+                    try:
+                        current_export = load_json(export_path)
+                    except Exception:
+                        current_export = None
+                    if current_export != expected_pack_export:
+                        knowledge_pack_export_ok = False
+                        _append_difference(
+                            differences, "knowledge_pack_export", "knowledge_packs/export.json", "changed",
+                            "knowledge pack export view differs from authoritative database",
+                        )
+            elif export_path.is_file():
+                try:
+                    current_export = load_json(export_path)
+                except Exception:
+                    current_export = None
+                if current_export != expected_pack_export:
+                    knowledge_pack_export_ok = False
+                    _append_difference(
+                        differences, "knowledge_pack_export", "knowledge_packs/export.json", "changed",
+                        "knowledge pack export view differs from authoritative database",
+                    )
+    checks["knowledge_packs_normalized"] = knowledge_packs_ok
+    checks["knowledge_pack_export_fresh"] = knowledge_pack_export_ok
+    if not knowledge_packs_ok:
+        checks["knowledge_packs"] = False
+    if not knowledge_pack_export_ok:
+        checks["knowledge_pack_export"] = False
+
     # Referential/duplicate event checks.
     unique_events = len(db_event_ids) == len(set(db_event_ids))
     checks["event_ids_unique"] = unique_events
@@ -1825,6 +2093,9 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "assessment_recomputations": len(store.list_assessment_recomputations()),
         "content_items": content_count,
         "sources": source_count,
+        "knowledge_packs": pack_count,
+        "knowledge_pack_revisions": revision_count,
+        "knowledge_pack_reviews": review_count,
         "verification_runs": len(store.list_verification_runs()),
         "verification_findings": len(store.list_findings()),
         "corrections": len(store.list_corrections()),

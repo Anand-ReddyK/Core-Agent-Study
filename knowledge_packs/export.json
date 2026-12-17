@@ -1,0 +1,674 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "pack_id": "db.foundations.purpose",
+      "target": "db.foundations.purpose",
+      "title": "DBMS purpose and advantages (PostgreSQL 19 research pack)",
+      "active_revision": 1,
+      "latest_revision": 1,
+      "status": "active",
+      "created_at": "2026-12-17T11:26:37Z",
+      "updated_at": "2026-12-17T11:30:45Z",
+      "published_by": "maintainer:anand",
+      "publish_reason": "Independent GLM technical review approved PostgreSQL 19 pilot pack r1; validated locators, claims, licence, outcomes, and WAL-vs-audit correction.",
+      "revisions": [
+        {
+          "schema_version": 1,
+          "pack_id": "db.foundations.purpose",
+          "target": "db.foundations.purpose",
+          "title": "DBMS purpose and advantages (PostgreSQL 19 research pack)",
+          "author": "agent:study-research",
+          "version_scope": "PostgreSQL 19 implementation behavior and documentation (19.0 pages accessed 2026-12-17); not PostgreSQL 18, other DBMS products, or universal SQL requirements. Re-verify at a new major version or before valid_until.",
+          "valid_until": "2027-12-17",
+          "licence_notes": "Project-written reviewed explanations and structured claims are original. PostgreSQL 19 documentation is used under the PostgreSQL License (BSD/MIT-like); only two short attributed excerpts (total under 400 characters) are stored, each with copyright/attribution and a precise locator. Retain the PostgreSQL License notice for any excerpt reuse.",
+          "sources": [
+            "POSTGRES19-TRANSACTIONS",
+            "POSTGRES19-WAL",
+            "POSTGRES19-WAL-RELIABILITY",
+            "POSTGRES19-PRIVILEGES",
+            "POSTGRES-LICENCE"
+          ],
+          "outcomes": {
+            "interview_ready": "Explain what a DBMS manages and compare it with a file-based approach using examples.",
+            "prepared": "Evaluate integrity, concurrency, recovery, and access trade-offs in an application scenario."
+          },
+          "prerequisites": [],
+          "related_targets": [
+            {
+              "target": "db.transactions.acid",
+              "reason": "Deeper treatment of atomicity, consistency, isolation, and durability."
+            },
+            {
+              "target": "db.transactions.isolation",
+              "reason": "Isolation levels and concurrent visibility beyond the introductory transaction guarantees here."
+            },
+            {
+              "target": "db.transactions.recovery",
+              "reason": "Crash recovery, WAL archiving, and point-in-time recovery details."
+            },
+            {
+              "target": "db.foundations.architecture",
+              "reason": "DBMS components and query execution architecture."
+            }
+          ],
+          "dependencies": [],
+          "claims": [
+            {
+              "claim_id": "C-TXN-ALL-OR-NOTHING",
+              "statement": "A transaction bundles multiple operations into one all-or-nothing unit: other transactions do not see its intermediate states, and if a failure prevents completion none of its steps take effect.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "db",
+                "topic": "transactions",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-TRANSACTIONS",
+                  "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                  "section": "3.4. Transactions",
+                  "anchor": "#TUTORIAL-TRANSACTIONS",
+                  "paragraph": "Opening paragraphs: a transaction bundles multiple steps into a single all-or-nothing operation; intermediate states are not visible to other concurrent transactions and failure prevents any step from taking effect."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-TXN-DURABILITY",
+              "statement": "Once a transaction is completed and acknowledged, its updates are permanently recorded (logged in permanent storage before the transaction is reported complete) so a crash shortly after commit does not lose committed work.",
+              "claim_type": "implementation_behavior",
+              "scope": {
+                "subject": "db",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS",
+                "POSTGRES19-WAL"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-TRANSACTIONS",
+                  "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                  "section": "3.4. Transactions",
+                  "anchor": "#TUTORIAL-TRANSACTIONS",
+                  "paragraph": "Durability paragraph: once a transaction completes and is acknowledged, its updates are permanently recorded and will not be lost even if a crash ensues shortly afterward; updates are logged in permanent storage before the transaction is reported complete."
+                },
+                {
+                  "source_id": "POSTGRES19-WAL",
+                  "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                  "section": "28.3. Write-Ahead Logging (WAL)",
+                  "anchor": "#WAL-INTRO",
+                  "paragraph": "First paragraph and the performance paragraph explaining roll-forward REDO from WAL records and that committing requires flushing WAL rather than every data file."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-TXN-ISOLATION",
+              "statement": "PostgreSQL requires concurrent transactions not to see another transaction's incomplete changes; a committed transaction's updates become visible to other transactions as a unit, while rolled-back updates never become visible.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "db",
+                "topic": "transactions",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-TRANSACTIONS",
+                  "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                  "section": "3.4. Transactions",
+                  "anchor": "#TUTORIAL-TRANSACTIONS",
+                  "paragraph": "Concurrent visibility paragraphs: open-transaction updates are invisible until completion; committed actions become visible as a unit and rolled-back actions never become visible."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-TXN-BLOCKS",
+              "statement": "PostgreSQL runs every SQL statement inside a transaction; wrapping statements with BEGIN and COMMIT (or ROLLBACK) explicitly forms a transaction block, while a statement without BEGIN has an implicit BEGIN and (if successful) COMMIT around it.",
+              "claim_type": "implementation_behavior",
+              "scope": {
+                "subject": "db",
+                "topic": "transactions",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-TRANSACTIONS",
+                  "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                  "section": "3.4. Transactions",
+                  "anchor": "#TUTORIAL-TRANSACTIONS",
+                  "paragraph": "Transaction block paragraphs: BEGIN/COMMIT/ROLLBACK syntax, implicit transaction per SQL statement, and aborted transaction state."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-WAL-WRITE-AHEAD",
+              "statement": "PostgreSQL writes WAL records describing data changes before modified data pages are flushed to disk; after a crash, changes not yet applied to data pages can be redone from WAL records (roll-forward REDO). Full-page images are written to WAL before modifying the actual page on disk.",
+              "claim_type": "implementation_behavior",
+              "scope": {
+                "subject": "db",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-WAL",
+                "POSTGRES19-WAL-RELIABILITY"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-WAL",
+                  "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                  "section": "28.3. Write-Ahead Logging (WAL)",
+                  "anchor": "#WAL-INTRO",
+                  "paragraph": "First paragraph: changes to data files must be written only after those changes have been logged, i.e., after WAL records describing the changes have been flushed to permanent storage; unapplied changes can be redone from WAL records (roll-forward recovery, REDO)."
+                },
+                {
+                  "source_id": "POSTGRES19-WAL-RELIABILITY",
+                  "url": "https://www.postgresql.org/docs/19/wal-reliability.html",
+                  "section": "28.1. Reliability",
+                  "anchor": "#WAL-RELIABILITY",
+                  "paragraph": "Paragraph on partial page writes: PostgreSQL periodically writes full page images to permanent WAL storage before modifying the actual page on disk."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-WAL-RECOVERY-PITR",
+              "statement": "Only the WAL file needs to be flushed to commit a transaction rather than every changed data file, and WAL is written sequentially; archiving WAL plus a prior physical backup supports point-in-time recovery by replaying WAL to a chosen time.",
+              "claim_type": "implementation_behavior",
+              "scope": {
+                "subject": "db",
+                "topic": "write-ahead log",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-WAL"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-WAL",
+                  "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                  "section": "28.3. Write-Ahead Logging (WAL)",
+                  "anchor": "#WAL-INTRO",
+                  "paragraph": "Performance paragraph (sequential WAL written; only WAL flushed to guarantee a committed transaction; one fsync can commit many transactions) and final paragraph on online backup/point-in-time recovery using archived WAL replay (Section 25.3)."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-WAL-NOT-AUDIT",
+              "statement": "The documented role of PostgreSQL WAL is data integrity, crash recovery (REDO), and archived-WAL recovery/point-in-time recovery; it is not an audit-trail facility and does not by itself record application-level user identity, intent, or who changed what and when.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "db",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-WAL",
+                "POSTGRES19-WAL-RELIABILITY"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-WAL",
+                  "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                  "section": "28.3. Write-Ahead Logging (WAL)",
+                  "anchor": "#WAL-INTRO",
+                  "paragraph": "The entire section defines WAL as a method for ensuring data integrity: write changes to WAL first, redo from WAL after a crash, and recover via archived WAL. It describes no user-identity, business-meaning, or audit-trail interface."
+                },
+                {
+                  "source_id": "POSTGRES19-WAL-RELIABILITY",
+                  "url": "https://www.postgresql.org/docs/19/wal-reliability.html",
+                  "section": "28.1. Reliability",
+                  "anchor": "#WAL-RELIABILITY",
+                  "paragraph": "Reliability section scope: nonvolatile storage of committed data, WAL full-page images, CRC-32C protection of WAL records, and storage corruption protections; no audit-log semantics are defined."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-DBMS-TRANSACTION-VALUE",
+              "statement": "A transactional DBMS such as PostgreSQL provides atomic, durable, and isolated execution for multi-step data changes, which is the mechanism behind its integrity advantage over manually coordinated independent file updates.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "db",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS",
+                "POSTGRES19-WAL"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-TRANSACTIONS",
+                  "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                  "section": "3.4. Transactions",
+                  "anchor": "#TUTORIAL-TRANSACTIONS",
+                  "paragraph": "Opening bank-account example and following paragraphs contrasting a multi-step operation with the guarantees provided by grouping it into a transaction."
+                },
+                {
+                  "source_id": "POSTGRES19-WAL",
+                  "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                  "section": "28.3. Write-Ahead Logging (WAL)",
+                  "anchor": "#WAL-INTRO",
+                  "paragraph": "WAL data-integrity and crash-recovery description supporting the durability/recovery mechanism."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-DBMS-ACCESS-PRIVILEGES",
+              "statement": "PostgreSQL controls access to database objects through ownership and explicitly granted or revoked privileges for roles (for example SELECT, INSERT, UPDATE, and DELETE on tables), with GRANT OPTION allowing delegation; privileges are checked when statements run rather than being implicit for every role.",
+              "claim_type": "implementation_behavior",
+              "scope": {
+                "subject": "db",
+                "topic": "privileges",
+                "api": "PostgreSQL",
+                "api_version": "19",
+                "implementation": "PostgreSQL",
+                "implementation_version": "19"
+              },
+              "source_ids": [
+                "POSTGRES19-PRIVILEGES"
+              ],
+              "outcome": "prepared",
+              "locators": [
+                {
+                  "source_id": "POSTGRES19-PRIVILEGES",
+                  "url": "https://www.postgresql.org/docs/19/ddl-priv.html",
+                  "section": "5.9. Privileges",
+                  "anchor": "#DDL-PRIV",
+                  "paragraph": "Opening paragraphs on object ownership and privileges that must be granted to other roles; GRANT/REVOKE examples; the grant-option paragraph; the list of object privileges including SELECT, INSERT, UPDATE, DELETE."
+                }
+              ]
+            }
+          ],
+          "explanations": [
+            {
+              "explanation_id": "exp:dbms-purpose",
+              "title": "What a DBMS manages and why it matters",
+              "layer": "core",
+              "text": "A database management system (DBMS) centrally manages shared structured data and the operations that touch it. Compared with a file-based approach, where an application writes and coordinates its own files, a transactional DBMS adds a coordination layer: multi-step changes can be grouped into a transaction, concurrent readers and writers are prevented from seeing half-finished state, and committed work survives crashes. For example, transferring money between two accounts is several updates (debit one row, credit another). If the application crashed or another transaction read between the two file updates under an ad-hoc file approach, the data could be left half-updated. PostgreSQL's transaction documentation uses this bank example to explain why the steps must be atomic: either all updates happen or none do. These advantages are not just syntax; they come from transaction and logging machinery that the DBMS enforces consistently for every client.",
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-DBMS-TRANSACTION-VALUE"
+              ],
+              "outcomes": [
+                "interview_ready",
+                "prepared"
+              ]
+            },
+            {
+              "explanation_id": "exp:transactions-and-blocks",
+              "title": "Transactions, statement boundaries, and visible effects",
+              "layer": "core",
+              "text": "In PostgreSQL every SQL statement executes inside a transaction. A single statement without BEGIN is wrapped in an implicit BEGIN and, if successful, COMMIT. To make several statements one logical unit, start a transaction block with BEGIN and end it with COMMIT; use ROLLBACK to cancel all of that block's changes. While the transaction is open, its intermediate changes are not visible to other transactions. At commit they become visible as one unit, and a rolled-back transaction's changes never become visible. Once the transaction is reported complete, its updates have been logged in permanent storage, so a crash immediately afterward does not erase the committed change.",
+              "claim_ids": [
+                "C-TXN-BLOCKS",
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY"
+              ],
+              "outcomes": [
+                "interview_ready"
+              ]
+            },
+            {
+              "explanation_id": "exp:wal-role-and-misconception",
+              "title": "Write-ahead logging is recovery/durability, not an audit log",
+              "layer": "core",
+              "text": "Write-ahead logging (WAL) protects data integrity. Before PostgreSQL writes changed data pages (the files holding tables and indexes) to disk, it writes WAL records describing those changes and flushes them to permanent storage. After a crash, any committed changes missing from the data pages can be redone from the WAL (roll-forward REDO). Because WAL is written sequentially, committing normally requires flushing the WAL rather than flushing every changed data page; one sync can cover many transactions. Archiving WAL plus a prior physical backup also supports point-in-time recovery by replaying WAL to a chosen time. WAL is not an audit trail: it is a recovery/logging mechanism for physical changes, and the PostgreSQL documentation does not define it as a record of user identities, application intent, or business-level 'who changed what and when'. If an application needs an audit trail, it must build one separately (for example with database audit tooling, triggers into an audit log, or change-data-capture on logical changes).",
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-WAL-NOT-AUDIT"
+              ],
+              "outcomes": [
+                "interview_ready",
+                "prepared"
+              ]
+            },
+            {
+              "explanation_id": "exp:prepared-tradeoffs",
+              "title": "Prepared trade-offs: integrity, concurrency, recovery, and access",
+              "layer": "supporting",
+              "text": "In an application scenario, transaction guarantees are deliberate design choices. Atomic blocks keep multi-row invariants (such as matching debit and credit) from being half-applied, and isolation keeps concurrent transactions from seeing each other's unfinished state. Durability depends on flushing WAL before reporting commit, which is why WAL-first design avoids flushing every data page on each commit and makes recovery time depend on replaying WAL since the last checkpoint/backup. Point-in-time recovery needs archived WAL plus a base backup, which adds operational storage and management work. Access control is a separate layer from transactions: PostgreSQL assigns object ownership and checks granted privileges (SELECT, INSERT, UPDATE, DELETE, and so on) for roles, so a correct transaction can still fail or be refused if the role lacks the required privilege. Conversely, broad privileges weaken integrity/security even when transactions are used correctly.",
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-WAL-RECOVERY-PITR",
+                "C-DBMS-ACCESS-PRIVILEGES"
+              ],
+              "outcomes": [
+                "prepared"
+              ]
+            }
+          ],
+          "core_concepts": [
+            {
+              "concept_id": "pack:purpose:dbms-transaction-guarantees",
+              "title": "DBMS purpose: atomic, isolated, durable multi-step operations",
+              "statement": "A transactional DBMS manages shared data operations so multi-step changes are all-or-nothing, isolated from incomplete concurrent state, and durable after commit; compare this coordination with ad-hoc file updates.",
+              "layer": "core",
+              "outcome": "interview_ready",
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-DBMS-TRANSACTION-VALUE"
+              ]
+            },
+            {
+              "concept_id": "pack:purpose:transaction-blocks",
+              "title": "Transaction blocks and statement boundaries",
+              "statement": "PostgreSQL runs each statement in a transaction; BEGIN/COMMIT or BEGIN/ROLLBACK groups statements into one transaction block with unit visibility and rollback.",
+              "layer": "core",
+              "outcome": "interview_ready",
+              "claim_ids": [
+                "C-TXN-BLOCKS",
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION"
+              ]
+            },
+            {
+              "concept_id": "pack:purpose:wal-role-vs-audit",
+              "title": "WAL is crash recovery and durability, not an audit trail",
+              "statement": "WAL records describe changes written ahead of data pages for REDO recovery and archived-WAL point-in-time recovery; it is not a chronological audit log of who changed what and when, and audit needs require separate mechanisms.",
+              "layer": "core",
+              "outcome": "interview_ready",
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-WAL-NOT-AUDIT"
+              ]
+            },
+            {
+              "concept_id": "pack:purpose:prepared-tradeoffs",
+              "title": "Scenario trade-offs across integrity, concurrency, recovery, and access",
+              "statement": "Choose transaction blocks, commit durability/WAL archiving, and role privileges deliberately in a concrete application scenario, explaining the operational and access-control trade-offs and limits.",
+              "layer": "supporting",
+              "outcome": "prepared",
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-WAL-RECOVERY-PITR",
+                "C-DBMS-ACCESS-PRIVILEGES"
+              ]
+            }
+          ],
+          "deferred_concepts": [
+            {
+              "concept_id": "pack:purpose:wal-internals-deferred",
+              "title": "WAL internals: LSNs, checkpoints, full-page write tuning",
+              "statement": "Deep WAL record layout, log sequence numbers, checkpoint tuning, and filesystem sync trade-offs.",
+              "reason": "Expert extension and later recovery/indexing subtopics; not required for the Safe Target interview-ready explanation.",
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR"
+              ]
+            }
+          ],
+          "misconceptions": [
+            {
+              "misconception_id": "mis:wal-is-audit-log",
+              "misconception": "The write-ahead log (WAL) is a chronological audit trail that records who changed what and when, so a DBMS's WAL gives you an audit log for free.",
+              "correction": "PostgreSQL WAL is a crash-recovery and durability mechanism: before data pages are modified, WAL records describing the changes are flushed to permanent storage, and after a crash those records redo committed changes. Archived WAL plus a base backup also enables point-in-time recovery. The documentation does not define WAL as an audit-trail facility, and physical change records do not by themselves capture application-level user identity, intent, or business meaning. Audit logging must be provided separately (for example a database audit extension, triggers writing an audit table with actor/reason fields, or change-data-capture on logical changes).",
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-WAL-NOT-AUDIT"
+              ],
+              "source_ids": [
+                "POSTGRES19-WAL",
+                "POSTGRES19-WAL-RELIABILITY"
+              ]
+            },
+            {
+              "misconception_id": "mis:commit-flushes-all-data-pages",
+              "misconception": "Every PostgreSQL COMMIT must flush every modified table and index page to disk before the transaction can be reported complete.",
+              "correction": "PostgreSQL writes WAL records describing changes ahead of the data files and flushes WAL to permanent storage; only the WAL needs to be flushed to guarantee that a transaction is committed, and changed data pages can be applied later or redone from WAL after a crash. This is why WAL is written sequentially and multiple commits can share one WAL sync.",
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-TXN-DURABILITY"
+              ],
+              "source_ids": [
+                "POSTGRES19-WAL",
+                "POSTGRES19-TRANSACTIONS"
+              ]
+            },
+            {
+              "misconception_id": "mis:transaction-is-one-statement",
+              "misconception": "A database transaction is just one SQL statement; PostgreSQL cannot group several statements into one atomic operation.",
+              "correction": "PostgreSQL wraps each individual statement in an implicit transaction, but BEGIN followed by several statements and COMMIT (or ROLLBACK) forms an explicit transaction block. The block's intermediate states are invisible to other transactions, and after commit its changes become visible as a unit or none become visible if rolled back.",
+              "claim_ids": [
+                "C-TXN-BLOCKS",
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION"
+              ],
+              "source_ids": [
+                "POSTGRES19-TRANSACTIONS"
+              ]
+            }
+          ],
+          "assessment_prompts": [
+            {
+              "prompt_id": "prompt:interview-explain-purpose",
+              "outcome": "interview_ready",
+              "prompt": "Explain what a DBMS manages and compare it with a file-based approach. Use a multi-step update example (such as moving money between two accounts) to show what atomicity, isolation, and durability guarantee, and where that guarantee comes from.",
+              "expected_points": [
+                "central shared data management and coordination of concurrent operations",
+                "atomic all-or-nothing grouping of multiple updates",
+                "incomplete changes invisible to other transactions; committed changes visible as a unit",
+                "durability via WAL logged/flushed before commit is acknowledged",
+                "contrast with ad-hoc file writes lacking coordinated transaction guarantees"
+              ],
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-DBMS-TRANSACTION-VALUE"
+              ]
+            },
+            {
+              "prompt_id": "prompt:interview-wal-misconception",
+              "outcome": "interview_ready",
+              "prompt": "A teammate says: 'We can just read the WAL for our audit report of who changed each account and why.' Explain whether that is accurate, what WAL is actually for, and what extra mechanism the application needs.",
+              "expected_points": [
+                "WAL records are change records written ahead of data pages for crash recovery/durability",
+                "redo recovery and archived WAL point-in-time recovery",
+                "WAL is not an audit trail of user identity or intent",
+                "separate audit logging/triggers/CDC or audit extension needed for business-level who/why"
+              ],
+              "claim_ids": [
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-WAL-NOT-AUDIT"
+              ]
+            },
+            {
+              "prompt_id": "prompt:prepared-scenario",
+              "outcome": "prepared",
+              "prompt": "An online banking service must apply transfers atomically, keep customer sessions from seeing half-applied transfers, survive a crash, and limit clerks to read-only account access. Design the PostgreSQL-level mechanisms and explain the trade-offs and limits (commit/WAL durability, archived WAL/PITR, and ownership/GRANT privileges), including what the database does not provide as an audit log.",
+              "expected_points": [
+                "group debit+credit in one transaction block; rollback on failure",
+                "isolation prevents seeing intermediate updates; commit makes changes visible as a unit",
+                "WAL flushed before commit acknowledgement; recover via WAL redo; archived WAL plus base backup for PITR",
+                "trade-offs: WAL/archive storage and recovery replay versus durability/PITR; sequential WAL avoids flushing every data page",
+                "owner and explicit GRANT/REVOKE object privileges (e.g., READ-ONLY SELECT) for roles; access checks are separate from transactions",
+                "WAL is not an audit trail; add separate audit logging if who/why auditing is required"
+              ],
+              "claim_ids": [
+                "C-TXN-ALL-OR-NOTHING",
+                "C-TXN-ISOLATION",
+                "C-TXN-DURABILITY",
+                "C-TXN-BLOCKS",
+                "C-WAL-WRITE-AHEAD",
+                "C-WAL-RECOVERY-PITR",
+                "C-WAL-NOT-AUDIT",
+                "C-DBMS-ACCESS-PRIVILEGES"
+              ]
+            }
+          ],
+          "visuals": [
+            {
+              "pattern": "comparison-grid",
+              "reason": "The interview_ready outcome asks for a comparison with file-based updates; a compact grid of guarantees (atomicity/isolation/durability) versus ad-hoc files makes the contrast inspectable."
+            },
+            {
+              "pattern": "step-sequence",
+              "reason": "A short sequence for WAL write-ahead/commit/redo and transaction visibility shows ordering and why WAL is not an audit trail."
+            }
+          ],
+          "excerpts": [
+            {
+              "excerpt_id": "excerpt:txn-essential-point",
+              "source_id": "POSTGRES19-TRANSACTIONS",
+              "text": "The essential point of a transaction is that it bundles multiple steps into a single, all-or-nothing operation.",
+              "locator": {
+                "url": "https://www.postgresql.org/docs/19/tutorial-transactions.html",
+                "section": "3.4. Transactions",
+                "anchor": "#TUTORIAL-TRANSACTIONS"
+              },
+              "licence_name": "PostgreSQL License",
+              "attribution": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License. Excerpt locator: 3.4 Transactions, opening paragraph."
+            },
+            {
+              "excerpt_id": "excerpt:wal-write-ahead-definition",
+              "source_id": "POSTGRES19-WAL",
+              "text": "Briefly, WAL's central concept is that changes to data files (where tables and indexes reside) must be written only after those changes have been logged, that is, after WAL records describing the changes have been flushed to permanent storage.",
+              "locator": {
+                "url": "https://www.postgresql.org/docs/19/wal-intro.html",
+                "section": "28.3. Write-Ahead Logging (WAL)",
+                "anchor": "#WAL-INTRO"
+              },
+              "licence_name": "PostgreSQL License",
+              "attribution": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License. Excerpt locator: 28.3 Write-Ahead Logging (WAL), first paragraph."
+            }
+          ],
+          "conflict_resolutions": [],
+          "revision": 1,
+          "revision_id": "kpr-db.foundations.purpose-r1",
+          "status": "active",
+          "curriculum_fingerprint": "7f4d64604b8017db5e65520e67ae2c0261382497ef05fd66a9db28662105a3af",
+          "source_checksums": {
+            "POSTGRES19-TRANSACTIONS": "0a0ef5e54891a64751363b3f88bc6666a3076ec585f61f78efcf979c40e5dd7e",
+            "POSTGRES19-WAL": "704f93242806a2c7514b4f20c1da700863912e04f0b8da41746f4b5ad2eb89e3",
+            "POSTGRES19-WAL-RELIABILITY": "7156425ed5b8ce0d9106f36b21de17b1c3dc6245c0706a13db11c7972ce661b7",
+            "POSTGRES19-PRIVILEGES": "458fd6c0dbfbe7584a4092aff714e348d8a5e68227f4c073d9a25bf13fb45d61",
+            "POSTGRES-LICENCE": "c2b0694ecf630baa29237257091ff38f8e44b79c1ac638630f754f1625abb052"
+          },
+          "content_digest": "2ca5e9317938167bb035c163ece54902aa06184ffbf8b03eb0a38640689ff7c5",
+          "digest": "9082ec6071c0edf575079366f3017e799312e0d4592a345e64e2e5e64ad5097b",
+          "created_at": "2026-12-17T11:26:37Z",
+          "reviewed_at": "2026-12-17T11:29:55Z",
+          "published_at": "2026-12-17T11:30:45Z",
+          "superseded_at": null,
+          "status_reason": null,
+          "stale_at": null,
+          "stale_reason": null,
+          "stale_by_correction": null,
+          "review_id": "kprev-d4f5021cb729",
+          "review_decision": "approve",
+          "published_by": "maintainer:anand",
+          "publish_reason": "Independent GLM technical review approved PostgreSQL 19 pilot pack r1; validated locators, claims, licence, outcomes, and WAL-vs-audit correction."
+        }
+      ],
+      "reviews": [
+        {
+          "schema_version": 1,
+          "pack_id": "db.foundations.purpose",
+          "revision": 1,
+          "content_digest": "2ca5e9317938167bb035c163ece54902aa06184ffbf8b03eb0a38640689ff7c5",
+          "reviewer": {
+            "identity": "independent-reviewer:glm-5.3-flash-pilot",
+            "kind": "fresh_read_only_agent",
+            "fresh_context": true,
+            "model": "opencode-go/glm-5.3-flash#high"
+          },
+          "reviewer_identity": "independent-reviewer:glm-5.3-flash-pilot",
+          "reviewer_kind": "fresh_read_only_agent",
+          "fresh_context": true,
+          "decision": "approve",
+          "reviewed_at": "2026-12-17T11:29:55Z",
+          "started_at": "2026-12-17T11:27:06Z",
+          "completed_at": "2026-12-17T11:29:55Z",
+          "summary": "Independent fresh read-only review of knowledge pack db.foundations.purpose r1 (content_digest 2ca5e9317938167bb035c163ece54902aa06184ffbf8b03eb0a38640689ff7c5, verified against the file and the study.db revision record). All five cited PostgreSQL 19 URLs fetched and confirmed to be PostgreSQL 19 documentation (19 released 2026-11-19). Every technical statement in claims, explanations, concepts, misconceptions, and assessment prompts is accurate against the primary documentation: transaction all-or-nothing semantics, durability (updates logged in permanent storage before the transaction is reported complete), visibility of committed/rolled-back changes, implicit/explicit transaction blocks, WAL write-ahead ordering with REDO roll-forward recovery, full-page images written before page modification, only-WAL flush at commit with sequential WAL writes, archived-WAL point-in-time recovery with a prior physical backup, ownership/GRANT/REVOKE/GRANT-OPTION privilege mechanics, and WAL CRC-32C/full-page-image protections. All section numbers, anchors (TUTORIAL-TRANSACTIONS, WAL-INTRO, WAL-RELIABILITY, DDL-PRIV), and locator paragraph descriptions resolve to the real pages. Excerpt compliance verified: exactly two short excerpts (111 and 243 characters, total 354 < 400), each an exact verbatim match to the cited section with PostgreSQL License attribution. All five source IDs exist as active primary-documentation/licence sources with matching URLs and version scope; claim-type/scope checks pass under the pack's actual scope declarations (including write-ahead-log topic scope on POSTGRES19-WAL alone). Pack outcomes match the curriculum target db.foundations.purpose verbatim and prerequisites are empty as required. The WAL-vs-audit-log misconception is explicitly and correctly corrected in the dedicated claim C-WAL-NOT-AUDIT, misconception mis:wal-is-audit-log, explanation exp:wal-role-and-misconception, concept pack:purpose:wal-role-vs-audit, and prompt:interview-wal-misconception: WAL is framed as crash-recovery/durability/REDO/PITR machinery for physical changes, not an audit trail of who changed what and when, with separate audit mechanisms (audit extension, triggers into an audit table, CDC) correctly required. No high or medium findings; no real technical, scope, locator, licence, or contract issues found.",
+          "checks": [
+            {
+              "id": "technical_truth",
+              "passed": true,
+              "notes": "Fetched all five cited PostgreSQL 19 pages and cross-checked every claim, explanation, core/deferred concept, misconception correction, and assessment prompt. All statements are accurate: transaction bundling/atomicity, durability (updates logged in permanent storage before the transaction is reported complete), committed changes visible as a unit / rolled-back changes never visible, every statement runs in a transaction (implicit BEGIN/COMMIT, BEGIN...COMMIT/ROLLBACK block), WAL records flushed before data page writes with REDO roll-forward recovery, full-page images written before page modification (wal-reliability 28.1), only the WAL flushed to guarantee commit with sequential WAL writes and one fsync covering many concurrent transactions, archived WAL + prior physical backup for point-in-time recovery, ownership/GRANT/REVOKE/grant-option privilege model with SELECT/INSERT/UPDATE/DELETE privileges, and CRC-32C WAL record protection. No unsupported statements found."
+            },
+            {
+              "id": "locators",
+              "passed": true,
+              "notes": "All locator URLs resolve to the exact cited pages; section numbers match page titles (3.4 Transactions, 28.3 Write-Ahead Logging (WAL), 28.1 Reliability, 5.9 Privileges); anchors id=\"TUTORIAL-TRANSACTIONS\", id=\"WAL-INTRO\", id=\"WAL-RELIABILITY\", id=\"DDL-PRIV\" all exist in the fetched HTML. Locator paragraph descriptions match the actual paragraph content, including the quoted partial-page-write sentence, the durability paragraph, the visibility paragraphs, the transaction-block paragraphs, the WAL first/performance paragraphs, and the PITR paragraph referencing Section 25.3."
+            },
+            {
+              "id": "scope_version",
+              "passed": true,
+              "notes": "All fetched pages are PostgreSQL 19 documentation (PostgreSQL 19 released 2026-11-19; accessed 2026-12-17), matching the pack's version_scope ('PostgreSQL 19 implementation behavior and documentation (19.0 pages accessed 2026-12-17); not PostgreSQL 18, other DBMS products...'). All five source IDs (POSTGRES19-TRANSACTIONS, POSTGRES19-WAL, POSTGRES19-WAL-RELIABILITY, POSTGRES19-PRIVILEGES, POSTGRES-LICENCE) exist in state/study.db as active, fresh primary_documentation/licence_documentation sources with matching URLs and version scopes; no conflicts or supersessions. Claims are correctly scoped per source (e.g. POSTGRES19-WAL-RELIABILITY is only cited for reliability/full-page-image/CRC details, and the write-ahead-log topic-scoped claim uses POSTGRES19-WAL). Deferred concepts (WAL internals, LSNs, checkpoints, full_page_writes tuning) are correctly non-assessable here."
+            },
+            {
+              "id": "licence_excerpts",
+              "passed": true,
+              "notes": "Exactly two excerpts stored, per licence_notes. excerpt:txn-essential-point (111 chars) and excerpt:wal-write-ahead-definition (243 chars) total 354 characters, under the declared 400-character limit. Both are exact verbatim matches to the cited sections and both carry PostgreSQL License attribution with precise locators. PostgreSQL License confirmed at https://www.postgresql.org/about/licence/ (liberal Open Source license, similar to BSD or MIT; PostgreSQL Global Development Group / University of California copyright). No other verbatim documentation text is stored; explanations are project-written paraphrases."
+            },
+            {
+              "id": "outcomes_claims",
+              "passed": true,
+              "notes": "Pack outcomes match the current curriculum target db.foundations.purpose in state/study.db verbatim (interview_ready: 'Explain what a DBMS manages and compare it with a file-based approach using examples.'; prepared: 'Evaluate integrity, concurrency, recovery, and access trade-offs in an application scenario.'); prerequisites match (empty). Every claim maps to an outcome and its claim_type is supported by the cited sources' declared capabilities; source check-claim validation passed for all claim type/scope combinations as actually declared in the pack. Assessment prompts align with the mapped outcomes and claims, and prepared-scenario expectations stay within the scoped claims."
+            },
+            {
+              "id": "wal_vs_audit_misconception",
+              "passed": true,
+              "notes": "The WAL-vs-audit-log misconception is explicitly and correctly corrected in five consistent places: claim C-WAL-NOT-AUDIT, misconception mis:wal-is-audit-log, explanation exp:wal-role-and-misconception, core concept pack:purpose:wal-role-vs-audit, and assessment prompt prompt:interview-wal-misconception. The correction accurately states that PostgreSQL WAL is a crash-recovery/durability mechanism (WAL records describing changes flushed before data pages, REDO after a crash, archived-WAL point-in-time recovery) and that the documentation defines no audit-trail semantics: WAL records physical changes and does not by itself capture application-level user identity, intent, or business-level who changed what and when. Separate audit mechanisms (audit extension, triggers writing an audit table with actor/reason fields, change-data-capture) are correctly required. No statement overclaims about WAL's contents, and the related misconception mis:commit-flushes-all-data-pages is likewise correctly corrected."
+            }
+          ],
+          "findings": [],
+          "review_id": "kprev-d4f5021cb729",
+          "created_at": "2026-12-17T11:30:45Z"
+        }
+      ]
+    }
+  ]
+}

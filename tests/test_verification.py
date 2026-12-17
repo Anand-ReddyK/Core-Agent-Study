@@ -28,6 +28,7 @@ from study import (  # noqa: E402
     write_json,
 )
 from study_lib.migration import verify_root  # noqa: E402
+from tests.pack_fixtures import ensure_reviewed_pack  # noqa: E402
 from study_lib.verification import (  # noqa: E402
     normalize_test_evidence,
     validate_review_result,
@@ -100,6 +101,9 @@ class VerificationTestCase(unittest.TestCase):
         (self.root / "state/activity.jsonl").write_text("", encoding="utf-8")
         self.study = Study(self.root)
         self.study.sync()
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
+            ensure_reviewed_pack(self.study, OTHER_TARGET)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -609,30 +613,10 @@ class VerificationTestCase(unittest.TestCase):
         session = self.start_learn()
         self.study.note(TARGET, "Pack-sourced note", sources=["POSTGRES-TUTORIAL"])
         self.study.assess(TARGET, 2, "Check", "answer", "recall", 0, None)
-        # Valid optional knowledge pack references registered sources and
-        # validates claims through the capability interface.
-        pack_path = self.root / "knowledge_packs" / f"{TARGET}.json"
-        pack_path.parent.mkdir(parents=True, exist_ok=True)
-        valid_pack = {
-            "schema_version": 1,
-            "target": TARGET,
-            "core_concepts": [{"id": "pack:dbms", "statement": "DBMS responsibilities"}],
-            "deferred_concepts": [],
-            "sources": [{"id": "POSTGRES-TUTORIAL"}],
-            "claims": [{
-                "claim_id": "claim-dbms",
-                "statement": "PostgreSQL documents relational concepts and transactions.",
-                "claim_type": "technical_semantics",
-                "source_ids": ["POSTGRES-TUTORIAL"],
-                "scope": {"subject": "db"},
-            }],
-            "misconceptions": [],
-            "assessment_prompts": [],
-            "visuals": [],
-        }
-        write_json(pack_path, valid_pack)
+        # Session preflight binds the current reviewed pack; durable content
+        # and assessments carry its provenance through verification.
         pack_record = self.study.preflight(TARGET)
-        self.assertEqual(pack_record["knowledge_pack"]["status"], "available")
+        self.assertEqual(pack_record["knowledge_pack"]["status"], "trusted")
         self.assertTrue(pack_record["knowledge_pack"]["claim_validation"]["valid"])
         self.study.glossary_add(
             "db", "PackTerm", "A definition sourced from the pack.", "must-know",
@@ -641,26 +625,7 @@ class VerificationTestCase(unittest.TestCase):
         pending = self.study.verify_session()
         checks = {check["id"]: check for check in pending["automated_checks"]}
         self.assertTrue(checks["provenance_sources"]["passed"], checks["provenance_sources"])
-        # Source-ID existence in an unregistered pack never approves a claim.
-        write_json(pack_path, {
-            "schema_version": 1, "target": TARGET,
-            "core_concepts": [], "deferred_concepts": [],
-            "sources": [{"id": "PACK-CUSTOM"}],
-            "claims": [{
-                "claim_id": "bad-pack-claim", "claim_type": "technical_semantics",
-                "source_ids": ["PACK-CUSTOM"], "scope": {"subject": "db"},
-            }],
-            "misconceptions": [], "assessment_prompts": [], "visuals": [],
-        })
-        invalid_pack = self.study.preflight(TARGET)
-        self.assertEqual(invalid_pack["knowledge_pack"]["status"], "invalid")
-        self.assertIn("PACK-CUSTOM", invalid_pack["knowledge_pack"]["error"])
-        self.assertFalse(invalid_pack["knowledge_pack"]["claim_validation"]["valid"])
-        # Invalidating the pack shape falls back cleanly without approving new sources.
-        write_json(pack_path, {"schema_version": 2, "target": TARGET})
-        invalid_shape = self.study.preflight(TARGET)
-        self.assertEqual(invalid_shape["knowledge_pack"]["status"], "invalid")
-        write_json(pack_path, valid_pack)
+        self.assertTrue(checks["knowledge_pack_grounding"]["passed"], checks["knowledge_pack_grounding"])
 
         # CLI packet and result file workflow.
         packet_path = self.root / "review-packet.json"
@@ -675,6 +640,8 @@ class VerificationTestCase(unittest.TestCase):
         self.assertEqual(packet["session"]["id"], session["id"])
         self.assertIn(TARGET, packet["curriculum_outcomes"])
         self.assertIn("POSTGRES-TUTORIAL", packet["sources"])
+        self.assertEqual(packet["knowledge_packs"][TARGET]["status"], "trusted")
+        self.assertEqual(packet["knowledge_packs"][TARGET]["pack_id"], TARGET)
         self.assertEqual(packet["reviewer_contract"]["schema_version"], 1)
         self.assertEqual(len(packet["content_items"]), 2)
         # Replay same request id does not create a new verification run/event.
@@ -901,7 +868,7 @@ class VerificationTestCase(unittest.TestCase):
         write_json(legacy_root / session_record["path"], session_record)
         history_before = json.loads(json.dumps(entry["history"]))
         report = migrate_root(legacy_root)
-        self.assertEqual(report["schema_version"], 6)
+        self.assertEqual(report["schema_version"], 7)
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["inserted"]["content_items"], 4)
         store = StudyStore(legacy_root)

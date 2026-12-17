@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "pack_id": "db.foundations.purpose",
+  "revision": 1,
+  "content_digest": "2ca5e9317938167bb035c163ece54902aa06184ffbf8b03eb0a38640689ff7c5",
+  "reviewer": {
+    "identity": "independent-reviewer:glm-5.3-flash-pilot",
+    "kind": "fresh_read_only_agent",
+    "fresh_context": true,
+    "model": "opencode-go/glm-5.3-flash#high"
+  },
+  "decision": "approve",
+  "reviewed_at": "2026-12-17T11:29:55Z",
+  "started_at": "2026-12-17T11:27:06Z",
+  "completed_at": "2026-12-17T11:29:55Z",
+  "summary": "Independent fresh read-only review of knowledge pack db.foundations.purpose r1 (content_digest 2ca5e9317938167bb035c163ece54902aa06184ffbf8b03eb0a38640689ff7c5, verified against the file and the study.db revision record). All five cited PostgreSQL 19 URLs fetched and confirmed to be PostgreSQL 19 documentation (19 released 2026-11-19). Every technical statement in claims, explanations, concepts, misconceptions, and assessment prompts is accurate against the primary documentation: transaction all-or-nothing semantics, durability (updates logged in permanent storage before the transaction is reported complete), visibility of committed/rolled-back changes, implicit/explicit transaction blocks, WAL write-ahead ordering with REDO roll-forward recovery, full-page images written before page modification, only-WAL flush at commit with sequential WAL writes, archived-WAL point-in-time recovery with a prior physical backup, ownership/GRANT/REVOKE/GRANT-OPTION privilege mechanics, and WAL CRC-32C/full-page-image protections. All section numbers, anchors (TUTORIAL-TRANSACTIONS, WAL-INTRO, WAL-RELIABILITY, DDL-PRIV), and locator paragraph descriptions resolve to the real pages. Excerpt compliance verified: exactly two short excerpts (111 and 243 characters, total 354 < 400), each an exact verbatim match to the cited section with PostgreSQL License attribution. All five source IDs exist as active primary-documentation/licence sources with matching URLs and version scope; claim-type/scope checks pass under the pack's actual scope declarations (including write-ahead-log topic scope on POSTGRES19-WAL alone). Pack outcomes match the curriculum target db.foundations.purpose verbatim and prerequisites are empty as required. The WAL-vs-audit-log misconception is explicitly and correctly corrected in the dedicated claim C-WAL-NOT-AUDIT, misconception mis:wal-is-audit-log, explanation exp:wal-role-and-misconception, concept pack:purpose:wal-role-vs-audit, and prompt:interview-wal-misconception: WAL is framed as crash-recovery/durability/REDO/PITR machinery for physical changes, not an audit trail of who changed what and when, with separate audit mechanisms (audit extension, triggers into an audit table, CDC) correctly required. No high or medium findings; no real technical, scope, locator, licence, or contract issues found.",
+  "checks": [
+    {
+      "id": "technical_truth",
+      "passed": true,
+      "notes": "Fetched all five cited PostgreSQL 19 pages and cross-checked every claim, explanation, core/deferred concept, misconception correction, and assessment prompt. All statements are accurate: transaction bundling/atomicity, durability (updates logged in permanent storage before the transaction is reported complete), committed changes visible as a unit / rolled-back changes never visible, every statement runs in a transaction (implicit BEGIN/COMMIT, BEGIN...COMMIT/ROLLBACK block), WAL records flushed before data page writes with REDO roll-forward recovery, full-page images written before page modification (wal-reliability 28.1), only the WAL flushed to guarantee commit with sequential WAL writes and one fsync covering many concurrent transactions, archived WAL + prior physical backup for point-in-time recovery, ownership/GRANT/REVOKE/grant-option privilege model with SELECT/INSERT/UPDATE/DELETE privileges, and CRC-32C WAL record protection. No unsupported statements found."
+    },
+    {
+      "id": "locators",
+      "passed": true,
+      "notes": "All locator URLs resolve to the exact cited pages; section numbers match page titles (3.4 Transactions, 28.3 Write-Ahead Logging (WAL), 28.1 Reliability, 5.9 Privileges); anchors id=\"TUTORIAL-TRANSACTIONS\", id=\"WAL-INTRO\", id=\"WAL-RELIABILITY\", id=\"DDL-PRIV\" all exist in the fetched HTML. Locator paragraph descriptions match the actual paragraph content, including the quoted partial-page-write sentence, the durability paragraph, the visibility paragraphs, the transaction-block paragraphs, the WAL first/performance paragraphs, and the PITR paragraph referencing Section 25.3."
+    },
+    {
+      "id": "scope_version",
+      "passed": true,
+      "notes": "All fetched pages are PostgreSQL 19 documentation (PostgreSQL 19 released 2026-11-19; accessed 2026-12-17), matching the pack's version_scope ('PostgreSQL 19 implementation behavior and documentation (19.0 pages accessed 2026-12-17); not PostgreSQL 18, other DBMS products...'). All five source IDs (POSTGRES19-TRANSACTIONS, POSTGRES19-WAL, POSTGRES19-WAL-RELIABILITY, POSTGRES19-PRIVILEGES, POSTGRES-LICENCE) exist in state/study.db as active, fresh primary_documentation/licence_documentation sources with matching URLs and version scopes; no conflicts or supersessions. Claims are correctly scoped per source (e.g. POSTGRES19-WAL-RELIABILITY is only cited for reliability/full-page-image/CRC details, and the write-ahead-log topic-scoped claim uses POSTGRES19-WAL). Deferred concepts (WAL internals, LSNs, checkpoints, full_page_writes tuning) are correctly non-assessable here."
+    },
+    {
+      "id": "licence_excerpts",
+      "passed": true,
+      "notes": "Exactly two excerpts stored, per licence_notes. excerpt:txn-essential-point (111 chars) and excerpt:wal-write-ahead-definition (243 chars) total 354 characters, under the declared 400-character limit. Both are exact verbatim matches to the cited sections and both carry PostgreSQL License attribution with precise locators. PostgreSQL License confirmed at https://www.postgresql.org/about/licence/ (liberal Open Source license, similar to BSD or MIT; PostgreSQL Global Development Group / University of California copyright). No other verbatim documentation text is stored; explanations are project-written paraphrases."
+    },
+    {
+      "id": "outcomes_claims",
+      "passed": true,
+      "notes": "Pack outcomes match the current curriculum target db.foundations.purpose in state/study.db verbatim (interview_ready: 'Explain what a DBMS manages and compare it with a file-based approach using examples.'; prepared: 'Evaluate integrity, concurrency, recovery, and access trade-offs in an application scenario.'); prerequisites match (empty). Every claim maps to an outcome and its claim_type is supported by the cited sources' declared capabilities; source check-claim validation passed for all claim type/scope combinations as actually declared in the pack. Assessment prompts align with the mapped outcomes and claims, and prepared-scenario expectations stay within the scoped claims."
+    },
+    {
+      "id": "wal_vs_audit_misconception",
+      "passed": true,
+      "notes": "The WAL-vs-audit-log misconception is explicitly and correctly corrected in five consistent places: claim C-WAL-NOT-AUDIT, misconception mis:wal-is-audit-log, explanation exp:wal-role-and-misconception, core concept pack:purpose:wal-role-vs-audit, and assessment prompt prompt:interview-wal-misconception. The correction accurately states that PostgreSQL WAL is a crash-recovery/durability mechanism (WAL records describing changes flushed before data pages, REDO after a crash, archived-WAL point-in-time recovery) and that the documentation defines no audit-trail semantics: WAL records physical changes and does not by itself capture application-level user identity, intent, or business-level who changed what and when. Separate audit mechanisms (audit extension, triggers writing an audit table with actor/reason fields, change-data-capture) are correctly required. No statement overclaims about WAL's contents, and the related misconception mis:commit-flushes-all-data-pages is likewise correctly corrected."
+    }
+  ],
+  "findings": []
+}

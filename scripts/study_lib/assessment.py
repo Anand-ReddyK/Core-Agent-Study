@@ -282,6 +282,24 @@ class AssessmentMixin:
                 "raw_event_id": event_id,
                 "legacy_mapped": False,
             })
+            pack_binding = self.current_pack_binding(target)
+            session_pack = None
+            if isinstance(session.get("knowledge_packs"), dict):
+                session_pack = session["knowledge_packs"].get(target)
+            if isinstance(session_pack, dict):
+                if (
+                    pack_binding is None
+                    or int(pack_binding.get("revision")) != int(session_pack.get("revision"))
+                    or pack_binding.get("digest") != session_pack.get("digest")
+                ):
+                    raise ValueError(
+                        f"knowledge pack {session_pack.get('pack_id')} r{session_pack.get('revision')} "
+                        f"bound to this session for {target} is no longer the current trusted pack; "
+                        "finish the session and start a fresh preflight after the pack is refreshed"
+                    )
+                record["knowledge_pack"] = pack_binding
+            else:
+                record["knowledge_pack"] = pack_binding
             record["prepared_eligible"] = is_prepared_eligible(record, self.policy)
             cfg = evidence_policy(self.policy)
             prepared = cfg["prepared"]

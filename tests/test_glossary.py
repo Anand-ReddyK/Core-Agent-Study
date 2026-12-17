@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from study import Study, iso, main, now_utc, write_json
+from tests.pack_fixtures import ensure_reviewed_pack
 
 def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
     session = study.current_session()
@@ -64,6 +65,9 @@ class GlossaryTestCase(unittest.TestCase):
             for subject, _, subtopic in self.study.index.values()
             if subject["id"] == "os"
         )
+        with redirect_stdout(io.StringIO()):
+            ensure_reviewed_pack(self.study, TARGET)
+            ensure_reviewed_pack(self.study, self.os_target)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -84,6 +88,8 @@ class GlossaryTestCase(unittest.TestCase):
                 changed = True
         if changed:
             self.study.save_progress()
+        with redirect_stdout(io.StringIO()):
+            ensure_reviewed_pack(self.study, target)
         self.study.preflight(target)
         return self.study.start("learn", [target])
 

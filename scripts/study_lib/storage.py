@@ -106,6 +106,8 @@ class StorageMixin:
             self.generate_dashboard()
             self.generate_flashcards_data()
             self.render_sources()
+            if hasattr(self, "render_knowledge_packs"):
+                self.render_knowledge_packs()
 
     def _mutate(self, kind: str, callback, *, request_id: str | None = None,
                 reload: bool = True, refresh_derived: bool = True):
@@ -142,7 +144,7 @@ class StorageMixin:
         if reload:
             self._reload_snapshot()
         if commit.get("replayed"):
-            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries", "sources"))
+            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries", "sources", "knowledge_packs"))
         elif dirty:
             self._export_views(dirty)
         if refresh_derived:

@@ -36,9 +36,10 @@ def generate(root: Path = ROOT) -> Path:
     never shows stale cards. Kept separate from main() so it can be imported;
     root is parameterised so tests can run against a temporary project.
     """
-    from study_lib.store import StudyStore
+    from study_lib.core import Study
 
-    store = StudyStore(root)
+    study = Study(root)
+    store = study.store
     flashcards = store.get_cards()
     curriculum = store.get_document("curriculum") or {}
     policy = store.get_document("policy") or {}
@@ -69,6 +70,7 @@ def generate(root: Path = ROOT) -> Path:
         item["content_id"].split(":", 1)[1]
         for item in store.list_content_items(content_type="flashcard", status="approved")
         if item.get("content_id", "").startswith("card:")
+        and study.is_content_trusted(item)
     }
     cards = [
         {field: card.get(field) for field in CARD_FIELDS}

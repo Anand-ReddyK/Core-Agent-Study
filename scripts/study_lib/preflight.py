@@ -25,7 +25,7 @@ DEPTH_LEVEL_KEYS = {
     "prepared": "prepared_level",
     "expert": None,
 }
-KNOWLEDGE_PACK_INTEGRATION_VERSION = 1
+KNOWLEDGE_PACK_INTEGRATION_VERSION = 2
 NOTES_EXCERPT_LIMIT = 1600
 
 CROSS_SUBJECT_PREVIEWS = {
@@ -219,227 +219,9 @@ class PreflightMixin:
         return entries, missing
 
     def _knowledge_pack_context(self, target: str) -> tuple[dict, str]:
-        from .sources import (
-            CLAIM_TYPES,
-            evaluate_claim_support,
-            source_freshness,
-        )
+        """Load the authoritative SQLite reviewed pack (or provisional fallback)."""
 
-        relative = f"knowledge_packs/{target}.json"
-        path = self.root / relative
-        boundary = {
-            "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-            "field": "knowledge_pack.pack",
-            "expected_schema_version": 1,
-            "expected_sections": [
-                "core_concepts",
-                "deferred_concepts",
-                "sources",
-                "claims",
-                "misconceptions",
-                "assessment_prompts",
-                "visuals",
-            ],
-            "source_interface": {
-                "authority": "sources are registered in state/study.db (structured source registry); resources.json is the compatibility export and resources.md is generated",
-                "sources_field": "list of registered active source IDs (strings or {id/source_id})",
-                "claims_field": "optional list of claims validated through source capabilities; a source ID alone never proves a claim",
-                "claim_fields": [
-                    "claim_id", "statement", "claim_type", "source_ids",
-                    "scope: subject, topic, api, api_version, implementation, implementation_version",
-                ],
-                "claim_types": list(CLAIM_TYPES),
-                "evaluator": "sources.py:evaluate_claim_support (same interface as source check-claim and verify-session provenance)",
-            },
-            "precedence": "researched knowledge pack when available; otherwise canonical curriculum outcomes and the SQLite source registry (generated resources.md)",
-            "file_convention": "knowledge_packs/<subtopic-id>.json",
-        }
-        fallback_description = (
-            "Use the curriculum outcomes, prerequisites, JSON structure from the source registry "
-            "(generated resources.md), and visual library guidance in this preflight."
-        )
-        if not path.exists():
-            return (
-                {
-                    "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-                    "status": "not_available",
-                    "provider": None,
-                    "path": relative,
-                    "digest": None,
-                    "pack": None,
-                    "boundary": boundary,
-                    "claim_validation": {"checked": False, "valid": True, "claims": []},
-                    "fallback": {
-                        "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": fallback_description,
-                    },
-                    "notes": "Researched knowledge packs define this slot later; no pack is required to run a lesson.",
-                },
-                f"missing:{relative}",
-            )
-        raw = path.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        try:
-            pack = load_json(path)
-        except Exception as error:
-            return (
-                {
-                    "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-                    "status": "invalid",
-                    "provider": "local-knowledge-pack",
-                    "path": relative,
-                    "digest": digest,
-                    "pack": None,
-                    "error": str(error),
-                    "boundary": boundary,
-                    "claim_validation": {"checked": False, "valid": False, "claims": [], "errors": [str(error)]},
-                    "fallback": {
-                        "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Pack could not be parsed; fall back to curriculum and the source registry views.",
-                    },
-                    "notes": "Invalid optional knowledge pack; preflight still records the boundary and fallback.",
-                },
-                f"invalid:{relative}:{digest}",
-            )
-        valid = (
-            isinstance(pack, dict)
-            and pack.get("schema_version") == 1
-            and pack.get("target", target) == target
-        )
-        if not valid:
-            return (
-                {
-                    "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-                    "status": "invalid",
-                    "provider": "local-knowledge-pack",
-                    "path": relative,
-                    "digest": digest,
-                    "pack": None,
-                    "error": "knowledge pack must be an object with schema_version 1 and matching target",
-                    "boundary": boundary,
-                    "claim_validation": {
-                        "checked": False, "valid": False, "claims": [],
-                        "errors": ["knowledge pack must be an object with schema_version 1 and matching target"],
-                    },
-                    "fallback": {
-                        "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Pack shape is incompatible; fall back to curriculum and the source registry views.",
-                    },
-                    "notes": "Invalid optional knowledge pack; preflight still records the boundary and fallback.",
-                },
-                f"invalid:{relative}:{digest}",
-            )
-
-        registry = self._source_map()
-        validation_errors: list[str] = []
-        pack_sources = pack.get("sources")
-        source_ids_seen: list[str] = []
-        if isinstance(pack_sources, list):
-            for entry in pack_sources:
-                if isinstance(entry, str) and entry.strip():
-                    source_id = entry.strip()
-                elif isinstance(entry, dict):
-                    source_id = entry.get("source_id") or entry.get("id")
-                    source_id = source_id.strip() if isinstance(source_id, str) else ""
-                else:
-                    source_id = ""
-                if not source_id:
-                    validation_errors.append("pack source entry must be a string ID or object with id/source_id")
-                    continue
-                if source_id not in registry:
-                    validation_errors.append(f"pack references unknown unregistered source {source_id}")
-                    continue
-                source = registry[source_id]
-                if source.get("status") != "active":
-                    validation_errors.append(
-                        f"pack source {source_id} is {source.get('status')!r}, not active"
-                    )
-                freshness = source_freshness(source, policy=self.policy)
-                if freshness["stale"]:
-                    validation_errors.append(
-                        f"pack source {source_id} is stale ({', '.join(freshness['reasons'])})"
-                    )
-                if source_id not in source_ids_seen:
-                    source_ids_seen.append(source_id)
-        elif pack_sources is not None:
-            validation_errors.append("pack sources must be a list")
-
-        claims = pack.get("claims")
-        claim_results: list[dict] = []
-        if claims is not None and not isinstance(claims, list):
-            validation_errors.append("pack claims must be a list")
-            claims = []
-        for index, claim in enumerate(claims or []):
-            if not isinstance(claim, dict):
-                validation_errors.append(f"pack claim #{index + 1} must be an object")
-                continue
-            scope = claim.get("scope") if isinstance(claim.get("scope"), dict) else {}
-            requirements = {"claim_type": claim.get("claim_type")}
-            for key in ("subject", "topic", "api", "api_version", "implementation", "implementation_version"):
-                if key in claim and claim.get(key) is not None:
-                    requirements[key] = claim.get(key)
-                elif key in scope and scope.get(key) is not None:
-                    requirements[key] = scope.get(key)
-            if isinstance(claim.get("requirements"), dict):
-                requirements.update(claim["requirements"])
-            cited = claim.get("source_ids") or claim.get("sources") or []
-            result = evaluate_claim_support(
-                registry, requirements, cited, as_of=now_utc(), policy=self.policy,
-            )
-            claim_results.append({
-                "claim_id": claim.get("claim_id") or f"claim-{index + 1}",
-                "statement": claim.get("statement"),
-                "requirements": requirements,
-                "source_ids": result["source_ids"],
-                "supported": result["supported"],
-                "errors": result["errors"],
-                "sources": result["sources"],
-            })
-            if not result["supported"]:
-                prefix = claim.get("claim_id") or f"claim-{index + 1}"
-                validation_errors.extend(f"claim {prefix}: {error}" for error in result["errors"])
-        claim_validation = {
-            "checked": bool(claims is not None and claims),
-            "valid": not validation_errors,
-            "source_ids": source_ids_seen,
-            "claims": claim_results,
-            "errors": validation_errors,
-        }
-        if validation_errors:
-            return (
-                {
-                    "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-                    "status": "invalid",
-                    "provider": "local-knowledge-pack",
-                    "path": relative,
-                    "digest": digest,
-                    "pack": None,
-                    "error": "; ".join(validation_errors[:10]),
-                    "boundary": boundary,
-                    "claim_validation": claim_validation,
-                    "fallback": {
-                        "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Pack source references or claims are unsupported; fall back to curriculum and the source registry views.",
-                    },
-                    "notes": "Pack claims must be supported by registered source capabilities; invalid pack falls back.",
-                },
-                f"invalid:{relative}:{digest}",
-            )
-        return (
-            {
-                "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-                "status": "available",
-                "provider": "local-knowledge-pack",
-                "path": relative,
-                "digest": digest,
-                "pack": pack,
-                "boundary": boundary,
-                "claim_validation": claim_validation,
-                "fallback": None,
-                "notes": "External researched pack loaded through the versioned integration boundary; claims validate against source capabilities.",
-            },
-            f"available:{relative}:{digest}",
-        )
+        return self.knowledge_pack_context(target)
 
     def _preflight_checksums(self, target: str, depth: str) -> tuple[dict, dict]:
         subject, topic, subtopic = self.index[target]
@@ -466,7 +248,14 @@ class PreflightMixin:
             for data in prerequisite_defs.values()
             for source in data["subtopic"].get("source_ids", [])
         ]
-        source_entries, _missing_sources = self._source_context(root_sources, prereq_sources)
+        knowledge_pack, knowledge_digest = self._knowledge_pack_context(target)
+        pack_sources = [
+            source for source in (knowledge_pack.get("sources") or [])
+            if isinstance(source, str)
+        ]
+        source_entries, _missing_sources = self._source_context(
+            root_sources, [*prereq_sources, *pack_sources],
+        )
         policy_subset = {
             "default_target": self.policy.get("default_target"),
             "session": self.policy.get("session", {}),
@@ -483,7 +272,25 @@ class PreflightMixin:
             "default_visual_library", "artifacts/library/manifest.json"
         )
         manifest_path = self.root / relative_manifest
-        knowledge_pack, knowledge_digest = self._knowledge_pack_context(target)
+        freshness = knowledge_pack.get("freshness") if isinstance(knowledge_pack.get("freshness"), dict) else {}
+        knowledge_pack_checksum = data_checksum({
+            "status": knowledge_pack.get("status"),
+            "pack_id": knowledge_pack.get("pack_id"),
+            "revision": knowledge_pack.get("revision"),
+            "digest": knowledge_pack.get("digest"),
+            "trusted": knowledge_pack.get("trusted"),
+            "freshness": {
+                "fresh": freshness.get("fresh"),
+                "stale": freshness.get("stale"),
+                "reasons": list(freshness.get("reasons") or []),
+                "valid_until": freshness.get("valid_until"),
+            },
+            "validation": knowledge_pack.get("validation"),
+            "grounding": knowledge_pack.get("grounding"),
+            "source_checksums": knowledge_pack.get("source_checksums"),
+            "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
+            "schema_version": knowledge_pack.get("schema_version"),
+        })
         checksums = {
             "target_definition": data_checksum(target_definition),
             "prerequisites": data_checksum(prereq_definitions),
@@ -494,10 +301,7 @@ class PreflightMixin:
             }),
             "policy": data_checksum(policy_subset),
             "visual_library": self._file_checksum(manifest_path),
-            "knowledge_pack": data_checksum({
-                "digest": knowledge_digest,
-                "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
-            }),
+            "knowledge_pack": knowledge_pack_checksum,
             "depth": data_checksum(depth),
             "schema_version": data_checksum(PREFLIGHT_SCHEMA_VERSION),
         }
@@ -1197,6 +1001,32 @@ class PreflightMixin:
             previous_context = self._preflight_previous_context(target, at)
             pacing = self._preflight_pacing()
             visuals = self._preflight_visuals(context, subject["id"], target, subtopic)
+            pack_section = context["knowledge_pack"]
+            if pack_section.get("trusted") and isinstance(pack_section.get("pack"), dict):
+                pack_content = pack_section["pack"]
+                concepts = pack_content.get("core_concepts") or []
+                for item in blueprint.get("items") or []:
+                    matched = [
+                        concept for concept in concepts
+                        if isinstance(concept, dict) and concept.get("outcome") == item.get("outcome")
+                    ]
+                    item["knowledge_pack_concepts"] = [
+                        concept.get("concept_id") for concept in matched
+                    ]
+                    claim_ids = []
+                    for concept in matched:
+                        for claim_id in concept.get("claim_ids") or []:
+                            if claim_id not in claim_ids:
+                                claim_ids.append(claim_id)
+                    item["knowledge_pack_claim_ids"] = claim_ids
+                    item["knowledge_pack_grounding"] = "reviewed_pack"
+                blueprint["knowledge_pack"] = {
+                    "pack_id": pack_section.get("pack_id"),
+                    "revision": pack_section.get("revision"),
+                    "digest": pack_section.get("digest"),
+                    "content_digest": pack_section.get("content_digest"),
+                    "grounding": "reviewed_pack",
+                }
             current = self.current_session()
             active_session = None
             if current:
@@ -1280,6 +1110,13 @@ class PreflightMixin:
                         "blockers": [item["prerequisite"] for item in record["prerequisites"]["blockers"]],
                     },
                     "scope": scope_summary,
+                    "knowledge_pack": {
+                        "status": record["knowledge_pack"].get("status"),
+                        "pack_id": record["knowledge_pack"].get("pack_id"),
+                        "revision": record["knowledge_pack"].get("revision"),
+                        "trusted": bool(record["knowledge_pack"].get("trusted")),
+                        "grounding": (record["knowledge_pack"].get("grounding") or {}).get("mode"),
+                    },
                 },
             )
             return record
@@ -1397,8 +1234,16 @@ class PreflightMixin:
         knowledge = record["knowledge_pack"]
         lines.append(
             f"Knowledge pack: {knowledge['status']} (integration v{knowledge['integration_version']}, "
+            f"trusted={bool(knowledge.get('trusted'))}, "
+            f"pack={knowledge.get('pack_id')} r{knowledge.get('revision')}, "
             f"fallback: {knowledge.get('fallback', {}).get('strategy') if knowledge.get('fallback') else 'none'})"
         )
+        grounding = knowledge.get("grounding") or {}
+        if grounding.get("mode") == "provisional_ungrounded":
+            lines.append(
+                "Knowledge pack grounding: provisional only; durable work cannot become "
+                "trusted/verified through the normal path until a reviewed pack is published."
+            )
         glossary = record["glossary"]
         lines.append(
             f"Glossary ({glossary['count']} target-related term(s)): "
@@ -1487,6 +1332,20 @@ class PreflightMixin:
                     errors.append(f"{label}: current preflight references unknown target {data.get('target')}")
             if data.get("depth") not in PREFLIGHT_DEPTHS:
                 errors.append(f"{label}: invalid depth {data.get('depth')!r}")
+            kp = data.get("knowledge_pack")
+            if not isinstance(kp, dict):
+                errors.append(f"{label}: knowledge_pack must be an object")
+            else:
+                if kp.get("integration_version") != KNOWLEDGE_PACK_INTEGRATION_VERSION:
+                    errors.append(f"{label}: unsupported knowledge_pack integration_version")
+                if not isinstance(kp.get("trusted"), bool):
+                    errors.append(f"{label}: knowledge_pack.trusted must be a boolean")
+                if not isinstance(kp.get("grounding"), dict):
+                    errors.append(f"{label}: knowledge_pack.grounding must be an object")
+                if kp.get("trusted") and not isinstance(kp.get("pack"), dict):
+                    errors.append(f"{label}: trusted knowledge_pack must include pack content")
+                if not kp.get("trusted") and kp.get("pack") is not None:
+                    errors.append(f"{label}: untrusted knowledge_pack cannot expose canonical pack content")
             if data.get("decision") not in {"ready", "primer", "blocker"}:
                 errors.append(f"{label}: invalid decision {data.get('decision')!r}")
             version = int(row["version"])

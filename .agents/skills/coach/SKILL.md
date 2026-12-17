@@ -23,7 +23,8 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
    - Stop here unless the user also asked to study.
 5. Otherwise run `python3 scripts/study.py suggest --available-minutes <minutes>` using 30 when unspecified. Explain the top recommendation and its evidence-based reasons. Include one alternative when useful.
 6. For “what next?” or “suggest something”, stop after the recommendation. For “start”, “continue”, or “study now”, proceed with the top eligible recommendation after one short sentence; the user may override it.
-7. Chain automatically:
+7. If the learner asks to research or refresh canonical teaching material, or a target's preflight knowledge-pack status is untrusted/provisional, route to `research` before promising verified learning content.
+8. Chain automatically:
    - `LEARN_NEXT` or `RELEARN` → invoke `learn`. `learn` owns the mandatory `preflight --target <id>` and `start --mode learn` guard; if the preflight reports a `blocker`, route to the prerequisite target first and do not bypass the guard.
    - `REVIEW` → invoke `revise`.
    - `INTERVIEW` or `MILESTONE_INTERVIEW` → invoke `interview`.

@@ -2,7 +2,7 @@
 
 **Read this file before creating or modifying learning content.** Cite entries by their stable source IDs. This file is generated from the authoritative source registry in `state/study.db`; manage sources with `python3 scripts/study.py source ...` and regenerate with `python3 scripts/study.py source render`. Do not hand-edit it.
 
-Accessed **2026-12-08** unless noted otherwise.
+Accessed dates are recorded per source below.
 
 ## Evidence rules
 
@@ -682,6 +682,133 @@ Accessed **2026-12-08** unless noted otherwise.
 - **Licence:** ISC (https://lucide.dev/license) — Selectively copied SVG icons. Lucide uses ISC; specified Feather-derived icons also fall under MIT; preserve the complete applicable notice.
 - **Access/review:** accessed 2026-12-08; reviewed legacy migration (not separately dated); review by none
 - **Use:** Selectively copied SVG icons. Lucide uses ISC, with specified Feather-derived icons also under MIT; preserve the complete applicable notice.
+
+## Custom sources
+
+### [POSTGRES19-TRANSACTIONS]
+- **URL:** https://www.postgresql.org/docs/19/tutorial-transactions.html
+- **Type:** Primary documentation
+- **Authority type:** primary_documentation
+- **Evidence quality:** primary
+- **Status:** active
+- **Legacy:** no
+- **Provenance:** source add
+- **Subjects:** db
+- **APIs:** PostgreSQL, SQL
+- **Topics:** transactions, atomicity, durability, isolation, savepoints
+- **Implementation:** PostgreSQL
+- **Implementation scope:** PostgreSQL 19 server transaction behavior and SQL transaction commands
+- **Version scope:** PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions
+- **Versions:** 19
+- **Capabilities:** technical_semantics, implementation_behavior, coverage
+- **Suitable uses:** technical explanations within declared subject/API/implementation/version scope; implementation-specific behavior only when implementation and version scope match; coverage mapping
+- **Unsuitable uses:** claims outside declared subjects/APIs/implementation/version scope; employer requirements or frequency statistics; performance claims not explicitly scoped to a capable primary source; quantitative claims not explicitly supported by primary evidence; default-value claims without scoped primary evidence; exclusivity claims without scoped primary evidence
+- **Licence:** PostgreSQL License (https://www.postgresql.org/about/licence/) — PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt.
+- **Access/review:** accessed 2026-12-17; reviewed 2026-12-17; review by none
+- **Review identity:** independent-reviewer:glm-5.3-flash
+- **Review reason:** Verified PostgreSQL 19 primary documentation page (section 3.4 Transactions), URL, version scope, capabilities, and PostgreSQL License attribution.
+- **Use:** PostgreSQL 19 primary documentation for transactions: atomicity, durability, isolation, and transaction blocks.
+- **Caution:** Applies to PostgreSQL 19 transaction behavior; verify against the target major version.
+
+### [POSTGRES19-WAL]
+- **URL:** https://www.postgresql.org/docs/19/wal-intro.html
+- **Type:** Primary documentation
+- **Authority type:** primary_documentation
+- **Evidence quality:** primary
+- **Status:** active
+- **Legacy:** no
+- **Provenance:** source add
+- **Subjects:** db
+- **APIs:** PostgreSQL, SQL
+- **Topics:** write-ahead log, WAL, crash recovery, durability, point-in-time recovery
+- **Implementation:** PostgreSQL
+- **Implementation scope:** PostgreSQL 19 write-ahead logging and recovery behavior
+- **Version scope:** PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions
+- **Versions:** 19
+- **Capabilities:** technical_semantics, implementation_behavior, coverage
+- **Suitable uses:** technical explanations within declared subject/API/implementation/version scope; implementation-specific behavior only when implementation and version scope match; coverage mapping
+- **Unsuitable uses:** claims outside declared subjects/APIs/implementation/version scope; employer requirements or frequency statistics; performance claims not explicitly scoped to a capable primary source; quantitative claims not explicitly supported by primary evidence; default-value claims without scoped primary evidence; exclusivity claims without scoped primary evidence
+- **Licence:** PostgreSQL License (https://www.postgresql.org/about/licence/) — PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt.
+- **Access/review:** accessed 2026-12-17; reviewed 2026-12-17; review by none
+- **Review identity:** independent-reviewer:glm-5.3-flash
+- **Review reason:** Verified PostgreSQL 19 primary documentation page (section 28.3 Write-Ahead Logging), URL, version scope, capabilities, and PostgreSQL License attribution.
+- **Use:** PostgreSQL 19 primary documentation for write-ahead logging: WAL records, write-ahead ordering, REDO crash recovery, and point-in-time recovery.
+- **Caution:** Applies to PostgreSQL 19 WAL behavior; not a general SQL standard or an audit-log specification.
+
+### [POSTGRES19-WAL-RELIABILITY]
+- **URL:** https://www.postgresql.org/docs/19/wal-reliability.html
+- **Type:** Primary documentation
+- **Authority type:** primary_documentation
+- **Evidence quality:** primary
+- **Status:** active
+- **Legacy:** no
+- **Provenance:** source add
+- **Subjects:** db
+- **APIs:** PostgreSQL, SQL
+- **Topics:** reliability, nonvolatile storage, full page writes, checksums
+- **Implementation:** PostgreSQL
+- **Implementation scope:** PostgreSQL 19 reliability mechanisms and WAL full-page writes
+- **Version scope:** PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions
+- **Versions:** 19
+- **Capabilities:** technical_semantics, implementation_behavior, coverage
+- **Suitable uses:** technical explanations within declared subject/API/implementation/version scope; implementation-specific behavior only when implementation and version scope match; coverage mapping
+- **Unsuitable uses:** claims outside declared subjects/APIs/implementation/version scope; employer requirements or frequency statistics; performance claims not explicitly scoped to a capable primary source; quantitative claims not explicitly supported by primary evidence; default-value claims without scoped primary evidence; exclusivity claims without scoped primary evidence
+- **Licence:** PostgreSQL License (https://www.postgresql.org/about/licence/) — PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt.
+- **Access/review:** accessed 2026-12-17; reviewed 2026-12-17; review by none
+- **Review identity:** independent-reviewer:glm-5.3-flash
+- **Review reason:** Verified PostgreSQL 19 primary documentation page (section 28.1 Reliability), URL, version scope, capabilities, and PostgreSQL License attribution.
+- **Use:** PostgreSQL 19 primary documentation for reliability: nonvolatile storage of committed data, full-page WAL images, and storage/corruption protections.
+- **Caution:** Applies to PostgreSQL 19 reliability behavior; hardware/filesystem configuration caveats are version and environment specific.
+
+### [POSTGRES-LICENCE]
+- **URL:** https://www.postgresql.org/about/licence/
+- **Type:** Primary licence documentation
+- **Authority type:** licence_documentation
+- **Evidence quality:** primary
+- **Status:** active
+- **Legacy:** no
+- **Provenance:** source add
+- **Subjects:** none
+- **APIs:** PostgreSQL
+- **Topics:** licence, attribution, PostgreSQL License
+- **Implementation:** PostgreSQL
+- **Implementation scope:** PostgreSQL project licence terms
+- **Version scope:** PostgreSQL licence page current at access date 2026-12-17
+- **Versions:** current
+- **Capabilities:** licence, tooling
+- **Suitable uses:** licence terms and attribution requirements
+- **Unsuitable uses:** technical behavior or semantics; unrelated product capabilities
+- **Licence:** PostgreSQL License (https://www.postgresql.org/about/licence/) — PostgreSQL License is a liberal Open Source licence similar to BSD or MIT; retain copyright and permission notice for copies/substantial portions.
+- **Access/review:** accessed 2026-12-17; reviewed 2026-12-17; review by none
+- **Review identity:** independent-reviewer:glm-5.3-flash
+- **Review reason:** Verified PostgreSQL licence page (accessed 2026-12-17) and attribution obligations.
+- **Use:** PostgreSQL project licence terms and attribution requirements for referencing or excerpting PostgreSQL documentation.
+- **Caution:** Licence terms are not technical-behavior evidence; consult the source page for full terms.
+
+### [POSTGRES19-PRIVILEGES]
+- **URL:** https://www.postgresql.org/docs/19/ddl-priv.html
+- **Type:** Primary documentation
+- **Authority type:** primary_documentation
+- **Evidence quality:** primary
+- **Status:** active
+- **Legacy:** no
+- **Provenance:** source add
+- **Subjects:** db
+- **APIs:** PostgreSQL, SQL
+- **Topics:** privileges, access control, roles, GRANT, REVOKE
+- **Implementation:** PostgreSQL
+- **Implementation scope:** PostgreSQL 19 object ownership and privilege granting
+- **Version scope:** PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions
+- **Versions:** 19
+- **Capabilities:** technical_semantics, implementation_behavior, coverage
+- **Suitable uses:** technical explanations within declared subject/API/implementation/version scope; implementation-specific behavior only when implementation and version scope match; coverage mapping
+- **Unsuitable uses:** claims outside declared subjects/APIs/implementation/version scope; employer requirements or frequency statistics; performance claims not explicitly scoped to a capable primary source; quantitative claims not explicitly supported by primary evidence; default-value claims without scoped primary evidence; exclusivity claims without scoped primary evidence
+- **Licence:** PostgreSQL License (https://www.postgresql.org/about/licence/) — PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt.
+- **Access/review:** accessed 2026-12-17; reviewed 2026-12-17; review by none
+- **Review identity:** independent-reviewer:glm-5.3-flash
+- **Review reason:** Verified PostgreSQL 19 primary documentation page (section 5.9 Privileges), URL, version scope, capabilities, and PostgreSQL License attribution.
+- **Use:** PostgreSQL 19 primary documentation for privileges: object ownership, GRANT/REVOKE, object privileges, and grant options.
+- **Caution:** Applies to PostgreSQL 19 privilege mechanics; application-level access policies and row security are separate topics.
 
 ## Maintaining this registry
 

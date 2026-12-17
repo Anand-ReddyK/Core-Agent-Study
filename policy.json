@@ -179,5 +179,27 @@
     "stale_after_days": 365,
     "require_active_for_claim": true,
     "require_primary_for_quantitative": true
+  },
+  "knowledge_packs": {
+    "schema_version": 1,
+    "fresh_after_days": 365,
+    "max_excerpt_chars": 600,
+    "max_pack_excerpt_chars": 1200,
+    "excerpt_allowed_licences": [
+      "CC BY",
+      "CC BY-SA",
+      "CC0",
+      "Public domain",
+      "PostgreSQL License",
+      "MIT",
+      "BSD-3-Clause"
+    ],
+    "blocking_severities": [
+      "high",
+      "medium"
+    ],
+    "review_result_schema_version": 1,
+    "allow_provisional_instruction": true,
+    "export_path": "knowledge_packs/export.json"
   }
 }

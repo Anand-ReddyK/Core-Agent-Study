@@ -10,6 +10,7 @@ from .curriculum import CurriculumMixin
 from .dashboard import DashboardMixin
 from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
+from .knowledge_packs import KnowledgePackMixin
 from .preflight import PreflightMixin
 from .recorder import RecorderMixin
 from .sources import SourceMixin
@@ -18,6 +19,7 @@ from .verification import VerificationMixin
 
 
 class Study(
+    KnowledgePackMixin,
     SourceMixin,
     StorageMixin,
     VerificationMixin,

@@ -451,6 +451,7 @@ class GlossaryMixin:
                 else:
                     clean_avoid.append(item)
             source_list = list(dict.fromkeys(sources or []))
+            pack_binding = None if backfill else self.content_pack_binding(target, active)
             entry = {
                 "term": term.strip() if isinstance(term, str) else term,
                 "aliases": clean_aliases,
@@ -484,6 +485,7 @@ class GlossaryMixin:
                 "target": target,
                 "content_id": content_id,
                 "status": "draft",
+                **({"knowledge_pack": pack_binding} if pack_binding else {}),
             }
             if backfill:
                 data["backfill"] = True
@@ -507,6 +509,11 @@ class GlossaryMixin:
                 "status": "draft",
                 "legacy": False,
                 "sources": source_list,
+                **({
+                    "pack_id": pack_binding.get("pack_id"),
+                    "pack_revision": pack_binding.get("revision"),
+                    "pack_digest": pack_binding.get("digest"),
+                } if pack_binding else {}),
                 "data": {
                     "subject": subject_id,
                     "term": entry["term"],
@@ -519,6 +526,7 @@ class GlossaryMixin:
                     "introduced_in": entry.get("introduced_in"),
                     "event_id": event_id,
                     "session_id": active["id"] if not backfill else None,
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 "created_at": timestamp_iso,
                 "updated_at": timestamp_iso,

@@ -526,6 +526,97 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_source_capabilities_capability ON source_capabilities(capability);
         """,
     ),
+    (
+        7,
+        "reviewed knowledge packs: immutable revisions, independent reviews, normalized claims/dependencies, and content pack provenance",
+        """
+        CREATE TABLE IF NOT EXISTS knowledge_packs (
+            pack_id TEXT PRIMARY KEY,
+            target TEXT NOT NULL UNIQUE,
+            active_revision INTEGER,
+            latest_revision INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            data TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_packs_target ON knowledge_packs(target);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_packs_status ON knowledge_packs(status);
+        CREATE TABLE IF NOT EXISTS knowledge_pack_revisions (
+            pack_id TEXT NOT NULL REFERENCES knowledge_packs(pack_id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL,
+            revision_id TEXT NOT NULL UNIQUE,
+            schema_version INTEGER NOT NULL,
+            target TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            content_digest TEXT NOT NULL,
+            status TEXT NOT NULL,
+            author TEXT NOT NULL,
+            curriculum_fingerprint TEXT NOT NULL,
+            valid_until TEXT,
+            created_at TEXT NOT NULL,
+            reviewed_at TEXT,
+            published_at TEXT,
+            superseded_at TEXT,
+            status_reason TEXT,
+            stale_at TEXT,
+            stale_reason TEXT,
+            stale_by_correction TEXT,
+            source_checksums_json TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (pack_id, revision)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_pack_revisions_status ON knowledge_pack_revisions(pack_id, status);
+        CREATE TABLE IF NOT EXISTS knowledge_pack_reviews (
+            review_id TEXT PRIMARY KEY,
+            pack_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            content_digest TEXT NOT NULL,
+            reviewer_identity TEXT NOT NULL,
+            reviewer_kind TEXT NOT NULL,
+            fresh_context INTEGER NOT NULL,
+            decision TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            findings_json TEXT NOT NULL DEFAULT '[]',
+            data TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_pack_reviews_revision ON knowledge_pack_reviews(pack_id, revision, reviewed_at);
+        CREATE TABLE IF NOT EXISTS knowledge_pack_claims (
+            pack_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            claim_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            claim_type TEXT NOT NULL,
+            statement TEXT NOT NULL,
+            scope_json TEXT NOT NULL,
+            source_ids_json TEXT NOT NULL,
+            locators_json TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (pack_id, revision, claim_id),
+            FOREIGN KEY (pack_id, revision) REFERENCES knowledge_pack_revisions(pack_id, revision) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_pack_claims_source ON knowledge_pack_claims(pack_id, claim_type);
+        CREATE TABLE IF NOT EXISTS knowledge_pack_dependencies (
+            pack_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            relation TEXT NOT NULL,
+            target TEXT NOT NULL,
+            dep_pack_id TEXT NOT NULL,
+            dep_revision INTEGER,
+            dep_digest TEXT,
+            data TEXT NOT NULL,
+            PRIMARY KEY (pack_id, revision, position),
+            FOREIGN KEY (pack_id, revision) REFERENCES knowledge_pack_revisions(pack_id, revision) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_pack_dependencies_target ON knowledge_pack_dependencies(dep_pack_id, dep_revision);
+        ALTER TABLE content_items ADD COLUMN pack_id TEXT;
+        ALTER TABLE content_items ADD COLUMN pack_revision INTEGER;
+        ALTER TABLE content_items ADD COLUMN pack_digest TEXT;
+        CREATE INDEX IF NOT EXISTS idx_content_items_pack ON content_items(pack_id, pack_revision);
+        """,
+    ),
 )
 
 
@@ -1577,6 +1668,9 @@ class Repository:
             "stale_reason": row["stale_reason"],
             "stale_at": row["stale_at"],
             "stale_by_correction": row["stale_by_correction"],
+            "pack_id": row["pack_id"],
+            "pack_revision": row["pack_revision"],
+            "pack_digest": row["pack_digest"],
             "data": _loads(row["data"], {}),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -1596,17 +1690,24 @@ class Repository:
         sources = item.get("sources")
         if not isinstance(sources, list):
             sources = data.get("sources") or data.get("source_ids") or []
+        binding = data.get("knowledge_pack") if isinstance(data.get("knowledge_pack"), dict) else {}
+        pack_id = item.get("pack_id") or binding.get("pack_id")
+        pack_revision = item.get("pack_revision")
+        if pack_revision is None and binding.get("revision") is not None:
+            pack_revision = int(binding["revision"])
+        pack_digest = item.get("pack_digest") or binding.get("digest")
         self.conn.execute(
             "INSERT INTO content_items(content_id, content_type, target, session_id, path, status, legacy, "
             "sources_json, review_identity, review_reason, reviewed_at, quarantined_reason, stale_reason, "
-            "stale_at, stale_by_correction, data, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "stale_at, stale_by_correction, pack_id, pack_revision, pack_digest, data, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(content_id) DO UPDATE SET content_type=excluded.content_type, target=excluded.target, "
             "session_id=excluded.session_id, path=excluded.path, status=excluded.status, legacy=excluded.legacy, "
             "sources_json=excluded.sources_json, review_identity=excluded.review_identity, "
             "review_reason=excluded.review_reason, reviewed_at=excluded.reviewed_at, "
             "quarantined_reason=excluded.quarantined_reason, stale_reason=excluded.stale_reason, "
             "stale_at=excluded.stale_at, stale_by_correction=excluded.stale_by_correction, "
+            "pack_id=excluded.pack_id, pack_revision=excluded.pack_revision, pack_digest=excluded.pack_digest, "
             "data=excluded.data, updated_at=excluded.updated_at",
             (
                 content_id, str(item.get("content_type") or "note"), str(item.get("target") or ""),
@@ -1614,7 +1715,8 @@ class Repository:
                 1 if item.get("legacy") else 0, canonical_json(list(sources)),
                 item.get("review_identity"), item.get("review_reason"), item.get("reviewed_at"),
                 item.get("quarantined_reason"), item.get("stale_reason"), item.get("stale_at"),
-                item.get("stale_by_correction"), canonical_json(data), created_at, updated_at,
+                item.get("stale_by_correction"), pack_id, pack_revision, pack_digest,
+                canonical_json(data), created_at, updated_at,
             ),
         )
         return self.get_content_item(content_id)
@@ -1648,6 +1750,270 @@ class Repository:
 
     def register_legacy_content(self, timestamp: str | None = None) -> int:
         return backfill_legacy_content_conn(self.conn, self.store.root, timestamp=timestamp)
+
+    # -- reviewed knowledge packs ---------------------------------------
+    def _knowledge_pack_row(self, row: sqlite3.Row) -> dict:
+        record = json.loads(row["data"])
+        record["pack_id"] = row["pack_id"]
+        record["target"] = row["target"]
+        record["active_revision"] = row["active_revision"]
+        record["latest_revision"] = row["latest_revision"]
+        record["status"] = row["status"]
+        record["created_at"] = row["created_at"]
+        record["updated_at"] = row["updated_at"]
+        return record
+
+    def list_knowledge_packs(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM knowledge_packs ORDER BY target, pack_id"
+        ).fetchall()
+        return [self._knowledge_pack_row(row) for row in rows]
+
+    def get_knowledge_pack(self, pack_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM knowledge_packs WHERE pack_id = ?", (pack_id,)
+        ).fetchone()
+        return self._knowledge_pack_row(row) if row is not None else None
+
+    def save_knowledge_pack(self, record: dict) -> dict:
+        timestamp = iso(now_utc())
+        pack_id = record.get("pack_id")
+        target = record.get("target")
+        if not isinstance(pack_id, str) or not pack_id.strip():
+            raise StoreError("knowledge pack is missing pack_id")
+        if not isinstance(target, str) or not target.strip():
+            raise StoreError("knowledge pack is missing target")
+        existing = self.conn.execute(
+            "SELECT created_at FROM knowledge_packs WHERE pack_id = ?", (pack_id,)
+        ).fetchone()
+        record = json.loads(canonical_json(record))
+        record["pack_id"] = pack_id
+        record["target"] = target
+        record["active_revision"] = record.get("active_revision")
+        record["latest_revision"] = int(record.get("latest_revision") or 0)
+        record["status"] = str(record.get("status") or "draft")
+        record["created_at"] = existing["created_at"] if existing is not None else (
+            record.get("created_at") or timestamp
+        )
+        record["updated_at"] = record.get("updated_at") or timestamp
+        self.conn.execute(
+            "INSERT INTO knowledge_packs(pack_id, target, active_revision, latest_revision, status, data, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(pack_id) DO UPDATE SET target=excluded.target, "
+            "active_revision=excluded.active_revision, latest_revision=excluded.latest_revision, "
+            "status=excluded.status, data=excluded.data, updated_at=excluded.updated_at",
+            (
+                pack_id, target, record["active_revision"], record["latest_revision"],
+                record["status"], canonical_json(record), record["created_at"], record["updated_at"],
+            ),
+        )
+        return record
+
+    def _knowledge_pack_revision_row(self, row: sqlite3.Row) -> dict:
+        record = json.loads(row["data"])
+        record["pack_id"] = row["pack_id"]
+        record["revision"] = int(row["revision"])
+        record["revision_id"] = row["revision_id"]
+        record["schema_version"] = int(row["schema_version"])
+        record["target"] = row["target"]
+        record["digest"] = row["digest"]
+        record["content_digest"] = row["content_digest"]
+        record["status"] = row["status"]
+        record["author"] = row["author"]
+        record["curriculum_fingerprint"] = row["curriculum_fingerprint"]
+        record["valid_until"] = row["valid_until"]
+        record["created_at"] = row["created_at"]
+        record["reviewed_at"] = row["reviewed_at"]
+        record["published_at"] = row["published_at"]
+        record["superseded_at"] = row["superseded_at"]
+        record["status_reason"] = row["status_reason"]
+        record["stale_at"] = row["stale_at"]
+        record["stale_reason"] = row["stale_reason"]
+        record["stale_by_correction"] = row["stale_by_correction"]
+        record["source_checksums"] = _loads(row["source_checksums_json"], {})
+        return record
+
+    def list_knowledge_pack_revisions(self, pack_id: str | None = None,
+                                      status: str | None = None) -> list[dict]:
+        query = "SELECT * FROM knowledge_pack_revisions"
+        clauses = []
+        params: list = []
+        if pack_id is not None:
+            clauses.append("pack_id = ?")
+            params.append(pack_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY pack_id, revision"
+        return [
+            self._knowledge_pack_revision_row(row)
+            for row in self.conn.execute(query, params).fetchall()
+        ]
+
+    def get_knowledge_pack_revision(self, pack_id: str, revision: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM knowledge_pack_revisions WHERE pack_id = ? AND revision = ?",
+            (pack_id, int(revision)),
+        ).fetchone()
+        return self._knowledge_pack_revision_row(row) if row is not None else None
+
+    def save_knowledge_pack_revision(self, record: dict) -> dict:
+        pack_id = record.get("pack_id")
+        revision = record.get("revision")
+        if not isinstance(pack_id, str) or not pack_id.strip():
+            raise StoreError("knowledge pack revision is missing pack_id")
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+            raise StoreError("knowledge pack revision must be a positive integer")
+        record = json.loads(canonical_json(record))
+        claims = record.get("claims") if isinstance(record.get("claims"), list) else []
+        dependencies = record.get("dependencies") if isinstance(record.get("dependencies"), list) else []
+        self.conn.execute(
+            "INSERT INTO knowledge_pack_revisions(pack_id, revision, revision_id, schema_version, target, "
+            "digest, content_digest, status, author, curriculum_fingerprint, valid_until, created_at, "
+            "reviewed_at, published_at, superseded_at, status_reason, stale_at, stale_reason, "
+            "stale_by_correction, source_checksums_json, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(pack_id, revision) DO UPDATE SET revision_id=excluded.revision_id, "
+            "schema_version=excluded.schema_version, target=excluded.target, digest=excluded.digest, "
+            "content_digest=excluded.content_digest, status=excluded.status, author=excluded.author, "
+            "curriculum_fingerprint=excluded.curriculum_fingerprint, valid_until=excluded.valid_until, "
+            "reviewed_at=excluded.reviewed_at, published_at=excluded.published_at, "
+            "superseded_at=excluded.superseded_at, status_reason=excluded.status_reason, "
+            "stale_at=excluded.stale_at, stale_reason=excluded.stale_reason, "
+            "stale_by_correction=excluded.stale_by_correction, "
+            "source_checksums_json=excluded.source_checksums_json, data=excluded.data",
+            (
+                pack_id, revision, record.get("revision_id") or f"kpr-{pack_id}-r{revision}",
+                int(record.get("schema_version") or 1), str(record.get("target") or pack_id),
+                str(record.get("digest") or ""), str(record.get("content_digest") or ""),
+                str(record.get("status") or "draft"), str(record.get("author") or ""),
+                str(record.get("curriculum_fingerprint") or ""), record.get("valid_until"),
+                record.get("created_at") or iso(now_utc()), record.get("reviewed_at"),
+                record.get("published_at"), record.get("superseded_at"), record.get("status_reason"),
+                record.get("stale_at"), record.get("stale_reason"), record.get("stale_by_correction"),
+                canonical_json(record.get("source_checksums") or {}), canonical_json(record),
+            ),
+        )
+        self.conn.execute(
+            "DELETE FROM knowledge_pack_claims WHERE pack_id = ? AND revision = ?",
+            (pack_id, revision),
+        )
+        for position, claim in enumerate(claims):
+            if not isinstance(claim, dict):
+                continue
+            self.conn.execute(
+                "INSERT INTO knowledge_pack_claims(pack_id, revision, claim_id, position, claim_type, "
+                "statement, scope_json, source_ids_json, locators_json, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    pack_id, revision, str(claim.get("claim_id") or ""), position,
+                    str(claim.get("claim_type") or ""), str(claim.get("statement") or ""),
+                    canonical_json(claim.get("scope") or {}),
+                    canonical_json(claim.get("source_ids") or []),
+                    canonical_json(claim.get("locators") or []),
+                    canonical_json(claim),
+                ),
+            )
+        self.conn.execute(
+            "DELETE FROM knowledge_pack_dependencies WHERE pack_id = ? AND revision = ?",
+            (pack_id, revision),
+        )
+        for position, dependency in enumerate(dependencies):
+            if not isinstance(dependency, dict):
+                continue
+            self.conn.execute(
+                "INSERT INTO knowledge_pack_dependencies(pack_id, revision, position, relation, target, "
+                "dep_pack_id, dep_revision, dep_digest, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    pack_id, revision, position, str(dependency.get("relation") or "related"),
+                    str(dependency.get("target") or ""),
+                    str(dependency.get("pack_id") or dependency.get("target") or ""),
+                    dependency.get("revision"), dependency.get("digest"),
+                    canonical_json(dependency),
+                ),
+            )
+        return self.get_knowledge_pack_revision(pack_id, revision)
+
+    def list_knowledge_pack_reviews(self, pack_id: str | None = None,
+                                    revision: int | None = None) -> list[dict]:
+        query = "SELECT * FROM knowledge_pack_reviews"
+        clauses = []
+        params: list = []
+        if pack_id is not None:
+            clauses.append("pack_id = ?")
+            params.append(pack_id)
+        if revision is not None:
+            clauses.append("revision = ?")
+            params.append(int(revision))
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY pack_id, revision, created_at, rowid"
+        results = []
+        for row in self.conn.execute(query, params).fetchall():
+            record = json.loads(row["data"])
+            record.update({
+                "review_id": row["review_id"],
+                "pack_id": row["pack_id"],
+                "revision": int(row["revision"]),
+                "content_digest": row["content_digest"],
+                "reviewer_identity": row["reviewer_identity"],
+                "reviewer_kind": row["reviewer_kind"],
+                "fresh_context": bool(row["fresh_context"]),
+                "decision": row["decision"],
+                "reviewed_at": row["reviewed_at"],
+                "findings": _loads(row["findings_json"], []),
+                "created_at": row["created_at"],
+            })
+            results.append(record)
+        return results
+
+    def get_knowledge_pack_review(self, review_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM knowledge_pack_reviews WHERE review_id = ?", (review_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        record = json.loads(row["data"])
+        record.update({
+            "review_id": row["review_id"],
+            "pack_id": row["pack_id"],
+            "revision": int(row["revision"]),
+            "content_digest": row["content_digest"],
+            "reviewer_identity": row["reviewer_identity"],
+            "reviewer_kind": row["reviewer_kind"],
+            "fresh_context": bool(row["fresh_context"]),
+            "decision": row["decision"],
+            "reviewed_at": row["reviewed_at"],
+            "findings": _loads(row["findings_json"], []),
+            "created_at": row["created_at"],
+        })
+        return record
+
+    def save_knowledge_pack_review(self, record: dict) -> dict:
+        review_id = record.get("review_id")
+        if not isinstance(review_id, str) or not review_id.strip():
+            raise StoreError("knowledge pack review is missing review_id")
+        record = json.loads(canonical_json(record))
+        self.conn.execute(
+            "INSERT INTO knowledge_pack_reviews(review_id, pack_id, revision, content_digest, "
+            "reviewer_identity, reviewer_kind, fresh_context, decision, reviewed_at, findings_json, "
+            "data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(review_id) DO UPDATE SET content_digest=excluded.content_digest, "
+            "reviewer_identity=excluded.reviewer_identity, reviewer_kind=excluded.reviewer_kind, "
+            "fresh_context=excluded.fresh_context, decision=excluded.decision, "
+            "reviewed_at=excluded.reviewed_at, findings_json=excluded.findings_json, data=excluded.data",
+            (
+                review_id, str(record.get("pack_id") or ""), int(record.get("revision") or 0),
+                str(record.get("content_digest") or ""), str(record.get("reviewer_identity") or ""),
+                str(record.get("reviewer_kind") or "fresh_read_only_agent"),
+                1 if record.get("fresh_context") else 0, str(record.get("decision") or ""),
+                str(record.get("reviewed_at") or ""), canonical_json(record.get("findings") or []),
+                canonical_json(record), record.get("created_at") or iso(now_utc()),
+            ),
+        )
+        return self.get_knowledge_pack_review(review_id)
 
     def save_verification_run(self, record: dict) -> dict:
         verification_id = record.get("verification_id")
@@ -2014,6 +2380,9 @@ class StudyStore:
                 if version == 6 and backfill_sources:
                     from .sources import backfill_sources_conn
                     backfill_sources_conn(conn, self.root)
+                if version == 7 and backfill_sources:
+                    from .knowledge_packs import backfill_knowledge_packs_conn
+                    backfill_knowledge_packs_conn(conn, self.root)
             now = iso(now_utc())
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('created_at', ?)", (now,))
@@ -2162,6 +2531,32 @@ class StudyStore:
     def list_sources(self) -> list[dict]:
         with self._read_connection() as repo:
             return repo.list_sources()
+
+    def list_knowledge_packs(self) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_knowledge_packs()
+
+    def get_knowledge_pack(self, pack_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_knowledge_pack(pack_id)
+
+    def list_knowledge_pack_revisions(self, pack_id: str | None = None,
+                                      status: str | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_knowledge_pack_revisions(pack_id=pack_id, status=status)
+
+    def get_knowledge_pack_revision(self, pack_id: str, revision: int) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_knowledge_pack_revision(pack_id, revision)
+
+    def list_knowledge_pack_reviews(self, pack_id: str | None = None,
+                                    revision: int | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_knowledge_pack_reviews(pack_id=pack_id, revision=revision)
+
+    def get_knowledge_pack_review(self, review_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_knowledge_pack_review(review_id)
 
     def get_source(self, source_id: str) -> dict | None:
         with self._read_connection() as repo:

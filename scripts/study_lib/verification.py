@@ -279,13 +279,38 @@ class VerificationMixin:
         )
         if not include_legacy:
             items = [item for item in items if not item.get("legacy")]
-        return [dict(item, trusted=item.get("status") == "approved") for item in items]
+        if trusted_only:
+            items = [item for item in items if self.is_content_trusted(item)]
+        return [
+            dict(item, trusted=self.is_content_trusted(item) if item.get("status") == "approved" else False)
+            for item in items
+        ]
 
     def content_show(self, content_id: str) -> dict:
         item = self._repo().get_content_item(content_id)
         if item is None:
             raise ValueError(f"unknown content item {content_id!r}")
-        return dict(item, trusted=item.get("status") == "approved")
+        return dict(item, trusted=self.is_content_trusted(item))
+
+    def is_content_trusted(self, item: dict) -> bool:
+        """Approved content is trusted only while its recorded pack binding is current."""
+
+        if item.get("status") != "approved":
+            return False
+        data = item.get("data") or {}
+        binding = data.get("knowledge_pack") if isinstance(data.get("knowledge_pack"), dict) else None
+        if binding is None and item.get("pack_id"):
+            binding = {
+                "pack_id": item.get("pack_id"),
+                "revision": item.get("pack_revision"),
+                "digest": item.get("pack_digest"),
+            }
+        if binding is not None:
+            ok, _reasons = self.active_pack_trusted_for(
+                item.get("target") or "", binding,
+            )
+            return ok
+        return True
 
     def _content_status_map(self) -> dict[str, str]:
         return {
@@ -396,13 +421,17 @@ class VerificationMixin:
 
     def visible_glossary(self, subject_id: str) -> dict:
         data = self._read_glossary(subject_id)
-        statuses = self._content_status_map()
+        items = {
+            item["content_id"]: item
+            for item in self._repo().list_content_items(content_type="glossary_term")
+        }
         terms = []
         for entry in data.get("terms") or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("term"), str):
                 continue
             key = entry["term"].strip().casefold()
-            if statuses.get(f"glossary:{subject_id}:{key}") == "approved":
+            item = items.get(f"glossary:{subject_id}:{key}")
+            if item is not None and self.is_content_trusted(item):
                 terms.append(entry)
         return {
             "schema_version": data.get("schema_version", 1),
@@ -414,7 +443,7 @@ class VerificationMixin:
         items = self._repo().list_content_items(content_type="note", target=target)
         results = []
         for item in items:
-            if item.get("status") != "approved":
+            if not self.is_content_trusted(item):
                 continue
             data = item.get("data") or {}
             text = data.get("text")
@@ -445,7 +474,7 @@ class VerificationMixin:
         items = self._repo().list_content_items(content_type="artifact", target=target)
         results = []
         for item in items:
-            if item.get("status") != "approved":
+            if not self.is_content_trusted(item):
                 continue
             path = item.get("path")
             if path and (self.root / path).is_file():
@@ -456,7 +485,7 @@ class VerificationMixin:
         return {
             item["content_id"].split(":", 1)[1]
             for item in self._repo().list_content_items(content_type="flashcard")
-            if item.get("status") == "approved" and item["content_id"].startswith("card:")
+            if item["content_id"].startswith("card:") and self.is_content_trusted(item)
         }
 
     def _card_status(self, card_id: str) -> tuple[str | None, dict | None]:
@@ -1045,6 +1074,113 @@ class VerificationMixin:
             details.append(f"assessment event evidence {evidence_id} has no matching history entry")
         add("session_event_state_reconciliation", "Session, event, progress, and content state reconcile", details)
 
+        # 8. Reviewed knowledge-pack grounding for the target and all durable
+        # downstream content/assessments. Provisional instruction is allowed,
+        # but ungrounded durable work can never be verified through this path.
+        details = []
+        if True:
+            for target in targets:
+                if target not in self.index:
+                    continue
+                session_binding = None
+                if isinstance(session.get("knowledge_packs"), dict):
+                    session_binding = session["knowledge_packs"].get(target)
+                current = self.current_pack_binding(target)
+                if current is None:
+                    details.append(
+                        f"target {target} has no current trusted reviewed knowledge pack; "
+                        "provisional instruction is ungrounded and durable work cannot be verified/approved"
+                    )
+                    continue
+                if not isinstance(session_binding, dict):
+                    details.append(
+                        f"target {target} session has no trusted knowledge-pack binding "
+                        f"(current pack {current.get('pack_id')} r{current.get('revision')} "
+                        f"was not bound at session start); start a fresh session after publishing the pack"
+                    )
+                    continue
+                if (
+                    session_binding.get("pack_id") != current.get("pack_id")
+                    or int(session_binding.get("revision")) != int(current.get("revision"))
+                    or session_binding.get("digest") != current.get("digest")
+                ):
+                    details.append(
+                        f"target {target} session knowledge-pack binding "
+                        f"{session_binding.get('pack_id')} r{session_binding.get('revision')} does not match "
+                        f"current trusted pack {current.get('pack_id')} r{current.get('revision')}"
+                    )
+            for item in content_items:
+                target = item.get("target")
+                expected = None
+                if isinstance(session.get("knowledge_packs"), dict):
+                    expected = session["knowledge_packs"].get(target)
+                if expected is None:
+                    details.append(
+                        f"{item['content_id']}: durable content has no reviewed knowledge-pack grounding for {target}"
+                    )
+                    continue
+                data = item.get("data") or {}
+                binding = data.get("knowledge_pack") if isinstance(data.get("knowledge_pack"), dict) else None
+                if binding is None and item.get("pack_id"):
+                    binding = {
+                        "pack_id": item.get("pack_id"),
+                        "revision": item.get("pack_revision"),
+                        "digest": item.get("pack_digest"),
+                    }
+                if not isinstance(binding, dict):
+                    details.append(
+                        f"{item['content_id']}: missing knowledge-pack provenance"
+                    )
+                    continue
+                if (
+                    binding.get("pack_id") != expected.get("pack_id")
+                    or int(binding.get("revision") or 0) != int(expected.get("revision") or 0)
+                    or binding.get("digest") != expected.get("digest")
+                ):
+                    details.append(
+                        f"{item['content_id']}: knowledge-pack provenance does not match the "
+                        "session's bound trusted pack"
+                    )
+                if item.get("pack_id") and (
+                    item.get("pack_id") != binding.get("pack_id")
+                    or int(item.get("pack_revision") or 0) != int(binding.get("revision") or 0)
+                    or item.get("pack_digest") != binding.get("digest")
+                ):
+                    details.append(
+                        f"{item['content_id']}: normalized pack provenance columns disagree with payload"
+                    )
+            for event in assessment_events:
+                data = event.get("data") or {}
+                target = (event.get("targets") or [None])[0]
+                expected = None
+                if isinstance(session.get("knowledge_packs"), dict):
+                    expected = session["knowledge_packs"].get(target)
+                if expected is None:
+                    details.append(
+                        f"assessment event {event.get('event_id')}: no reviewed knowledge-pack grounding for {target}"
+                    )
+                    continue
+                binding = data.get("knowledge_pack")
+                if not isinstance(binding, dict):
+                    details.append(
+                        f"assessment event {event.get('event_id')}: missing knowledge-pack provenance"
+                    )
+                    continue
+                if (
+                    binding.get("pack_id") != expected.get("pack_id")
+                    or int(binding.get("revision") or 0) != int(expected.get("revision") or 0)
+                    or binding.get("digest") != expected.get("digest")
+                ):
+                    details.append(
+                        f"assessment event {event.get('event_id')}: knowledge-pack provenance does not "
+                        "match the session's bound trusted pack"
+                    )
+        add(
+            "knowledge_pack_grounding",
+            "Targets and all durable content/assessments are grounded in a current independently reviewed pack",
+            details,
+        )
+
         return checks
 
     def _subject_fingerprint(self, session: dict) -> str:
@@ -1072,6 +1208,9 @@ class VerificationMixin:
                 "target": item["target"],
                 "path": item.get("path"),
                 "sources": item.get("sources") or [],
+                "pack_id": item.get("pack_id"),
+                "pack_revision": item.get("pack_revision"),
+                "pack_digest": item.get("pack_digest"),
                 "status_class": status_class,
                 "data_checksum": data_checksum(data),
             }
@@ -1563,7 +1702,7 @@ class VerificationMixin:
 
     # -- correction propagation -----------------------------------------
     def correction(self, reason: str, *, content_ids=None, targets=None, paths=None,
-                   terms=None, evidence_ids=None, actor: str = "maintainer",
+                   terms=None, evidence_ids=None, packs=None, actor: str = "maintainer",
                    request_id: str | None = None) -> dict:
         reason_text = _clean_text(reason, "reason")
         actor_text = _clean_text(actor, "actor") or "maintainer"
@@ -1572,9 +1711,10 @@ class VerificationMixin:
         path_names = _normalize_list(paths)
         term_names = _normalize_list(terms)
         evidence_names = _normalize_list(evidence_ids)
-        if not any((content_ids, target_names, path_names, term_names, evidence_names)):
+        pack_names = _normalize_list(packs)
+        if not any((content_ids, target_names, path_names, term_names, evidence_names, pack_names)):
             raise ValueError(
-                "a correction requires at least one selector: --target, --content-id, --path, --term, or --evidence-id"
+                "a correction requires at least one selector: --target, --content-id, --path, --term, --evidence-id, or --pack"
             )
 
         def operation():
@@ -1586,6 +1726,80 @@ class VerificationMixin:
             items_by_id = {item["content_id"]: item for item in all_items}
             selected_ids: set[str] = set()
             explicit_targets: set[str] = set()
+            resolved_pack_ids: list[str] = []
+            selected_pack_ids: set[str] = set()
+            for pack_name in pack_names:
+                pack_id = self._pack_resolve_id(pack_name)
+                if tx.get_knowledge_pack(pack_id) is None:
+                    raise ValueError(f"unknown knowledge pack {pack_name!r}")
+                if pack_id not in resolved_pack_ids:
+                    resolved_pack_ids.append(pack_id)
+                selected_pack_ids.add(pack_id)
+            # Resolve reverse dependency closure among pack revisions so a pack
+            # correction also identifies dependent packs/topics and their content.
+            changed = True
+            while changed:
+                changed = False
+                for revision in tx.list_knowledge_pack_revisions():
+                    if revision.get("status") not in {"active", "reviewed"}:
+                        continue
+                    if revision["pack_id"] in selected_pack_ids:
+                        continue
+                    for dependency in revision.get("dependencies") or []:
+                        if not isinstance(dependency, dict):
+                            continue
+                        dep_pack = dependency.get("pack_id") or dependency.get("target")
+                        if dep_pack in selected_pack_ids:
+                            selected_pack_ids.add(revision["pack_id"])
+                            if revision["pack_id"] not in resolved_pack_ids:
+                                resolved_pack_ids.append(revision["pack_id"])
+                            changed = True
+                            break
+            for pack_id in sorted(selected_pack_ids):
+                pack_record = self._pack_get_record(pack_id)
+                pack_target = (pack_record or {}).get("target") or pack_id
+                if pack_target in self.index:
+                    explicit_targets.add(pack_target)
+                # Correction invalidates active/reviewed pack revisions too
+                # (automatic propagation may have already marked them stale).
+                for candidate in tx.list_knowledge_pack_revisions(pack_id=pack_id):
+                    if candidate.get("status") not in {"active", "reviewed"}:
+                        continue
+                    updated_pack_revision = dict(candidate)
+                    updated_pack_revision["status"] = "stale"
+                    updated_pack_revision["stale_at"] = now_iso
+                    updated_pack_revision["stale_reason"] = reason_text
+                    updated_pack_revision["status_reason"] = reason_text
+                    tx.save_knowledge_pack_revision(updated_pack_revision)
+                    pack_row = tx.get_knowledge_pack(pack_id)
+                    if pack_row is not None:
+                        pack_row = dict(pack_row)
+                        if pack_row.get("active_revision") == candidate["revision"]:
+                            pack_row["active_revision"] = None
+                        pack_row["status"] = "stale"
+                        pack_row["updated_at"] = now_iso
+                        tx.save_knowledge_pack(pack_row)
+                    tx.append_event({
+                        "event_id": uuid.uuid4().hex[:12],
+                        "timestamp": now_iso,
+                        "type": "knowledge_pack_stale",
+                        "message": (
+                            f"Knowledge pack {pack_id} r{candidate['revision']} marked stale by correction: "
+                            f"{reason_text}"
+                        ),
+                        "session_id": None,
+                        "mode": "standalone",
+                        "targets": [pack_target] if pack_target in self.index else [],
+                        "subjects": [self.index[pack_target][0]["id"]] if pack_target in self.index else [],
+                        "data": {
+                            "pack_id": pack_id,
+                            "target": pack_target,
+                            "revision": candidate["revision"],
+                            "reason": reason_text,
+                            "correction_id": correction_id,
+                            "stale_at": now_iso,
+                        },
+                    })
             for target in target_names:
                 self.require_targets([target])
                 explicit_targets.add(target)
@@ -1856,6 +2070,7 @@ class VerificationMixin:
                 "paths": path_names,
                 "terms": term_names,
                 "evidence_ids": evidence_names,
+                "pack_ids": resolved_pack_ids,
             }
             record = {
                 "schema_version": 1,
@@ -1864,6 +2079,7 @@ class VerificationMixin:
                 "actor": actor_text,
                 "reason": reason_text,
                 "scope": scope,
+                "pack_ids": resolved_pack_ids,
                 "affected_targets": sorted(affected_targets_all),
                 "affected_content": affected_content,
                 "stale_content_ids": stale_content_ids,
@@ -1910,6 +2126,7 @@ class VerificationMixin:
                     "stale_content_ids": stale_content_ids,
                     "stale_assessment_count": len(affected_assessments),
                     "affected_sessions": record["affected_sessions"],
+                    "pack_ids": resolved_pack_ids,
                     "review_schedule": review_schedule,
                 },
             })
@@ -2018,6 +2235,22 @@ class VerificationMixin:
                 errors.append(f"content item {content_id}: stale content requires stale_by_correction")
             if item.get("status") == "approved" and not item.get("review_identity"):
                 errors.append(f"content item {content_id}: approved content requires review identity")
+            data = item.get("data") or {}
+            binding = data.get("knowledge_pack") if isinstance(data.get("knowledge_pack"), dict) else None
+            expected_pack = (
+                binding.get("pack_id") if binding else None,
+                binding.get("revision") if binding else None,
+                binding.get("digest") if binding else None,
+            )
+            actual_pack = (
+                item.get("pack_id"),
+                item.get("pack_revision"),
+                item.get("pack_digest"),
+            )
+            if actual_pack != expected_pack:
+                errors.append(
+                    f"content item {content_id}: normalized knowledge-pack provenance disagrees with payload"
+                )
         verification_ids = set()
         for run in repo.list_verification_runs():
             verification_id = run.get("verification_id")

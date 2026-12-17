@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from study import Study, active_seconds, blank_progress, iso, main, write_json
+from tests.pack_fixtures import ensure_reviewed_pack
 
 def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
     session = study.current_session()
@@ -60,11 +61,17 @@ class StudyTestCase(unittest.TestCase):
         (self.root / "state/activity.jsonl").write_text("", encoding="utf-8")
         self.study = Study(self.root)
         self.study.sync()
+        with redirect_stdout(io.StringIO()):
+            ensure_reviewed_pack(self.study, TARGET)
+            ensure_reviewed_pack(self.study, NEXT)
+            ensure_reviewed_pack(self.study, "os.foundations.role")
 
     def tearDown(self):
         self.temporary.cleanup()
 
     def start_learn(self, target):
+        with redirect_stdout(io.StringIO()):
+            ensure_reviewed_pack(self.study, target)
         self.study.preflight(target)
         return self.study.start("learn", [target])
 
@@ -271,6 +278,9 @@ class StudyTestCase(unittest.TestCase):
         self.study.save_progress()
         milestone = next(item for item in self.study.suggestions() if item["action"] == "MILESTONE_INTERVIEW")
         self.assertEqual(len(milestone["targets"]), len(core))
+        with redirect_stdout(io.StringIO()):
+            for target in milestone["targets"]:
+                ensure_reviewed_pack(self.study, target)
         self.study.start("interview", milestone["targets"])
         result = self.study.gate("db", "interview-ready", 2, "Covered standard fundamentals")
         self.assertTrue(result["milestone_passed"])

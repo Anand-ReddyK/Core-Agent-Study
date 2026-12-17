@@ -44,9 +44,21 @@ class RecorderMixin:
                     raise _ReuseExistingSession(existing)
                 raise ValueError("a session is already active or paused; resume or finish it first")
             preflight_bindings = []
+            knowledge_pack_bindings = {}
             if mode == "learn":
                 for target in clean_targets:
                     record = self.validate_preflight_for_start(target, depth=depth)
+                    kp = record.get("knowledge_pack") or {}
+                    binding = None
+                    if kp.get("trusted") and kp.get("pack_id") and kp.get("revision") is not None:
+                        binding = {
+                            "pack_id": kp.get("pack_id"),
+                            "target": target,
+                            "revision": int(kp["revision"]),
+                            "digest": kp.get("digest"),
+                            "content_digest": kp.get("content_digest"),
+                        }
+                    knowledge_pack_bindings[target] = binding
                     preflight_bindings.append({
                         "target": target,
                         "preflight_id": record["preflight_id"],
@@ -56,7 +68,11 @@ class RecorderMixin:
                         "effective_depth": record["curriculum"]["depth"]["effective"],
                         "fingerprint": record["fingerprint"],
                         "decision": record["decision"],
+                        "knowledge_pack": binding,
                     })
+            else:
+                for target in clean_targets:
+                    knowledge_pack_bindings[target] = self.current_pack_binding(target)
             timestamp = iso(now_utc())
             session_id = f"{now_utc():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
             relative = Path("sessions") / f"{now_utc():%Y}" / f"{now_utc():%m}" / f"{session_id}.json"
@@ -76,6 +92,7 @@ class RecorderMixin:
                 "events": [],
                 "summary": None,
             }
+            session["knowledge_packs"] = knowledge_pack_bindings
             if mode == "learn":
                 depths = {item["depth"] for item in preflight_bindings}
                 session["preflights"] = preflight_bindings
@@ -130,7 +147,8 @@ class RecorderMixin:
             if not session or session["status"] != "active":
                 raise ValueError("notes require an active session")
             subject, topic, subtopic = self.index[target]
-            source_list = [str(item).strip() for item in (sources if sources is not None else subtopic.get("source_ids", [])) if str(item).strip()]
+            source_list = self.resolve_content_sources(target, sources, session)
+            pack_binding = self.content_pack_binding(target, session)
             path = self.root / "notes" / subject["id"] / topic["id"] / f"{target}.md"
             if not path.exists():
                 source_text = ", ".join(source_list)
@@ -148,6 +166,7 @@ class RecorderMixin:
                     "content_id": content_id,
                     "sources": source_list,
                     "status": "draft",
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 event_id=event_id,
             )
@@ -161,6 +180,11 @@ class RecorderMixin:
                 "status": "draft",
                 "legacy": False,
                 "sources": source_list,
+                **({
+                    "pack_id": pack_binding.get("pack_id"),
+                    "pack_revision": pack_binding.get("revision"),
+                    "pack_digest": pack_binding.get("digest"),
+                } if pack_binding else {}),
                 "data": {
                     "event_id": event_id,
                     "note_path": relative,
@@ -168,6 +192,7 @@ class RecorderMixin:
                     "sources": source_list,
                     "timestamp": iso(now_utc()),
                     "session_id": session["id"],
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 "created_at": iso(now_utc()),
                 "updated_at": iso(now_utc()),
@@ -185,7 +210,8 @@ class RecorderMixin:
             if not session or session["status"] != "active":
                 raise ValueError("flashcards require an active session")
             subject, topic, subtopic = self.index[target]
-            source_list = [str(item).strip() for item in (sources if sources is not None else subtopic.get("source_ids", [])) if str(item).strip()]
+            source_list = self.resolve_content_sources(target, sources, session)
+            pack_binding = self.content_pack_binding(target, session)
             card = {
                 "id": f"card-{uuid.uuid4().hex[:10]}",
                 "target": target,
@@ -208,6 +234,7 @@ class RecorderMixin:
                     "content_id": content_id,
                     "sources": source_list,
                     "status": "draft",
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 event_id=event_id,
             )
@@ -221,6 +248,11 @@ class RecorderMixin:
                 "status": "draft",
                 "legacy": False,
                 "sources": source_list,
+                **({
+                    "pack_id": pack_binding.get("pack_id"),
+                    "pack_revision": pack_binding.get("revision"),
+                    "pack_digest": pack_binding.get("digest"),
+                } if pack_binding else {}),
                 "data": {
                     "card_id": card["id"],
                     "front": card["front"],
@@ -229,6 +261,7 @@ class RecorderMixin:
                     "event_id": event_id,
                     "session_id": session["id"],
                     "created_at": card["created_at"],
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 "created_at": iso(now_utc()),
                 "updated_at": iso(now_utc()),
@@ -392,11 +425,8 @@ class RecorderMixin:
             if not session and not standalone:
                 raise ValueError("no active session; use --standalone for artifact-only activity")
             subject, topic, subtopic = self.index[target]
-            source_list = [
-                str(item).strip()
-                for item in (sources if sources is not None else subtopic.get("source_ids", []))
-                if str(item).strip()
-            ]
+            source_list = self.resolve_content_sources(target, sources, session)
+            pack_binding = self.content_pack_binding(target, session)
             evidence = json.loads(json.dumps(test_evidence)) if test_evidence is not None else None
             event_id = uuid.uuid4().hex[:12]
             content_id = f"artifact:{path}"
@@ -409,6 +439,7 @@ class RecorderMixin:
                     "sources": source_list,
                     "test_evidence": evidence,
                     "status": "draft",
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 event_id=event_id,
             )
@@ -422,6 +453,11 @@ class RecorderMixin:
                 "status": "draft",
                 "legacy": False,
                 "sources": source_list,
+                **({
+                    "pack_id": pack_binding.get("pack_id"),
+                    "pack_revision": pack_binding.get("revision"),
+                    "pack_digest": pack_binding.get("digest"),
+                } if pack_binding else {}),
                 "data": {
                     "path": path,
                     "target": target,
@@ -429,6 +465,7 @@ class RecorderMixin:
                     "sources": source_list,
                     "test_evidence": evidence,
                     "session_id": session["id"] if session else None,
+                    **({"knowledge_pack": pack_binding} if pack_binding else {}),
                 },
                 "created_at": iso(now_utc()),
                 "updated_at": iso(now_utc()),

@@ -1,6 +1,6 @@
 # CS Core usage guide
 
-A practical guide to the six study skills and how they fit together. You can ask naturally; naming a skill is optional. Launch your agent from the project root so it discovers the curriculum, recorder, and project instructions.
+A practical guide to the study and research skills and how they fit together. You can ask naturally; naming a skill is optional. Launch your agent from the project root so it discovers the curriculum, recorder, and project instructions.
 
 ## Fastest start
 
@@ -12,6 +12,13 @@ A practical guide to the six study skills and how they fit together. You can ask
 Open `artifacts/dashboard.html` for current evidence, recommendations, activity, visual lessons, and the condensed version of this guide.
 
 ## Skill directory
+
+### `research` — build trusted teaching packs
+
+- **What it does:** curates primary sources and builds validated, independently reviewed knowledge packs for curriculum targets; publishes reviewed revisions and propagates stale/correction invalidation.
+- **Use when:** creating or refreshing canonical teaching content, auditing provenance/freshness, or when a target has no current trusted pack.
+- **Example:** “Research and publish a reviewed pack for db.foundations.purpose using PostgreSQL 19 primary docs.”
+- **Good to know:** packs are subtopic-level and authoritative in `state/study.db`; review requires a fresh independent reviewer (`workflows/knowledge-pack-contract.md`) and maintainer publish. Without a trusted pack, lessons can teach only provisionally and durable work cannot be verified normally. See `KNOWLEDGE_PACKS.md`.
 
 ### `coach` — decide and coordinate
 
@@ -62,7 +69,7 @@ Each subject has an authoritative glossary in `state/study.db` (`db`, `oop`, `os
 
 Agents read the compact glossaries at the start of a relevant session, reuse canonical terms, and define any unlisted technical term briefly inline on first use. `learn` records newly taught terms with `study.py glossary add`; `revise` may repair or add missed terms; both can record reuse with `glossary use`. `interview`, `coach`, and `syllabus` only read the glossary. During interviews, wording is never scored: only conceptual accuracy matters.
 
-Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Only approved glossary terms are rendered; draft/quarantined/stale terms remain hidden until explicitly reviewed. Regenerate them from the SQLite glossary records; do not hand-edit generated pages or compatibility exports. See `STORAGE.md` for storage boundaries, verification/quarantine/corrections and source registry (schema v6), and rollback.
+Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Only approved glossary terms are rendered; draft/quarantined/stale terms remain hidden until explicitly reviewed. Regenerate them from the SQLite glossary records; do not hand-edit generated pages or compatibility exports. See `STORAGE.md` for storage boundaries, verification/quarantine/corrections, sources, reviewed knowledge packs (schema v7), and rollback.
 
 ## Example study-flow roadmaps
 

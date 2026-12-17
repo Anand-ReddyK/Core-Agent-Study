@@ -32,6 +32,7 @@ from study_lib.evidence import (  # noqa: E402
     validate_policy_evidence,
 )
 from study_lib.migration import verify_root  # noqa: E402
+from tests.pack_fixtures import ensure_reviewed_pack  # noqa: E402
 
 def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
     session = study.current_session()
@@ -90,12 +91,16 @@ class EvidenceTestCase(unittest.TestCase):
         (self.root / "state/activity.jsonl").write_text("", encoding="utf-8")
         self.study = Study(self.root)
         self.study.sync()
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
+            ensure_reviewed_pack(self.study, OTHER_TARGET)
 
     def tearDown(self):
         self.temporary.cleanup()
 
     def start_learn(self, target=TARGET):
         with quiet():
+            ensure_reviewed_pack(self.study, target)
             self.study.preflight(target)
         return self.study.start("learn", [target])
 
@@ -858,7 +863,7 @@ class EvidenceMigrationTests(unittest.TestCase):
         report = migrate_root(self.root)
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"][:3])
-        self.assertEqual(report["schema_version"], 6)
+        self.assertEqual(report["schema_version"], 7)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual((self.root / "state/progress.json").read_bytes(), source_progress_bytes)
         self.assertTrue(report["evidence_mapping"]["applied"])

@@ -72,6 +72,7 @@ class CurriculumMixin:
         errors.extend(self.validate_evidence())
         errors.extend(self.validate_verification())
         errors.extend(self.validate_sources())
+        errors.extend(self.validate_knowledge_packs())
         return errors
 
     def _import_changed_config(self) -> list[str]:
@@ -119,6 +120,8 @@ class CurriculumMixin:
                 for milestone in ("interview-ready", "prepared"):
                     gates.setdefault(milestone, {"passed": False, "attempts": []})
             self.save_progress()
+            if hasattr(self, "_invalidate_knowledge_packs_after_sync"):
+                self._invalidate_knowledge_packs_after_sync()
             return (added, archived)
 
         result = self._mutate("sync", operation, request_id=request_id)

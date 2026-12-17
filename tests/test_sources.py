@@ -37,6 +37,7 @@ from study_lib.sources import (  # noqa: E402
     validate_source_record,
 )
 from study_lib.store import SCHEMA_MIGRATIONS  # noqa: E402
+from tests.pack_fixtures import build_fixture_pack, ensure_reviewed_pack  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -246,7 +247,7 @@ class SourceMigrationTests(unittest.TestCase):
             conn.commit()
             conn.close()
             store = StudyStore(root)
-            self.assertEqual(store.schema_version(), 6)
+            self.assertEqual(store.schema_version(), 7)
             records = store.list_sources()
             self.assertEqual(len(records), 29)
             self.assertEqual(records[0]["id"], "AMAZON-SDE-TOPICS")
@@ -815,12 +816,15 @@ class SourceWorkflowIntegrationTests(unittest.TestCase):
         self.temporary, self.root = _make_root()
         self.study = Study(self.root)
         self.study.sync()
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
 
     def tearDown(self):
         self.temporary.cleanup()
 
     def start_learn(self):
         with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
             self.study.preflight(TARGET)
         return self.study.start("learn", [TARGET])
 
@@ -868,72 +872,79 @@ class SourceWorkflowIntegrationTests(unittest.TestCase):
         self.assertTrue(any("stale" in e for e in self.study.validate()))
 
     def test_knowledge_pack_claim_interface_rejects_unsupported_claims(self):
-        pack_path = self.root / "knowledge_packs" / f"{TARGET}.json"
-        pack_path.parent.mkdir(parents=True)
-        base = {
-            "schema_version": 1, "target": TARGET,
-            "core_concepts": [], "deferred_concepts": [],
-            "misconceptions": [], "assessment_prompts": [], "visuals": [],
-        }
-        # Valid registered source + scoped claim.
-        write_json(pack_path, {
-            **base,
-            "sources": ["POSTGRES-TUTORIAL"],
-            "claims": [{
-                "claim_id": "c1", "statement": "PostgreSQL supports joins.",
-                "claim_type": "technical_semantics",
-                "source_ids": ["POSTGRES-TUTORIAL"],
-                "scope": {"subject": "db"},
+        # Valid structured pack imports as a draft only (never active until
+        # independently reviewed and maintainer published).
+        valid = build_fixture_pack(self.study, TARGET, revision=2)
+        imported = self.study.import_knowledge_pack(valid)
+        self.assertEqual(imported["revision_record"]["status"], "draft")
+        self.assertEqual(imported["revision_record"]["revision"], 2)
+        schema = self.study.preflight(TARGET)["knowledge_pack"]
+        self.assertEqual(schema["integration_version"], 2)
+        self.assertEqual(schema["revision"], 1)  # active revision unchanged
+        self.assertTrue(schema["claim_validation"]["valid"])
+
+        def with_claim(**changes):
+            pack = build_fixture_pack(self.study, TARGET, revision=3)
+            pack["claims"][0].update(changes)
+            return pack
+
+        # Aggregator cannot prove implementation semantics even if listed.
+        bad = with_claim(
+            claim_type="implementation_behavior",
+            source_ids=["GFG-DBMS-QUESTIONS"],
+            scope={
+                "subject": "db", "topic": "relational concepts",
+                "api": "PostgreSQL", "api_version": "current",
+                "implementation": "PostgreSQL", "implementation_version": "current",
+            },
+        )
+        bad["sources"] = ["GFG-DBMS-QUESTIONS"]
+        bad["claims"][0]["locators"] = [{
+            "source_id": "GFG-DBMS-QUESTIONS",
+            "url": self.study.get_source("GFG-DBMS-QUESTIONS")["urls"][0],
+            "section": "Coverage page",
+        }]
+        with self.assertRaises(ValueError) as error:
+            self.study.import_knowledge_pack(bad)
+        message = str(error.exception)
+        self.assertTrue(
+            "capability" in message or "implementation_behavior" in message, message
+        )
+        self.assertIsNone(self.study._pack_get_revision(TARGET, 3))
+
+        # Generic textbook cannot prove OS/implementation-specific behavior.
+        generic = build_fixture_pack(self.study, TARGET, revision=3)
+        generic["sources"] = ["OSTEP"]
+        generic["claims"][0].update({
+            "claim_type": "implementation_behavior",
+            "source_ids": ["OSTEP"],
+            "scope": {
+                "subject": "db", "implementation": "Linux",
+                "implementation_version": "6.x",
+            },
+            "locators": [{
+                "source_id": "OSTEP", "url": self.study.get_source("OSTEP")["urls"][0],
+                "section": "Virtualization",
             }],
         })
-        with quiet():
-            record = self.study.preflight(TARGET)
-        pack = record["knowledge_pack"]
-        self.assertEqual(pack["status"], "available")
-        self.assertTrue(pack["claim_validation"]["valid"])
-        self.assertEqual(pack["claim_validation"]["claims"][0]["claim_id"], "c1")
-        self.assertIn("source_interface", pack["boundary"])
-        # Aggregator cannot prove implementation semantics even if listed in pack.
-        write_json(pack_path, {
-            **base,
-            "sources": ["GFG-DBMS-QUESTIONS"],
-            "claims": [{
-                "claim_id": "c2", "statement": "PostgreSQL implements MVCC this way.",
-                "claim_type": "implementation_behavior",
-                "source_ids": ["GFG-DBMS-QUESTIONS"],
-                "scope": {"subject": "db", "implementation": "PostgreSQL", "implementation_version": "current"},
-            }],
-        })
-        with quiet():
-            bad = self.study.preflight(TARGET)["knowledge_pack"]
-        self.assertEqual(bad["status"], "invalid")
-        self.assertFalse(bad["claim_validation"]["valid"])
-        self.assertTrue(any("capability" in e or "implementation_behavior" in e for e in bad["claim_validation"]["errors"]), bad["claim_validation"]["errors"])
-        # Generic textbook cannot prove OS-specific implementation behavior.
-        write_json(pack_path, {
-            **base, "target": TARGET, "sources": ["OSTEP"],
-            "claims": [{
-                "claim_id": "c3", "claim_type": "implementation_behavior",
-                "source_ids": ["OSTEP"],
-                "scope": {"subject": "os", "implementation": "Linux", "implementation_version": "6.x"},
-            }],
-        })
-        with quiet():
-            bad_generic = self.study.preflight(TARGET)["knowledge_pack"]
-        self.assertEqual(bad_generic["status"], "invalid")
-        self.assertFalse(bad_generic["claim_validation"]["valid"])
+        with self.assertRaises(ValueError) as error:
+            self.study.import_knowledge_pack(generic)
+        message = str(error.exception)
+        self.assertTrue(
+            "subject" in message or "implementation" in message or "capability" in message,
+            message,
+        )
+        self.assertIsNone(self.study._pack_get_revision(TARGET, 3))
+
         # Unregistered source ID is rejected (source-ID existence never auto-approves).
-        write_json(pack_path, {
-            **base, "sources": ["UNREGISTERED-SOURCE"],
-            "claims": [{
-                "claim_id": "c4", "claim_type": "technical_semantics",
-                "source_ids": ["UNREGISTERED-SOURCE"], "scope": {"subject": "db"},
-            }],
-        })
-        with quiet():
-            unreg = self.study.preflight(TARGET)["knowledge_pack"]
-        self.assertEqual(unreg["status"], "invalid")
-        self.assertIn("UNREGISTERED-SOURCE", unreg["error"])
+        unregistered = build_fixture_pack(self.study, TARGET, revision=3)
+        unregistered["sources"] = ["UNREGISTERED-SOURCE"]
+        unregistered["claims"][0]["source_ids"] = ["UNREGISTERED-SOURCE"]
+        unregistered["claims"][0]["locators"][0]["source_id"] = "UNREGISTERED-SOURCE"
+        with self.assertRaises(ValueError) as error:
+            self.study.import_knowledge_pack(unregistered)
+        self.assertIn("UNREGISTERED-SOURCE", str(error.exception))
+        self.assertIsNone(self.study._pack_get_revision(TARGET, 3))
 
     def test_verification_provenance_capabilities_claims_lifecycle_and_conflicts(self):
         session = self.start_learn()

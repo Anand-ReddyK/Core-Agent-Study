@@ -18,6 +18,7 @@ ALL_SCOPES = (
     "curriculum",
     "policy",
     "sources",
+    "knowledge_packs",
 )
 
 
@@ -86,4 +87,12 @@ def export_store(store: StudyStore, *, root: Path | None = None,
         md_path = root / "resources.md"
         atomic_text(md_path, render_resources_markdown(records))
         written.append(md_path)
+    if "knowledge_packs" in selected:
+        from .knowledge_packs import export_knowledge_packs_document, knowledge_pack_policy
+        with store._read_connection() as repo:
+            document = export_knowledge_packs_document(repo)
+        relative = knowledge_pack_policy(store.get_document("policy"))["export_path"]
+        path = root / relative
+        write_json(path, document)
+        written.append(path)
     return written

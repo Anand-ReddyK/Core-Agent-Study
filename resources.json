@@ -1936,6 +1936,343 @@
         "origin": "resources.md",
         "section": "Visual libraries and attribution"
       }
+    },
+    {
+      "schema_version": 1,
+      "id": "POSTGRES19-TRANSACTIONS",
+      "title": "",
+      "section": "Custom sources",
+      "authority_type": "primary_documentation",
+      "authority_label": "Primary documentation",
+      "evidence_quality": "primary",
+      "urls": [
+        "https://www.postgresql.org/docs/19/tutorial-transactions.html"
+      ],
+      "use": "PostgreSQL 19 primary documentation for transactions: atomicity, durability, isolation, and transaction blocks.",
+      "caution": "Applies to PostgreSQL 19 transaction behavior; verify against the target major version.",
+      "accessed_at": "2026-12-17",
+      "reviewed_at": "2026-12-17",
+      "review_by": null,
+      "review_identity": "independent-reviewer:glm-5.3-flash",
+      "review_reason": "Verified PostgreSQL 19 primary documentation page (section 3.4 Transactions), URL, version scope, capabilities, and PostgreSQL License attribution.",
+      "status": "active",
+      "legacy": false,
+      "subjects": [
+        "db"
+      ],
+      "apis": [
+        "PostgreSQL",
+        "SQL"
+      ],
+      "topics": [
+        "transactions",
+        "atomicity",
+        "durability",
+        "isolation",
+        "savepoints"
+      ],
+      "implementation": "PostgreSQL",
+      "implementation_scope": "PostgreSQL 19 server transaction behavior and SQL transaction commands",
+      "version_scope": "PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions",
+      "versions": [
+        "19"
+      ],
+      "capabilities": [
+        "technical_semantics",
+        "implementation_behavior",
+        "coverage"
+      ],
+      "suitable_uses": [
+        "technical explanations within declared subject/API/implementation/version scope",
+        "implementation-specific behavior only when implementation and version scope match",
+        "coverage mapping"
+      ],
+      "unsuitable_uses": [
+        "claims outside declared subjects/APIs/implementation/version scope",
+        "employer requirements or frequency statistics",
+        "performance claims not explicitly scoped to a capable primary source",
+        "quantitative claims not explicitly supported by primary evidence",
+        "default-value claims without scoped primary evidence",
+        "exclusivity claims without scoped primary evidence"
+      ],
+      "licence": {
+        "name": "PostgreSQL License",
+        "url": "https://www.postgresql.org/about/licence/",
+        "attribution_notes": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt."
+      },
+      "conflicts": [],
+      "superseded_by": null,
+      "provenance": {
+        "origin": "source add",
+        "section": "Custom sources"
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "POSTGRES19-WAL",
+      "title": "",
+      "section": "Custom sources",
+      "authority_type": "primary_documentation",
+      "authority_label": "Primary documentation",
+      "evidence_quality": "primary",
+      "urls": [
+        "https://www.postgresql.org/docs/19/wal-intro.html"
+      ],
+      "use": "PostgreSQL 19 primary documentation for write-ahead logging: WAL records, write-ahead ordering, REDO crash recovery, and point-in-time recovery.",
+      "caution": "Applies to PostgreSQL 19 WAL behavior; not a general SQL standard or an audit-log specification.",
+      "accessed_at": "2026-12-17",
+      "reviewed_at": "2026-12-17",
+      "review_by": null,
+      "review_identity": "independent-reviewer:glm-5.3-flash",
+      "review_reason": "Verified PostgreSQL 19 primary documentation page (section 28.3 Write-Ahead Logging), URL, version scope, capabilities, and PostgreSQL License attribution.",
+      "status": "active",
+      "legacy": false,
+      "subjects": [
+        "db"
+      ],
+      "apis": [
+        "PostgreSQL",
+        "SQL"
+      ],
+      "topics": [
+        "write-ahead log",
+        "WAL",
+        "crash recovery",
+        "durability",
+        "point-in-time recovery"
+      ],
+      "implementation": "PostgreSQL",
+      "implementation_scope": "PostgreSQL 19 write-ahead logging and recovery behavior",
+      "version_scope": "PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions",
+      "versions": [
+        "19"
+      ],
+      "capabilities": [
+        "technical_semantics",
+        "implementation_behavior",
+        "coverage"
+      ],
+      "suitable_uses": [
+        "technical explanations within declared subject/API/implementation/version scope",
+        "implementation-specific behavior only when implementation and version scope match",
+        "coverage mapping"
+      ],
+      "unsuitable_uses": [
+        "claims outside declared subjects/APIs/implementation/version scope",
+        "employer requirements or frequency statistics",
+        "performance claims not explicitly scoped to a capable primary source",
+        "quantitative claims not explicitly supported by primary evidence",
+        "default-value claims without scoped primary evidence",
+        "exclusivity claims without scoped primary evidence"
+      ],
+      "licence": {
+        "name": "PostgreSQL License",
+        "url": "https://www.postgresql.org/about/licence/",
+        "attribution_notes": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt."
+      },
+      "conflicts": [],
+      "superseded_by": null,
+      "provenance": {
+        "origin": "source add",
+        "section": "Custom sources"
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "POSTGRES19-WAL-RELIABILITY",
+      "title": "",
+      "section": "Custom sources",
+      "authority_type": "primary_documentation",
+      "authority_label": "Primary documentation",
+      "evidence_quality": "primary",
+      "urls": [
+        "https://www.postgresql.org/docs/19/wal-reliability.html"
+      ],
+      "use": "PostgreSQL 19 primary documentation for reliability: nonvolatile storage of committed data, full-page WAL images, and storage/corruption protections.",
+      "caution": "Applies to PostgreSQL 19 reliability behavior; hardware/filesystem configuration caveats are version and environment specific.",
+      "accessed_at": "2026-12-17",
+      "reviewed_at": "2026-12-17",
+      "review_by": null,
+      "review_identity": "independent-reviewer:glm-5.3-flash",
+      "review_reason": "Verified PostgreSQL 19 primary documentation page (section 28.1 Reliability), URL, version scope, capabilities, and PostgreSQL License attribution.",
+      "status": "active",
+      "legacy": false,
+      "subjects": [
+        "db"
+      ],
+      "apis": [
+        "PostgreSQL",
+        "SQL"
+      ],
+      "topics": [
+        "reliability",
+        "nonvolatile storage",
+        "full page writes",
+        "checksums"
+      ],
+      "implementation": "PostgreSQL",
+      "implementation_scope": "PostgreSQL 19 reliability mechanisms and WAL full-page writes",
+      "version_scope": "PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions",
+      "versions": [
+        "19"
+      ],
+      "capabilities": [
+        "technical_semantics",
+        "implementation_behavior",
+        "coverage"
+      ],
+      "suitable_uses": [
+        "technical explanations within declared subject/API/implementation/version scope",
+        "implementation-specific behavior only when implementation and version scope match",
+        "coverage mapping"
+      ],
+      "unsuitable_uses": [
+        "claims outside declared subjects/APIs/implementation/version scope",
+        "employer requirements or frequency statistics",
+        "performance claims not explicitly scoped to a capable primary source",
+        "quantitative claims not explicitly supported by primary evidence",
+        "default-value claims without scoped primary evidence",
+        "exclusivity claims without scoped primary evidence"
+      ],
+      "licence": {
+        "name": "PostgreSQL License",
+        "url": "https://www.postgresql.org/about/licence/",
+        "attribution_notes": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt."
+      },
+      "conflicts": [],
+      "superseded_by": null,
+      "provenance": {
+        "origin": "source add",
+        "section": "Custom sources"
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "POSTGRES-LICENCE",
+      "title": "",
+      "section": "Custom sources",
+      "authority_type": "licence_documentation",
+      "authority_label": "Primary licence documentation",
+      "evidence_quality": "primary",
+      "urls": [
+        "https://www.postgresql.org/about/licence/"
+      ],
+      "use": "PostgreSQL project licence terms and attribution requirements for referencing or excerpting PostgreSQL documentation.",
+      "caution": "Licence terms are not technical-behavior evidence; consult the source page for full terms.",
+      "accessed_at": "2026-12-17",
+      "reviewed_at": "2026-12-17",
+      "review_by": null,
+      "review_identity": "independent-reviewer:glm-5.3-flash",
+      "review_reason": "Verified PostgreSQL licence page (accessed 2026-12-17) and attribution obligations.",
+      "status": "active",
+      "legacy": false,
+      "subjects": [],
+      "apis": [
+        "PostgreSQL"
+      ],
+      "topics": [
+        "licence",
+        "attribution",
+        "PostgreSQL License"
+      ],
+      "implementation": "PostgreSQL",
+      "implementation_scope": "PostgreSQL project licence terms",
+      "version_scope": "PostgreSQL licence page current at access date 2026-12-17",
+      "versions": [
+        "current"
+      ],
+      "capabilities": [
+        "licence",
+        "tooling"
+      ],
+      "suitable_uses": [
+        "licence terms and attribution requirements"
+      ],
+      "unsuitable_uses": [
+        "technical behavior or semantics",
+        "unrelated product capabilities"
+      ],
+      "licence": {
+        "name": "PostgreSQL License",
+        "url": "https://www.postgresql.org/about/licence/",
+        "attribution_notes": "PostgreSQL License is a liberal Open Source licence similar to BSD or MIT; retain copyright and permission notice for copies/substantial portions."
+      },
+      "conflicts": [],
+      "superseded_by": null,
+      "provenance": {
+        "origin": "source add",
+        "section": "Custom sources"
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "POSTGRES19-PRIVILEGES",
+      "title": "",
+      "section": "Custom sources",
+      "authority_type": "primary_documentation",
+      "authority_label": "Primary documentation",
+      "evidence_quality": "primary",
+      "urls": [
+        "https://www.postgresql.org/docs/19/ddl-priv.html"
+      ],
+      "use": "PostgreSQL 19 primary documentation for privileges: object ownership, GRANT/REVOKE, object privileges, and grant options.",
+      "caution": "Applies to PostgreSQL 19 privilege mechanics; application-level access policies and row security are separate topics.",
+      "accessed_at": "2026-12-17",
+      "reviewed_at": "2026-12-17",
+      "review_by": null,
+      "review_identity": "independent-reviewer:glm-5.3-flash",
+      "review_reason": "Verified PostgreSQL 19 primary documentation page (section 5.9 Privileges), URL, version scope, capabilities, and PostgreSQL License attribution.",
+      "status": "active",
+      "legacy": false,
+      "subjects": [
+        "db"
+      ],
+      "apis": [
+        "PostgreSQL",
+        "SQL"
+      ],
+      "topics": [
+        "privileges",
+        "access control",
+        "roles",
+        "GRANT",
+        "REVOKE"
+      ],
+      "implementation": "PostgreSQL",
+      "implementation_scope": "PostgreSQL 19 object ownership and privilege granting",
+      "version_scope": "PostgreSQL 19 documentation (19.0, accessed 2026-12-17); re-verify before relying on other major versions",
+      "versions": [
+        "19"
+      ],
+      "capabilities": [
+        "technical_semantics",
+        "implementation_behavior",
+        "coverage"
+      ],
+      "suitable_uses": [
+        "technical explanations within declared subject/API/implementation/version scope",
+        "implementation-specific behavior only when implementation and version scope match",
+        "coverage mapping"
+      ],
+      "unsuitable_uses": [
+        "claims outside declared subjects/APIs/implementation/version scope",
+        "employer requirements or frequency statistics",
+        "performance claims not explicitly scoped to a capable primary source",
+        "quantitative claims not explicitly supported by primary evidence",
+        "default-value claims without scoped primary evidence",
+        "exclusivity claims without scoped primary evidence"
+      ],
+      "licence": {
+        "name": "PostgreSQL License",
+        "url": "https://www.postgresql.org/about/licence/",
+        "attribution_notes": "PostgreSQL 19 Documentation, PostgreSQL Global Development Group; PostgreSQL License (BSD/MIT-like); retain the copyright notice for any excerpt."
+      },
+      "conflicts": [],
+      "superseded_by": null,
+      "provenance": {
+        "origin": "source add",
+        "section": "Custom sources"
+      }
     }
   ]
 }

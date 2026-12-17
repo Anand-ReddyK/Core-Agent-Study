@@ -1810,6 +1810,8 @@ class SourceMixin:
                  "authority_type": record.get("authority_type"),
                  "capabilities": record.get("capabilities") or []},
             )
+            if hasattr(self, "_invalidate_knowledge_packs_after_source_change"):
+                self._invalidate_knowledge_packs_after_source_change()
             self._mark_dirty("sources")
             return saved
 
@@ -1905,6 +1907,8 @@ class SourceMixin:
                 {"source_id": source_id, "changed_fields": sorted(changes),
                  "status": record.get("status")},
             )
+            if hasattr(self, "_invalidate_knowledge_packs_after_source_change"):
+                self._invalidate_knowledge_packs_after_source_change()
             self._mark_dirty("sources")
             return saved
 
@@ -1957,6 +1961,8 @@ class SourceMixin:
                 [], {"source_id": source_id, "previous_status": previous,
                      "status": status, "reviewer": reviewer.strip(), "reason": reason.strip()},
             )
+            if hasattr(self, "_invalidate_knowledge_packs_after_source_change"):
+                self._invalidate_knowledge_packs_after_source_change()
             self._mark_dirty("sources")
             return saved
 
@@ -2001,6 +2007,8 @@ class SourceMixin:
                 f"Imported {len(records)} source record(s) from resources.json",
                 [], {"count": len(records), "merge": bool(merge)},
             )
+            if hasattr(self, "_invalidate_knowledge_packs_after_source_change"):
+                self._invalidate_knowledge_packs_after_source_change()
             self._mark_dirty("sources")
             return export_sources_document(merged)
 

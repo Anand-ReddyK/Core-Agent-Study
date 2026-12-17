@@ -23,6 +23,7 @@ from study import (  # noqa: E402
     write_json,
 )
 from study_lib.store import StoreError  # noqa: E402
+from tests.pack_fixtures import build_fixture_pack, ensure_reviewed_pack  # noqa: E402
 
 def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
     session = study.current_session()
@@ -84,6 +85,9 @@ class PreflightTestCase(unittest.TestCase):
         (self.root / "state/activity.jsonl").write_text("", encoding="utf-8")
         self.study = Study(self.root)
         self.study.sync()
+        with quiet():
+            for target in (TARGET, NEXT, PREPARED_TARGET, SAFE_PRACTICAL_TARGET, OTHER_TARGET):
+                ensure_reviewed_pack(self.study, target)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -196,12 +200,16 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(sources["GFG-DBMS-QUESTIONS"]["evidence_quality"], "aggregator")
 
         knowledge = record["knowledge_pack"]
-        self.assertEqual(knowledge["status"], "not_available")
-        self.assertEqual(knowledge["integration_version"], 1)
-        self.assertIsNone(knowledge["pack"])
-        self.assertEqual(knowledge["boundary"]["expected_schema_version"], 1)
-        self.assertIn("core_concepts", knowledge["boundary"]["expected_sections"])
-        self.assertEqual(knowledge["fallback"]["strategy"], "curriculum_outcomes_plus_resources_md")
+        self.assertEqual(knowledge["status"], "trusted")
+        self.assertEqual(knowledge["integration_version"], 2)
+        self.assertTrue(knowledge["trusted"])
+        self.assertEqual(knowledge["pack_id"], TARGET)
+        self.assertEqual(knowledge["revision"], 1)
+        self.assertEqual(knowledge["pack"]["pack_id"], TARGET)
+        self.assertEqual(knowledge["boundary"]["schema_version"], 1)
+        self.assertEqual(knowledge["boundary"]["integration_version"], 2)
+        self.assertEqual(knowledge["grounding"]["mode"], "reviewed_pack")
+        self.assertIsNone(knowledge["fallback"])
 
         glossary = record["glossary"]
         self.assertEqual(glossary["count"], 1)
@@ -234,6 +242,9 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(blueprint["items"][0]["outcome"], "interview_ready")
         self.assertEqual(blueprint["items"][0]["target_level"], 2)
         self.assertEqual(blueprint["items"][0]["kind"], "recall")
+        self.assertEqual(blueprint["items"][0]["knowledge_pack_grounding"], "reviewed_pack")
+        self.assertEqual(blueprint["items"][0]["knowledge_pack_claim_ids"], ["C-TEST-1"])
+        self.assertEqual(blueprint["knowledge_pack"]["pack_id"], TARGET)
 
         pacing = record["pacing"]
         self.assertEqual(pacing["budget_minutes"], 30)
@@ -391,6 +402,9 @@ class PreflightTestCase(unittest.TestCase):
         refreshed = self.study.preflight(TARGET)
         self.assertEqual(refreshed["version"], 2)
         self.assertIn("integrity and concurrency", refreshed["curriculum"]["outcomes"]["interview_ready"])
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
+        self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed outcome lesson")
 
@@ -404,6 +418,8 @@ class PreflightTestCase(unittest.TestCase):
             self.study.start("learn", [TARGET])
         self.assertIn("stale", str(error.exception))
         self.assertIn("sources", str(error.exception))
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed source lesson")
@@ -416,6 +432,8 @@ class PreflightTestCase(unittest.TestCase):
         with self.assertRaises(ValueError) as error:
             self.study.start("learn", [TARGET])
         self.assertIn("sources", str(error.exception))
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed source ids lesson")
@@ -451,6 +469,8 @@ class PreflightTestCase(unittest.TestCase):
         with self.assertRaises(ValueError) as error:
             self.study.start("learn", [TARGET])
         self.assertIn("target_definition", str(error.exception))
+        with quiet():
+            ensure_reviewed_pack(self.study, TARGET)
         refreshed = self.study.preflight(TARGET)
         self.assertTrue(refreshed["curriculum"]["safe_practical"])
         self.assertEqual(refreshed["curriculum"]["depth"]["effective"], "prepared")
@@ -695,6 +715,7 @@ class PreflightTestCase(unittest.TestCase):
             "active_seconds": None,
             "segments": [{"started_at": "2026-01-01T00:00:00Z", "ended_at": None}],
             "events": [],
+            "knowledge_packs": {TARGET: self.study.current_pack_binding(TARGET)},
             "summary": None,
         }
         study.write_session(legacy)
@@ -897,67 +918,79 @@ class PreflightTestCase(unittest.TestCase):
 
     def test_knowledge_pack_integration_boundary_and_staleness(self):
         initial = self.study.preflight(TARGET)
-        self.assertEqual(initial["knowledge_pack"]["status"], "not_available")
-        self.assertEqual(initial["knowledge_pack"]["integration_version"], 1)
-        self.assertEqual(initial["knowledge_pack"]["provider"], None)
-        self.assertEqual(
-            initial["knowledge_pack"]["fallback"]["strategy"],
-            "curriculum_outcomes_plus_resources_md",
-        )
-        self.assertEqual(
-            initial["knowledge_pack"]["boundary"]["file_convention"],
-            "knowledge_packs/<subtopic-id>.json",
-        )
+        section = initial["knowledge_pack"]
+        self.assertEqual(section["status"], "trusted")
+        self.assertEqual(section["integration_version"], 2)
+        self.assertEqual(section["provider"], "sqlite-knowledge-pack")
+        self.assertEqual(section["pack_id"], TARGET)
+        self.assertEqual(section["revision"], 1)
+        self.assertTrue(section["trusted"])
+        self.assertEqual(section["grounding"]["mode"], "reviewed_pack")
+        self.assertEqual(section["pack"]["target"], TARGET)
+        self.assertTrue(section["claim_validation"]["valid"])
+        self.assertEqual(section["claim_validation"]["claims"][0]["supported"], True)
+        # A new draft revision is stored but does not replace the active pack
+        # until independently reviewed and published by a maintainer.
+        record = build_fixture_pack(self.study, TARGET, revision=2)
+        record["explanations"][0]["text"] += " Revised explanation."
+        imported = self.study.import_knowledge_pack(record)
+        self.assertEqual(imported["revision_record"]["status"], "draft")
+        still = self.study.preflight(TARGET)
+        self.assertEqual(still["knowledge_pack"]["revision"], 1)
+        self.assertTrue(still["knowledge_pack"]["trusted"])
+        # Invalid content cannot be imported (atomic validation).
+        bad = build_fixture_pack(self.study, TARGET, revision=3)
+        bad["claims"][0]["source_ids"] = ["UNKNOWN-SOURCE"]
+        with self.assertRaises(ValueError) as error:
+            self.study.import_knowledge_pack(bad)
+        self.assertIn("UNKNOWN-SOURCE", str(error.exception))
+        self.assertIsNone(self.study._pack_get_revision(TARGET, 3))
 
-        pack_path = self.root / "knowledge_packs" / f"{TARGET}.json"
-        pack_path.parent.mkdir(parents=True)
-        write_json(pack_path, {
-            "schema_version": 1,
-            "target": TARGET,
-            "core_concepts": [{"id": "pack:dbms", "statement": "DBMS responsibilities"}],
-            "deferred_concepts": [],
-            "sources": [{"id": "POSTGRES-TUTORIAL"}],
-            "misconceptions": ["DBMS is the same as a file"],
-            "assessment_prompts": ["Explain DBMS purpose"],
-            "visuals": ["comparison-grid"],
-        })
+        # Publish revision 2 -> existing preflight is stale on knowledge_pack.
+        review = {
+            "schema_version": 1, "pack_id": TARGET, "revision": 2,
+            "content_digest": imported["revision_record"]["content_digest"],
+            "reviewer": {"identity": "fresh-pack-reviewer-2", "kind": "fresh_read_only_agent", "fresh_context": True},
+            "decision": "approve", "reviewed_at": "2026-12-17T12:00:00Z",
+            "checks": [{"id": "technical_truth", "passed": True, "notes": "ok"}], "findings": [],
+        }
+        self.study.review_knowledge_pack(TARGET, 2, review)
+        self.study.publish_knowledge_pack(TARGET, 2, "maintainer-test", "publish revised fixture")
         with self.assertRaises(ValueError) as error:
             self.study.start("learn", [TARGET])
         self.assertIn("knowledge_pack", str(error.exception))
         refreshed = self.study.preflight(TARGET)
-        self.assertEqual(refreshed["knowledge_pack"]["status"], "available")
-        self.assertEqual(refreshed["knowledge_pack"]["provider"], "local-knowledge-pack")
-        self.assertEqual(
-            refreshed["knowledge_pack"]["pack"]["core_concepts"][0]["id"],
-            "pack:dbms",
-        )
-        self.assertEqual(refreshed["knowledge_pack"]["path"], f"knowledge_packs/{TARGET}.json")
-        self.assertTrue(refreshed["knowledge_pack"]["digest"])
+        self.assertEqual(refreshed["knowledge_pack"]["revision"], 2)
+        self.assertEqual(refreshed["knowledge_pack"]["status"], "trusted")
         session = self.study.start("learn", [TARGET])
         self.assertEqual(session["targets"], [TARGET])
+        self.assertEqual(session["knowledge_packs"][TARGET]["revision"], 2)
         finish_verified(self.study, "pack lesson")
 
-        # Changing the pack invalidates the current preflight.
-        pack = json.loads(pack_path.read_text(encoding="utf-8"))
-        pack["misconceptions"].append("DBMS equals SQL")
-        write_json(pack_path, pack)
-        with self.assertRaises(ValueError) as error:
-            self.study.start("learn", [TARGET])
-        self.assertIn("knowledge_pack", str(error.exception))
-        self.study.preflight(TARGET)
+        # Quarantining the active revision makes the pack untrusted: preflight
+        # falls back to provisional instruction and normal verification refuses.
+        self.study.quarantine_knowledge_pack(TARGET, "withdrawn for fixture test", actor="maintainer-test")
+        fallback = self.study.preflight(TARGET)
+        self.assertEqual(fallback["knowledge_pack"]["status"], "quarantined")
+        self.assertFalse(fallback["knowledge_pack"]["trusted"])
+        self.assertIsNone(fallback["knowledge_pack"]["pack"])
+        self.assertEqual(fallback["knowledge_pack"]["grounding"]["mode"], "provisional_ungrounded")
+        provisional = self.study.start("learn", [TARGET])
+        self.assertIsNone(provisional["knowledge_packs"][TARGET])
+        self.study.note(TARGET, "Provisionally taught fact.", sources=["POSTGRES-TUTORIAL"])
+        self.study.assess(TARGET, 2, "Purpose?", "Tentative", "recall", 0, None)
+        checked = self.study.verify_session()
+        checks = {item["id"]: item for item in checked["automated_checks"]}
+        self.assertFalse(checks["knowledge_pack_grounding"]["passed"])
+        self.assertIn("no current trusted reviewed knowledge pack", " ".join(checks["knowledge_pack_grounding"]["details"]))
+        self.assertEqual(self.study.finish("interrupted", interrupted=True)["status"], "interrupted")
 
-        # Invalid pack is reported through the boundary without crashing preflight.
-        write_json(pack_path, {"schema_version": 2, "target": TARGET})
-        invalid = self.study.preflight(TARGET)
-        self.assertEqual(invalid["knowledge_pack"]["status"], "invalid")
-        self.assertIsNone(invalid["knowledge_pack"]["pack"])
-        self.assertIn("error", invalid["knowledge_pack"])
-        self.assertEqual(
-            invalid["knowledge_pack"]["fallback"]["strategy"],
-            "curriculum_outcomes_plus_resources_md",
-        )
-        self.study.start("learn", [TARGET])
-        finish_verified(self.study, "invalid pack fallback")
+        # A fresh reviewed/published revision restores trust.
+        ensured = ensure_reviewed_pack(self.study, TARGET)
+        self.assertTrue(ensured)
+        restored = self.study.preflight(TARGET)
+        self.assertEqual(restored["knowledge_pack"]["status"], "trusted")
+        self.assertTrue(restored["knowledge_pack"]["trusted"])
 
     def test_cli_documentation_parity(self):
         agents = (PROJECT / "AGENTS.md").read_text(encoding="utf-8")

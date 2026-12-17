@@ -18,6 +18,7 @@ from .evidence import (
     SCENARIO_STATUSES,
 )
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
+from .knowledge_packs import PACK_STATUSES
 from .preflight import PREFLIGHT_DEPTHS
 from .sources import (
     AUTHORITY_TYPES,
@@ -424,6 +425,236 @@ def run_source(study, args) -> int:
     raise ValueError(f"unknown source action {action}")
 
 
+def register_research_parser(sub) -> None:
+    research = sub.add_parser(
+        "research", help="research workflow: draft, validate, independently review, publish, and export knowledge packs"
+    )
+    actions = research.add_subparsers(dest="research_action", required=True)
+
+    listing = actions.add_parser("list", help="list knowledge packs with effective trust/freshness status")
+    listing.add_argument("--subject")
+    listing.add_argument("--status", choices=list(PACK_STATUSES))
+    listing.add_argument("--target")
+    listing.add_argument("--json", action="store_true")
+
+    show = actions.add_parser("show", help="show one knowledge pack with revisions, reviews, and trust state")
+    show.add_argument("--target", required=True)
+    show.add_argument("--revision", type=int, default=None)
+    show.add_argument("--json", action="store_true")
+
+    validate = actions.add_parser("validate", help="validate pack schema, claims, locators, licences, conflicts, and freshness")
+    validate.add_argument("--target", default=None)
+    validate.add_argument("--revision", type=int, default=None)
+    validate.add_argument("--file", default=None, help="validate an authored pack JSON file before import")
+    validate.add_argument("--json", action="store_true")
+
+    imp = actions.add_parser("import", help="import an authored knowledge pack JSON file as a new draft revision")
+    imp.add_argument("--file", required=True)
+    add_request_id(imp)
+
+    review = actions.add_parser("review", help="submit a fresh independent technical review result for a draft revision")
+    review.add_argument("--target", required=True)
+    review.add_argument("--revision", type=int, required=True)
+    review.add_argument("--reviewer-file", required=True)
+    review.add_argument("--json", action="store_true")
+    add_request_id(review)
+
+    publish = actions.add_parser("publish", help="maintainer publishes an independently reviewed revision as active/trusted")
+    publish.add_argument("--target", required=True)
+    publish.add_argument("--revision", type=int, required=True)
+    publish.add_argument("--maintainer", required=True)
+    publish.add_argument("--reason", required=True)
+    publish.add_argument("--json", action="store_true")
+    add_request_id(publish)
+
+    quarantine = actions.add_parser("quarantine", help="withdraw/quarantine a pack revision and invalidate dependents")
+    quarantine.add_argument("--target", required=True)
+    quarantine.add_argument("--revision", type=int, default=None)
+    quarantine.add_argument("--reason", required=True)
+    quarantine.add_argument("--actor", default="maintainer")
+    quarantine.add_argument("--json", action="store_true")
+    add_request_id(quarantine)
+
+    check = actions.add_parser("check", help="check pack trust, freshness, validation, and export-view freshness")
+    check.add_argument("--json", action="store_true")
+
+    export = actions.add_parser("export", help="emit deterministic knowledge_packs/export.json document")
+    export.add_argument("--output", default=None)
+
+    render = actions.add_parser("render", help="regenerate knowledge_packs/export.json from SQLite")
+    render.add_argument("--json", action="store_true")
+
+    restore = actions.add_parser("restore", help="transactionally import a knowledge_packs/export.json rollback document")
+    restore.add_argument("--file", required=True)
+    restore.add_argument("--merge", action="store_true")
+    add_request_id(restore)
+
+
+def run_research(study, args) -> int:
+    action = args.research_action
+    if action == "list":
+        items = study.knowledge_pack_list(
+            subject=args.subject, status=args.status, target=args.target,
+        )
+        if args.json:
+            print_json(items)
+        else:
+            for item in items:
+                print(
+                    f"{item['pack_id']}\t{item.get('status')}\t{item.get('effective_status')}\t"
+                    f"active={item.get('active_revision')}\tlatest={item.get('latest_revision')}"
+                )
+        return 0
+    if action == "show":
+        print_json(study.knowledge_pack_show(args.target, revision=args.revision))
+        return 0
+    if action == "validate":
+        if args.file:
+            if args.target or args.revision is not None:
+                raise ValueError("use either --file or --target/--revision for research validate")
+            path = Path(args.file)
+            if not path.is_absolute():
+                path = study.root / path
+            if not path.is_file():
+                raise ValueError(f"knowledge pack file does not exist: {args.file}")
+            try:
+                record = load_json(path)
+            except Exception as error:
+                raise ValueError(f"invalid knowledge pack JSON: {error}") from error
+            errors = study._pack_validate(record, check_sources_fresh=True)
+            result = {
+                "ok": not errors,
+                "file": args.file,
+                "pack_id": record.get("pack_id") if isinstance(record, dict) else None,
+                "target": record.get("target") if isinstance(record, dict) else None,
+                "errors": errors,
+            }
+        else:
+            if not args.target:
+                raise ValueError("research validate requires --target or --file")
+            result = study.knowledge_pack_validate(args.target, revision=args.revision)
+        if args.json:
+            print_json(result)
+        elif result["ok"]:
+            label = result.get("pack_id") or result.get("file")
+            print(f"OK: {label} validated")
+        if not result["ok"]:
+            raise ValueError("; ".join(result["errors"][:20]))
+        return 0
+    if action == "import":
+        path = Path(args.file)
+        if not path.is_absolute():
+            path = study.root / path
+        if not path.is_file():
+            raise ValueError(f"knowledge pack file does not exist: {args.file}")
+        try:
+            record = load_json(path)
+        except Exception as error:
+            raise ValueError(f"invalid knowledge pack JSON: {error}") from error
+        result = study.import_knowledge_pack(record, request_id=args.request_id)
+        print_json(result)
+        return 0
+    if action == "review":
+        path = Path(args.reviewer_file)
+        if not path.is_absolute():
+            path = study.root / path
+        if not path.is_file():
+            raise ValueError(f"knowledge pack reviewer result file does not exist: {args.reviewer_file}")
+        try:
+            result = load_json(path)
+        except Exception as error:
+            raise ValueError(f"invalid knowledge pack reviewer JSON: {error}") from error
+        outcome = study.review_knowledge_pack(
+            args.target, args.revision, result, request_id=args.request_id,
+        )
+        if args.json:
+            print_json(outcome)
+        else:
+            revision = outcome["revision_record"]
+            print(
+                f"Knowledge pack {revision['pack_id']} r{revision['revision']}: "
+                f"review {outcome['review']['decision']} -> status {revision['status']}"
+            )
+        return 0
+    if action == "publish":
+        outcome = study.publish_knowledge_pack(
+            args.target, args.revision, args.maintainer, args.reason,
+            request_id=args.request_id,
+        )
+        if args.json:
+            print_json(outcome)
+        else:
+            revision = outcome["revision_record"]
+            print(f"Knowledge pack {revision['pack_id']} r{revision['revision']} published as active")
+        return 0
+    if action == "quarantine":
+        outcome = study.quarantine_knowledge_pack(
+            args.target, args.reason, revision=args.revision, actor=args.actor,
+            request_id=args.request_id,
+        )
+        if args.json:
+            print_json(outcome)
+        else:
+            revision = outcome["revision_record"]
+            print(f"Knowledge pack {revision['pack_id']} r{revision['revision']} quarantined")
+        return 0
+    if action == "check":
+        result = study.check_knowledge_packs()
+        if args.json:
+            print_json(result)
+        elif result["ok"]:
+            print(
+                f"OK: {result['count']} knowledge pack(s), export view fresh, all active packs trusted"
+            )
+        if not result["ok"]:
+            problems = list(result["errors"])
+            for entry in result["stale_or_untrusted"]:
+                if not entry.get("trusted"):
+                    problems.append(
+                        f"{entry['pack_id']}: "
+                        + "; ".join(entry.get("reasons") or ["untrusted"])
+                    )
+            if not problems:
+                problems.append("knowledge pack check failed (untrusted or stale pack)")
+            raise ValueError("; ".join(problems[:20]))
+        return 0
+    if action == "render":
+        written = study.render_knowledge_packs()
+        if args.json:
+            print_json({"written": [str(path.relative_to(study.root)) for path in written]})
+        else:
+            for path in written:
+                print(path.relative_to(study.root))
+        return 0
+    if action == "export":
+        document = study.export_knowledge_packs_document()
+        if args.output:
+            output = Path(args.output)
+            if not output.is_absolute():
+                output = study.root / output
+            write_json(output, document)
+            print(output.relative_to(study.root) if output.is_relative_to(study.root) else output)
+        else:
+            print_json(document)
+        return 0
+    if action == "restore":
+        path = Path(args.file)
+        if not path.is_absolute():
+            path = study.root / path
+        if not path.is_file():
+            raise ValueError(f"knowledge pack export file does not exist: {args.file}")
+        try:
+            document = load_json(path)
+        except Exception as error:
+            raise ValueError(f"invalid knowledge pack export JSON: {error}") from error
+        result = study.restore_knowledge_packs(
+            document, merge=args.merge, request_id=args.request_id,
+        )
+        print_json({"inserted": result["inserted"], "count": len(result["document"].get("packs", []))})
+        return 0
+    raise ValueError(f"unknown research action {action}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -589,6 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
     correction.add_argument("--path", action="append", default=[])
     correction.add_argument("--term", action="append", default=[])
     correction.add_argument("--evidence-id", action="append", default=[])
+    correction.add_argument("--pack", action="append", default=[], help="knowledge pack ID/target whose dependent content/evidence must be re-evaluated")
     correction.add_argument("--actor", default="maintainer")
     correction.add_argument("--json", action="store_true")
     add_request_id(correction)
@@ -625,6 +857,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("dashboard")
     register_glossary_parser(sub)
     register_source_parser(sub)
+    register_research_parser(sub)
     return parser
 
 
@@ -789,6 +1022,7 @@ def main(argv=None, root: Path = ROOT) -> int:
                 paths=flatten_values(args.path),
                 terms=flatten_values(args.term),
                 evidence_ids=flatten_values(args.evidence_id),
+                packs=flatten_values(args.pack),
                 actor=args.actor,
                 request_id=args.request_id,
             )
@@ -820,6 +1054,8 @@ def main(argv=None, root: Path = ROOT) -> int:
             run_glossary(study, args)
         elif args.command == "source":
             run_source(study, args)
+        elif args.command == "research":
+            run_research(study, args)
     except (ValueError, KeyError, StoreError, sqlite3.Error, json.JSONDecodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
