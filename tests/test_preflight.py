@@ -394,14 +394,11 @@ class PreflightTestCase(unittest.TestCase):
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed outcome lesson")
 
-        # Source documentation change.
-        resources = self.root / "resources.md"
-        resources.write_text(
-            resources.read_text(encoding="utf-8").replace(
-                "- **Use:** Relational concepts, SQL queries, joins, aggregates, advanced SQL, and transactions.",
-                "- **Use:** Relational concepts, SQL queries, joins, aggregates, advanced SQL, transactions, and durability notes.",
-            ),
-            encoding="utf-8",
+        # Structured source record change (authoritative SQLite registry).
+        original_source = self.study.get_source("POSTGRES-TUTORIAL")
+        self.study.update_source(
+            "POSTGRES-TUTORIAL",
+            {"use": original_source["use"] + " Durability notes."},
         )
         with self.assertRaises(ValueError) as error:
             self.study.start("learn", [TARGET])
@@ -410,6 +407,7 @@ class PreflightTestCase(unittest.TestCase):
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed source lesson")
+        self.study.update_source("POSTGRES-TUTORIAL", {"use": original_source["use"]})
 
         # Curriculum source_ids change.
         rewrite_json("curriculum.json", lambda data: target_subtopic(data)["source_ids"].append("OSTEP"))

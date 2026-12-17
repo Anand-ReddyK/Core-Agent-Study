@@ -9,7 +9,7 @@ Use retrieval first and reading second. Revision is shorter and more targeted th
 
 ## Workflow
 
-1. Read `resources.md`, `workflows/session-protocol.md`, relevant notes, and flashcards through the CLI (`due-cards`); structured state lives in `state/study.db` and JSON files are derived exports.
+1. Read the source registry (`python3 scripts/study.py source list/show` or generated `resources.md`) and `workflows/session-protocol.md`, relevant notes, and flashcards through the CLI (`due-cards`); structured state lives in `state/study.db` and JSON files are derived exports.
 2. Get due material with `python3 scripts/study.py due-cards` and trusted notes with `python3 scripts/study.py notes --target <id>`. Draft, quarantined, and stale cards/notes/glossary entries are intentionally hidden from trusted revision views until approved. If the user names a topic, prioritize its approved notes and weak evidence even when its cards are not due.
 3. Read the compact glossary index for the subject(s) in scope before retrieving:
    ```bash

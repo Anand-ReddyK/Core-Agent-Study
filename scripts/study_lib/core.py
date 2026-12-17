@@ -12,11 +12,13 @@ from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
 from .preflight import PreflightMixin
 from .recorder import RecorderMixin
+from .sources import SourceMixin
 from .storage import StorageMixin
 from .verification import VerificationMixin
 
 
 class Study(
+    SourceMixin,
     StorageMixin,
     VerificationMixin,
     CurriculumMixin,

@@ -62,7 +62,7 @@ Each subject has an authoritative glossary in `state/study.db` (`db`, `oop`, `os
 
 Agents read the compact glossaries at the start of a relevant session, reuse canonical terms, and define any unlisted technical term briefly inline on first use. `learn` records newly taught terms with `study.py glossary add`; `revise` may repair or add missed terms; both can record reuse with `glossary use`. `interview`, `coach`, and `syllabus` only read the glossary. During interviews, wording is never scored: only conceptual accuracy matters.
 
-Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Only approved glossary terms are rendered; draft/quarantined/stale terms remain hidden until explicitly reviewed. Regenerate them from the SQLite glossary records; do not hand-edit generated pages or compatibility exports. See `STORAGE.md` for storage boundaries, verification/quarantine/corrections (schema v5), and rollback.
+Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Only approved glossary terms are rendered; draft/quarantined/stale terms remain hidden until explicitly reviewed. Regenerate them from the SQLite glossary records; do not hand-edit generated pages or compatibility exports. See `STORAGE.md` for storage boundaries, verification/quarantine/corrections and source registry (schema v6), and rollback.
 
 ## Example study-flow roadmaps
 
@@ -130,4 +130,4 @@ These are illustrative sequences, not mandatory scripts. `coach` can skip, reord
 - `coach` can refresh the dashboard and study recency context without manufacturing learning evidence.
 - `syllabus` changes curriculum structure, not historical scores.
 
-For numeric rules, see `policy.json`; for decision rules, see `RULEBOOK.md`; for agent routing, see `AGENTS.md`; for source provenance, see `resources.md`.
+For numeric rules, see `policy.json`; for decision rules, see `RULEBOOK.md`; for agent routing, see `AGENTS.md`; for source provenance and capabilities, query the SQLite source registry (`study.py source list/show`) or the generated `resources.md`/`resources.json` views.

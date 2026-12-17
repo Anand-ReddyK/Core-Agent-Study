@@ -607,38 +607,60 @@ class VerificationTestCase(unittest.TestCase):
 
     def test_reviewer_file_packet_cli_idempotency_and_knowledge_pack_sources(self):
         session = self.start_learn()
-        self.study.note(TARGET, "Pack-sourced note", sources=["PACK-CUSTOM"])
+        self.study.note(TARGET, "Pack-sourced note", sources=["POSTGRES-TUTORIAL"])
         self.study.assess(TARGET, 2, "Check", "answer", "recall", 0, None)
-        # Valid optional knowledge pack contributes approved source references.
+        # Valid optional knowledge pack references registered sources and
+        # validates claims through the capability interface.
         pack_path = self.root / "knowledge_packs" / f"{TARGET}.json"
         pack_path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(pack_path, {
+        valid_pack = {
             "schema_version": 1,
             "target": TARGET,
             "core_concepts": [{"id": "pack:dbms", "statement": "DBMS responsibilities"}],
             "deferred_concepts": [],
-            "sources": [{"id": "PACK-CUSTOM"}],
+            "sources": [{"id": "POSTGRES-TUTORIAL"}],
+            "claims": [{
+                "claim_id": "claim-dbms",
+                "statement": "PostgreSQL documents relational concepts and transactions.",
+                "claim_type": "technical_semantics",
+                "source_ids": ["POSTGRES-TUTORIAL"],
+                "scope": {"subject": "db"},
+            }],
             "misconceptions": [],
             "assessment_prompts": [],
             "visuals": [],
-        })
+        }
+        write_json(pack_path, valid_pack)
+        pack_record = self.study.preflight(TARGET)
+        self.assertEqual(pack_record["knowledge_pack"]["status"], "available")
+        self.assertTrue(pack_record["knowledge_pack"]["claim_validation"]["valid"])
         self.study.glossary_add(
             "db", "PackTerm", "A definition sourced from the pack.", "must-know",
-            TARGET, ["PACK-CUSTOM"],
+            TARGET, ["POSTGRES-TUTORIAL"],
         )
         pending = self.study.verify_session()
         checks = {check["id"]: check for check in pending["automated_checks"]}
         self.assertTrue(checks["provenance_sources"]["passed"], checks["provenance_sources"])
-        # Removing/invalidating the pack makes the source unapproved.
-        write_json(pack_path, {"schema_version": 2, "target": TARGET})
-        checks = {check["id"]: check for check in self.study.verify_session()["automated_checks"]}
-        self.assertFalse(checks["provenance_sources"]["passed"])
+        # Source-ID existence in an unregistered pack never approves a claim.
         write_json(pack_path, {
             "schema_version": 1, "target": TARGET,
             "core_concepts": [], "deferred_concepts": [],
-            "sources": [{"id": "PACK-CUSTOM"}], "misconceptions": [],
-            "assessment_prompts": [], "visuals": [],
+            "sources": [{"id": "PACK-CUSTOM"}],
+            "claims": [{
+                "claim_id": "bad-pack-claim", "claim_type": "technical_semantics",
+                "source_ids": ["PACK-CUSTOM"], "scope": {"subject": "db"},
+            }],
+            "misconceptions": [], "assessment_prompts": [], "visuals": [],
         })
+        invalid_pack = self.study.preflight(TARGET)
+        self.assertEqual(invalid_pack["knowledge_pack"]["status"], "invalid")
+        self.assertIn("PACK-CUSTOM", invalid_pack["knowledge_pack"]["error"])
+        self.assertFalse(invalid_pack["knowledge_pack"]["claim_validation"]["valid"])
+        # Invalidating the pack shape falls back cleanly without approving new sources.
+        write_json(pack_path, {"schema_version": 2, "target": TARGET})
+        invalid_shape = self.study.preflight(TARGET)
+        self.assertEqual(invalid_shape["knowledge_pack"]["status"], "invalid")
+        write_json(pack_path, valid_pack)
 
         # CLI packet and result file workflow.
         packet_path = self.root / "review-packet.json"
@@ -879,7 +901,7 @@ class VerificationTestCase(unittest.TestCase):
         write_json(legacy_root / session_record["path"], session_record)
         history_before = json.loads(json.dumps(entry["history"]))
         report = migrate_root(legacy_root)
-        self.assertEqual(report["schema_version"], 5)
+        self.assertEqual(report["schema_version"], 6)
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["inserted"]["content_items"], 4)
         store = StudyStore(legacy_root)

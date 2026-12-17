@@ -19,6 +19,13 @@ from .evidence import (
 )
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
 from .preflight import PREFLIGHT_DEPTHS
+from .sources import (
+    AUTHORITY_TYPES,
+    CLAIM_TYPES,
+    SOURCE_STATUSES,
+    build_source_record,
+    export_sources_document,
+)
 from .store import StoreError
 from .verification import CONTENT_STATUSES, CONTENT_TYPES
 
@@ -91,6 +98,330 @@ def build_test_evidence(root: Path, args) -> dict | None:
         evidence["tester"] = "recording-agent"
     evidence.setdefault("schema_version", 1)
     return evidence
+
+
+def parse_conflict_values(values) -> list[dict]:
+    conflicts = []
+    for raw in values or []:
+        parts = [part.strip() for part in str(raw).split("|")]
+        if len(parts) < 3 or not parts[0] or not parts[1] or not parts[2]:
+            raise ValueError(
+                f"invalid --conflict value {raw!r}; expected 'source_id|scope|resolution[|preferred]'"
+            )
+        item = {"source_id": parts[0], "scope": parts[1], "resolution": parts[2]}
+        if len(parts) > 3 and parts[3]:
+            item["preferred"] = parts[3]
+        conflicts.append(item)
+    return conflicts
+
+
+def register_source_parser(sub) -> None:
+    source = sub.add_parser("source", help="structured source registry commands")
+    actions = source.add_subparsers(dest="source_action", required=True)
+
+    listing = actions.add_parser("list", help="query registered sources by capability/scope")
+    listing.add_argument("--subject")
+    listing.add_argument("--topic")
+    listing.add_argument("--api")
+    listing.add_argument("--capability", choices=list(CLAIM_TYPES))
+    listing.add_argument("--authority-type", choices=list(AUTHORITY_TYPES))
+    listing.add_argument("--status", choices=list(SOURCE_STATUSES))
+    listing.add_argument("--stale", action="store_true", help="only stale/inactive sources")
+    listing.add_argument("--fresh", action="store_true", help="only fresh active sources")
+    listing.add_argument("--json", action="store_true")
+
+    show = actions.add_parser("show", help="show one source record as JSON")
+    show.add_argument("--id", required=True)
+
+    def add_common_source_flags(parser, *, defaults: bool):
+        parser.add_argument("--authority-type", choices=list(AUTHORITY_TYPES), required=defaults)
+        parser.add_argument("--authority-label")
+        parser.add_argument("--url", "--urls", action="append", default=[] if defaults else None)
+        parser.add_argument("--use", required=defaults)
+        parser.add_argument("--caution", default="" if defaults else None)
+        parser.add_argument("--section", default="Custom sources" if defaults else None)
+        parser.add_argument("--subject", "--subjects", action="append", default=[] if defaults else None)
+        parser.add_argument("--api", "--apis", action="append", default=[] if defaults else None)
+        parser.add_argument("--topic", "--topics", action="append", default=[] if defaults else None)
+        parser.add_argument("--implementation", default="general" if defaults else None)
+        parser.add_argument("--implementation-scope", default=None)
+        parser.add_argument("--version-scope", default="unspecified" if defaults else None)
+        parser.add_argument("--version", "--versions", action="append", default=[] if defaults else None)
+        parser.add_argument("--capability", "--capabilities", action="append", default=[] if defaults else None)
+        parser.add_argument("--suitable-use", "--suitable-uses", action="append", default=[] if defaults else None)
+        parser.add_argument("--unsuitable-use", "--unsuitable-uses", action="append", default=[] if defaults else None)
+        parser.add_argument("--licence-name", default="unspecified" if defaults else None)
+        parser.add_argument("--licence-url", default=None)
+        parser.add_argument("--attribution-notes", default=None)
+        parser.add_argument("--accessed-at", default=None)
+        parser.add_argument("--reviewed-at", default=None)
+        parser.add_argument("--review-by", default=None)
+        parser.add_argument("--conflict", action="append", default=[] if defaults else None)
+        parser.add_argument("--superseded-by", default=None)
+
+    add = actions.add_parser("add", help="add a structured source (new entries default to draft)")
+    add.add_argument("--id", required=True)
+    add_common_source_flags(add, defaults=True)
+    add.add_argument("--status", default="draft", choices=list(SOURCE_STATUSES))
+    add.add_argument("--reviewer", default=None)
+    add.add_argument("--reason", default=None)
+    add_request_id(add)
+
+    update = actions.add_parser("update", help="update metadata/lifecycle fields of a source")
+    update.add_argument("--id", required=True)
+    add_common_source_flags(update, defaults=False)
+    update.add_argument("--status", default=None, choices=list(SOURCE_STATUSES))
+    update.add_argument("--reviewer", default=None)
+    update.add_argument("--reason", default=None)
+    add_request_id(update)
+
+    status = actions.add_parser("set-status", help="explicit source lifecycle/review decision")
+    status.add_argument("--id", required=True)
+    status.add_argument("--status", required=True, choices=list(SOURCE_STATUSES))
+    status.add_argument("--reviewer", required=True)
+    status.add_argument("--reason", required=True)
+    status.add_argument("--superseded-by", default=None)
+    add_request_id(status)
+
+    check_claim = actions.add_parser("check-claim", help="validate scoped claim support against source capabilities")
+    check_claim.add_argument("--source", action="append", required=True)
+    check_claim.add_argument("--claim-type", required=True, choices=list(CLAIM_TYPES))
+    check_claim.add_argument("--subject")
+    check_claim.add_argument("--topic")
+    check_claim.add_argument("--api")
+    check_claim.add_argument("--api-version")
+    check_claim.add_argument("--implementation")
+    check_claim.add_argument("--implementation-version")
+    check_claim.add_argument("--json", action="store_true")
+
+    export = actions.add_parser("export", help="emit the reproducible resources.json document")
+    export.add_argument("--output", default=None)
+
+    render = actions.add_parser("render", help="generate resources.json and resources.md from SQLite")
+    actions.add_parser("check", help="check registry validity and generated view freshness").add_argument("--json", action="store_true")
+
+    imp = actions.add_parser("import", help="transactionally import a resources.json document")
+    imp.add_argument("--file", required=True)
+    imp.add_argument("--merge", action="store_true")
+    add_request_id(imp)
+
+
+def _source_changes_from_args(args) -> dict:
+    changes = {}
+    mapping = {
+        "authority_type": "authority_type",
+        "authority_label": "authority_label",
+        "use": "use",
+        "caution": "caution",
+        "section": "section",
+        "implementation": "implementation",
+        "implementation_scope": "implementation_scope",
+        "version_scope": "version_scope",
+        "accessed_at": "accessed_at",
+        "reviewed_at": "reviewed_at",
+        "review_by": "review_by",
+        "status": "status",
+        "superseded_by": "superseded_by",
+    }
+    for arg_name, field in mapping.items():
+        value = getattr(args, arg_name, None)
+        if value is not None:
+            changes[field] = value
+    list_mapping = {
+        "url": "urls",
+        "subject": "subjects",
+        "api": "apis",
+        "topic": "topics",
+        "version": "versions",
+        "capability": "capabilities",
+        "suitable_use": "suitable_uses",
+        "unsuitable_use": "unsuitable_uses",
+    }
+    for arg_name, field in list_mapping.items():
+        values = getattr(args, arg_name, None)
+        if values:
+            changes[field] = flatten_values(values)
+    conflicts = parse_conflict_values(getattr(args, "conflict", None))
+    if conflicts:
+        changes["conflicts"] = conflicts
+    licence_fields = {}
+    if getattr(args, "licence_name", None) is not None:
+        licence_fields["name"] = args.licence_name
+    if getattr(args, "licence_url", None) is not None:
+        licence_fields["url"] = args.licence_url
+    if getattr(args, "attribution_notes", None) is not None:
+        licence_fields["attribution_notes"] = args.attribution_notes
+    if licence_fields:
+        changes["licence"] = licence_fields
+    return changes
+
+
+def run_source(study, args) -> int:
+    action = args.source_action
+    if action == "list":
+        stale_filter = True if args.stale else (False if args.fresh else None)
+        if args.stale and args.fresh:
+            raise ValueError("--stale and --fresh cannot be combined")
+        items = study.list_sources(
+            subject=args.subject, topic=args.topic, api=args.api,
+            capability=args.capability, authority_type=args.authority_type,
+            status=args.status, stale=stale_filter,
+        )
+        if args.json:
+            print_json(items)
+        else:
+            for item in items:
+                flags = []
+                if item.get("stale"):
+                    flags.append("STALE")
+                print(
+                    f"{item['id']}\t{item.get('status')}\t{item.get('authority_type')}\t"
+                    f"{item.get('evidence_quality')}\t{','.join(item.get('capabilities') or [])}"
+                    + (f"\t{' '.join(flags)}" if flags else "")
+                )
+        return 0
+    if action == "show":
+        print_json(study.show_source(args.id))
+        return 0
+    if action == "add":
+        conflicts = parse_conflict_values(args.conflict)
+        change_args = dict(
+            source_id=args.id,
+            authority_type=args.authority_type,
+            authority_label=args.authority_label,
+            urls=flatten_values(args.url),
+            use=args.use,
+            caution=args.caution,
+            section=args.section,
+            subjects=flatten_values(args.subject),
+            apis=flatten_values(args.api),
+            topics=flatten_values(args.topic),
+            implementation=args.implementation,
+            implementation_scope=args.implementation_scope or "",
+            version_scope=args.version_scope,
+            versions=flatten_values(args.version),
+            capabilities=flatten_values(args.capability),
+            suitable_uses=flatten_values(args.suitable_use),
+            unsuitable_uses=flatten_values(args.unsuitable_use),
+            licence={
+                "name": args.licence_name,
+                "url": args.licence_url,
+                "attribution_notes": args.attribution_notes or "Cite the source and author; do not copy large excerpts; consult the source's own terms before reuse.",
+            },
+            accessed_at=args.accessed_at,
+            reviewed_at=args.reviewed_at,
+            review_by=args.review_by,
+            status=args.status,
+            review_identity=args.reviewer,
+            review_reason=args.reason,
+            conflicts=conflicts,
+            superseded_by=args.superseded_by,
+            provenance_origin="source add",
+        )
+        if args.status != "draft":
+            if not args.reviewer or not args.reason:
+                raise ValueError(f"status {args.status!r} requires --reviewer and --reason")
+            if change_args["reviewed_at"] is None:
+                change_args["reviewed_at"] = iso(now_utc())[:10]
+        record = build_source_record(**change_args)
+        saved = study.add_source(record, request_id=args.request_id)
+        print_json(saved)
+        return 0
+    if action == "update":
+        changes = _source_changes_from_args(args)
+        if args.status is not None and args.status != "draft":
+            if not args.reviewer or not args.reason:
+                raise ValueError(f"status {args.status!r} requires --reviewer and --reason")
+            changes.setdefault("review_identity", args.reviewer)
+            changes.setdefault("review_reason", args.reason)
+            changes.setdefault("reviewed_at", iso(now_utc())[:10])
+        elif args.reviewer is not None:
+            changes["review_identity"] = args.reviewer
+        if args.reason is not None:
+            changes["review_reason"] = args.reason
+        if "licence" in changes:
+            existing = study.get_source(args.id)
+            if existing is None:
+                raise ValueError(f"unknown source {args.id}")
+            changes["licence"] = {**(existing.get("licence") or {}), **changes["licence"]}
+        saved = study.update_source(args.id, changes, request_id=args.request_id)
+        print_json(saved)
+        return 0
+    if action == "set-status":
+        saved = study.set_source_status(
+            args.id, args.status, args.reviewer, args.reason,
+            superseded_by=args.superseded_by, request_id=args.request_id,
+        )
+        print_json(saved)
+        return 0
+    if action == "check-claim":
+        requirements = {"claim_type": args.claim_type}
+        for field in ("subject", "topic", "api", "api_version", "implementation", "implementation_version"):
+            value = getattr(args, field)
+            if value is not None:
+                requirements[field] = value
+        result = study.check_claim(requirements, flatten_values(args.source))
+        if args.json:
+            print_json(result)
+        elif result["supported"]:
+            print("Claim supported: " + ", ".join(result["source_ids"]))
+        else:
+            raise ValueError("; ".join(result["errors"]))
+        if not result["supported"]:
+            raise ValueError("; ".join(result["errors"]))
+        return 0
+    if action == "export":
+        document = export_sources_document(study._source_records())
+        if args.output:
+            output = Path(args.output)
+            if not output.is_absolute():
+                output = study.root / output
+            write_json(output, document)
+            print(output.relative_to(study.root) if output.is_relative_to(study.root) else output)
+        else:
+            print_json(document)
+        return 0
+    if action == "render":
+        for path in study.render_sources():
+            print(path.relative_to(study.root))
+        return 0
+    if action == "check":
+        result = study.check_source_views()
+        if args.json:
+            print_json(result)
+        elif result["ok"]:
+            print(f"OK: {result['count']} source record(s), generated views fresh")
+        else:
+            problems = []
+            if not result["resources_json"]["fresh"]:
+                problems.append("resources.json is stale/missing")
+            if not result["resources_md"]["fresh"]:
+                problems.append("resources.md is stale/missing")
+            problems.extend(result["registry_errors"])
+            raise ValueError("; ".join(problems[:20]))
+        if not result["ok"]:
+            problems = []
+            if not result["resources_json"]["fresh"]:
+                problems.append("resources.json is stale/missing")
+            if not result["resources_md"]["fresh"]:
+                problems.append("resources.md is stale/missing")
+            problems.extend(result["registry_errors"])
+            raise ValueError("; ".join(problems[:20]))
+        return 0
+    if action == "import":
+        path = Path(args.file)
+        if not path.is_absolute():
+            path = study.root / path
+        if not path.is_file():
+            raise ValueError(f"source import file does not exist: {args.file}")
+        try:
+            document = load_json(path)
+        except Exception as error:
+            raise ValueError(f"invalid source import JSON: {error}") from error
+        imported = study.import_sources(document, merge=args.merge, request_id=args.request_id)
+        print(f"Imported {len(imported.get('sources', []))} source record(s)")
+        return 0
+    raise ValueError(f"unknown source action {action}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -293,6 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_request_id(retime)
     sub.add_parser("dashboard")
     register_glossary_parser(sub)
+    register_source_parser(sub)
     return parser
 
 
@@ -486,6 +818,8 @@ def main(argv=None, root: Path = ROOT) -> int:
             print(study.generate_dashboard().relative_to(study.root))
         elif args.command == "glossary":
             run_glossary(study, args)
+        elif args.command == "source":
+            run_source(study, args)
     except (ValueError, KeyError, StoreError, sqlite3.Error, json.JSONDecodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2

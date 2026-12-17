@@ -579,33 +579,48 @@ class VerificationMixin:
 
     # -- verification checks -------------------------------------------
     def _approved_source_ids_for_target(self, target: str) -> set[str]:
-        known = set(self.source_ids())
-        if target in getattr(self, "index", {}):
-            try:
-                context, _digest = self._knowledge_pack_context(target)
-            except Exception:
-                context = None
-            if isinstance(context, dict) and context.get("status") == "available":
-                pack = context.get("pack") or {}
-                for entry in pack.get("sources") or []:
-                    if isinstance(entry, str) and entry.strip():
-                        known.add(entry.strip())
-                    elif isinstance(entry, dict):
-                        source_id = entry.get("id") or entry.get("source_id")
-                        if isinstance(source_id, str) and source_id.strip():
-                            known.add(source_id.strip())
-        return known
+        # A registered source ID only proves a claim when its capabilities and
+        # scope support that claim (see evaluate_claim_support). Knowledge-pack
+        # source IDs are not auto-approved: they must exist in the SQLite source
+        # registry and pass the same capability checks.
+        return self.active_source_ids()
 
     def all_approved_source_ids(self) -> set[str]:
-        known = set(self.source_ids())
-        pack_dir = self.root / "knowledge_packs"
-        if not pack_dir.is_dir():
-            return known
-        for path in pack_dir.glob("*.json"):
-            target = path.stem
-            if target in getattr(self, "index", {}):
-                known |= self._approved_source_ids_for_target(target)
-        return known
+        return self.active_source_ids()
+
+    def _validate_claim_metadata(self, claims, source_ids: list[str]) -> list[str]:
+        from .sources import evaluate_claim_support
+        errors: list[str] = []
+        registry = self._source_map()
+        if claims is None:
+            return errors
+        if isinstance(claims, dict):
+            claims = [claims]
+        if not isinstance(claims, list):
+            return ["content claims metadata must be a list or object"]
+        for index, claim in enumerate(claims):
+            if not isinstance(claim, dict):
+                errors.append(f"claim #{index + 1} must be an object")
+                continue
+            scope = claim.get("scope") if isinstance(claim.get("scope"), dict) else {}
+            requirements = {"claim_type": claim.get("claim_type")}
+            for key in ("subject", "topic", "api", "api_version", "implementation", "implementation_version"):
+                if key in claim and claim.get(key) is not None:
+                    requirements[key] = claim.get(key)
+                elif key in scope and scope.get(key) is not None:
+                    requirements[key] = scope.get(key)
+            if isinstance(claim.get("requirements"), dict):
+                requirements.update(claim["requirements"])
+            cited = claim.get("source_ids") or claim.get("sources") or source_ids
+            if isinstance(cited, str):
+                cited = [cited]
+            result = evaluate_claim_support(
+                registry, requirements, list(cited or []), as_of=now_utc(), policy=self.policy,
+            )
+            for error in result["errors"]:
+                prefix = claim.get("claim_id") or f"claim-{index + 1}"
+                errors.append(f"claim {prefix}: {error}")
+        return errors
 
     def _session_preflight_binding(self, session: dict, target: str) -> dict | None:
         for item in session.get("preflights") or []:
@@ -678,7 +693,9 @@ class VerificationMixin:
                 "details": details,
             })
 
-        # 1. Provenance and approved source references.
+        # 1. Provenance, source lifecycle/capability, and claim support.
+        from .sources import source_freshness, evaluate_claim_support
+        registry = self._source_map()
         details = []
         for item in content_items:
             sources = item.get("sources")
@@ -689,13 +706,88 @@ class VerificationMixin:
             if not isinstance(sources, list) or not sources:
                 details.append(f"{item['content_id']}: missing approved source references")
                 continue
-            allowed = self._approved_source_ids_for_target(item.get("target") or "")
-            unknown = [source for source in sources if source not in allowed]
+            source_ids = [str(source) for source in sources if isinstance(source, str) and source.strip()]
+            unknown = [source for source in source_ids if source not in registry]
             if unknown:
                 details.append(
-                    f"{item['content_id']}: unknown or unapproved source reference(s): {', '.join(map(str, unknown))}"
+                    f"{item['content_id']}: unknown or unapproved source reference(s): {', '.join(unknown)}"
                 )
-        add("provenance_sources", "Durable content has valid provenance and approved source references", details)
+            valid_sources = []
+            for source_id in source_ids:
+                source = registry.get(source_id)
+                if source is None:
+                    continue
+                if source.get("status") != "active":
+                    details.append(
+                        f"{item['content_id']}: source {source_id} status is {source.get('status')!r}, not active"
+                    )
+                    continue
+                freshness = source_freshness(source, policy=self.policy)
+                if freshness["stale"]:
+                    details.append(
+                        f"{item['content_id']}: source {source_id} is stale "
+                        f"({', '.join(freshness['reasons'])})"
+                    )
+                valid_sources.append(source)
+            # Conflicting sources cannot jointly support content.
+            source_set = {source.get("id") for source in valid_sources}
+            for source in valid_sources:
+                for conflict in source.get("conflicts") or []:
+                    if not isinstance(conflict, dict):
+                        continue
+                    target_id = conflict.get("source_id")
+                    if target_id in source_set and source.get("id") != target_id:
+                        details.append(
+                            f"{item['content_id']}: cites conflicting sources "
+                            f"{source.get('id')} and {target_id} ({conflict.get('scope')})"
+                        )
+            data = item.get("data") or {}
+            explicit_claims = data.get("claims")
+            if explicit_claims is None and "claim_type" in data:
+                claim = {
+                    "claim_type": data.get("claim_type"),
+                    **{
+                        key: data[key]
+                        for key in ("subject", "topic", "api", "api_version",
+                                    "implementation", "implementation_version")
+                        if key in data
+                    },
+                }
+                if isinstance(data.get("claim_scope"), dict):
+                    claim.update(data["claim_scope"])
+                explicit_claims = [claim]
+            if explicit_claims is not None:
+                for error in self._validate_claim_metadata(explicit_claims, source_ids):
+                    details.append(f"{item['content_id']}: {error}")
+            else:
+                target = item.get("target") or ""
+                subject_id = None
+                if target in getattr(self, "index", {}):
+                    subject_id = self.index[target][0]["id"]
+                technical_ok = False
+                for source in valid_sources:
+                    requirements = {"claim_type": "technical_semantics"}
+                    if subject_id:
+                        requirements["subject"] = subject_id
+                    support = evaluate_claim_support(
+                        registry, requirements, [source["id"]],
+                        as_of=now_utc(), policy=self.policy,
+                    )
+                    if support["supported"]:
+                        technical_ok = True
+                        break
+                if not technical_ok and item.get("content_type") == "artifact":
+                    technical_ok = any(
+                        set(source.get("capabilities") or [])
+                        & {"tooling", "licence", "learning_science"}
+                        for source in valid_sources
+                    )
+                if valid_sources and not technical_ok:
+                    details.append(
+                        f"{item['content_id']}: cited source(s) lack a scoped capability for the "
+                        "target subject (e.g., an aggregator/coverage-only source cannot prove technical content)"
+                    )
+        add("provenance_sources", "Durable content has valid provenance and capability-scoped approved source references", details)
 
         # 2. Mutual consistency of durable content.
         details = []
@@ -1011,6 +1103,7 @@ class VerificationMixin:
         })
 
     def build_review_packet(self, session_id: str | None = None, checks: list[dict] | None = None) -> dict:
+        from .sources import source_freshness
         tx = self._active_tx
         if tx is not None:
             session = self.current_session() if session_id is None else tx.get_session(session_id)
@@ -1023,6 +1116,11 @@ class VerificationMixin:
         sources = {}
         for source_id in sorted(self.source_ids()):
             sources[source_id] = self.source_links().get(source_id)
+        source_metadata = {
+            record["id"]: {**record, "freshness": source_freshness(record, policy=self.policy)}
+            for record in self._source_records()
+            if isinstance(record, dict) and record.get("id")
+        }
         packet = {
             "schema_version": verification_policy(self.policy).get("review_packet_schema_version", 1),
             "generated_at": iso(now_utc()),
@@ -1046,6 +1144,7 @@ class VerificationMixin:
                 for target in (session.get("targets") or []) if target in self.index
             },
             "sources": sources,
+            "source_metadata": source_metadata,
             "knowledge_packs": {
                 target: self._knowledge_pack_context(target)[0]
                 for target in (session.get("targets") or []) if target in self.index

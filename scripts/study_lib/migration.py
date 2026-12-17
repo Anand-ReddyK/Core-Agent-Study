@@ -17,6 +17,13 @@ from .evidence import (
     evidence_fingerprints,
     needs_evidence_mapping,
 )
+from .sources import (
+    export_sources_document,
+    import_missing_sources_tx,
+    load_legacy_source_records,
+    render_resources_markdown,
+    validate_source_registry,
+)
 from .store import (
     DEFAULT_DB_RELATIVE,
     SCHEMA_MIGRATIONS,
@@ -265,7 +272,8 @@ def inventory_documents(root: Path) -> dict:
             })
     content = [
         {"path": "notes/**", "format": "markdown", "destination": "durable human-readable content (not SQL)"},
-        {"path": "resources.md", "format": "markdown", "destination": "source registry content (not SQL)"},
+        {"path": "resources.md", "format": "markdown", "destination": "generated human-readable source registry view from SQLite (do not hand-edit)"},
+        {"path": "resources.json", "format": "json", "destination": "reproducible structured source registry compatibility export/migration input; authoritative sources live in SQLite"},
         {"path": "artifacts/lessons/**", "format": "html", "destination": "lesson artifacts (not SQL)"},
         {"path": "workflows/**", "format": "markdown", "destination": "agent workflow content (not SQL)"},
     ]
@@ -319,6 +327,7 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
             "glossary_terms": 0,
             "current_session": 0,
             "content_items": 0,
+            "sources": 0,
         }
         skipped = {
             "documents": 0,
@@ -329,6 +338,7 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
             "events": 0,
             "glossaries": 0,
             "current_session": 0,
+            "sources": 0,
         }
         differences: list[dict] = []
         reconciled: dict = {
@@ -372,6 +382,13 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
                 )
             else:
                 skipped["documents"] += 1
+
+        # Structured source registry migration from resources.json (preferred)
+        # or the original resources.md legacy input.
+        source_import = import_missing_sources_tx(tx, root)
+        inserted["sources"] += source_import["inserted"]
+        skipped["sources"] += source_import["skipped"]
+        differences.extend(source_import["differences"])
 
         # Progress subtopics, history, milestones and gate attempts.
         db_progress = tx.get_progress()
@@ -779,6 +796,133 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                         "normalized curriculum subtopic row disagrees with curriculum document",
                     )
     checks["configuration_curriculum_tables"] = curriculum_normalized_ok
+
+    # Structured source registry: normalized rows, capability/scope validation,
+    # and migration/view parity against resources.json (or legacy resources.md).
+    sources_normalized_ok = True
+    source_count = 0
+    source_view_fresh = True
+    with store._read_connection() as repo:
+        try:
+            source_rows = repo.conn.execute(
+                "SELECT * FROM sources ORDER BY position, source_id"
+            ).fetchall()
+        except sqlite3.Error:
+            source_rows = []
+            sources_normalized_ok = False
+            _append_difference(
+                differences, "sources", "table", "inconsistent",
+                "sources table is unavailable or unreadable",
+            )
+        source_records = []
+        for row in source_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if not isinstance(payload, dict) or payload.get("id") != row["source_id"]:
+                sources_normalized_ok = False
+                _append_difference(
+                    differences, "sources", str(row["source_id"]), "inconsistent",
+                    "normalized source row disagrees with its payload",
+                )
+                continue
+            if (
+                payload.get("authority_type") != row["authority_type"]
+                or payload.get("evidence_quality") != row["evidence_quality"]
+                or payload.get("status") != row["status"]
+                or payload.get("accessed_at") != row["accessed_at"]
+                or payload.get("reviewed_at") != row["reviewed_at"]
+                or payload.get("review_by") != row["review_by"]
+                or payload.get("implementation") != row["implementation"]
+                or (payload.get("licence") or {}).get("name") != row["license_name"]
+                or bool(payload.get("legacy")) != bool(row["legacy"])
+            ):
+                sources_normalized_ok = False
+                _append_difference(
+                    differences, "sources", str(row["source_id"]), "inconsistent",
+                    "normalized source columns disagree with payload",
+                )
+            for table, column, values in (
+                ("source_subjects", "subject_id", payload.get("subjects") or []),
+                ("source_apis", "api", payload.get("apis") or []),
+                ("source_topics", "topic", payload.get("topics") or []),
+                ("source_capabilities", "capability", payload.get("capabilities") or []),
+            ):
+                expected = [str(item) for item in values]
+                actual_rows = repo.conn.execute(
+                    f"SELECT {column} FROM {table} WHERE source_id = ? ORDER BY position",
+                    (row["source_id"],),
+                ).fetchall()
+                actual = [item[column] for item in actual_rows]
+                if actual != expected:
+                    sources_normalized_ok = False
+                    _append_difference(
+                        differences, "sources", f"{row['source_id']}:{table}", "inconsistent",
+                        f"normalized {table} rows disagree with source payload",
+                    )
+            source_records.append(payload)
+        source_count = len(source_records)
+        subject_ids = (
+            {subject.get("id") for subject in curriculum_doc.get("subjects", [])}
+            if isinstance(curriculum_doc, dict) else None
+        )
+        source_errors = validate_source_registry(source_records, subject_ids=subject_ids)
+        for error in source_errors:
+            checks["sources_valid"] = False
+            _append_difference(differences, "sources", "validation", "inconsistent", error)
+        checks["sources_valid"] = not source_errors
+        legacy_records, legacy_kind = load_legacy_source_records(root)
+        if legacy_kind == "resources.json":
+            db_by_id = {record["id"]: record for record in source_records}
+            legacy_by_id = {record["id"]: record for record in legacy_records}
+            _compare_section(differences, "source", legacy_by_id, db_by_id)
+            if legacy_by_id != db_by_id:
+                sources_normalized_ok = False
+            expected_doc = export_sources_document(source_records)
+            json_path = root / "resources.json"
+            if json_path.exists() and load_json(json_path) != expected_doc:
+                source_view_fresh = False
+                _append_difference(
+                    differences, "source_view", "resources.json", "changed",
+                    "resources.json differs from database source export",
+                )
+            md_path = root / "resources.md"
+            if md_path.exists():
+                try:
+                    expected_md = render_resources_markdown(source_records)
+                    if md_path.read_text(encoding="utf-8") != expected_md:
+                        source_view_fresh = False
+                        _append_difference(
+                            differences, "source_view", "resources.md", "changed",
+                            "resources.md differs from generated registry view",
+                        )
+                except OSError:
+                    source_view_fresh = False
+            else:
+                source_view_fresh = False
+                _append_difference(
+                    differences, "source_view", "resources.md", "missing",
+                    "generated resources.md is missing",
+                )
+        elif legacy_kind == "resources.md":
+            legacy_by_id = {record["id"]: record for record in legacy_records}
+            db_by_id = {record["id"]: record for record in source_records}
+            _compare_section(differences, "source", legacy_by_id, db_by_id)
+            if legacy_by_id != db_by_id:
+                sources_normalized_ok = False
+            md_path = root / "resources.md"
+            if md_path.exists():
+                current_md = md_path.read_text(encoding="utf-8")
+                if "generated from the authoritative source registry" in current_md:
+                    if current_md != render_resources_markdown(source_records):
+                        source_view_fresh = False
+                        _append_difference(
+                            differences, "source_view", "resources.md", "changed",
+                            "resources.md differs from generated registry view",
+                        )
+    checks["sources_normalized"] = sources_normalized_ok
+    checks["source_views_fresh"] = source_view_fresh
 
     # Progress subtopics and history parity.
     db_progress = store.get_progress()
@@ -1680,6 +1824,7 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "assessment_evidence": len(db_evidence),
         "assessment_recomputations": len(store.list_assessment_recomputations()),
         "content_items": content_count,
+        "sources": source_count,
         "verification_runs": len(store.list_verification_runs()),
         "verification_findings": len(store.list_findings()),
         "corrections": len(store.list_corrections()),
@@ -1737,7 +1882,7 @@ def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
     sidecars = [Path(str(temp) + "-wal"), Path(str(temp) + "-shm")]
     try:
         temp_store = StudyStore(root, initialize=False, db_path=temp)
-        temp_store.apply_migrations()
+        temp_store.apply_migrations(backfill_sources=False)
         import_result = _import_into_store(temp_store, root)
         parity = parity_report(root, store=temp_store)
         if not parity["ok"]:

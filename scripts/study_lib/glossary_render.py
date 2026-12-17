@@ -366,7 +366,7 @@ def _render_sources(source_ids: set[str], registry: dict[str, list[str]]) -> str
                     links.append(f'<a href="{esc(url)}" rel="noopener">{esc(url)}</a>')
                 else:
                     links.append(esc(url))
-            suffix = " · ".join(links) if links else "No URL registered in resources.md"
+            suffix = " · ".join(links) if links else "No URL registered in the source registry"
             items.append(f"<li>[{esc(source_id)}] — {suffix}</li>")
         body = f"<ul>{''.join(items)}</ul>"
     return (
@@ -383,7 +383,14 @@ def render_glossary_html(study, subject_id: str) -> str:
     title, _ = _subject_meta(study, subject_id)
     data = study.visible_glossary(subject_id)
     entries = _normalize_entries(data)
-    registry = _source_registry(study.root)
+    if hasattr(study, "_source_records"):
+        registry = {
+            record["id"]: list(record.get("urls") or [])
+            for record in study._source_records()
+            if isinstance(record, dict) and record.get("id")
+        }
+    else:
+        registry = _source_registry(study.root)
     source_ids = {source for entry in entries for source in entry["source_ids"]}
 
     subtopics = set()

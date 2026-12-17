@@ -4,7 +4,7 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 
 ## Before starting
 
-1. Read `resources.md` when creating or modifying content.
+1. Read the source registry before creating or modifying content: use `python3 scripts/study.py source list/show` (authoritative SQLite records; `resources.md` is generated and `resources.json` is the compatibility export). Respect authority types, capabilities, scope, freshness, licence, and conflicts; validate scoped claims with `source check-claim`.
 2. Run `python3 scripts/study.py status` and inspect the active session through `python3 scripts/study.py current` (authoritative state lives in `state/study.db`; `state/current_session.json` is a derived export).
 3. If a session is active or paused, offer to resume it or close it as interrupted. Do not silently start another. A same-target active learn session is reused by `learn` rather than duplicated.
 4. Run `python3 scripts/study.py suggest --available-minutes <minutes>` when the next action is not explicit.
@@ -28,7 +28,7 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 ## Verification, quarantine, and corrections
 
 - New durable `note`, `flashcard`, `glossary add`, and `artifact` records are `draft` (or `quarantined` after rejection/high findings) and excluded from trusted revision/reference views (`due-cards`, `notes`, `glossary list/show/search`, generated glossary pages, preflight notes/glossary context, dashboard note/artifact links, `flashcards-data.js`) until verification approves them.
-- Artifacts must include explicit passing structured test evidence (`--test-status passed --test-command ... --test-exit-code 0 --tester ... --tested-at ...` or `--test-evidence-file`). Record any misconception remediation or near-term review plan with `misconception` before finishing.
+- Artifacts must include explicit passing structured test evidence (`--test-status passed --test-command ... --test-exit-code 0 --tester ... --tested-at ...` or `--test-evidence-file`). Content provenance must reference registered active fresh sources with capabilities matching the target; aggregator/coverage-only sources cannot support technical content and quantitative/default/exclusivity/performance claims need scoped primary evidence. Record any misconception remediation or near-term review plan with `misconception` before finishing.
 - Legacy imported notes/cards/glossary/artifacts are explicitly registered `quarantined` with history preserved; approve or reject them with `content set-status --id ... --status ... --reviewer ... --reason ...`.
 - A later technical correction is a first-class operation: `correction --reason "..." --target <id>` (or `--content-id`, `--path`, `--term`, `--evidence-id`) marks dependent content stale, flags affected evidence for re-evaluation, recomputes metrics and review scheduling, regenerates learner-facing views, and preserves original sessions/history.
 

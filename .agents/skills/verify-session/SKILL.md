@@ -15,7 +15,7 @@ You are a fresh, independent, **read-only** technical reviewer. You did not auth
    ```
    If no packet exists, inspect the authoritative SQLite state read-only through `python3 scripts/study.py content list --json`, `notes --target <id> --json`, `status`, and the session/artifacts files named in the session.
 2. Check every durable content item in the session (`notes`, `flashcards`, `glossary_term`, `artifact`):
-   - Technical claims are supported by approved sources in `resources.md` (or the optional knowledge-pack boundary); no source ID is invented.
+   - Technical claims are supported by registered active fresh sources in the SQLite source registry whose capabilities and subject/API/implementation/version scope match the claim; no source ID is invented. Reject aggregator/coverage-only sources used for technical or implementation semantics, generic textbooks used alone for OS-specific behavior, stale/draft/quarantined/superseded/conflicting sources, and quantitative/default-value/exclusivity/performance statements lacking appropriately scoped primary evidence. Validate source-ID existence is not enough: check the cited capability/scope and any explicit/pack claims (`source show`, `source check-claim`).
    - Notes, cards, glossary definitions, artifacts, and assessments are mutually consistent and teach no known misconception.
    - Only preflight-approved core or previously verified concepts were assessed; deferred and preview-only material was not assessed.
    - Every artifact has explicit passing test evidence with command, exit code 0, tester, and timestamp.

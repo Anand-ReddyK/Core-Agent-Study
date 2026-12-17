@@ -472,6 +472,60 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_misconceptions_session ON misconceptions(session_id);
         """,
     ),
+    (
+        6,
+        "structured source registry with authority, capability, scope, licence, and freshness metadata",
+        """
+        CREATE TABLE IF NOT EXISTS sources (
+            source_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            authority_type TEXT NOT NULL,
+            evidence_quality TEXT NOT NULL,
+            status TEXT NOT NULL,
+            accessed_at TEXT NOT NULL,
+            reviewed_at TEXT,
+            review_by TEXT,
+            implementation TEXT NOT NULL,
+            license_name TEXT NOT NULL,
+            legacy INTEGER NOT NULL DEFAULT 0,
+            data TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sources_position ON sources(position);
+        CREATE INDEX IF NOT EXISTS idx_sources_status ON sources(status);
+        CREATE INDEX IF NOT EXISTS idx_sources_authority ON sources(authority_type);
+        CREATE INDEX IF NOT EXISTS idx_sources_evidence_quality ON sources(evidence_quality);
+        CREATE TABLE IF NOT EXISTS source_subjects (
+            source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            subject_id TEXT NOT NULL,
+            PRIMARY KEY (source_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_source_subjects_subject ON source_subjects(subject_id);
+        CREATE TABLE IF NOT EXISTS source_apis (
+            source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            api TEXT NOT NULL,
+            PRIMARY KEY (source_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_source_apis_api ON source_apis(api);
+        CREATE TABLE IF NOT EXISTS source_topics (
+            source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            PRIMARY KEY (source_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_source_topics_topic ON source_topics(topic);
+        CREATE TABLE IF NOT EXISTS source_capabilities (
+            source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            capability TEXT NOT NULL,
+            PRIMARY KEY (source_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS idx_source_capabilities_capability ON source_capabilities(capability);
+        """,
+    ),
 )
 
 
@@ -1428,6 +1482,83 @@ class Repository:
                     )
 
 
+    # -- structured source registry -------------------------------------
+    def _source_dict(self, row: sqlite3.Row) -> dict:
+        return json.loads(row["data"])
+
+    def list_sources(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM sources ORDER BY position, source_id"
+        ).fetchall()
+        return [self._source_dict(row) for row in rows]
+
+    def get_source(self, source_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM sources WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        return self._source_dict(row) if row is not None else None
+
+    def save_source(self, record: dict, *, position: int | None = None) -> dict:
+        timestamp = iso(now_utc())
+        source_id = record.get("id")
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise StoreError("source record is missing id")
+        existing = self.conn.execute(
+            "SELECT position, created_at FROM sources WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        if existing is not None:
+            if position is None:
+                position = existing["position"]
+            created_at = existing["created_at"]
+        else:
+            if position is None:
+                row = self.conn.execute(
+                    "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM sources"
+                ).fetchone()
+                position = int(row["next"])
+            created_at = timestamp
+        self.conn.execute(
+            "INSERT INTO sources(source_id, position, authority_type, evidence_quality, status, "
+            "accessed_at, reviewed_at, review_by, implementation, license_name, legacy, data, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source_id) DO UPDATE SET position=excluded.position, "
+            "authority_type=excluded.authority_type, evidence_quality=excluded.evidence_quality, "
+            "status=excluded.status, accessed_at=excluded.accessed_at, "
+            "reviewed_at=excluded.reviewed_at, review_by=excluded.review_by, "
+            "implementation=excluded.implementation, license_name=excluded.license_name, "
+            "legacy=excluded.legacy, data=excluded.data, updated_at=excluded.updated_at",
+            (
+                source_id, int(position), str(record.get("authority_type") or ""),
+                str(record.get("evidence_quality") or ""), str(record.get("status") or ""),
+                str(record.get("accessed_at") or ""), record.get("reviewed_at"),
+                record.get("review_by"), str(record.get("implementation") or ""),
+                str((record.get("licence") or {}).get("name") or ""),
+                1 if record.get("legacy") else 0, canonical_json(record),
+                created_at, timestamp,
+            ),
+        )
+        for table, column, values in (
+            ("source_subjects", "subject_id", record.get("subjects") or []),
+            ("source_apis", "api", record.get("apis") or []),
+            ("source_topics", "topic", record.get("topics") or []),
+            ("source_capabilities", "capability", record.get("capabilities") or []),
+        ):
+            self.conn.execute(f"DELETE FROM {table} WHERE source_id = ?", (source_id,))
+            for index, value in enumerate(values):
+                self.conn.execute(
+                    f"INSERT INTO {table}(source_id, position, {column}) VALUES (?, ?, ?)",
+                    (source_id, index, str(value)),
+                )
+        return json.loads(canonical_json(record))
+
+    def delete_source(self, source_id: str) -> None:
+        row = self.conn.execute(
+            "SELECT 1 FROM sources WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        if row is None:
+            raise StoreError(f"unknown source {source_id}")
+        self.conn.execute("DELETE FROM sources WHERE source_id = ?", (source_id,))
+
     # -- verification, quarantine, corrections, misconceptions --------
     def _content_item_dict(self, row: sqlite3.Row) -> dict:
         return {
@@ -1794,7 +1925,7 @@ class StudyStore:
     """Repository and transaction gateway for ``state/study.db``."""
 
     def __init__(self, root: Path, *, initialize: bool = True, db_path: Path | None = None,
-                 busy_timeout_ms: int = 30000):
+                 busy_timeout_ms: int = 30000, backfill_sources: bool = True):
         self.root = Path(root)
         self.db_path = Path(db_path) if db_path is not None else self.root / DEFAULT_DB_RELATIVE
         self.busy_timeout_ms = busy_timeout_ms
@@ -1803,7 +1934,7 @@ class StudyStore:
             if not self.db_path.exists():
                 from .migration import bootstrap_database
                 bootstrap_database(self.root, db_path=self.db_path)
-            self.apply_migrations()
+            self.apply_migrations(backfill_sources=backfill_sources)
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1844,7 +1975,7 @@ class StudyStore:
             for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
         }
 
-    def apply_migrations(self) -> list[int]:
+    def apply_migrations(self, *, backfill_sources: bool = True) -> list[int]:
         latest_known = max(version for version, _, _ in SCHEMA_MIGRATIONS)
         conn = self._connect()
         applied: list[int] = []
@@ -1880,6 +2011,9 @@ class StudyStore:
                 applied.append(version)
                 if version == 5:
                     backfill_legacy_content_conn(conn, self.root)
+                if version == 6 and backfill_sources:
+                    from .sources import backfill_sources_conn
+                    backfill_sources_conn(conn, self.root)
             now = iso(now_utc())
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('created_at', ?)", (now,))
@@ -2024,6 +2158,26 @@ class StudyStore:
     def list_misconceptions(self, **filters) -> list[dict]:
         with self._read_connection() as repo:
             return repo.list_misconceptions(**filters)
+
+    def list_sources(self) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_sources()
+
+    def get_source(self, source_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_source(source_id)
+
+    def save_source(self, record: dict, *, position: int | None = None) -> dict:
+        commit = self.execute_transaction(
+            "save_source", lambda tx: tx.save_source(record, position=position)
+        )
+        return commit["result"]
+
+    def delete_source(self, source_id: str) -> dict:
+        def callback(tx):
+            tx.delete_source(source_id)
+            return {"deleted": source_id}
+        return self.execute_transaction("delete_source", callback)["result"]
 
     def list_transactions(self, limit: int = 100) -> list[dict]:
         with self._read_connection() as repo:

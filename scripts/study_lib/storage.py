@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,6 +105,7 @@ class StorageMixin:
         with self._export_lock():
             self.generate_dashboard()
             self.generate_flashcards_data()
+            self.render_sources()
 
     def _mutate(self, kind: str, callback, *, request_id: str | None = None,
                 reload: bool = True, refresh_derived: bool = True):
@@ -142,7 +142,7 @@ class StorageMixin:
         if reload:
             self._reload_snapshot()
         if commit.get("replayed"):
-            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries"))
+            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries", "sources"))
         elif dirty:
             self._export_views(dirty)
         if refresh_derived:
@@ -175,20 +175,6 @@ class StorageMixin:
             self._mark_dirty("cards")
 
         self._mutate("save_cards", operation, reload=False, refresh_derived=False)
-
-    def source_ids(self) -> set[str]:
-        path = self.root / "resources.md"
-        if not path.exists():
-            return set()
-        return set(re.findall(r"^### \[([A-Z0-9-]+)\]", path.read_text(encoding="utf-8"), re.M))
-
-    def source_links(self) -> dict[str, str]:
-        path = self.root / "resources.md"
-        if not path.exists():
-            return {}
-        text = path.read_text(encoding="utf-8")
-        matches = re.findall(r"^### \[([A-Z0-9-]+)\]\n- \*\*URL:\*\* ([^\n]+)", text, re.M)
-        return {source: urls.split(" and ")[0].strip() for source, urls in matches}
 
     def session_path(self, session: dict) -> Path:
         return self.root / session["path"]

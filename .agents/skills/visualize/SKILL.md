@@ -9,7 +9,7 @@ Design the smallest visual that teaches the current concept well.
 
 ## Workflow
 
-1. Read `resources.md`, the relevant curriculum outcomes, and `artifacts/library/manifest.json`.
+1. Read the source registry (`python3 scripts/study.py source list` or generated `resources.md`), the relevant curriculum outcomes, and `artifacts/library/manifest.json`. Check visual-library tooling/licence metadata and validate any technical claim against scoped primary sources.
 2. Decide the teaching job: distinguish states, expose movement/order, compare alternatives, manipulate a model, inspect a trace, or practise a problem. Choose a visual only when it serves that job.
 3. Select a library pattern only when its `good_for` matches and its `not_good_for` does not. Reuse/import the useful code or copy and adapt it. Build lesson-specific code when necessary. Add a generic pattern only after genuine repeated use.
 4. Prefer the right tool, not the largest library:

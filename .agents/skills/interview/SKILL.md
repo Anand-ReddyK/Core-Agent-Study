@@ -9,7 +9,7 @@ Measure recall, explanation, application, independence, and retention through a 
 
 ## Workflow
 
-1. Read `resources.md`, `workflows/interview-rubric.md`, `workflows/session-protocol.md`, and relevant curriculum outcomes.
+1. Read the source registry (`python3 scripts/study.py source list/show` or generated `resources.md`), `workflows/interview-rubric.md`, `workflows/session-protocol.md`, and relevant curriculum outcomes. Use aggregators/anecdotes only for coverage/question style and scoped primary sources for technical, quantitative, default-value, exclusivity, and performance claims.
 2. Read the compact glossary index for each subject in scope (optionally filtered by target) to keep interviewer prompts and explanations canonical:
    ```bash
    python3 scripts/study.py glossary list --subject <subject>

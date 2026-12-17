@@ -62,6 +62,17 @@ from study_lib.preflight import (
 )
 from study_lib.recorder import RecorderMixin
 from study_lib.store import StudyStore
+from study_lib.sources import (
+    AUTHORITY_TYPES,
+    CLAIM_TYPES,
+    SOURCE_STATUSES,
+    build_source_record,
+    evaluate_claim_support,
+    export_sources_document,
+    render_resources_markdown,
+    source_freshness,
+    validate_source_record,
+)
 from study_lib.storage import StorageMixin
 from study_lib.verification import (
     ARTIFACT_EVIDENCE_SCHEMA_VERSION,
@@ -100,6 +111,15 @@ __all__ = [
     "RecorderMixin",
     "SCENARIO_STATUSES",
     "ARTIFACT_EVIDENCE_SCHEMA_VERSION",
+    "AUTHORITY_TYPES",
+    "CLAIM_TYPES",
+    "SOURCE_STATUSES",
+    "build_source_record",
+    "evaluate_claim_support",
+    "export_sources_document",
+    "render_resources_markdown",
+    "source_freshness",
+    "validate_source_record",
     "CONTENT_STATUSES",
     "CONTENT_TYPES",
     "FINDING_SEVERITIES",

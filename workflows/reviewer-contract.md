@@ -1,6 +1,6 @@
 # Independent reviewer contract (pre-finish verification)
 
-A fresh, read-only reviewer inspects a session's durable content, source references, curriculum outcomes, automated checks, and assessment evidence. The reviewer never edits project files, never runs mutating recorder commands, and never trusts the teaching agent's summary over the artifacts themselves.
+A fresh, read-only reviewer inspects a session's durable content, registered source capabilities/freshness/scope/licence, curriculum outcomes, automated checks, and assessment evidence. The reviewer never edits project files, never runs mutating recorder commands, and never trusts the teaching agent's summary over the artifacts themselves.
 
 ## Workflow
 
@@ -8,7 +8,7 @@ A fresh, read-only reviewer inspects a session's durable content, source referen
    ```bash
    python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json
    ```
-   The command records a `pending_review` verification run and returns automated check results. `--packet` writes the read-only packet (session, targets, outcomes, sources, knowledge-pack boundary, content items, assessments, findings, misconceptions, automated checks, and this contract).
+   The command records a `pending_review` verification run and returns automated check results. `--packet` writes the read-only packet (session, targets, outcomes, source links and structured `source_metadata` with capabilities/scope/freshness, knowledge-pack boundary with claim validation, content items, assessments, findings, misconceptions, automated checks, and this contract).
 2. In a fresh context (a separate read-only agent/subagent, fresh chat, or host fallback prompt) the reviewer reads the packet and referenced files and returns a structured JSON result file. The result file is host-independent and is submitted with:
    ```bash
    python3 scripts/study.py verify-session --reviewer-file /tmp/review-result.json --json
@@ -70,4 +70,4 @@ A fresh, read-only reviewer inspects a session's durable content, source referen
 ## Interfaces to later issues
 
 - **#8 artifact evidence:** an artifact's `test_evidence` object must contain `schema_version` (1), `status` (`passed`), non-empty `command`, integer `exit_code` (`0`), non-empty `tester`, aware ISO `tested_at`, optional `summary`, and optional `evidence_path` (if present the relative path must exist). Record via `artifact --test-status passed --test-command ...`, `--test-summary`, `--test-evidence-file`, etc. Verification fails unless every session artifact has explicit passing evidence. A future centralized verifier can produce this same object/file without changing the contract.
-- **#2 knowledge packs:** an item's `source_ids`/`sources` must reference IDs in `resources.md` or, when `knowledge_packs/<target>.json` is available through the preflight boundary (`schema_version: 1`, matching target), source IDs declared in the pack's `sources` list. Invalid/missing packs fall back to `resources.md`.
+- **#2 knowledge packs:** an item's `source_ids`/`sources` must reference active fresh IDs registered in the SQLite source registry. When `knowledge_packs/<target>.json` is available through the preflight boundary (`schema_version: 1`, matching target), its `sources` must name registered active fresh source IDs and its optional `claims` must pass `evaluate_claim_support` (claim type + subject/topic/API/version/implementation scope against source capabilities). Pack source-ID existence never auto-approves an unknown source or proves a claim; invalid/missing packs fall back to curriculum + source registry views. Reviewers verify that quantitative, default-value, exclusivity, and performance statements cite appropriately scoped primary sources, and that aggregators/anecdotes are used only for coverage/question style while generic textbooks are not used alone for OS-specific behavior.

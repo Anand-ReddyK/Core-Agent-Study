@@ -38,7 +38,7 @@ The 0–4 score measures performance in this project, not an employer-published 
 - **Subject milestones:** competency coverage plus gate interviews. Prepared requires spaced gates.
 - **Expert:** only after an explicit request.
 
-The research rationale and citations are in `resources.md`.
+The research rationale and citations are in the structured source registry (`state/study.db`; `resources.json` is its reproducible compatibility export and `resources.md` is the generated human-readable view).
 
 ## Files you can edit
 
@@ -47,7 +47,7 @@ The research rationale and citations are in `resources.md`.
 | `curriculum.json` | Subjects → topics → subtopics, prerequisites, outcomes, source IDs, and depth |
 | `policy.json` | Session lengths, mastery updates, review intervals, suggestion weights, and anomaly thresholds |
 | `RULEBOOK.md` | Human-readable behaviour; numeric values stay in `policy.json` |
-| `resources.md` | Required annotated source registry and evidence-quality rules |
+| `resources.md` / `resources.json` | Generated human-readable source registry view / reproducible structured compatibility export; authoritative sources and capability metadata live in `state/study.db` |
 | `state/study.db` | Authoritative SQLite store for structured state, config documents, progress, sessions/events, flashcards, glossaries, and transactions |
 | `curriculum.json`, `policy.json` | Editable authoring inputs; imported into SQLite by `study.py sync` (database documents are authoritative after import) |
 | `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `state/current_session.json`, `sessions/YYYY/MM/*.json`, `glossary/<subject>.json` | Derived compatibility exports and migration inputs; regenerate from SQLite with `python3 scripts/migrate_json_to_sqlite.py --export-json` |
@@ -90,7 +90,7 @@ python3 scripts/study.py assess --target db.foundations.purpose --concept outcom
 python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
 ```
 
-Before normal `finish`, run `python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json`, have a fresh read-only reviewer return a JSON result per `workflows/reviewer-contract.md` (`.agents/skills/verify-session/SKILL.md`), and submit `verify-session --reviewer-file /tmp/review-result.json`. New notes/cards/glossary/artifacts begin `draft` and are hidden from trusted views until approved; rejected/high-finding or legacy content is `quarantined`; `finish` refuses missing/changed verification or unresolved high findings atomically (explicit audited `--override --override-reason ... --maintainer ...` closes as `overridden`, never verified; `--interrupted` is safe). Use `correction --reason ... --target ...` after later technical review to mark dependent content stale, flag affected evidence, repair review scheduling, refresh views, and preserve original session/history. See `STORAGE.md` schema v5.
+Before normal `finish`, run `python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json`, have a fresh read-only reviewer return a JSON result per `workflows/reviewer-contract.md` (`.agents/skills/verify-session/SKILL.md`), and submit `verify-session --reviewer-file /tmp/review-result.json`. New notes/cards/glossary/artifacts begin `draft` and are hidden from trusted views until approved; rejected/high-finding or legacy content is `quarantined`; `finish` refuses missing/changed verification or unresolved high findings atomically (explicit audited `--override --override-reason ... --maintainer ...` closes as `overridden`, never verified; `--interrupted` is safe). Use `correction --reason ... --target ...` after later technical review to mark dependent content stale, flag affected evidence, repair review scheduling, refresh views, and preserve original session/history. See `STORAGE.md` schema v6.
 
 Evidence contexts are explicit and separate from `kind`: `diagnostic` (no mastery/scheduling), `formative`/`immediate_correction` (limited learning effects, no confidence/retention credit), `interview` (independent mastery/confidence), and `retention` (only delayed independent retrieval extends the streak/interval). Prepared evidence requires independent application to an unseen scenario with follow-ups handled. See `RULEBOOK.md` and `STORAGE.md`; audit/recompute legacy evidence with `python3 scripts/study.py recompute-evidence` or `python3 scripts/migrate_json_to_sqlite.py --recompute-evidence`.
 
@@ -118,7 +118,7 @@ These signals inform recommendations; they never reduce mastery automatically.
 - `GUIDE.md` — skill usage, example requests, and study-flow roadmaps
 - `AGENTS.md` — mission, mandatory agent behaviour, and scenario routing
 - `RULEBOOK.md` — action and assessment rules
-- `resources.md` — research and provenance
+- `resources.json` / `resources.md` — structured source registry compatibility export / generated research and provenance view (authoritative sources in SQLite; manage with `source` commands)
 - `COMPATIBILITY.md` — cross-agent design and limitations
 - `STORAGE.md` — SQLite schema (v5 verification/quarantine/corrections), transactions, JSON migration/parity, exports, and rollback
 - `workflows/reviewer-contract.md` — host-independent independent reviewer result contract and #2/#8 interfaces

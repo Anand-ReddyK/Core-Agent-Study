@@ -344,7 +344,7 @@ class MigrationTests(StorageTestCase):
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["difference_count"], 0)
-        self.assertEqual(report["schema_version"], 5)
+        self.assertEqual(report["schema_version"], 6)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual(report["reconciled"]["activity_session_events_missing_from_session_files"], 1)
         self.assertEqual(report["parity"]["reconciled"]["session_events_reconciled_from_activity"], ["evt-assessment-legacy"])
@@ -352,7 +352,7 @@ class MigrationTests(StorageTestCase):
         self.assertEqual(self.snapshot_sources(), before, "migration must not modify legacy JSON inputs")
 
         store = StudyStore(self.root)
-        self.assertEqual(store.schema_version(), 5)
+        self.assertEqual(store.schema_version(), 6)
         self.assertEqual(store.get_document("curriculum"), json.loads((self.root / "curriculum.json").read_text()))
         progress = store.get_progress()
         self.assertEqual(progress["updated_at"], "2026-01-02T04:05:06Z")
@@ -629,7 +629,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         self.assertEqual(store.apply_migrations(), [])
         with store._read_connection() as repo:
             versions = [row["version"] for row in repo.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        self.assertEqual(versions, [1, 2, 3, 4, 5])
+        self.assertEqual(versions, [1, 2, 3, 4, 5, 6])
 
         # Create a v1-only database and prove the pending migrations apply.
         upgraded_root = Path(tempfile.mkdtemp(dir=self.temporary.name))
@@ -648,7 +648,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         conn.commit()
         conn.close()
         upgraded = StudyStore(upgraded_root)
-        self.assertEqual(upgraded.schema_version(), 5)
+        self.assertEqual(upgraded.schema_version(), 6)
         self.assertEqual(upgraded.apply_migrations(), [])
 
         calls = []

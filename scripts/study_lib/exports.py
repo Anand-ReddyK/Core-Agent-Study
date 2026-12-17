@@ -17,6 +17,7 @@ ALL_SCOPES = (
     "glossaries",
     "curriculum",
     "policy",
+    "sources",
 )
 
 
@@ -76,4 +77,13 @@ def export_store(store: StudyStore, *, root: Path | None = None,
             path = root / "policy.json"
             write_json(path, document)
             written.append(path)
+    if "sources" in selected:
+        from .sources import export_sources_document, render_resources_markdown
+        records = store.list_sources()
+        path = root / "resources.json"
+        write_json(path, export_sources_document(records))
+        written.append(path)
+        md_path = root / "resources.md"
+        atomic_text(md_path, render_resources_markdown(records))
+        written.append(md_path)
     return written

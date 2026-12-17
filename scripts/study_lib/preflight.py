@@ -114,6 +114,33 @@ def evidence_quality(source_type: str) -> str:
     return "reference"
 
 
+PREFLIGHT_SOURCE_FALLBACK = {
+    "title": "",
+    "authority_type": "reference",
+    "authority_label": "",
+    "evidence_quality": "missing",
+    "urls": [],
+    "use": "",
+    "caution": "",
+    "subjects": [],
+    "apis": [],
+    "topics": [],
+    "implementation": "",
+    "implementation_scope": "",
+    "version_scope": "",
+    "versions": [],
+    "capabilities": [],
+    "suitable_uses": [],
+    "unsuitable_uses": [],
+    "licence": {"name": "unspecified", "url": None, "attribution_notes": ""},
+    "accessed_at": None,
+    "reviewed_at": None,
+    "review_by": None,
+    "status": "missing",
+    "conflicts": [],
+}
+
+
 class PreflightMixin:
     def _sync_config_from_store(self) -> None:
         """Reload authoritative curriculum/policy documents before preflight decisions."""
@@ -160,31 +187,44 @@ class PreflightMixin:
         return found
 
     def _source_context(self, root_sources: list[str], prereq_sources: list[str]) -> tuple[dict, list[str]]:
-        parsed = resource_entries(self.root)
+        from .sources import source_freshness
+        records = self._source_map()
         ordered_ids = list(dict.fromkeys([*root_sources, *prereq_sources]))
-        missing = [source_id for source_id in ordered_ids if source_id not in parsed]
+        missing = [source_id for source_id in ordered_ids if source_id not in records]
         entries = {}
         for source_id in ordered_ids:
-            source = parsed.get(source_id)
+            source = records.get(source_id)
             if source is None:
                 entries[source_id] = {
                     "id": source_id,
+                    **PREFLIGHT_SOURCE_FALLBACK,
                     "url": "",
                     "type": "",
-                    "use": "",
-                    "caution": "",
                     "exists": False,
-                    "evidence_quality": "missing",
+                    "stale": True,
+                    "fresh": False,
+                    "freshness_reasons": ["missing"],
                 }
             else:
+                freshness = source_freshness(source, policy=self.policy)
                 entries[source_id] = {
                     **source,
+                    "url": (source.get("urls") or [""])[0],
+                    "type": source.get("authority_label") or source.get("evidence_quality", ""),
                     "exists": True,
-                    "evidence_quality": evidence_quality(source.get("type", "")),
+                    "stale": freshness["stale"],
+                    "fresh": freshness["fresh"],
+                    "freshness_reasons": freshness["reasons"],
                 }
         return entries, missing
 
     def _knowledge_pack_context(self, target: str) -> tuple[dict, str]:
+        from .sources import (
+            CLAIM_TYPES,
+            evaluate_claim_support,
+            source_freshness,
+        )
+
         relative = f"knowledge_packs/{target}.json"
         path = self.root / relative
         boundary = {
@@ -195,13 +235,29 @@ class PreflightMixin:
                 "core_concepts",
                 "deferred_concepts",
                 "sources",
+                "claims",
                 "misconceptions",
                 "assessment_prompts",
                 "visuals",
             ],
-            "precedence": "researched knowledge pack when available; otherwise canonical curriculum outcomes and resources.md",
+            "source_interface": {
+                "authority": "sources are registered in state/study.db (structured source registry); resources.json is the compatibility export and resources.md is generated",
+                "sources_field": "list of registered active source IDs (strings or {id/source_id})",
+                "claims_field": "optional list of claims validated through source capabilities; a source ID alone never proves a claim",
+                "claim_fields": [
+                    "claim_id", "statement", "claim_type", "source_ids",
+                    "scope: subject, topic, api, api_version, implementation, implementation_version",
+                ],
+                "claim_types": list(CLAIM_TYPES),
+                "evaluator": "sources.py:evaluate_claim_support (same interface as source check-claim and verify-session provenance)",
+            },
+            "precedence": "researched knowledge pack when available; otherwise canonical curriculum outcomes and the SQLite source registry (generated resources.md)",
             "file_convention": "knowledge_packs/<subtopic-id>.json",
         }
+        fallback_description = (
+            "Use the curriculum outcomes, prerequisites, JSON structure from the source registry "
+            "(generated resources.md), and visual library guidance in this preflight."
+        )
         if not path.exists():
             return (
                 {
@@ -212,9 +268,10 @@ class PreflightMixin:
                     "digest": None,
                     "pack": None,
                     "boundary": boundary,
+                    "claim_validation": {"checked": False, "valid": True, "claims": []},
                     "fallback": {
                         "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Use the curriculum outcomes, prerequisites, canonical sources, and visual library guidance in this preflight.",
+                        "description": fallback_description,
                     },
                     "notes": "Researched knowledge packs define this slot later; no pack is required to run a lesson.",
                 },
@@ -235,9 +292,10 @@ class PreflightMixin:
                     "pack": None,
                     "error": str(error),
                     "boundary": boundary,
+                    "claim_validation": {"checked": False, "valid": False, "claims": [], "errors": [str(error)]},
                     "fallback": {
                         "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Pack could not be parsed; fall back to curriculum and resources.md.",
+                        "description": "Pack could not be parsed; fall back to curriculum and the source registry views.",
                     },
                     "notes": "Invalid optional knowledge pack; preflight still records the boundary and fallback.",
                 },
@@ -259,11 +317,111 @@ class PreflightMixin:
                     "pack": None,
                     "error": "knowledge pack must be an object with schema_version 1 and matching target",
                     "boundary": boundary,
+                    "claim_validation": {
+                        "checked": False, "valid": False, "claims": [],
+                        "errors": ["knowledge pack must be an object with schema_version 1 and matching target"],
+                    },
                     "fallback": {
                         "strategy": "curriculum_outcomes_plus_resources_md",
-                        "description": "Pack shape is incompatible; fall back to curriculum and resources.md.",
+                        "description": "Pack shape is incompatible; fall back to curriculum and the source registry views.",
                     },
                     "notes": "Invalid optional knowledge pack; preflight still records the boundary and fallback.",
+                },
+                f"invalid:{relative}:{digest}",
+            )
+
+        registry = self._source_map()
+        validation_errors: list[str] = []
+        pack_sources = pack.get("sources")
+        source_ids_seen: list[str] = []
+        if isinstance(pack_sources, list):
+            for entry in pack_sources:
+                if isinstance(entry, str) and entry.strip():
+                    source_id = entry.strip()
+                elif isinstance(entry, dict):
+                    source_id = entry.get("source_id") or entry.get("id")
+                    source_id = source_id.strip() if isinstance(source_id, str) else ""
+                else:
+                    source_id = ""
+                if not source_id:
+                    validation_errors.append("pack source entry must be a string ID or object with id/source_id")
+                    continue
+                if source_id not in registry:
+                    validation_errors.append(f"pack references unknown unregistered source {source_id}")
+                    continue
+                source = registry[source_id]
+                if source.get("status") != "active":
+                    validation_errors.append(
+                        f"pack source {source_id} is {source.get('status')!r}, not active"
+                    )
+                freshness = source_freshness(source, policy=self.policy)
+                if freshness["stale"]:
+                    validation_errors.append(
+                        f"pack source {source_id} is stale ({', '.join(freshness['reasons'])})"
+                    )
+                if source_id not in source_ids_seen:
+                    source_ids_seen.append(source_id)
+        elif pack_sources is not None:
+            validation_errors.append("pack sources must be a list")
+
+        claims = pack.get("claims")
+        claim_results: list[dict] = []
+        if claims is not None and not isinstance(claims, list):
+            validation_errors.append("pack claims must be a list")
+            claims = []
+        for index, claim in enumerate(claims or []):
+            if not isinstance(claim, dict):
+                validation_errors.append(f"pack claim #{index + 1} must be an object")
+                continue
+            scope = claim.get("scope") if isinstance(claim.get("scope"), dict) else {}
+            requirements = {"claim_type": claim.get("claim_type")}
+            for key in ("subject", "topic", "api", "api_version", "implementation", "implementation_version"):
+                if key in claim and claim.get(key) is not None:
+                    requirements[key] = claim.get(key)
+                elif key in scope and scope.get(key) is not None:
+                    requirements[key] = scope.get(key)
+            if isinstance(claim.get("requirements"), dict):
+                requirements.update(claim["requirements"])
+            cited = claim.get("source_ids") or claim.get("sources") or []
+            result = evaluate_claim_support(
+                registry, requirements, cited, as_of=now_utc(), policy=self.policy,
+            )
+            claim_results.append({
+                "claim_id": claim.get("claim_id") or f"claim-{index + 1}",
+                "statement": claim.get("statement"),
+                "requirements": requirements,
+                "source_ids": result["source_ids"],
+                "supported": result["supported"],
+                "errors": result["errors"],
+                "sources": result["sources"],
+            })
+            if not result["supported"]:
+                prefix = claim.get("claim_id") or f"claim-{index + 1}"
+                validation_errors.extend(f"claim {prefix}: {error}" for error in result["errors"])
+        claim_validation = {
+            "checked": bool(claims is not None and claims),
+            "valid": not validation_errors,
+            "source_ids": source_ids_seen,
+            "claims": claim_results,
+            "errors": validation_errors,
+        }
+        if validation_errors:
+            return (
+                {
+                    "integration_version": KNOWLEDGE_PACK_INTEGRATION_VERSION,
+                    "status": "invalid",
+                    "provider": "local-knowledge-pack",
+                    "path": relative,
+                    "digest": digest,
+                    "pack": None,
+                    "error": "; ".join(validation_errors[:10]),
+                    "boundary": boundary,
+                    "claim_validation": claim_validation,
+                    "fallback": {
+                        "strategy": "curriculum_outcomes_plus_resources_md",
+                        "description": "Pack source references or claims are unsupported; fall back to curriculum and the source registry views.",
+                    },
+                    "notes": "Pack claims must be supported by registered source capabilities; invalid pack falls back.",
                 },
                 f"invalid:{relative}:{digest}",
             )
@@ -276,8 +434,9 @@ class PreflightMixin:
                 "digest": digest,
                 "pack": pack,
                 "boundary": boundary,
+                "claim_validation": claim_validation,
                 "fallback": None,
-                "notes": "External researched pack loaded through the versioned integration boundary.",
+                "notes": "External researched pack loaded through the versioned integration boundary; claims validate against source capabilities.",
             },
             f"available:{relative}:{digest}",
         )

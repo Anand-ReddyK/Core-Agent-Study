@@ -95,6 +95,8 @@ class DashboardMixin:
             payload = self.dashboard_payload()
             atomic_text(path, "window.STUDY_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n")
             self.generate_glossary_pages()
+            if hasattr(self, "render_sources"):
+                self.render_sources()
             return path
 
     def generate_flashcards_data(self) -> Path:

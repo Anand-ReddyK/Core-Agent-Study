@@ -28,6 +28,7 @@ class CurriculumMixin:
                     for source in subtopic.get("source_ids", []):
                         if source not in sources:
                             errors.append(f"{subtopic['id']}: unknown source {source}")
+
                     for prerequisite in subtopic.get("prerequisites", []):
                         if prerequisite not in self.index:
                             errors.append(f"{subtopic['id']}: unknown prerequisite {prerequisite}")
@@ -70,6 +71,7 @@ class CurriculumMixin:
         errors.extend(self.validate_preflights())
         errors.extend(self.validate_evidence())
         errors.extend(self.validate_verification())
+        errors.extend(self.validate_sources())
         return errors
 
     def _import_changed_config(self) -> list[str]:

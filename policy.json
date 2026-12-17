@@ -173,5 +173,11 @@
     "legacy_content_default_status": "quarantined",
     "misconception_review_days": 14,
     "review_packet_schema_version": 1
+  },
+  "sources": {
+    "schema_version": 1,
+    "stale_after_days": 365,
+    "require_active_for_claim": true,
+    "require_primary_for_quantitative": true
   }
 }

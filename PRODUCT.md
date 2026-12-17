@@ -41,12 +41,12 @@ Constraints:
 - **No runtime network dependencies.** Third-party assets are vendored locally with licence notices.
 - **Must look good on a phone-sized viewport**, and must work inside a narrow embedded browser.
 - **Numbers live in `policy.json`** as the editable authoring input; `study.py sync` imports it into `state/study.db`, whose policy document is authoritative for thresholds, weights, and intervals after cutover.
-- **Claims need provenance.** Learning content cites source IDs from `resources.md`, with primary references for technical truth and interview reports for coverage and question style only.
+- **Claims need provenance.** Learning content cites stable source IDs from the structured source registry in `state/study.db` (exported to `resources.json`, generated to `resources.md`) whose authority type, capabilities, scope, and freshness support the claim. Primary references support technical truth within declared implementation/version scope; aggregators and interview reports guide coverage and question style only; quantitative/default-value/exclusivity/performance statements require scoped primary evidence.
 - **Depth is locked by default.** The destination is Safe Target: every `core` subtopic at level 2 plus subtopics marked `safe_practical` at level 3. Deeper material requires an explicit request for that request and is logged. Every `learn` session starts from a versioned preflight that enforces prerequisite primer/blocker decisions, core/deferred/non-assessable preview scope, and preflight-approved assessment concepts.
 - **Verification before trust.** New notes, cards, glossary terms, and artifacts are draft/quarantined until an independent read-only reviewer result plus automated checks approve them; normal finish requires verified content with no open high-severity findings (or an explicit audited maintainer override that never marks content verified). Later corrections mark dependent content and evidence stale, repair review scheduling, and regenerate learner-facing views without erasing session/review history.
 - **Generated files are not hand-edited**, and history is archived rather than rewritten.
 
-Open, deliberately undecided: the target interview context. No company, role, or date is set; candidate reports in `resources.md` inform coverage only and must not be presented as requirements.
+Open, deliberately undecided: the target interview context. No company, role, or date is set; candidate reports in the source registry inform coverage only and must not be presented as requirements.
 
 ## Brand Commitments
 
@@ -58,7 +58,7 @@ Open, deliberately undecided: the target interview context. No company, role, or
 
 ## Evidence on Hand
 
-- `resources.md`: the annotated source registry with stable IDs, types, intended uses, cautions, and access dates.
+- `state/study.db` source registry + `resources.json` export + generated `resources.md`: stable IDs, authority types, capabilities, coverage (subjects/APIs/topics), implementation/version scope, locators, access/review/freshness dates, licence/attribution notes, suitable/unsuitable uses, conflicts, and lifecycle statuses.
 - Learner evidence: `state/study.db` (exported to `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, and `sessions/YYYY/MM/*.json`), `notes/`, and linked lesson artifacts. Glossaries in `state/study.db` (exported to `glossary/<subject>.json`) record terminology exposure with sources, not mastery evidence.
 - Absences future work must not fabricate: no testimonials, customers, benchmarks, pricing, press, or usage analytics.
 
@@ -67,7 +67,7 @@ Open, deliberately undecided: the target interview context. No company, role, or
 1. **Evidence over exposure.** Mastery changes only on scored performance; reading, opening, or generating an artifact proves nothing.
 2. **Zero setup.** Anything that adds a server, build, or install is friction the learner has explicitly rejected.
 3. **Depth is a decision, not a drift.** Safe Target is the default; going deeper is an explicit, logged request.
-4. **One place for numbers, one place for sources.** `policy.json` is the authoring input for thresholds and weights (imported into the authoritative `state/study.db` policy document); `resources.md` owns what may be claimed.
+4. **One place for numbers, one place for sources.** `policy.json` is the authoring input for thresholds and weights (imported into the authoritative `state/study.db` policy document); the SQLite source registry owns what authority/capability/scope/freshness may support a claim (`resources.json`/`resources.md` are derived views/exports).
 5. **One learner, one honest record.** The history is preserved rather than rewritten — archive instead of delete, and never inflate a score for encouragement.
 
 ## Accessibility & Inclusion

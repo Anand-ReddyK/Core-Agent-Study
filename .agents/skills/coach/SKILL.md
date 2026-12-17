@@ -9,7 +9,7 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
 
 ## Workflow
 
-1. Read `resources.md`, `RULEBOOK.md`, and `workflows/session-protocol.md`. Paths are relative to the project root containing `AGENTS.md`.
+1. Read the source registry (`python3 scripts/study.py source list` or generated `resources.md`), `RULEBOOK.md`, and `workflows/session-protocol.md`. Paths are relative to the project root containing `AGENTS.md`.
 2. Run:
    ```bash
    python3 scripts/study.py current

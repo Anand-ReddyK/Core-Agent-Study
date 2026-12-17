@@ -9,7 +9,7 @@ Teach toward the curriculum outcome, not toward a long information dump.
 
 ## Workflow
 
-1. Read `resources.md`, the relevant entry in `curriculum.json`, and `workflows/session-protocol.md`.
+1. Read the source registry (`python3 scripts/study.py source list --json` or generated `resources.md`; `resources.json` is the compatibility export), the relevant entry in `curriculum.json`, and `workflows/session-protocol.md`. Respect source authority types, capabilities, implementation/version scope, freshness, licence notes, and conflicts; validate scoped claims with `source check-claim` rather than assuming a source ID proves a claim.
 2. Resolve the target subject and subtopic from the user's request or the `coach` recommendation. **Run the mandatory lesson preflight before any teaching or session start:**
    ```bash
    python3 scripts/study.py preflight --target <subtopic-id>
@@ -30,7 +30,7 @@ Teach toward the curriculum outcome, not toward a long information dump.
    python3 scripts/study.py glossary list --subject <subject> --target <subtopic-id>
    ```
    Use the compact list to conserve context; call `glossary show --subject <subject> --terms <terms>` or `glossary search --subject <subject> --query <query>` only when you need full definitions, aliases, avoid guidance, or provenance. Reuse known canonical terms and casing. Any technical term not in the glossary must be defined briefly inline on first use before relying on it. The glossary records vocabulary exposure, never mastery evidence.
-6. Use the preflight context instead of ad-hoc file inspection: prior notes and misconception signals (`previous_context`), relevant canonical sources and their cautions (`sources`), pacing budget/checkpoints (`pacing`), visual-library fit boundaries (`visuals`), and the knowledge-pack integration boundary (`knowledge_pack`). Begin with the preflight orientation check or a concrete problem to reveal the learner's current model; record that orientation check with `--context diagnostic` so it never changes mastery, confidence, or scheduling. This is not a diagnostic for the whole curriculum.
+6. Use the preflight context instead of ad-hoc file inspection: prior notes and misconception signals (`previous_context`), relevant structured canonical sources and their capabilities/cautions/freshness (`sources`), pacing budget/checkpoints (`pacing`), visual-library fit boundaries (`visuals`), and the knowledge-pack integration boundary (`knowledge_pack`). Begin with the preflight orientation check or a concrete problem to reveal the learner's current model; record that orientation check with `--context diagnostic` so it never changes mastery, confidence, or scheduling. This is not a diagnostic for the whole curriculum.
 7. Teach in short cycles:
    - Introduce one idea with a concrete example, following the preflight `scope.core` and assessment blueprint.
    - Ask a specific check or let the learner predict an outcome, using the preflight pacing checkpoints as a guide.
