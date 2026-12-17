@@ -3,10 +3,33 @@
 from __future__ import annotations
 
 import math
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 
 from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_time
+from .evidence import (
+    EVIDENCE_CONTEXTS,
+    FOLLOW_UP_STATES,
+    INDEPENDENCE_LEVELS,
+    KINDS,
+    build_evidence_records,
+    evaluate_record_for_assess,
+    evidence_policy,
+    is_prepared_eligible,
+    prepared_missing,
+    recompute_entry_metrics,
+    record_to_event_data,
+    review_interval as compute_review_interval,
+    validate_evidence_state,
+    apply_evidence_recompute,
+)
+
+
+class _NoEvidenceChanges(Exception):
+    def __init__(self, report: dict):
+        super().__init__("no evidence changes")
+        self.report = report
 
 
 class AssessmentMixin:
@@ -53,21 +76,58 @@ class AssessmentMixin:
             concepts.add(default_concept)
         return concepts
 
-    def _resolve_assessment_concept(
-        self, session: dict, target: str, entry: dict, concept: str | None
-    ) -> str:
-        raw = concept
-        if raw is not None:
-            if not isinstance(raw, str) or not raw.strip():
+    def _normalize_concepts_input(self, concept: str | None, concepts) -> list[str]:
+        values: list[str] = []
+        if concept is not None:
+            if not isinstance(concept, str) or not concept.strip():
                 raise ValueError("concept must be a non-empty string when provided")
-            raw = raw.strip()
+            values.append(concept.strip())
+        if concepts is not None:
+            if isinstance(concepts, str):
+                raw_values = [item.strip() for item in concepts.split(",") if item.strip()]
+            elif isinstance(concepts, (list, tuple)):
+                raw_values = list(concepts)
+            else:
+                raise ValueError("concepts must be a list of non-empty concept strings")
+            for item in raw_values:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("concepts entries must be non-empty strings")
+                values.append(item.strip())
+        return list(dict.fromkeys(values))
+
+    def _resolve_assessment_concepts(
+        self, session: dict, target: str, entry: dict, concept: str | None, concepts
+    ) -> tuple[list[str], str]:
+        raw_list = self._normalize_concepts_input(concept, concepts)
         default_concept = f"outcome:{target}:interview_ready"
+        if not raw_list:
+            if session.get("mode") != "learn":
+                return [default_concept], default_concept
+            binding = self._session_preflight_binding(session, target)
+            if not binding:
+                return [default_concept], default_concept
+            preflight_id = binding.get("preflight_id")
+            record = (
+                self._active_tx.get_preflight(preflight_id)
+                if self._active_tx is not None and preflight_id
+                else self.store.get_preflight(preflight_id) if preflight_id else None
+            )
+            if record is None:
+                raise ValueError(
+                    f"session preflight record {preflight_id!r} for {target} is missing; "
+                    "finish the session and record a fresh preflight"
+                )
+            blueprint = record.get("assessment_blueprint") or {}
+            resolved = blueprint.get("default_concept") or (
+                (blueprint.get("approved_concepts") or [default_concept])[0]
+            )
+            return [resolved], resolved
         if session.get("mode") != "learn":
-            return raw or default_concept
+            return raw_list, raw_list[0]
         binding = self._session_preflight_binding(session, target)
         if not binding:
             # Legacy active learn sessions predating the preflight feature remain usable.
-            return raw or default_concept
+            return raw_list, raw_list[0]
         preflight_id = binding.get("preflight_id")
         record = (
             self._active_tx.get_preflight(preflight_id)
@@ -91,31 +151,66 @@ class AssessmentMixin:
         for item in scope.get("preview_only", []):
             if isinstance(item, dict) and item.get("id"):
                 non_assessable[item["id"]] = "preview-only"
-        if raw is None:
-            return blueprint.get("default_concept") or (approved[0] if approved else default_concept)
-        if raw not in allowed:
-            if raw in non_assessable:
+        for raw in raw_list:
+            if raw not in allowed:
+                if raw in non_assessable:
+                    raise ValueError(
+                        f"concept {raw!r} is {non_assessable[raw]} in preflight {preflight_id} "
+                        f"and is non-assessable in this learn lesson"
+                    )
                 raise ValueError(
-                    f"concept {raw!r} is {non_assessable[raw]} in preflight {preflight_id} "
-                    f"and is non-assessable in this learn lesson"
+                    f"concept {raw!r} is not approved by preflight {preflight_id} for {target}; "
+                    f"allowed concepts: {', '.join(allowed) or 'none'}"
                 )
-            raise ValueError(
-                f"concept {raw!r} is not approved by preflight {preflight_id} for {target}; "
-                f"allowed concepts: {', '.join(allowed) or 'none'}"
-            )
-        return raw
+        return raw_list, raw_list[0]
+
+    def _resolve_assessment_concept(
+        self, session: dict, target: str, entry: dict, concept: str | None
+    ) -> str:
+        _, primary = self._resolve_assessment_concepts(session, target, entry, concept, None)
+        return primary
 
     def review_interval(self, score: float, streak: int) -> int:
-        review = self.policy["review"]
-        bucket = str(max(0, min(4, int(round(score)))))
-        base = review["base_interval_days_by_score"][bucket]
-        if score >= 2 and streak > 1:
-            base *= review["streak_multiplier"] ** (streak - 1)
-        return min(review["maximum_interval_days"], max(1, int(round(base))))
+        return compute_review_interval(self.policy, score, streak)
+
+    def validate_evidence(self) -> list[str]:
+        if self._active_tx is not None:
+            progress = self._active_tx.get_progress()
+            evidence_rows = self._active_tx.get_assessment_evidence()
+            events = self._active_tx.list_events()
+            recomputations = self._active_tx.list_assessment_recomputations()
+        else:
+            progress = self.store.get_progress()
+            evidence_rows = self.store.get_assessment_evidence()
+            events = self.store.list_events()
+            recomputations = self.store.list_assessment_recomputations()
+        return validate_evidence_state(progress, evidence_rows, events, recomputations, self.policy)
+
+    def recompute_evidence(self, request_id: str | None = None, force: bool = False,
+                           trigger: str = "manual") -> dict:
+        def operation():
+            if self._active_tx is None:
+                raise ValueError("evidence recomputation requires a transaction")
+            report = apply_evidence_recompute(
+                self._active_tx, self.policy, trigger=trigger, force=force
+            )
+            if not report.get("applied"):
+                raise _NoEvidenceChanges(report)
+            self._mark_dirty("progress")
+            return report
+
+        try:
+            return self._mutate("recompute_evidence", operation, request_id=request_id)
+        except _NoEvidenceChanges as noop:
+            return noop.report
 
     def assess(self, target: str, score: float, question: str, answer: str,
                kind: str, hints: int, card_id: str | None,
-               request_id: str | None = None, concept: str | None = None) -> dict:
+               request_id: str | None = None, concept: str | None = None,
+               *, context: str | None = None, concepts=None,
+               independence: str | None = None, unseen_scenario: bool | None = None,
+               follow_up: str | None = None, teaching_session_id: str | None = None,
+               teaching_timestamp: str | None = None) -> dict:
         def operation():
             self.require_targets([target])
             if not 0 <= score <= 4:
@@ -138,47 +233,99 @@ class AssessmentMixin:
                 if card["target"] != target:
                     raise ValueError("flashcard target does not match assessment target")
             timestamp = now_utc()
+            timestamp_iso = iso(timestamp)
             entry = self.progress["subtopics"].setdefault(target, blank_progress())
-            resolved_concept = self._resolve_assessment_concept(session, target, entry, concept)
-            previous_count = entry.get("assessments", 0)
-            previous = float(entry.get("mastery", 0))
-            alpha = self.policy["mastery"]["mode_alpha"].get(session["mode"], 0.35)
-            updated = score if previous_count == 0 else previous + alpha * (score - previous)
-            previous_assessed = entry.get("last_assessed_at")
-            if score >= 2:
-                entry["recall_streak"] = entry.get("recall_streak", 0) + 1
-            else:
-                entry["recall_streak"] = 0
-                entry["lapses"] = entry.get("lapses", 0) + 1
-            entry.update({
-                "mastery": round(updated, 4),
-                "assessments": previous_count + 1,
-                "last_assessed_at": iso(timestamp),
-                "last_score": score,
-                "confidence": round(1 - math.exp(-(previous_count + 1) / self.policy["mastery"]["confidence_evidence_scale"]), 4),
-                "total_hints": entry.get("total_hints", 0) + hints,
+            resolved_concepts, primary_concept = self._resolve_assessment_concepts(
+                session, target, entry, concept, concepts
+            )
+            sessions = (
+                self._active_tx.list_sessions()
+                if self._active_tx is not None
+                else self.store.list_sessions()
+            )
+            if teaching_session_id is not None:
+                known = {item.get("id") for item in sessions} | {session.get("id")}
+                if teaching_session_id not in known:
+                    raise ValueError(
+                        f"unknown teaching session {teaching_session_id!r}; "
+                        "pass a recorded session id or omit --teaching-session"
+                    )
+            prior_sessions = [
+                item for item in sessions
+                if item.get("id") != session.get("id") and target in (item.get("targets") or [])
+            ]
+            resolved = evaluate_record_for_assess(
+                self.policy, target=target, session=session, entry=entry,
+                context=context, kind=kind, hints=hints,
+                independence=independence, unseen_scenario=unseen_scenario,
+                follow_up=follow_up, teaching_timestamp=teaching_timestamp,
+                teaching_session_id=teaching_session_id, timestamp=timestamp_iso,
+                prior_sessions=prior_sessions,
+            )
+            evidence_id = f"evi-{uuid.uuid4().hex[:12]}"
+            event_id = f"evt-{uuid.uuid4().hex[:12]}"
+            record = dict(resolved)
+            record.update({
+                "evidence_id": evidence_id,
+                "score": float(score),
+                "concept": primary_concept,
+                "concepts": resolved_concepts,
+                "answer_summary": answer.strip(),
+                "raw_event_id": event_id,
+                "legacy_mapped": False,
             })
-            interval = self.review_interval(score, entry["recall_streak"])
-            entry["next_review_at"] = iso(timestamp + timedelta(days=interval))
-            dimension = entry["dimensions"].setdefault(kind, {"count": 0, "score": 0.0})
-            dimension["score"] = score if dimension["count"] == 0 else dimension["score"] + alpha * (score - dimension["score"])
-            dimension["count"] += 1
-            entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints, "concept": resolved_concept})
-            entry["history"] = entry["history"][-12:]
+            record["prepared_eligible"] = is_prepared_eligible(record, self.policy)
+            cfg = evidence_policy(self.policy)
+            prepared = cfg["prepared"]
+            if (
+                record["context"] in prepared.get("required_contexts", [])
+                and float(score) >= float(prepared.get("minimum_score", 3))
+                and kind == prepared.get("required_kind", "application")
+                and not record["prepared_eligible"]
+            ):
+                missing = ", ".join(prepared_missing(record, self.policy)) or "prepared requirements"
+                raise ValueError(
+                    f"Prepared evidence at score {float(score):g} requires independent application, "
+                    f"unseen scenario, and follow-up handling (missing: {missing})"
+                )
+            previous_count = int(entry.get("assessments", 0) or 0)
+            previous_assessed = entry.get("last_assessed_at")
+            history = list(entry.get("history") or [])
+            history.append(record)
+            entry["history"] = history
+            events = (
+                self._active_tx.list_events()
+                if self._active_tx is not None
+                else self.store.list_events()
+            )
+            normalized_by_subtopic, _stats = build_evidence_records(
+                {"subtopics": {target: entry}}, events, sessions, self.policy
+            )
+            normalized_records = normalized_by_subtopic.get(target, [])
+            if record["context"] != "diagnostic":
+                computed = recompute_entry_metrics(
+                    entry, normalized_records, self.policy,
+                    {item.get("id"): item.get("mode") or "learn" for item in sessions if item.get("id")},
+                )
+                if computed is not None:
+                    entry.update(computed)
             self.save_progress()
-
-            if card:
-                card["streak"] = card.get("streak", 0) + 1 if score >= 2 else 0
-                card["interval_days"] = self.review_interval(score, card["streak"])
+            if self._active_tx is not None:
+                self._active_tx.save_assessment_evidence(target, normalized_records)
+            if card and record.get("retention_credit"):
+                card["streak"] = int(card.get("streak", 0) or 0) + 1 if score >= 2 else 0
+                card["interval_days"] = compute_review_interval(self.policy, score, card["streak"])
                 card["due_at"] = iso(timestamp + timedelta(days=card["interval_days"]))
                 card["last_score"] = score
-                card["last_reviewed_at"] = iso(timestamp)
+                card["last_reviewed_at"] = timestamp_iso
                 self.save_cards()
-            self.log_activity(session, "assessment", question.strip(), [target], {
-                "score": score, "answer_summary": answer.strip(), "kind": kind,
-                "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
-                "concept": resolved_concept,
-            })
+            event_data = record_to_event_data(record)
+            event_data["previous_assessed_at"] = previous_assessed if previous_count else None
+            event_data["hints"] = hints
+            self.log_activity(
+                session, "assessment", question.strip(), [target], event_data,
+                event_id=event_id,
+            )
             return entry
 
         return self._mutate("assess", operation, request_id=request_id)
@@ -195,6 +342,8 @@ class AssessmentMixin:
                 continue
             entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
             if entry.get("assessments", 0) == 0 or entry.get("mastery", 0) < required_level:
+                missing.append(subtopic["id"])
+            elif milestone == "prepared" and int(entry.get("prepared_evidence", 0) or 0) < 1:
                 missing.append(subtopic["id"])
         return not missing, missing
 
@@ -255,7 +404,11 @@ class AssessmentMixin:
             count = 0
             for _, _, subtopic in items:
                 entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
-                if entry.get("assessments", 0) and entry.get("mastery", 0) >= level:
+                if (
+                    entry.get("assessments", 0)
+                    and entry.get("mastery", 0) >= level
+                    and (level < 3 or int(entry.get("prepared_evidence", 0) or 0) > 0)
+                ):
                     count += 1
             return count
 
@@ -266,7 +419,11 @@ class AssessmentMixin:
         for _, _, subtopic in core:
             required = 3 if subtopic.get("safe_practical") else 2
             entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
-            if not entry.get("assessments") or entry.get("mastery", 0) < required:
+            if (
+                not entry.get("assessments")
+                or entry.get("mastery", 0) < required
+                or (required >= 3 and int(entry.get("prepared_evidence", 0) or 0) < 1)
+            ):
                 safe_missing.append(subtopic["id"])
         gates = self.progress["milestones"].get(subject["id"], {})
         return {

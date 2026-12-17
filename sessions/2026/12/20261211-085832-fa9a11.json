@@ -35,6 +35,28 @@
       "data": {}
     },
     {
+      "event_id": "4c954e7f1175",
+      "timestamp": "2026-12-11T10:19:30Z",
+      "type": "assessment",
+      "message": "Sort six items into changes/stays-the-same when a laptop moves from Wi-Fi to Ethernet: browser+HTTP request, TCP connection+ports, IP address, Wi-Fi card+driver, cable/radio signal, DNS result.",
+      "session_id": "20261211-085832-fa9a11",
+      "mode": "learn",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "score": 1.5,
+        "answer_summary": "Browser/HTTP same, TCP same, IP same, Wi-Fi card+driver changes, cable/radio signal same, DNS result same. Reasoning used the service/interface idea correctly for 4/6, but missed that the physical signal is exactly what changes and that the IP address is per-interface/per-network.",
+        "kind": "application",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": null
+      }
+    },
+    {
       "event_id": "3897e267a198",
       "timestamp": "2026-12-11T10:19:30Z",
       "type": "note",
@@ -56,6 +78,23 @@
       "timestamp": "2026-12-11T10:19:30Z",
       "type": "note",
       "message": "Correction: a browser does not 'ping' a server. ping = ICMP echo request (layer 3 diagnostic). A browser resolves the name via DNS, opens a TCP connection to port 443, and sends an HTTP request over it. TLS handshake happens before the HTTP request.",
+      "session_id": "20261211-085832-fa9a11",
+      "mode": "learn",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "note_path": "notes/cn/cn.foundations/cn.foundations.models.md"
+      }
+    },
+    {
+      "event_id": "f3742fed847f",
+      "timestamp": "2026-12-11T10:31:49Z",
+      "type": "note",
+      "message": "OSI 7 layers bottom-up: Physical (bits over medium), Data Link (one hop, MAC, framing, error detection; Ethernet/Wi-Fi), Network (IP addressing + routing across networks; IP/ICMP/OSPF/BGP), Transport (process-to-process, ports, reliability; TCP/UDP/QUIC), Session (dialog management), Presentation (encoding/compression/encryption), Application (HTTP/DNS/SMTP). Mnemonic top-down: Please Do Not Throw Sausage Pizza Away.",
       "session_id": "20261211-085832-fa9a11",
       "mode": "learn",
       "targets": [
@@ -105,6 +144,28 @@
       ],
       "data": {
         "note_path": "notes/cn/cn.foundations/cn.foundations.models.md"
+      }
+    },
+    {
+      "event_id": "8bd00087c5fc",
+      "timestamp": "2026-12-11T11:01:10Z",
+      "type": "assessment",
+      "message": "Map OSI layers to TCP/IP layers from memory and explain why both models exist and which one the Internet runs.",
+      "session_id": "20261211-085832-fa9a11",
+      "mode": "learn",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "score": 2.5,
+        "answer_summary": "5/6/7 -> TCP/IP application; 4 -> transport; 3 -> internet; 2+1 -> link, noting some descriptions split link and physical. Said OSI is for dividing concerns and real Internet uses TCP/IP. Vocabulary slip: 'speculating' instead of reference/specification model.",
+        "kind": "recall",
+        "hints": 0,
+        "card_id": null,
+        "previous_assessed_at": "2026-12-11T10:31:49Z"
       }
     },
     {

@@ -35,6 +35,66 @@
       "data": {}
     },
     {
+      "event_id": "438236ea83a0",
+      "timestamp": "2026-12-16T16:57:31Z",
+      "type": "glossary_add",
+      "message": "Glossary term added: Inter-process communication (IPC)",
+      "session_id": "20261216-165324-58a358",
+      "mode": "learn",
+      "targets": [
+        "os.processes.ipc"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "subject": "os",
+        "term": "Inter-process communication (IPC)",
+        "tier": "must-know",
+        "target": "os.processes.ipc"
+      }
+    },
+    {
+      "event_id": "92192cddf8a5",
+      "timestamp": "2026-12-16T16:57:31Z",
+      "type": "glossary_add",
+      "message": "Glossary term added: Shared memory",
+      "session_id": "20261216-165324-58a358",
+      "mode": "learn",
+      "targets": [
+        "os.processes.ipc"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "subject": "os",
+        "term": "Shared memory",
+        "tier": "must-know",
+        "target": "os.processes.ipc"
+      }
+    },
+    {
+      "event_id": "b6a6868be680",
+      "timestamp": "2026-12-16T16:57:31Z",
+      "type": "glossary_add",
+      "message": "Glossary term added: Message passing",
+      "session_id": "20261216-165324-58a358",
+      "mode": "learn",
+      "targets": [
+        "os.processes.ipc"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "subject": "os",
+        "term": "Message passing",
+        "tier": "must-know",
+        "target": "os.processes.ipc"
+      }
+    },
+    {
       "event_id": "f36c60c6dd95",
       "timestamp": "2026-12-16T16:57:31Z",
       "type": "glossary_add",

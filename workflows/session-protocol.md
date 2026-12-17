@@ -15,7 +15,7 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 
 - Record durable notes as they emerge with `note`; keep each note concise and tied to a subtopic.
 - Add only genuinely useful retrieval cards with `flashcard`.
-- Record each scored question with `assess`, including the question, a short answer summary, score, kind, hints, and `--concept` (preflight-approved or previously verified) during learn sessions. Do not batch-invent evidence after the conversation.
+- Record each scored question with `assess`, including the question, a short answer summary, score, kind, evidence context (`--context`), hints, target concept(s), independence, unseen-scenario status, follow-up handling, and `--concept`/`--concepts` (preflight-approved or previously verified) during learn sessions. Use `diagnostic` for orientation checks of the learner's current model (and untaught non-learn material automatically becomes diagnostic); `formative` for learning checks; `immediate_correction` for feedback-comprehension checks. Those contexts never extend the retention streak or review interval, and same-session checks cannot compound into a maximum interval. Do not batch-invent evidence after the conversation.
 - Record artifacts with `artifact` and other meaningful transitions with `event`.
 - Use `pause` for a deliberate break and `resume` when work continues. All timestamps come from the CLI.
 

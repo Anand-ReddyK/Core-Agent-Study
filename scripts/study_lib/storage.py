@@ -274,10 +274,11 @@ class StorageMixin:
 
     def log_activity(self, session: dict | None, event_type: str, message: str,
                      targets: list[str], data: dict | None = None,
-                     timestamp: str | None = None, request_id: str | None = None) -> dict:
+                     timestamp: str | None = None, request_id: str | None = None,
+                     event_id: str | None = None) -> dict:
         def build_event() -> dict:
             return {
-                "event_id": uuid.uuid4().hex[:12],
+                "event_id": event_id or uuid.uuid4().hex[:12],
                 "timestamp": timestamp or iso(now_utc()),
                 "type": event_type,
                 "message": message,

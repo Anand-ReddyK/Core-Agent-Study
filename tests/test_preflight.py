@@ -673,7 +673,10 @@ class PreflightTestCase(unittest.TestCase):
 
         # Interview and revise flows do not require preflight or restrict concepts.
         study.start("interview", [TARGET])
-        study.assess(TARGET, 3, "Interview concept", "answer", "application", 0, None, concept="interview:open")
+        study.assess(
+            TARGET, 3, "Interview concept", "answer", "application", 0, None,
+            concept="interview:open", unseen_scenario=True, follow_up="handled",
+        )
         study.finish("interview flow")
         study.start("revise", [TARGET])
         study.assess(TARGET, 3, "Revise concept", "answer", "retention", 0, None, concept="revise:card")
@@ -931,6 +934,14 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("learn` requires a valid current preflight for every target", agents)
         self.assertIn("`--concept`", agents)
         self.assertIn("preflight-approved or previously verified concepts", agents)
+        self.assertIn("`--context` (`diagnostic`\\|`formative`\\|`immediate_correction`\\|`interview`\\|`retention`, optional)", agents)
+        self.assertIn("`--independence` (`independent`\\|`hinted`\\|`assisted`, optional)", agents)
+        self.assertIn("`--scenario` (`unseen`\\|`seen`\\|`unknown`, default `unknown`)", agents)
+        self.assertIn("`--follow-up` (`handled`\\|`partial`\\|`missed`\\|`not_assessed`, default `not_assessed`)", agents)
+        self.assertIn("`--taught-at`", agents)
+        self.assertIn("| `recompute-evidence` |", agents)
+        self.assertIn("Evidence contexts", agents)
+        self.assertIn("Prepared evidence", agents)
 
         learn_skill = (PROJECT / ".agents/skills/learn/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("preflight --target <subtopic-id>", learn_skill)
@@ -942,6 +953,32 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("scope.deferred", learn_skill)
         self.assertIn("preview_only", learn_skill)
         self.assertIn("--concept", learn_skill)
+        self.assertIn("--context diagnostic", learn_skill)
+        self.assertIn("--context immediate_correction", learn_skill)
+        self.assertIn("Prepared evidence", learn_skill)
+        interview_skill = (PROJECT / ".agents/skills/interview/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("--context interview", interview_skill)
+        self.assertIn("--scenario", interview_skill)
+        self.assertIn("--follow-up", interview_skill)
+        self.assertIn("Prepared evidence", interview_skill)
+        revise_skill = (PROJECT / ".agents/skills/revise/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("--context retention", revise_skill)
+        self.assertIn("delayed", revise_skill)
+        rubric = (PROJECT / "workflows/interview-rubric.md").read_text(encoding="utf-8")
+        self.assertIn("evidence context", rubric)
+        self.assertIn("Prepared evidence", rubric)
+        rulebook = (PROJECT / "RULEBOOK.md").read_text(encoding="utf-8")
+        self.assertIn("## Review scheduling and evidence contexts", rulebook)
+        self.assertIn("Prepared evidence", rulebook)
+        policy = json.loads((PROJECT / "policy.json").read_text(encoding="utf-8"))
+        self.assertIn("evidence", policy)
+        self.assertEqual(
+            set(policy["evidence"]["contexts"]),
+            {"diagnostic", "formative", "immediate_correction", "interview", "retention"},
+        )
+        self.assertIn("minimum_delay_hours", policy["evidence"]["retention"])
+        self.assertTrue(policy["evidence"]["prepared"]["require_independence"])
+        self.assertTrue(policy["evidence"]["prepared"]["require_unseen_scenario"])
 
         for skill_name in ("coach", "syllabus"):
             text = (PROJECT / f".agents/skills/{skill_name}/SKILL.md").read_text(encoding="utf-8")
@@ -949,8 +986,13 @@ class PreflightTestCase(unittest.TestCase):
         protocol = (PROJECT / "workflows/session-protocol.md").read_text(encoding="utf-8")
         self.assertIn("preflight --target <subtopic-id>", protocol)
         self.assertIn("--concept", protocol)
+        self.assertIn("--context", protocol)
         storage = (PROJECT / "STORAGE.md").read_text(encoding="utf-8")
         self.assertIn("`v3` — versioned lesson preflight records", storage)
+        self.assertIn("`v4` — ", storage)
+        self.assertIn("assessment_evidence", storage)
+        self.assertIn("assessment_recomputations", storage)
+        self.assertIn("recompute-evidence", storage)
         self.assertIn("knowledge_pack", storage)
         readme = (PROJECT / "README.md").read_text(encoding="utf-8")
         self.assertLess(
@@ -972,9 +1014,24 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(start_args.depth, "safe")
         assess_args = parser.parse_args([
             "assess", "--target", TARGET, "--score", "2", "--question", "q",
-            "--concept", "c1",
+            "--concept", "c1", "--concepts", "c1,c2", "--context", "formative",
+            "--independence", "hinted", "--scenario", "seen",
+            "--follow-up", "partial", "--teaching-session", "s1",
+            "--taught-at", "2026-01-01T00:00:00Z", "--hints", "2",
         ])
         self.assertEqual(assess_args.concept, "c1")
+        self.assertEqual(assess_args.concepts, ["c1", "c2"])
+        self.assertEqual(assess_args.context, "formative")
+        self.assertEqual(assess_args.independence, "hinted")
+        self.assertEqual(assess_args.scenario, "seen")
+        self.assertEqual(assess_args.follow_up, "partial")
+        self.assertEqual(assess_args.teaching_session, "s1")
+        self.assertEqual(assess_args.taught_at, "2026-01-01T00:00:00Z")
+        recompute_args = parser.parse_args(["recompute-evidence", "--force", "--json"])
+        self.assertEqual(recompute_args.command, "recompute-evidence")
+        self.assertTrue(recompute_args.force)
+        self.assertTrue(recompute_args.json)
+        self.assertIn("recompute-evidence", parser.format_help())
         self.assertEqual(list(PREFLIGHT_DEPTHS), ["safe", "interview-ready", "prepared", "expert"])
         self.assertIn("preflight", parser.format_help())
 

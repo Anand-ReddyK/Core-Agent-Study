@@ -10,6 +10,13 @@ from pathlib import Path
 
 from .common import MODES, ROOT
 from .core import Study
+from .evidence import (
+    EVIDENCE_CONTEXTS,
+    FOLLOW_UP_STATES,
+    INDEPENDENCE_LEVELS,
+    KINDS,
+    SCENARIO_STATUSES,
+)
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
 from .preflight import PREFLIGHT_DEPTHS
 from .store import StoreError
@@ -66,16 +73,63 @@ def build_parser() -> argparse.ArgumentParser:
     add_request_id(card)
     due = sub.add_parser("due-cards")
     due.add_argument("--all", action="store_true")
-    assess = sub.add_parser("assess")
+    assess = sub.add_parser(
+        "assess", help="record a scored item with explicit evidence context and provenance"
+    )
     assess.add_argument("--target", required=True)
-    assess.add_argument("--score", required=True, type=float)
+    assess.add_argument("--score", required=True, type=float, help="0-4 rubric score")
     assess.add_argument("--question", required=True)
-    assess.add_argument("--answer", default="")
-    assess.add_argument("--kind", default="recall", choices=["recall", "application", "retention"])
-    assess.add_argument("--hints", type=int, default=0)
+    assess.add_argument("--answer", default="", help="short answer summary / raw reference")
+    assess.add_argument(
+        "--kind", default="recall", choices=list(KINDS),
+        help="compatibility item kind: recall, application, or retention (separate from context)",
+    )
+    assess.add_argument(
+        "--context", default=None, choices=list(EVIDENCE_CONTEXTS),
+        help=(
+            "evidence context: diagnostic (no mastery/schedule), formative (limited mastery), "
+            "immediate_correction (feedback check, no retention credit), interview (independent "
+            "assessment), or retention (delayed retrieval eligible to extend streak/interval); "
+            "defaults by session/kind and untaught material becomes diagnostic"
+        ),
+    )
+    assess.add_argument("--hints", type=int, default=0, help="number of hints provided (must be 0 to be independent)")
     assess.add_argument("--card")
     assess.add_argument("--concept", default=None, help="preflight-approved or previously verified concept id")
+    assess.add_argument(
+        "--concepts", type=comma_targets, default=None,
+        help="optional comma-separated target concept ids in addition to --concept",
+    )
+    assess.add_argument(
+        "--independence", default=None, choices=list(INDEPENDENCE_LEVELS),
+        help="independence: independent, hinted, or assisted (default hinted if hints > 0 else independent)",
+    )
+    assess.add_argument(
+        "--scenario", default="unknown", choices=list(SCENARIO_STATUSES),
+        help="unseen-scenario status: unseen, seen, or unknown (default unknown)",
+    )
+    assess.add_argument(
+        "--follow-up", default="not_assessed", choices=list(FOLLOW_UP_STATES),
+        help="follow-up handling: handled, partial, missed, or not_assessed (default not_assessed)",
+    )
+    assess.add_argument(
+        "--teaching-session", default=None,
+        help="source/teaching session id for provenance (default derived from prior session or current session)",
+    )
+    assess.add_argument(
+        "--taught-at", default=None,
+        help="explicit ISO-8601 teaching timestamp with timezone for delayed-retention calculation",
+    )
     add_request_id(assess)
+    recompute = sub.add_parser(
+        "recompute-evidence", help="map legacy evidence and recalculate mastery/confidence/review metrics"
+    )
+    recompute.add_argument(
+        "--force", action="store_true",
+        help="record an audit row when mapping/policy/records inputs changed even if derived metrics are unchanged; already-current runs stay a no-op",
+    )
+    recompute.add_argument("--json", action="store_true")
+    add_request_id(recompute)
     gate = sub.add_parser("gate")
     gate.add_argument("--subject", required=True)
     gate.add_argument("--milestone", required=True, choices=["interview-ready", "prepared"])
@@ -165,7 +219,32 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "due-cards":
             print_json(study.due_cards(args.all))
         elif args.command == "assess":
-            print_json(study.assess(args.target, args.score, args.question, args.answer, args.kind, args.hints, args.card, request_id=args.request_id, concept=args.concept))
+            unseen_scenario = {"unseen": True, "seen": False, "unknown": None}[args.scenario]
+            print_json(study.assess(
+                args.target, args.score, args.question, args.answer, args.kind, args.hints,
+                args.card, request_id=args.request_id, concept=args.concept,
+                context=args.context, concepts=args.concepts,
+                independence=args.independence, unseen_scenario=unseen_scenario,
+                follow_up=args.follow_up, teaching_session_id=args.teaching_session,
+                teaching_timestamp=args.taught_at,
+            ))
+        elif args.command == "recompute-evidence":
+            report = study.recompute_evidence(
+                request_id=args.request_id, force=args.force, trigger="cli"
+            )
+            if args.json:
+                print_json(report)
+            elif report.get("applied"):
+                print(
+                    f"Evidence recomputed: {report['evidence_count']} record(s), "
+                    f"{report['legacy_mapped_count']} legacy mapped, "
+                    f"{report['changed_count']} subtopic metric change(s), run {report['run_id']}"
+                )
+            else:
+                print(
+                    f"No evidence recompute applied ({report.get('skipped_reason', 'already current')}): "
+                    f"{report.get('evidence_count', 0)} record(s)"
+                )
         elif args.command == "gate":
             print_json(study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id))
         elif args.command == "finish":

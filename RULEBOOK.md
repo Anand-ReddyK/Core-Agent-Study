@@ -51,6 +51,7 @@ Recommend **LEARN_NEXT** only when prerequisites are met and higher-priority wor
 - Do not reveal the rubric answer before the learner attempts the question.
 - Record hints and answer summaries honestly. The 0–4 score is evidence, not a company-published hiring cutoff.
 - Interview Ready means accurate familiar answers and standard application. Prepared means independent transfer and follow-up handling across spaced mixed interviews.
+- Record interview items with `--context interview`; a score ≥ 3 application item is Prepared evidence only with `--independence independent` (zero hints), `--scenario unseen`, and `--follow-up handled`. Same-session learning checks, corrections, and diagnostics never count as Prepared evidence.
 - Finish with strengths, misconceptions, missing evidence, updated metrics, and the next sensible action.
 
 ## Lesson preflight
@@ -67,7 +68,7 @@ python3 scripts/study.py preflight --target <subtopic-id>
 - A missing prerequisite with evidence below threshold or stale evidence produces a `primer` plan; completely unassessed prerequisites produce a `blocker`. `start --mode learn` refuses blocked preflights; primer plans open the lesson before target material.
 - `start --mode learn` requires a valid current preflight for every target. Changing the target definition, outcomes, tier, `safe_practical`, prerequisites, relevant sources, preflight policy values, visual manifest, or knowledge pack makes the preflight stale; refreshing creates a new version and marks the previous row non-current. Target/depth mismatches are refused.
 - Learn-session assessments may reference only preflight-approved core concepts or previously verified concepts (score ≥ 2 evidence) via `--concept`; `assess` defaults to the blueprint's default concept when omitted. Deferred/preview/unapproved concepts are rejected. Legacy active learn sessions without a preflight binding plus `revise` and `interview` sessions keep their existing flow.
-- An active same-target learn session is reused instead of starting a duplicate. Preflight records are preserved as history; see `STORAGE.md` for schema v3 and staleness details.
+- An active same-target learn session is reused instead of starting a duplicate. Preflight records are preserved as history; see `STORAGE.md` for schema v4, evidence-context schema, and staleness details.
 
 ## Session and event logging
 
@@ -88,9 +89,25 @@ External study is a declared duration and is never recomputed.
 
 Recorded time can be corrected without rewriting history. `retime` appends a `time_correction` event carrying the old value, the new value, and the reason, and the session record keeps a `time_corrections` list. Each correction commits with its session update in one SQLite transaction; `retime --all` commits all corrections/events together. The dashboard and anomaly totals use the newest correction for a session. `retime --all` recomputes every closed session under the current idle-gap cap and appends a correction wherever the value changes.
 
-## Review scheduling
+## Review scheduling and evidence contexts
 
-A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json` (imported into the SQLite policy document).
+Every assessment records an explicit **evidence context** separately from its compatibility `kind` (`recall`/`application`/`retention`):
+
+- `diagnostic` reveals the learner's current model and has **no mastery, confidence, or scheduling effect**. Unknown/untaught material in non-learn sessions is automatically recorded as diagnostic instead of a penalizing score.
+- `formative` is a normal learning check. It has a limited mastery weight with same-session decay so repeated checks cannot compound, and it never extends the retention streak, confidence, or spaced-review interval.
+- `immediate_correction` verifies feedback comprehension. It has minimal/no compounding mastery effect and no spaced-retention credit.
+- `interview` is an independent assessment with normal mastery and confidence effect, but does not itself extend the retention streak/interval or Prepared credit without the required independence, unseen-scenario, and follow-up fields.
+- `retention` is delayed retrieval. Only genuinely delayed **and** independent retention evidence extends the consecutive retention streak and next-review interval; unqualified same-session retention records no retention credit.
+
+Assessment records also store target concept(s), teaching timestamp/source session, independence, unseen-scenario status, follow-up handling, hints, and answer summary. `--taught-at`/`--teaching-session` can make provenance explicit; otherwise it is derived from the current or latest prior session covering the target.
+
+Mastery, confidence, and review scheduling are separate calculations (numeric values, weights, scales, and caps live in `policy.json` under `mastery`, `review`, and `evidence`):
+
+- Mastery updates as an evidence-weighted EWMA. Diagnostic = 0; formative/immediate use limited weights and same-session decay; interview/qualified retention carry full weight.
+- Confidence uses independent sessions and independent days plus evidence quality, not raw item count. Multiple items in one session cannot raise it solely by volume.
+- A scored retention review schedules the next review from its base interval; the consecutive successful retention streak expands the interval only up to the configured maximum. Same-session checks cannot compound into a maximum interval. Flashcard scheduling follows the same qualified-retention rule.
+- **Prepared evidence** requires an independent (`hints=0`), unseen-scenario application with follow-up handled in an interview or retention context. Prepared coverage and gates require recorded prepared evidence as well as mastery ≥ 3.
+- Historical evidence is never deleted or rewritten. Legacy records are mapped conservatively (learn and same-session revise checks → formative; delayed independent revise retention → retention; legacy interviews remain conservative without assumed unseen/follow-up credit), and `recompute-evidence` or `migrate_json_to_sqlite.py --recompute-evidence` recalculates derived metrics with an auditable `assessment_recomputations` report. Exact intervals and multipliers live in `policy.json` (imported into the SQLite policy document).
 
 ## Glossary and terminology
 
@@ -114,7 +131,7 @@ The dashboard computes warnings rather than storing contradictory flags:
 - **Overdue retrieval:** due reviews are accumulating.
 - **Stalled repair:** repeated weak assessments show no meaningful improvement.
 
-Warnings guide the next suggestion; they never punish the learner or change scores automatically.
+Warnings guide the next suggestion; they never punish the learner or change scores automatically. Diagnostic checks appear in the activity graph but are excluded from scored assessment KPIs; the dashboard labels each subtopic's evidence contexts, independence, scenario, follow-up, retention credit, confidence basis, and Prepared evidence.
 
 ## Visual reuse
 

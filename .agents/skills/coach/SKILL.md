@@ -18,7 +18,7 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
 3. If a session is active or paused, summarize its topic and last event. Offer **resume** or **close as interrupted**. Resume with the owning skill recorded in the session; use `finish --interrupted` when closing it so abandoned time is excluded.
 4. If the user requested progress, history, milestones, anomalies, or a dashboard:
    - Run `python3 scripts/study.py dashboard`.
-   - Give the `artifacts/dashboard.html` path and summarize subject balance, milestone gates, weak/stale evidence, overdue reviews, and anomalies.
+   - Give the `artifacts/dashboard.html` path and summarize subject balance, milestone gates, weak/stale evidence, overdue reviews, and anomalies. Explain evidence display correctly: mastery uses evidence contexts (diagnostic = no effect; formative/immediate = limited learning checks; interview = independent mastery/confidence; retention = delayed retrieval extending the streak/interval); confidence counts independent sessions/days and evidence quality, not item volume; Prepared evidence requires independent unseen-scenario application with handled follow-up.
    - Generated per-subject glossary pages under `artifacts/glossaries/` are reference views linked from the dashboard; glossary exposure is not mastery evidence and never affects recommendations. Authoritative glossaries live in `state/study.db`; treat glossary CLI operations and compatibility `glossary/` exports as read-only from `coach`.
    - Stop here unless the user also asked to study.
 5. Otherwise run `python3 scripts/study.py suggest --available-minutes <minutes>` using 30 when unspecified. Explain the top recommendation and its evidence-based reasons. Include one alternative when useful.
@@ -36,6 +36,7 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
 - Do not recommend repeated interviews with no learning/revision between them; surface the anomaly instead.
 - A time gap changes review/reassessment priority, never mastery automatically.
 - If the user explicitly chooses an action, route to that skill instead of forcing the suggestion.
+- Never recommend Prepared verification from formative checks; Prepared requires independent unseen application with follow-up handling. Use `recompute-evidence` only when migrating/repairing legacy evidence or after policy changes; it is idempotent and audited in `assessment_recomputations`.
 
 ## Completion
 

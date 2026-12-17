@@ -18,8 +18,9 @@ These levels are this project's evidence rubric, not employer-published cutoffs.
 4. Probe with “why”, “what changes if”, edge cases, and alternatives. Reduce follow-up depth when the learner is overloaded; this is assessment, not humiliation.
 5. Let the learner attempt before giving a hint. Record every hint and use it to calibrate the score.
 6. After each answer, give concise corrective feedback when useful, then continue. Do not turn every answer into a long lecture.
-7. Record the item immediately with `assess`. Use `kind=retention` when the evidence comes after a meaningful delay.
-8. Finish with strengths, misconceptions, missing practical evidence, metric changes, and next action. Do not claim a milestone until both coverage and gate requirements pass.
+7. Record the item immediately with `assess` and the correct **evidence context**: `diagnostic` for oriented checks of the learner's current model or untaught material (no mastery/scheduling effect); `formative` for normal learning checks (limited mastery, no retention/confidence credit); `immediate_correction` for feedback-comprehension verification (no spaced-retention credit); `interview` for independent formal assessment; `retention` for genuinely delayed retrieval. Use `kind=retention` only as the compatibility item-kind label; never conflate it with context. Record hints, independence, unseen-scenario status, follow-up handling, answer summary, and teaching provenance honestly. Use `--taught-at` / `--teaching-session` when the delayed gap needs explicit provenance.
+8. **Prepared evidence** requires an independent (`hints=0`), unseen-scenario `application` score ≥ 3 in `interview` or `retention` context with follow-up handled. If independence or follow-up handling is absent, record a lower-level/limited check instead — validation rejects unprepared claims atomically. Learning checks, corrections, and diagnostics never count as Prepared evidence.
+9. Finish with strengths, misconceptions, missing practical evidence, evidence contexts used, metric changes, and next action. Do not claim a milestone until both coverage (including prepared evidence for Prepared) and gate requirements pass.
 
 ## Subject balance
 

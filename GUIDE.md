@@ -25,7 +25,7 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 - **What it does:** records a mandatory lesson preflight (outcomes, prerequisites, canonical sources, glossary/notes context, scope, assessment blueprint, pacing, and visual guidance), then teaches one subtopic interactively with examples, checks, corrections, durable notes, flashcards, a per-subject terminology glossary, and an end-of-lesson application check.
 - **Use when:** beginning a prerequisite-ready topic, asking for an explanation, or repairing a fundamental misconception.
 - **Example:** “Teach me database normalization from the basics, with a small example.”
-- **Good to know:** `preflight --target <id>` runs before teaching and records a versioned plan in `state/study.db`; `start --mode learn` refuses a missing/stale/blocked preflight. A blocker routes to prerequisite learning first; a primer starts the lesson with bounded prerequisite repair. Deferred and cross-subject preview material is not assessed. Refresh preflight when target, depth, or curriculum/source scope changes.
+- **Good to know:** `preflight --target <id>` runs before teaching and records a versioned plan in `state/study.db`; `start --mode learn` refuses a missing/stale/blocked preflight. A blocker routes to prerequisite learning first; a primer starts the lesson with bounded prerequisite repair. Deferred and cross-subject preview material is not assessed. Refresh preflight when target, depth, or curriculum/source scope changes. Orientation checks use `--context diagnostic` (no mastery effect), learning checks use `formative` or `immediate_correction` (limited mastery, no confidence/retention credit), and same-session checks never reach Prepared evidence.
 - **Typical chain:** `learn` → `visualize` when a diagram or simulation would help → scored learning check → later `revise` or `interview`.
 
 ### `revise` — retrieve and retain
@@ -33,14 +33,14 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 - **What it does:** starts with recall through flashcards, explanations, comparisons, tiny traces, and practical checks; reveals notes only after an attempt and schedules the next review. It can repair or add missed glossary terms.
 - **Use when:** reviews are due, details feel forgotten, you want a short refresher, or you need recall repair before an interview.
 - **Example:** “Give me a 15-minute revision session on indexing and ask before showing the answers.”
-- **Good to know:** revision is retrieval-first, not rereading. A fundamental misunderstanding is handed back to `learn`.
+- **Good to know:** revision is retrieval-first, not rereading. A fundamental misunderstanding is handed back to `learn`. Only genuinely delayed independent retrieval recorded with `--context retention` extends the retention streak and next-review interval; same-session checks use `formative`/`immediate_correction` and do not.
 
 ### `interview` — measure interview readiness
 
 - **What it does:** asks one adaptive question at a time, follows up, scores evidence honestly, updates mastery, and conducts eligible subject milestone gates. Interviewer prompts use canonical glossary terms, but answers are never scored on vocabulary or wording.
 - **Use when:** checking your level, practising a mixed mock, testing SQL/Java/design/problem skills, re-evaluating stale evidence, or attempting a milestone.
 - **Example:** “Interview me on transactions. Include one scenario and one follow-up, and don’t reveal answers first.”
-- **Good to know:** scores use the project’s 0–4 rubric, not an employer cutoff. Prepared milestones require spaced evidence.
+- **Good to know:** scores use the project’s 0–4 rubric, not an employer cutoff. Prepared milestones require spaced independent unseen-scenario application with follow-up handling; missing independence or follow-up requirements fail validation. Confidence grows from independent sessions/days and evidence quality, not item volume.
 
 ### `visualize` — make a concept inspectable
 

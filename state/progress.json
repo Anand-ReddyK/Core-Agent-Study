@@ -2,15 +2,15 @@
   "schema_version": 1,
   "subtopics": {
     "db.foundations.purpose": {
-      "mastery": 3.0,
-      "confidence": 0.4866,
+      "mastery": 1.5525,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 2,
       "last_studied_at": "2026-12-09T13:43:01Z",
       "last_assessed_at": "2026-12-09T13:41:45Z",
       "last_score": 3.0,
-      "next_review_at": "2026-12-22T13:41:45Z",
-      "recall_streak": 2,
+      "next_review_at": "2026-12-10T13:43:01Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -39,18 +39,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 2
+        },
+        "legacy_mapped": 2,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "db.foundations.relational": {
-      "mastery": 2.6392,
-      "confidence": 0.8111,
+      "mastery": 1.3399,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 5,
       "last_studied_at": "2026-12-12T06:07:56Z",
       "last_assessed_at": "2026-12-12T06:07:55Z",
       "last_score": 3.5,
-      "next_review_at": "2026-12-26T06:07:55Z",
-      "recall_streak": 1,
+      "next_review_at": "2026-12-13T06:07:56Z",
+      "recall_streak": 0,
       "lapses": 1,
       "total_hints": 0,
       "dimensions": {
@@ -60,7 +79,7 @@
         },
         "application": {
           "count": 4,
-          "score": 2.8440000000000003
+          "score": 2.844
         }
       },
       "history": [
@@ -100,7 +119,26 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 5
+        },
+        "legacy_mapped": 5,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "db.foundations.architecture": {
       "mastery": 0.0,
@@ -407,15 +445,15 @@
       "archived": false
     },
     "oop.foundations.objects": {
-      "mastery": 3.16,
-      "confidence": 0.6321,
+      "mastery": 1.6048,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 3,
       "last_studied_at": "2026-12-09T18:33:52Z",
       "last_assessed_at": "2026-12-09T18:33:38Z",
       "last_score": 3.0,
-      "next_review_at": "2027-01-01T18:33:38Z",
-      "recall_streak": 3,
+      "next_review_at": "2026-12-10T18:33:52Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -451,18 +489,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 3
+        },
+        "legacy_mapped": 3,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "oop.foundations.encapsulation": {
-      "mastery": 2.5762,
-      "confidence": 0.8647,
+      "mastery": 1.3407,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 6,
       "last_studied_at": "2026-12-12T18:01:59Z",
       "last_assessed_at": "2026-12-12T18:01:59Z",
       "last_score": 2.5,
-      "next_review_at": "2027-02-07T18:01:59Z",
-      "recall_streak": 6,
+      "next_review_at": "2026-12-13T18:01:59Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -472,7 +529,7 @@
         },
         "application": {
           "count": 5,
-          "score": 2.7399999999999998
+          "score": 2.74
         }
       },
       "history": [
@@ -519,24 +576,43 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 6
+        },
+        "legacy_mapped": 6,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "oop.foundations.abstraction": {
-      "mastery": 3.344,
-      "confidence": 0.7364,
+      "mastery": 1.604,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 4,
       "last_studied_at": "2026-12-13T06:13:18Z",
       "last_assessed_at": "2026-12-13T06:13:14Z",
       "last_score": 4.0,
-      "next_review_at": "2027-02-11T06:13:14Z",
-      "recall_streak": 4,
+      "next_review_at": "2026-12-14T06:13:18Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
         "application": {
           "count": 3,
-          "score": 3.2800000000000002
+          "score": 3.28
         },
         "recall": {
           "count": 1,
@@ -573,7 +649,26 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 4
+        },
+        "legacy_mapped": 4,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "oop.relationships.inheritance": {
       "mastery": 0.0,
@@ -816,15 +911,15 @@
       "archived": false
     },
     "os.foundations.role": {
-      "mastery": 2.4192,
-      "confidence": 0.8111,
+      "mastery": 1.0881,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 5,
       "last_studied_at": "2026-12-10T06:46:07Z",
       "last_assessed_at": "2026-12-10T06:45:47Z",
       "last_score": 2.0,
-      "next_review_at": "2027-01-10T06:45:47Z",
-      "recall_streak": 5,
+      "next_review_at": "2026-12-11T06:46:07Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 2,
       "dimensions": {
@@ -874,18 +969,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 5
+        },
+        "legacy_mapped": 5,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.foundations.system-calls": {
-      "mastery": 2.2,
-      "confidence": 0.8647,
+      "mastery": 1.0534,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 6,
       "last_studied_at": "2026-12-11T06:52:07Z",
       "last_assessed_at": "2026-12-11T06:51:49Z",
       "last_score": 3.0,
-      "next_review_at": "2027-02-09T06:51:49Z",
-      "recall_streak": 6,
+      "next_review_at": "2026-12-12T06:52:07Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -942,7 +1056,26 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 6
+        },
+        "legacy_mapped": 6,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.foundations.virtualization": {
       "mastery": 0.0,
@@ -961,15 +1094,15 @@
       "archived": false
     },
     "os.processes.states": {
-      "mastery": 2.2,
-      "confidence": 0.6321,
+      "mastery": 1.0591,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 3,
       "last_studied_at": "2026-12-15T05:00:09Z",
       "last_assessed_at": "2026-12-15T05:00:09Z",
       "last_score": 3.0,
-      "next_review_at": "2027-01-07T05:00:09Z",
-      "recall_streak": 3,
+      "next_review_at": "2026-12-16T05:00:09Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -1001,18 +1134,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 3
+        },
+        "legacy_mapped": 3,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.processes.threads": {
-      "mastery": 2.26,
-      "confidence": 0.6321,
+      "mastery": 1.0875,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 3,
       "last_studied_at": "2026-12-15T16:36:23Z",
       "last_assessed_at": "2026-12-15T16:36:23Z",
       "last_score": 2.5,
-      "next_review_at": "2026-12-25T16:36:23Z",
-      "recall_streak": 3,
+      "next_review_at": "2026-12-16T16:36:23Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -1048,18 +1200,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 3
+        },
+        "legacy_mapped": 3,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.processes.context": {
-      "mastery": 2.84,
-      "confidence": 0.6321,
+      "mastery": 1.5357,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 3,
       "last_studied_at": "2026-12-16T06:08:31Z",
       "last_assessed_at": "2026-12-16T06:08:31Z",
       "last_score": 3.0,
-      "next_review_at": "2027-01-08T06:08:31Z",
-      "recall_streak": 3,
+      "next_review_at": "2026-12-17T06:08:31Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -1091,18 +1262,37 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 3
+        },
+        "legacy_mapped": 3,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.processes.ipc": {
-      "mastery": 2.9181,
-      "confidence": 0.8647,
+      "mastery": 1.5449,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 6,
       "last_studied_at": "2026-12-16T17:43:19Z",
       "last_assessed_at": "2026-12-16T17:43:19Z",
       "last_score": 3.0,
-      "next_review_at": "2027-02-14T17:43:19Z",
-      "recall_streak": 6,
+      "next_review_at": "2026-12-17T17:43:19Z",
+      "recall_streak": 0,
       "lapses": 0,
       "total_hints": 0,
       "dimensions": {
@@ -1159,7 +1349,26 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 6
+        },
+        "legacy_mapped": 6,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "os.scheduling.algorithms": {
       "mastery": 0.0,
@@ -1418,15 +1627,15 @@
       "archived": false
     },
     "cn.foundations.models": {
-      "mastery": 1.924,
-      "confidence": 0.7364,
+      "mastery": 0.8219,
+      "confidence": 0.0,
       "study_sessions": 1,
       "assessments": 4,
       "last_studied_at": "2026-12-11T11:35:53Z",
       "last_assessed_at": "2026-12-11T11:35:40Z",
       "last_score": 2.5,
-      "next_review_at": "2026-12-21T11:35:40Z",
-      "recall_streak": 3,
+      "next_review_at": "2026-12-12T11:35:53Z",
+      "recall_streak": 0,
       "lapses": 1,
       "total_hints": 0,
       "dimensions": {
@@ -1469,7 +1678,26 @@
           "hints": 0
         }
       ],
-      "archived": false
+      "archived": false,
+      "prepared_evidence": 0,
+      "retention_reviews": 0,
+      "independent_sessions": 0,
+      "independent_days": 0,
+      "last_retention_at": null,
+      "evidence_summary": {
+        "contexts": {
+          "formative": 4
+        },
+        "legacy_mapped": 4,
+        "last_context": "formative",
+        "confidence_basis": {
+          "sessions": 0,
+          "days": 0,
+          "mean_quality": 0.0,
+          "session_scale": 2.0,
+          "day_scale": 2.0
+        }
+      }
     },
     "cn.foundations.devices": {
       "mastery": 0.0,
@@ -1802,5 +2030,5 @@
       }
     }
   },
-  "updated_at": "2026-12-16T17:43:19Z"
+  "updated_at": "2026-12-17T08:26:56Z"
 }

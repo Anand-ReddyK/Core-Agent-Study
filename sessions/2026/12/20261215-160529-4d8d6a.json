@@ -57,6 +57,23 @@
       }
     },
     {
+      "event_id": "90b0bc3a496d",
+      "timestamp": "2026-12-15T16:22:04Z",
+      "type": "flashcard",
+      "message": "What is shared vs private across threads in one process?",
+      "session_id": "20261215-160529-4d8d6a",
+      "mode": "learn",
+      "targets": [
+        "os.processes.threads"
+      ],
+      "subjects": [
+        "os"
+      ],
+      "data": {
+        "card_id": "card-3dede221c4"
+      }
+    },
+    {
       "event_id": "84d9344ff286",
       "timestamp": "2026-12-15T16:23:02Z",
       "type": "artifact",

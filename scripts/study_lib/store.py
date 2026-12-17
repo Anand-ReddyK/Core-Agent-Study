@@ -306,6 +306,67 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_preflights_target_current ON preflights(target, current);
         """,
     ),
+    (
+        4,
+        "explicit assessment evidence contexts, audit trail, and recomputation runs",
+        """
+        ALTER TABLE progress_history ADD COLUMN context TEXT;
+        ALTER TABLE progress_history ADD COLUMN concept TEXT;
+        ALTER TABLE progress_history ADD COLUMN independence TEXT;
+        ALTER TABLE progress_history ADD COLUMN follow_up TEXT;
+        ALTER TABLE progress_history ADD COLUMN delayed INTEGER;
+        ALTER TABLE progress_history ADD COLUMN retention_credit INTEGER;
+        CREATE TABLE IF NOT EXISTS assessment_evidence (
+            subtopic_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            evidence_id TEXT,
+            session_id TEXT,
+            timestamp TEXT,
+            score REAL,
+            kind TEXT,
+            context TEXT NOT NULL,
+            concept TEXT,
+            concepts TEXT NOT NULL DEFAULT '[]',
+            teaching_session_id TEXT,
+            teaching_timestamp TEXT,
+            teaching_source TEXT,
+            independence TEXT,
+            unseen_scenario INTEGER,
+            follow_up TEXT,
+            hints INTEGER NOT NULL DEFAULT 0,
+            answer_summary TEXT,
+            delayed INTEGER NOT NULL DEFAULT 0,
+            retention_credit INTEGER NOT NULL DEFAULT 0,
+            prepared_eligible INTEGER NOT NULL DEFAULT 0,
+            legacy_mapped INTEGER NOT NULL DEFAULT 0,
+            raw_event_id TEXT,
+            data TEXT NOT NULL,
+            PRIMARY KEY (subtopic_id, position),
+            FOREIGN KEY (subtopic_id) REFERENCES progress_subtopics(subtopic_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_assessment_evidence_subtopic ON assessment_evidence(subtopic_id, position);
+        CREATE INDEX IF NOT EXISTS idx_assessment_evidence_context ON assessment_evidence(context);
+        CREATE INDEX IF NOT EXISTS idx_assessment_evidence_session ON assessment_evidence(session_id);
+        CREATE INDEX IF NOT EXISTS idx_assessment_evidence_legacy ON assessment_evidence(legacy_mapped);
+        CREATE TABLE IF NOT EXISTS assessment_recomputations (
+            run_id TEXT PRIMARY KEY,
+            run_at TEXT NOT NULL,
+            mapping_version TEXT NOT NULL,
+            policy_fingerprint TEXT NOT NULL,
+            records_fingerprint TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            subtopic_count INTEGER NOT NULL,
+            evidence_count INTEGER NOT NULL,
+            legacy_mapped_count INTEGER NOT NULL,
+            changed_count INTEGER NOT NULL,
+            contexts_json TEXT NOT NULL,
+            changes_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assessment_recomputations_run_at ON assessment_recomputations(run_at);
+        """,
+    ),
 )
 
 
@@ -532,12 +593,20 @@ class Repository:
             for history_position, item in enumerate(history):
                 if not isinstance(item, dict):
                     item = {}
+                delayed = item.get("delayed")
+                retention_credit = item.get("retention_credit")
                 self.conn.execute(
-                    "INSERT INTO progress_history(subtopic_id, position, session_id, timestamp, score, kind, hints, data) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO progress_history(subtopic_id, position, session_id, timestamp, score, kind, hints, "
+                    "context, concept, independence, follow_up, delayed, retention_credit, data) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         subtopic_id, history_position, item.get("session_id"), item.get("timestamp"),
-                        item.get("score"), item.get("kind"), item.get("hints"), canonical_json(item),
+                        item.get("score"), item.get("kind"), item.get("hints"),
+                        item.get("context"), item.get("concept"), item.get("independence"),
+                        item.get("follow_up"),
+                        None if delayed is None else (1 if delayed else 0),
+                        None if retention_credit is None else (1 if retention_credit else 0),
+                        canonical_json(item),
                     ),
                 )
         existing_gate_keys = {
@@ -662,6 +731,96 @@ class Repository:
             self._preflight_record(row)
             for row in self.conn.execute(query, params).fetchall()
         ]
+
+    # -- assessment evidence and recomputation audit --------------------
+    def save_assessment_evidence(self, subtopic_id: str, records: list[dict]) -> None:
+        self.conn.execute(
+            "DELETE FROM assessment_evidence WHERE subtopic_id = ?", (subtopic_id,)
+        )
+        for position, record in enumerate(records):
+            if not isinstance(record, dict):
+                record = {}
+            row = dict(record)
+            row["subtopic_id"] = subtopic_id
+            row["position"] = position
+            concepts = row.get("concepts")
+            if not isinstance(concepts, list):
+                concepts = []
+            unseen = row.get("unseen_scenario")
+            self.conn.execute(
+                "INSERT INTO assessment_evidence(subtopic_id, position, evidence_id, session_id, timestamp, "
+                "score, kind, context, concept, concepts, teaching_session_id, teaching_timestamp, "
+                "teaching_source, independence, unseen_scenario, follow_up, hints, answer_summary, "
+                "delayed, retention_credit, prepared_eligible, legacy_mapped, raw_event_id, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    subtopic_id, position, row.get("evidence_id"), row.get("session_id"),
+                    row.get("timestamp"), row.get("score"), row.get("kind"),
+                    str(row.get("context") or ""), row.get("concept"), canonical_json(concepts),
+                    row.get("teaching_session_id"), row.get("teaching_timestamp"),
+                    row.get("teaching_source"), row.get("independence"),
+                    None if unseen is None else (1 if unseen else 0),
+                    row.get("follow_up"), int(row.get("hints", 0) or 0),
+                    row.get("answer_summary"),
+                    1 if row.get("delayed") else 0,
+                    1 if row.get("retention_credit") else 0,
+                    1 if row.get("prepared_eligible") else 0,
+                    1 if row.get("legacy_mapped") else 0,
+                    row.get("raw_event_id"), canonical_json(row),
+                ),
+            )
+
+    def get_assessment_evidence(self, subtopic_id: str | None = None) -> list[dict]:
+        query = "SELECT data FROM assessment_evidence"
+        params: tuple = ()
+        if subtopic_id is not None:
+            query += " WHERE subtopic_id = ?"
+            params = (subtopic_id,)
+        query += " ORDER BY subtopic_id, position"
+        return [json.loads(row["data"]) for row in self.conn.execute(query, params).fetchall()]
+
+    def save_assessment_recomputation(self, record: dict) -> dict:
+        run_id = record.get("run_id")
+        if not run_id:
+            raise StoreError("assessment recomputation record is missing run_id")
+        self.conn.execute(
+            "INSERT INTO assessment_recomputations(run_id, run_at, mapping_version, policy_fingerprint, "
+            "records_fingerprint, trigger, subtopic_count, evidence_count, legacy_mapped_count, changed_count, "
+            "contexts_json, changes_json, summary_json, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                run_id, record.get("run_at") or iso(now_utc()),
+                str(record.get("mapping_version") or ""),
+                str(record.get("policy_fingerprint") or ""),
+                str(record.get("records_fingerprint") or ""),
+                str(record.get("trigger") or "recompute"),
+                int(record.get("subtopic_count", 0) or 0),
+                int(record.get("evidence_count", 0) or 0),
+                int(record.get("legacy_mapped_count", 0) or 0),
+                int(record.get("changed_count", 0) or 0),
+                canonical_json(record.get("contexts") or {}),
+                canonical_json(record.get("changes") or []),
+                canonical_json(record.get("summary") or {}),
+                canonical_json(record),
+            ),
+        )
+        return record
+
+    def list_assessment_recomputations(self, limit: int | None = None) -> list[dict]:
+        query = "SELECT data FROM assessment_recomputations ORDER BY rowid"
+        params: tuple = ()
+        if limit is not None:
+            query += " DESC LIMIT ?"
+            params = (int(limit),)
+            rows = list(reversed(self.conn.execute(query, params).fetchall()))
+        else:
+            rows = self.conn.execute(query).fetchall()
+        return [json.loads(row["data"]) for row in rows]
+
+    def get_assessment_recomputation(self, run_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data FROM assessment_recomputations WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        return json.loads(row["data"]) if row is not None else None
 
     # -- flashcards -----------------------------------------------------
     def get_cards(self) -> dict:
@@ -1173,6 +1332,18 @@ class StudyStore:
         with self._read_connection() as repo:
             return repo.list_preflights(target=target, current_only=current_only)
 
+    def get_assessment_evidence(self, subtopic_id: str | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.get_assessment_evidence(subtopic_id)
+
+    def list_assessment_recomputations(self, limit: int | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_assessment_recomputations(limit)
+
+    def get_assessment_recomputation(self, run_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_assessment_recomputation(run_id)
+
     def list_transactions(self, limit: int = 100) -> list[dict]:
         with self._read_connection() as repo:
             rows = repo.conn.execute(
@@ -1221,6 +1392,18 @@ class StudyStore:
 
     def save_preflight(self, record: dict) -> dict:
         commit = self.execute_transaction("save_preflight", lambda tx: tx.save_preflight(record))
+        return commit
+
+    def save_assessment_evidence(self, subtopic_id: str, records: list[dict]) -> dict:
+        def callback(tx):
+            tx.save_assessment_evidence(subtopic_id, records)
+            return {"subtopic_id": subtopic_id, "records": len(records)}
+        return self.execute_transaction("save_assessment_evidence", callback)
+
+    def save_assessment_recomputation(self, record: dict) -> dict:
+        commit = self.execute_transaction(
+            "save_assessment_recomputation", lambda tx: tx.save_assessment_recomputation(record)
+        )
         return commit
 
     def set_current_session(self, session: dict | None) -> dict:

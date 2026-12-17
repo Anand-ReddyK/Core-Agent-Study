@@ -313,6 +313,7 @@ class PreflightMixin:
             "session": self.policy.get("session", {}),
             "mastery": self.policy.get("mastery", {}),
             "milestones": self.policy.get("milestones", {}),
+            "evidence": self.policy.get("evidence", {}),
             "artifacts": {
                 "default_visual_library": self.policy.get("artifacts", {}).get(
                     "default_visual_library", "artifacts/library/manifest.json"

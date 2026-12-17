@@ -129,7 +129,7 @@
   }
 
   function assessmentEvents(start, end) {
-    return data.activity.filter((event) => event.type === "assessment" && inRange(event, start, end));
+    return data.activity.filter((event) => event.type === "assessment" && event.data?.context !== "diagnostic" && inRange(event, start, end));
   }
 
   function totalSeconds(events) {
@@ -614,7 +614,7 @@
       if (tableState.tier !== "all" && item.tier !== tableState.tier) return false;
       if (query && !`${item.title} ${item.id} ${item.topic_title} ${item.subject_title}`.toLowerCase().includes(query)) return false;
       const assessed = (item.assessments || 0) > 0;
-      const met = assessed && item.mastery >= item.required_level;
+      const met = assessed && item.mastery >= item.required_level && (item.required_level < 3 || (item.prepared_evidence || 0) > 0);
       if (tableState.evidence === "met" && !met) return false;
       if (tableState.evidence === "unassessed" && assessed) return false;
       if (tableState.evidence === "due" && !isDue(item)) return false;
@@ -633,7 +633,7 @@
     const visible = rows.slice(start, start + tableState.pageSize);
     $("subtopic-rows").innerHTML = visible.map((item) => {
       const scoreColor = item.mastery >= item.required_level ? "var(--green)" : item.mastery >= 1.5 ? "var(--amber)" : "var(--red)";
-      return `<tr><td><button class="subtopic-button" data-subtopic="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(item.id)}</small></button></td><td>${esc(item.subject_title)}<small>${esc(item.tier)}${item.safe_practical ? " · practical" : ""}</small></td><td class="score-cell"><div class="score-line"><span>${item.mastery.toFixed(2)}</span><div class="score-track"><div class="score-fill" style="--score:${scoreColor};width:${item.mastery / 4 * 100}%"></div></div><small>L${item.required_level}</small></div></td><td>${item.assessments || 0} scored<small>${item.study_sessions || 0} study · ${Math.round((item.confidence || 0) * 100)}% confidence</small></td><td class="date-cell">${dateLabel(item.last_studied_at)}<small>${ago(item.last_studied_at)}</small></td><td class="date-cell ${isDue(item) ? "review-due" : ""}">${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}${isDue(item) ? "<small>Due</small>" : ""}</td></tr>`;
+      return `<tr><td><button class="subtopic-button" data-subtopic="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(item.id)}</small></button></td><td>${esc(item.subject_title)}<small>${esc(item.tier)}${item.safe_practical ? " · practical" : ""}</small></td><td class="score-cell"><div class="score-line"><span>${item.mastery.toFixed(2)}</span><div class="score-track"><div class="score-fill" style="--score:${scoreColor};width:${item.mastery / 4 * 100}%"></div></div><small>L${item.required_level}</small></div></td><td>${esc(evidenceCell(item))}</td><td class="date-cell">${dateLabel(item.last_studied_at)}<small>${ago(item.last_studied_at)}</small></td><td class="date-cell ${isDue(item) ? "review-due" : ""}">${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}${isDue(item) ? "<small>Due</small>" : ""}</td></tr>`;
     }).join("");
     $("empty-results").hidden = rows.length > 0;
     document.querySelector(".table-scroll").hidden = rows.length === 0;
@@ -646,12 +646,40 @@
     $("subtopic-rows").querySelectorAll("[data-subtopic]").forEach((button) => button.addEventListener("click", () => showSubtopic(button.dataset.subtopic, button)));
   }
 
+  function evidenceCell(item) {
+    const contexts = item.evidence_summary?.contexts || {};
+    const parts = Object.entries(contexts)
+      .filter(([name]) => name !== "diagnostic")
+      .map(([name, count]) => `${count} ${name.replaceAll("_", " ")}`);
+    const headline = parts.length ? parts.join(" · ") : `${item.assessments || 0} scored`;
+    const retention = item.recall_streak ? ` · retention streak ${item.recall_streak}` : "";
+    const prepared = item.prepared_evidence ? ` · ${item.prepared_evidence} prepared` : "";
+    return `${headline}<small>${item.study_sessions || 0} study · ${Math.round((item.confidence || 0) * 100)}% confidence${retention}${prepared}</small>`;
+  }
+
+  function evidenceHistoryLine(entry) {
+    const scenario = entry.unseen_scenario === true ? "unseen" : entry.unseen_scenario === false ? "seen" : "scenario unknown";
+    const flags = [
+      entry.context || "legacy",
+      entry.independence || "unknown independence",
+      scenario,
+      `follow-up ${entry.follow_up || "not_assessed"}`,
+    ];
+    if (entry.hints) flags.push(`${entry.hints} hint(s)`);
+    if (entry.retention_credit) flags.push("retention credit");
+    if (entry.prepared_eligible) flags.push("prepared evidence");
+    if (entry.legacy_mapped) flags.push("legacy mapped");
+    const concepts = entry.concepts?.length ? `<br><small>Concepts: ${esc(entry.concepts.join(", "))}</small>` : "";
+    return `<p>• ${dateLabel(entry.timestamp)} · <strong>${entry.score}/4</strong> · ${esc(entry.kind)} · ${esc(flags.join(" · "))}${concepts}</p>`;
+  }
+
   function showSubtopic(id, trigger) {
     const item = data.subtopics.find((subtopic) => subtopic.id === id);
     if (!item) return;
     const links = (item.source_ids || []).map((source) => data.source_links[source] ? `<a class="badge" href="${esc(data.source_links[source])}" target="_blank" rel="noopener">${esc(source)}</a>` : `<span class="badge">${esc(source)}</span>`).join(" ");
     const history = (item.history || []).slice(-5).reverse();
-    showDetail(`<p class="eyebrow">${esc(item.subject_title)} · ${esc(item.tier)}</p><h2>${esc(item.title)}</h2><p><code>${esc(item.id)}</code></p><div class="detail-hero"><div class="detail-score"><strong>${item.mastery.toFixed(2)} / 4</strong><span>Safe Target requires L${item.required_level}</span></div><div class="score-track" style="width:100%;margin-top:10px"><div class="score-fill" style="--score:${item.mastery >= item.required_level ? "var(--green)" : "var(--review)"};width:${item.mastery / 4 * 100}%"></div></div></div><div class="detail-grid"><div><span>Assessments</span><strong>${item.assessments || 0}</strong></div><div><span>Study sessions</span><strong>${item.study_sessions || 0}</strong></div><div><span>Last assessed</span><strong>${dateLabel(item.last_assessed_at)}</strong></div><div><span>Next review</span><strong>${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}</strong></div></div><div class="outcome-box"><strong>Interview Ready outcome</strong><p>${esc(item.outcomes?.interview_ready || "Not specified")}</p></div><br><div class="outcome-box"><strong>Prepared outcome</strong><p>${esc(item.outcomes?.prepared || "Not specified")}</p></div>${history.length ? `<h3>Recent evidence</h3>${history.map((entry) => `<p>• ${dateLabel(entry.timestamp)} · <strong>${entry.score}/4</strong> · ${esc(entry.kind)} · ${entry.hints} hint(s)</p>`).join("")}` : "<p>No scored evidence yet. Opening lessons does not change mastery.</p>"}${item.note_path ? `<p><a href="../${esc(item.note_path)}">Open durable notes →</a></p>` : ""}<h3>Sources</h3><div class="subject-meta">${links || "No sources registered"}</div>`, trigger);
+    const confidenceBasis = item.evidence_summary?.confidence_basis || {};
+    showDetail(`<p class="eyebrow">${esc(item.subject_title)} · ${esc(item.tier)}</p><h2>${esc(item.title)}</h2><p><code>${esc(item.id)}</code></p><div class="detail-hero"><div class="detail-score"><strong>${item.mastery.toFixed(2)} / 4</strong><span>Safe Target requires L${item.required_level}</span></div><div class="score-track" style="width:100%;margin-top:10px"><div class="score-fill" style="--score:${item.mastery >= item.required_level ? "var(--green)" : "var(--review)"};width:${item.mastery / 4 * 100}%"></div></div></div><div class="detail-grid"><div><span>Scored evidence</span><strong>${item.assessments || 0}</strong></div><div><span>Study sessions</span><strong>${item.study_sessions || 0}</strong></div><div><span>Confidence</span><strong>${Math.round((item.confidence || 0) * 100)}% (${confidenceBasis.sessions || 0} session(s), ${confidenceBasis.days || 0} day(s))</strong></div><div><span>Retention streak</span><strong>${item.recall_streak || 0}</strong></div><div><span>Prepared evidence</span><strong>${item.prepared_evidence || 0}</strong></div><div><span>Next review</span><strong>${item.next_review_at ? dateLabel(item.next_review_at) : "Unscheduled"}</strong></div></div><div class="outcome-box"><strong>Evidence contexts</strong><p>${esc(Object.entries(item.evidence_summary?.contexts || {}).map(([name, count]) => `${name}: ${count}`).join(" · ") || "No evidence contexts yet")}</p></div><div class="outcome-box"><strong>Interview Ready outcome</strong><p>${esc(item.outcomes?.interview_ready || "Not specified")}</p></div><br><div class="outcome-box"><strong>Prepared outcome</strong><p>${esc(item.outcomes?.prepared || "Not specified")}</p></div>${history.length ? `<h3>Recent evidence</h3>${history.map(evidenceHistoryLine).join("")}` : "<p>No scored evidence yet. Opening lessons does not change mastery.</p>"}${item.note_path ? `<p><a href="../${esc(item.note_path)}">Open durable notes →</a></p>` : ""}<h3>Sources</h3><div class="subject-meta">${links || "No sources registered"}</div>`, trigger);
   }
 
   function renderActivityList() {

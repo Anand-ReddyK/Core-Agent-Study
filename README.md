@@ -84,11 +84,13 @@ python3 scripts/study.py note --target db.foundations.purpose --text "A DBMS cen
 python3 scripts/study.py flashcard --target db.foundations.purpose --front "Name two guarantees a DBMS adds beyond plain files." --back "Examples: integrity constraints and atomic transactions."
 
 # Record evidence after the learner answers (concept from the preflight blueprint)
-python3 scripts/study.py assess --target db.foundations.purpose --concept outcome:db.foundations.purpose:interview_ready --score 2 --kind recall --question "Why use a DBMS instead of ad-hoc files?" --answer "Correct integrity and concurrency examples; needed a prompt for recovery."
+python3 scripts/study.py assess --target db.foundations.purpose --concept outcome:db.foundations.purpose:interview_ready --score 2 --kind recall --context formative --question "Why use a DBMS instead of ad-hoc files?" --answer "Correct integrity and concurrency examples; needed a prompt for recovery."
 
 # Close and regenerate state/dashboard
 python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
 ```
+
+Evidence contexts are explicit and separate from `kind`: `diagnostic` (no mastery/scheduling), `formative`/`immediate_correction` (limited learning effects, no confidence/retention credit), `interview` (independent mastery/confidence), and `retention` (only delayed independent retrieval extends the streak/interval). Prepared evidence requires independent application to an unseen scenario with follow-ups handled. See `RULEBOOK.md` and `STORAGE.md`; audit/recompute legacy evidence with `python3 scripts/study.py recompute-evidence` or `python3 scripts/migrate_json_to_sqlite.py --recompute-evidence`.
 
 `preflight` returns a compact human summary by default and structured JSON with `--json`. `start --mode learn` refuses missing, stale, wrong-depth, or blocked preflights and requires one valid current preflight per target; use `--depth safe|interview-ready|prepared|expert` to make an explicit depth choice and refresh preflight when target/depth/sources change.
 

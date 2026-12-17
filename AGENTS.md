@@ -50,6 +50,10 @@ Skills are model-invocable. Invoke another skill natively when the host supports
 - Reading or opening an artifact is not mastery evidence. Update mastery only from scored retrieval, explanation, application, or problem-solving evidence.
 - Use the 0–4 rubric in `workflows/interview-rubric.md`.
 - Record honest uncertainty and hints. Do not inflate scores for encouragement.
+- **Evidence contexts (separate from `kind`):** every `assess` records one explicit context — `diagnostic` (reveals the current model; never changes mastery, confidence, or review scheduling), `formative` (normal learning check; limited same-session mastery effect, no confidence/retention-streak credit), `immediate_correction` (feedback-comprehension check; minimal/no compounding mastery effect and no spaced-retention credit), `interview` (independent assessment; normal mastery and confidence effect), and `retention` (delayed retrieval; only delayed independent retention extends the recall/retention streak and next-review interval). `kind` (`recall`/`application`/`retention`) remains a compatibility item-kind label and is never conflated with context. Record target concept(s), teaching timestamp/source session, independence, unseen-scenario status, follow-up handling, hints, and answer summary; `--taught-at`/`--teaching-session` record explicit provenance.
+- **Separate calculations:** mastery is an EWMA with context weights and same-session decay for formative/immediate-correction checks; confidence is computed from independent sessions/days and evidence quality (never raw item count or multiple items in one session); review next-date/streak is extended only by delayed independent retention, capped by policy. **Prepared evidence** (score ≥ 3 `application` in `interview` or `retention` context) requires `--independence independent` (zero hints), `--scenario unseen`, and `--follow-up handled`; missing requirements fail validation atomically. Prepared coverage/milestones additionally require recorded prepared evidence.
+- **Unknown/untaught material** (a target with no teaching/study evidence in interview/revise sessions) is automatically recorded as `diagnostic` rather than a penalizing scored assessment; use `--context diagnostic` explicitly for orientation checks that reveal the learner's model without mastery or scheduling effect.
+- Historical evidence is preserved unmodified; `assess` records context on new entries, and conservative legacy mappings plus derived-metric recalculation are available with `python3 scripts/study.py recompute-evidence` or `python3 scripts/migrate_json_to_sqlite.py --recompute-evidence` with an auditable `assessment_recomputations` report. See `STORAGE.md`.
 - Require both competency coverage and the relevant gate interview for subject milestones.
 - Java is the OOPS example language; SQL is PostgreSQL-flavoured. OS and CN use language-neutral explanations, pseudocode, and diagrams.
 
@@ -65,7 +69,7 @@ python3 scripts/study.py assess --target <subtopic-id> --concept <concept-id> --
 python3 scripts/study.py finish --summary "What was covered and what remains"
 ```
 
-`preflight` returns a compact human summary by default and structured JSON with `--json`; it records the preflight artifact/event without changing mastery or progress evidence.
+`assess` accepts explicit `--context diagnostic|formative|immediate_correction|interview|retention`, `--concepts`, `--independence independent|hinted|assisted`, `--scenario unseen|seen|unknown`, `--follow-up handled|partial|missed|not_assessed`, `--teaching-session`, and `--taught-at`; defaults follow the session mode/kind and turn untaught non-learn material into `diagnostic`. `preflight` returns a compact human summary by default and structured JSON with `--json`; it records the preflight artifact/event without changing mastery or progress evidence.
 
 ### CLI contract
 
@@ -82,7 +86,8 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 | `note` | `--target`, `--text`, `--request-id` | target and text required; Markdown note file + SQL event |
 | `flashcard` | `--target`, `--front`, `--back`, `--request-id` | all required |
 | `due-cards` | `--all` (flag) | |
-| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card`; `--concept`; `--request-id` | requires an active session covering the target; learn sessions validate `--concept` (or blueprint default) against preflight-approved or previously verified concepts; interview/revise/legacy flows remain compatible |
+| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--context` (`diagnostic`\|`formative`\|`immediate_correction`\|`interview`\|`retention`, optional); `--concept`; `--concepts` (comma-separated); `--independence` (`independent`\|`hinted`\|`assisted`, optional); `--scenario` (`unseen`\|`seen`\|`unknown`, default `unknown`); `--follow-up` (`handled`\|`partial`\|`missed`\|`not_assessed`, default `not_assessed`); `--teaching-session`; `--taught-at` (ISO timestamp with timezone); `--hints` (int, default 0); `--card`; `--request-id` | requires an active session covering the target; learn sessions validate `--concept`/`--concepts` (or blueprint default) against preflight-approved or previously verified concepts; interview/revise/legacy flows remain compatible; `diagnostic` never changes mastery/confidence/scheduling; only delayed independent `retention` extends streak/interval; Prepared `application` score ≥ 3 requires independent/unseen/handled follow-up flags; untaught non-learn material becomes diagnostic |
+| `recompute-evidence` | `--force` (flag); `--json` (flag); `--request-id` | maps legacy assessment records with conservative contexts, recalculates mastery/confidence/review metrics from preserved history, and writes an audit row in `assessment_recomputations`; idempotent no-op when current |
 | `gate` | `--subject`, `--milestone` (`interview-ready`\|`prepared`), `--score` (float); `--notes` (default ""); `--request-id` | |
 | `finish` | `--summary`; `--interrupted` (flag); `--request-id` | leaves a resumable session |
 | `external` | `--targets` (comma-separated), `--minutes` (int), `--note`, `--request-id` | all required |
@@ -96,7 +101,7 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 | `glossary use` | `--subject`, `--terms` (comma-separated) and/or repeated `--term`, `--target`; `--request-id` | requires an active learn/revise session covering `--target`; appends `--target` to `used_in` once; never mastery |
 | `glossary render` | `--subject` (optional) | generates `artifacts/glossaries/<subject>.html` from SQLite glossary records; linked from the dashboard |
 
-`--request-id` is an optional idempotency key on mutating commands: retrying the same command with the same key returns the stored result without duplicate records/events and refreshes derived exports. Migration/export tooling lives in `python3 scripts/migrate_json_to_sqlite.py` (`--json`, `--check` read-only verification, `--export-json`, `--export-output`, `--inventory`, `--backup-dir`, `--report`); see `STORAGE.md`.
+`--request-id` is an optional idempotency key on mutating commands: retrying the same command with the same key returns the stored result without duplicate records/events and refreshes derived exports. Migration/export tooling lives in `python3 scripts/migrate_json_to_sqlite.py` (`--json`, `--check` read-only verification, `--recompute-evidence`, `--export-json`, `--export-output`, `--inventory`, `--backup-dir`, `--report`); see `STORAGE.md`.
 
 Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. SQLite events are the combined chronological record; `state/activity.jsonl` is its derived export. Do not rewrite history to hide anomalies.
 
@@ -114,7 +119,7 @@ Standalone visualization and status checks may log activity but must not create 
 
 | Data | Authoritative location |
 |---|---|
-| Structured state, configuration documents, progress/history, milestones, sessions/events, current session, flashcards, glossaries, versioned preflights, transactions | `state/study.db` (SQLite; `StudyStore` API in `scripts/study_lib/store.py`) |
+| Structured state, configuration documents, progress/history, assessment evidence + recomputation audit, milestones, sessions/events, current session, flashcards, glossaries, versioned preflights, transactions | `state/study.db` (SQLite; `StudyStore` API in `scripts/study_lib/store.py`) |
 | Curriculum and policy authoring inputs | `curriculum.json`, `policy.json` (imported by `study.py sync`/migration; database documents are authoritative after import) |
 | Compatibility exports / migration inputs | `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `state/current_session.json`, `sessions/YYYY/MM/*.json`, `glossary/<subject>.json`; regenerate with `migrate_json_to_sqlite.py --export-json` |
 | Optional researched knowledge packs | `knowledge_packs/<subtopic-id>.json` (read through the preflight `knowledge_pack` boundary; not required) |
@@ -123,7 +128,7 @@ Standalone visualization and status checks may log activity but must not create 
 | Sources and evidence quality | `resources.md` |
 | Visual snippet guidance | `artifacts/library/manifest.json` |
 
-See `STORAGE.md` for the document inventory, schema/migrations (including v3 preflights), transaction guarantees, migration/parity checks, and rollback/export procedures.
+See `STORAGE.md` for the document inventory, schema/migrations (including v3 preflights and v4 assessment evidence), transaction guarantees, migration/parity checks, evidence recomputation, and rollback/export procedures.
 
 Derived topic/subject scores and dashboard aggregates are calculated, not independently maintained. Archive curriculum nodes with history instead of silently deleting their evidence.
 

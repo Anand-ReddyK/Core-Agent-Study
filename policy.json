@@ -42,7 +42,86 @@
     },
     "streak_multiplier": 1.8,
     "maximum_interval_days": 60,
+    "maximum_streak_for_interval": 10,
+    "initial_interval_days": 1,
     "due_soon_days": 1
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mapping_version": "legacy-evidence-v1",
+    "contexts": {
+      "diagnostic": {
+        "mastery_weight": 0.0,
+        "initial_mastery_weight": 0.0,
+        "confidence_eligible": false,
+        "retention_credit_eligible": false,
+        "counts_as_assessment": false
+      },
+      "formative": {
+        "mastery_weight": 0.5,
+        "initial_mastery_weight": 0.5,
+        "confidence_eligible": false,
+        "retention_credit_eligible": false,
+        "counts_as_assessment": true
+      },
+      "immediate_correction": {
+        "mastery_weight": 0.25,
+        "initial_mastery_weight": 0.25,
+        "confidence_eligible": false,
+        "retention_credit_eligible": false,
+        "counts_as_assessment": true
+      },
+      "interview": {
+        "mastery_weight": 1.0,
+        "initial_mastery_weight": 1.0,
+        "confidence_eligible": true,
+        "retention_credit_eligible": false,
+        "counts_as_assessment": true
+      },
+      "retention": {
+        "mastery_weight": 1.0,
+        "initial_mastery_weight": 1.0,
+        "confidence_eligible": true,
+        "retention_credit_eligible": true,
+        "counts_as_assessment": true
+      }
+    },
+    "same_session_decay": 0.35,
+    "same_session_contexts": [
+      "formative",
+      "immediate_correction"
+    ],
+    "unqualified_retention_mastery_weight": 0.5,
+    "retention": {
+      "minimum_delay_hours": 24,
+      "requires_independence": true,
+      "requires_delayed": true
+    },
+    "confidence": {
+      "session_scale": 2.0,
+      "day_scale": 2.0,
+      "hint_penalty": 0.25,
+      "require_independence": true,
+      "require_delayed_retention": true
+    },
+    "prepared": {
+      "minimum_score": 3,
+      "required_contexts": [
+        "interview",
+        "retention"
+      ],
+      "required_kind": "application",
+      "require_independence": true,
+      "require_unseen_scenario": true,
+      "required_follow_up": "handled"
+    },
+    "legacy_mapping": {
+      "learn": "formative",
+      "revise": "formative",
+      "revise_retention_if_delayed_independent": true,
+      "interview": "interview",
+      "fallback": "formative"
+    }
   },
   "milestones": {
     "gate_pass_scores": {

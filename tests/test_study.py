@@ -113,19 +113,26 @@ class StudyTestCase(unittest.TestCase):
         finished = self.study.finish("Initial DBMS lesson")
         self.assertGreaterEqual(finished["active_seconds"], 0)
         entry = self.study.progress["subtopics"][TARGET]
-        self.assertEqual(entry["mastery"], 2)
+        self.assertEqual(entry["mastery"], 1.0)
         self.assertEqual(entry["study_sessions"], 1)
         self.assertEqual(entry["assessments"], 1)
+        self.assertEqual(entry["history"][-1]["context"], "formative")
         self.assertIsNotNone(entry["last_studied_at"])
-        self.assertIn(NEXT, {item["target"] for item in self.study.suggestions() if item["action"] == "LEARN_NEXT"})
+        self.assertNotIn(NEXT, {item["target"] for item in self.study.suggestions() if item["action"] == "LEARN_NEXT"})
 
         self.study.start("interview", [TARGET])
-        self.study.assess(TARGET, 4, "Apply DBMS concepts", "Strong application", "application", 0, None)
+        self.study.assess(
+            TARGET, 4, "Apply DBMS concepts", "Strong application", "application", 0, None,
+            context="interview", unseen_scenario=True, follow_up="handled",
+        )
         self.study.finish("DBMS interview")
         entry = self.study.progress["subtopics"][TARGET]
-        self.assertAlmostEqual(entry["mastery"], 2.8)
+        self.assertAlmostEqual(entry["mastery"], 2.2)
         self.assertEqual(entry["study_sessions"], 1)
         self.assertEqual(entry["assessments"], 2)
+        self.assertEqual(entry["prepared_evidence"], 1)
+        self.assertEqual(entry["history"][-1]["context"], "interview")
+        self.assertIn(NEXT, {item["target"] for item in self.study.suggestions() if item["action"] == "LEARN_NEXT"})
 
     def test_external_study_does_not_change_mastery(self):
         self.study.external([TARGET], 25, "Read a database introduction")
@@ -135,9 +142,15 @@ class StudyTestCase(unittest.TestCase):
         self.assertEqual(entry["assessments"], 0)
 
     def test_flashcard_scheduling(self):
+        self.start_learn(TARGET)
+        self.study.finish("taught ACID")
         self.study.start("revise", [TARGET])
         card = self.study.flashcard(TARGET, "What does ACID stand for?", "Atomicity, Consistency, Isolation, Durability")
-        self.study.assess(TARGET, 3, card["front"], "Correct", "retention", 0, card["id"])
+        taught = iso(datetime.now(timezone.utc) - timedelta(days=2))
+        self.study.assess(
+            TARGET, 3, card["front"], "Correct", "retention", 0, card["id"],
+            context="retention", teaching_timestamp=taught,
+        )
         stored = next(item for item in self.study.cards["cards"] if item["id"] == card["id"])
         self.assertEqual(stored["streak"], 1)
         self.assertEqual(stored["interval_days"], 7)

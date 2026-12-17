@@ -4,6 +4,7 @@
 Usage:
     python3 scripts/migrate_json_to_sqlite.py [--root PATH] [--json]
     python3 scripts/migrate_json_to_sqlite.py --check
+    python3 scripts/migrate_json_to_sqlite.py --recompute-evidence [--export-json]
     python3 scripts/migrate_json_to_sqlite.py --export-json
     python3 scripts/migrate_json_to_sqlite.py --inventory
 
@@ -48,6 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="copy legacy JSON inputs into this rollback directory before migrating",
     )
     parser.add_argument("--inventory", action="store_true", help="print the document classification inventory only")
+    parser.add_argument(
+        "--recompute-evidence", action="store_true",
+        help="map legacy assessment evidence and recalculate derived mastery/confidence/review metrics",
+    )
     parser.add_argument("--report", type=Path, default=None, help="also write the JSON report to this path")
     return parser
 
@@ -58,8 +63,12 @@ def main(argv=None) -> int:
     if args.inventory:
         print(json.dumps(inventory_documents(root), indent=2, ensure_ascii=False))
         return 0
-    if args.check and (args.export_json or args.backup_dir):
-        print("Error: --check is read-only and cannot be combined with --export-json or --backup-dir", file=sys.stderr)
+    if args.check and (args.export_json or args.backup_dir or args.recompute_evidence):
+        print(
+            "Error: --check is read-only and cannot be combined with --export-json, --backup-dir, "
+            "or --recompute-evidence",
+            file=sys.stderr,
+        )
         return 2
     try:
         if args.check:
@@ -70,6 +79,7 @@ def main(argv=None) -> int:
                 export_json=args.export_json,
                 backup_dir=args.backup_dir,
                 export_output=args.export_output,
+                recompute_evidence=args.recompute_evidence,
             )
     except Exception as error:  # noqa: BLE001 - CLI reports migration failures cleanly
         print(f"Migration failed: {error}", file=sys.stderr)
@@ -99,6 +109,19 @@ def main(argv=None) -> int:
             )
         if report.get("exported_files"):
             print(f"Exported {len(report['exported_files'])} JSON compatibility file(s)")
+        recompute = report.get("evidence_recompute")
+        if recompute:
+            if recompute.get("applied"):
+                print(
+                    f"Evidence recompute: {recompute.get('evidence_count', 0)} record(s), "
+                    f"{recompute.get('legacy_mapped_count', 0)} legacy mapped, "
+                    f"{recompute.get('changed_count', 0)} changed subtopic(s), "
+                    f"run {recompute.get('run_id')}"
+                )
+            else:
+                print(
+                    f"Evidence recompute not applied: {recompute.get('skipped_reason', 'already current')}"
+                )
     if args.check and (not report["parity"]["ok"] or report["difference_count"]):
         return 1
     return 0

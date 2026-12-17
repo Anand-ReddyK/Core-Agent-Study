@@ -36,7 +36,8 @@ No host can be guaranteed to choose a skill autonomously in every conversation: 
 - JSON/JSONL compatibility exports are regenerated atomically from SQLite; migration backfills legacy records once and parity-checks counts, history, provenance, and event IDs. See `STORAGE.md`.
 - One active session per project prevents duplicate metric updates; a same-target active learn session is reused by `start`.
 - Every learn session requires a valid current versioned preflight per target; stale/missing/blocked preflights are refused, preflight records/events commit transactionally with `--request-id` idempotency, and learn assessments validate preflight-approved or previously verified concepts while legacy/interview/revise flows remain compatible.
-- Standard-library unit tests cover timing, scoring, prerequisites, suggestions, migration, rollback, retries, crash recovery, concurrency, preflight lifecycle/staleness/scope/assessment guards, and persistence.
+- Assessment records store explicit evidence contexts (`diagnostic`/`formative`/`immediate_correction`/`interview`/`retention` separate from `kind`), provenance, independence, unseen-scenario status, follow-up handling, hints, and answer summaries; mastery, confidence, and review scheduling are separate derived calculations with conservative legacy migration/recompute audit.
+- Standard-library unit tests cover timing, scoring, evidence contexts/confidence/retention caps, Prepared validation, legacy evidence migration/recompute, prerequisites, suggestions, migration, rollback, retries, crash recovery, concurrency, preflight lifecycle/staleness/scope/assessment guards, and persistence.
 - Dashboard data is generated JavaScript, so `artifacts/dashboard.html` works over `file://` without CORS or a local server.
 
 ## Host limitations

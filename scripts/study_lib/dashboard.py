@@ -24,7 +24,7 @@ class DashboardMixin:
             elif event_type == "external_study":
                 seconds = int(event.get("data", {}).get("minutes") or 0) * 60
                 seconds = corrections.get(event.get("session_id"), seconds)
-            is_assessment = event_type == "assessment"
+            is_assessment = event_type == "assessment" and (event.get("data") or {}).get("context") != "diagnostic"
             if seconds <= 0 and not is_assessment:
                 continue
             day = timestamp.astimezone().date().isoformat()

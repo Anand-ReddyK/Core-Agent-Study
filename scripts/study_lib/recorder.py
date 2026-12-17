@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .common import MODES, active_seconds, atomic_text, blank_progress, iso, now_utc, parse_time
+from .evidence import initial_review_interval
 
 
 class _ReuseExistingSession(Exception):
@@ -186,7 +187,9 @@ class RecorderMixin:
                     entry["study_sessions"] = entry.get("study_sessions", 0) + 1
                     entry["last_studied_at"] = effective_iso
                     if not entry.get("next_review_at"):
-                        entry["next_review_at"] = iso(effective + timedelta(days=1))
+                        entry["next_review_at"] = iso(
+                            effective + timedelta(days=initial_review_interval(self.policy))
+                        )
             self.save_progress()
             self.write_session(session)
             self.log_activity(session, "session_finish", summary.strip(), session["targets"], {
@@ -275,7 +278,9 @@ class RecorderMixin:
                 entry["study_sessions"] = entry.get("study_sessions", 0) + 1
                 entry["last_studied_at"] = iso(end)
                 if not entry.get("next_review_at"):
-                    entry["next_review_at"] = iso(end + timedelta(days=1))
+                    entry["next_review_at"] = iso(
+                        end + timedelta(days=initial_review_interval(self.policy))
+                    )
             self.save_progress()
             self.write_session(session)
             self.log_activity(session, "external_study", text.strip(), clean_targets, {"minutes": minutes, "verified": False})

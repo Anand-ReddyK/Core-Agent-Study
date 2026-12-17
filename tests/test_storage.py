@@ -313,7 +313,7 @@ class MigrationTests(StorageTestCase):
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["difference_count"], 0)
-        self.assertEqual(report["schema_version"], 3)
+        self.assertEqual(report["schema_version"], 4)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual(report["reconciled"]["activity_session_events_missing_from_session_files"], 1)
         self.assertEqual(report["parity"]["reconciled"]["session_events_reconciled_from_activity"], ["evt-assessment-legacy"])
@@ -321,7 +321,7 @@ class MigrationTests(StorageTestCase):
         self.assertEqual(self.snapshot_sources(), before, "migration must not modify legacy JSON inputs")
 
         store = StudyStore(self.root)
-        self.assertEqual(store.schema_version(), 3)
+        self.assertEqual(store.schema_version(), 4)
         self.assertEqual(store.get_document("curriculum"), json.loads((self.root / "curriculum.json").read_text()))
         progress = store.get_progress()
         self.assertEqual(progress["updated_at"], "2026-01-02T04:05:06Z")
@@ -598,7 +598,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         self.assertEqual(store.apply_migrations(), [])
         with store._read_connection() as repo:
             versions = [row["version"] for row in repo.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        self.assertEqual(versions, [1, 2, 3])
+        self.assertEqual(versions, [1, 2, 3, 4])
 
         # Create a v1-only database and prove the pending migrations apply.
         upgraded_root = Path(tempfile.mkdtemp(dir=self.temporary.name))
@@ -617,7 +617,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         conn.commit()
         conn.close()
         upgraded = StudyStore(upgraded_root)
-        self.assertEqual(upgraded.schema_version(), 3)
+        self.assertEqual(upgraded.schema_version(), 4)
         self.assertEqual(upgraded.apply_migrations(), [])
 
         calls = []
@@ -850,7 +850,10 @@ for i in range(4):
         final = Study(self.root)
         entry = final.progress["subtopics"][TARGET]
         self.assertEqual(entry["assessments"], 16)
-        self.assertEqual(entry["mastery"], 3.0)
+        self.assertLess(entry["mastery"], 2.0)
+        self.assertAlmostEqual(entry["mastery"], 1.5796, places=3)
+        self.assertEqual(entry["recall_streak"], 0)
+        self.assertEqual(entry["confidence"], 0.0)
         assessment_events = [event for event in final.activity() if event["type"] == "assessment"]
         self.assertEqual(len(assessment_events), 16)
         self.assertEqual(len({event["event_id"] for event in assessment_events}), 16)
@@ -915,7 +918,8 @@ for i in range(4):
         payload = json.loads(dashboard_text.split(" = ", 1)[1].rstrip(";\n"))
         topic = next(item for item in payload["subtopics"] if item["id"] == TARGET)
         self.assertEqual(topic["assessments"], 2)
-        self.assertEqual(topic["mastery"], 3.0)
+        self.assertAlmostEqual(topic["mastery"], 1.5525, places=3)
+        self.assertEqual(topic["recall_streak"], 0)
         self.assertEqual(sum(1 for event in payload["activity"] if event["type"] == "assessment"), 2)
         flashcard_text = (self.root / "artifacts/flashcards-data.js").read_text(encoding="utf-8")
         flashcard_payload = json.loads(flashcard_text.split(" = ", 1)[1].rstrip(";\n"))
@@ -932,7 +936,8 @@ for i in range(4):
         )
         stale_topic = next(item for item in stale_payload["subtopics"] if item["id"] == TARGET)
         self.assertEqual(stale_topic["assessments"], 3)
-        self.assertEqual(stale_topic["mastery"], 3.0)
+        self.assertLess(stale_topic["mastery"], 2.0)
+        self.assertEqual(stale_topic["recall_streak"], 0)
 
     def test_exported_activity_and_session_history_share_event_ids(self):
         make_empty_project(self.root)

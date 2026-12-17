@@ -30,11 +30,11 @@ Teach toward the curriculum outcome, not toward a long information dump.
    python3 scripts/study.py glossary list --subject <subject> --target <subtopic-id>
    ```
    Use the compact list to conserve context; call `glossary show --subject <subject> --terms <terms>` or `glossary search --subject <subject> --query <query>` only when you need full definitions, aliases, avoid guidance, or provenance. Reuse known canonical terms and casing. Any technical term not in the glossary must be defined briefly inline on first use before relying on it. The glossary records vocabulary exposure, never mastery evidence.
-6. Use the preflight context instead of ad-hoc file inspection: prior notes and misconception signals (`previous_context`), relevant canonical sources and their cautions (`sources`), pacing budget/checkpoints (`pacing`), visual-library fit boundaries (`visuals`), and the knowledge-pack integration boundary (`knowledge_pack`). Begin with the preflight orientation check or a concrete problem to reveal the learner's current model; this is not a diagnostic for the whole curriculum.
+6. Use the preflight context instead of ad-hoc file inspection: prior notes and misconception signals (`previous_context`), relevant canonical sources and their cautions (`sources`), pacing budget/checkpoints (`pacing`), visual-library fit boundaries (`visuals`), and the knowledge-pack integration boundary (`knowledge_pack`). Begin with the preflight orientation check or a concrete problem to reveal the learner's current model; record that orientation check with `--context diagnostic` so it never changes mastery, confidence, or scheduling. This is not a diagnostic for the whole curriculum.
 7. Teach in short cycles:
    - Introduce one idea with a concrete example, following the preflight `scope.core` and assessment blueprint.
    - Ask a specific check or let the learner predict an outcome, using the preflight pacing checkpoints as a guide.
-   - Correct the misconception precisely and adapt the next chunk.
+   - Correct the misconception precisely and adapt the next chunk; record a quick feedback-comprehension check with `--context immediate_correction`.
    - Connect the idea to the subtopic's Interview Ready outcome before adding Prepared detail allowed by the chosen depth.
    - When a new technical term is explicitly taught, record it during the active session:
      ```bash
@@ -48,11 +48,15 @@ Teach toward the curriculum outcome, not toward a long information dump.
    python3 scripts/study.py flashcard --target <id> --front "..." --back "..."
    ```
    Flashcards must test one useful recall unit, not whole paragraphs. Recognise-tier terms still get one-line definition flashcards prefixed `Terminology (good to know):`; glossary entries are separate and may link a card with `card_id`.
-10. End with the preflight outcome-linked interval check containing an explanation and an application/question follow-up. Record each item honestly with `assess` and the preflight blueprint concept:
+10. End with the preflight outcome-linked interval check containing an explanation and an application/question follow-up. Record each item honestly with `assess`, the preflight blueprint concept, and an explicit **learning evidence context**:
     ```bash
-    python3 scripts/study.py assess --target <subtopic-id> --concept <blueprint-concept-id> --score <0-4> --kind <recall|application> --question "..." --answer "..."
+    python3 scripts/study.py assess --target <subtopic-id> --concept <blueprint-concept-id> --score <0-4> --kind <recall|application> --context formative --question "..." --answer "..."
     ```
-    During learn sessions, only preflight-approved core concepts or previously verified concepts are accepted; deferred/preview concepts are rejected by the recorder. If preflight must be refreshed mid-session because depth/scope changed, finish the current session first and start from the refreshed preflight rather than assessing out-of-scope material. Learning checks use lower mastery weight than formal interviews automatically.
+    - Orientation/model-revealing checks: `--context diagnostic` (never changes mastery, confidence, or review scheduling).
+    - Normal learning checks: `--context formative` (limited same-session mastery effect, no retention streak/interval or confidence credit). Repeated same-session checks decay and cannot compound into a long review interval.
+    - Feedback-comprehension checks after a correction: `--context immediate_correction` (minimal/no compounding mastery effect, no spaced-retention credit).
+    - Do not use `interview` or `retention` contexts for same-session learning checks; `retention` is reserved for genuinely delayed independent retrieval in `revise`, and Prepared evidence requires independent unseen-scenario application with handled follow-up. Learning checks never count as Prepared evidence. Record `--independence`, `--scenario`, `--follow-up`, and answer summary honestly; hints > 0 is hinted evidence.
+    During learn sessions, only preflight-approved core concepts or previously verified concepts are accepted; deferred/preview concepts are rejected by the recorder. If preflight must be refreshed mid-session because depth/scope changed, finish the current session first and start from the refreshed preflight rather than assessing out-of-scope material.
 11. Summarize what the learner can now do, remaining misconceptions, and the next evidence needed. Finish:
     ```bash
     python3 scripts/study.py finish --summary "..."

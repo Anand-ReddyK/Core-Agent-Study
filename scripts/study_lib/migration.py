@@ -11,6 +11,12 @@ import uuid
 from pathlib import Path
 
 from .common import iso, load_json, now_utc, write_json
+from .evidence import (
+    apply_evidence_recompute,
+    build_evidence_records,
+    evidence_fingerprints,
+    needs_evidence_mapping,
+)
 from .store import (
     DEFAULT_DB_RELATIVE,
     SCHEMA_MIGRATIONS,
@@ -548,11 +554,76 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
         else:
             skipped["current_session"] += 1
 
+        # Map legacy history into normalized evidence rows without changing
+        # original history records or derived metrics during initial import.
+        policy_document = tx.get_document("policy") or {}
+        evidence_by, evidence_stats = build_evidence_records(
+            tx.get_progress(), tx.list_events(), tx.list_sessions(), policy_document
+        )
+        evidence_mapping = {
+            "applied": False,
+            "mapping_only": True,
+            "evidence_count": evidence_stats["evidence_count"],
+            "legacy_mapped_count": evidence_stats["legacy_mapped_count"],
+            "contexts": evidence_stats["contexts"],
+            "changed_count": 0,
+            "changes": [],
+        }
+        can_commit = sum(inserted.values()) > 0
+        if evidence_stats["evidence_count"] and can_commit:
+            for subtopic_id, records in evidence_by.items():
+                tx.save_assessment_evidence(subtopic_id, records)
+            fingerprints = evidence_fingerprints(policy_document, evidence_by)
+            previous_runs = tx.list_assessment_recomputations()
+            latest_same = bool(previous_runs) and (
+                previous_runs[-1].get("mapping_version") == fingerprints["mapping_version"]
+                and previous_runs[-1].get("policy_fingerprint") == fingerprints["policy_fingerprint"]
+                and previous_runs[-1].get("records_fingerprint") == fingerprints["records_fingerprint"]
+            )
+            if not latest_same:
+                run = {
+                    "run_id": f"recomp-{uuid.uuid4().hex[:12]}",
+                    "run_at": iso(now_utc()),
+                    "mapping_version": fingerprints["mapping_version"],
+                    "policy_fingerprint": fingerprints["policy_fingerprint"],
+                    "records_fingerprint": fingerprints["records_fingerprint"],
+                    "trigger": "initial_mapping",
+                    "subtopic_count": evidence_stats["subtopics"],
+                    "evidence_count": evidence_stats["evidence_count"],
+                    "legacy_mapped_count": evidence_stats["legacy_mapped_count"],
+                    "changed_count": 0,
+                    "contexts": evidence_stats["contexts"],
+                    "changes": [],
+                    "summary": {
+                        "mapping_only": True,
+                        "legacy_mapped": evidence_stats["legacy_mapped_count"],
+                        "contexts": evidence_stats["contexts"],
+                        "changed_subtopics": 0,
+                        "changed_fields": [],
+                        "before": {},
+                        "after": {},
+                    },
+                }
+                tx.save_assessment_recomputation(run)
+                evidence_mapping.update({
+                    "applied": True,
+                    "run_id": run["run_id"],
+                    "trigger": "initial_mapping",
+                    "mapping_version": run["mapping_version"],
+                    "policy_fingerprint": run["policy_fingerprint"],
+                    "records_fingerprint": run["records_fingerprint"],
+                    "audit_table": "assessment_recomputations",
+                })
+            else:
+                evidence_mapping["skipped_reason"] = "already_current"
+        elif evidence_stats["evidence_count"]:
+            evidence_mapping["skipped_reason"] = "migration_recompute_required"
         result = {
             "inserted": inserted,
             "skipped": skipped,
             "differences": differences,
             "reconciled": reconciled,
+            "evidence_mapping": evidence_mapping,
             "source_checksums": snapshot["checksums"],
             "inserted_total": sum(inserted.values()),
             "skipped_total": sum(skipped.values()),
@@ -798,6 +869,8 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                     break
                 history_row = history_rows[history_position]
                 expected_item = item if isinstance(item, dict) else {}
+                def _opt_flag(value):
+                    return None if value is None else (1 if value else 0)
                 if (
                     history_row["position"] != history_position
                     or history_row["session_id"] != expected_item.get("session_id")
@@ -805,6 +878,12 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                     or history_row["score"] != expected_item.get("score")
                     or history_row["kind"] != expected_item.get("kind")
                     or history_row["hints"] != expected_item.get("hints")
+                    or history_row["context"] != expected_item.get("context")
+                    or history_row["concept"] != expected_item.get("concept")
+                    or history_row["independence"] != expected_item.get("independence")
+                    or history_row["follow_up"] != expected_item.get("follow_up")
+                    or history_row["delayed"] != _opt_flag(expected_item.get("delayed"))
+                    or history_row["retention_credit"] != _opt_flag(expected_item.get("retention_credit"))
                     or json.loads(history_row["data"]) != expected_item
                 ):
                     progress_normalized_ok = False
@@ -1276,6 +1355,132 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                 )
     checks["preflights_normalized"] = preflights_normalized_ok
 
+    # Assessment evidence rows reconciled with progress history/events.
+    db_policy = db_docs.get("policy") or {}
+    try:
+        expected_evidence, evidence_stats = build_evidence_records(
+            db_progress, db_events, db_sessions and list(db_sessions.values()) or [],
+            db_policy,
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        expected_evidence, evidence_stats = {}, {"evidence_count": 0}
+        _append_difference(
+            differences, "assessment_evidence", "build", "invalid",
+            f"could not build expected assessment evidence: {error}",
+        )
+    expected_flat = []
+    for subtopic_id, records in sorted(expected_evidence.items()):
+        for position, record in enumerate(records):
+            row = dict(record)
+            row["subtopic_id"] = subtopic_id
+            row["position"] = position
+            expected_flat.append(row)
+    db_evidence = store.get_assessment_evidence()
+    evidence_diffs: list[dict] = []
+    evidence_keys = (
+        "evidence_id", "session_id", "timestamp", "score", "kind", "context",
+        "concept", "concepts", "independence", "unseen_scenario", "follow_up",
+        "hints", "answer_summary", "teaching_session_id", "teaching_timestamp",
+        "teaching_source", "delayed", "retention_credit", "prepared_eligible",
+        "legacy_mapped",
+    )
+    if len(db_evidence) != len(expected_flat):
+        evidence_diffs.append({
+            "area": "assessment_evidence", "id": "count", "kind": "inconsistent",
+            "detail": f"assessment_evidence rows {len(db_evidence)} != expected {len(expected_flat)}",
+        })
+    actual_sorted = sorted(db_evidence, key=lambda row: (str(row.get("subtopic_id")), int(row.get("position", -1))))
+    for actual, wanted in zip(actual_sorted, expected_flat):
+        for key in evidence_keys:
+            if actual.get(key) != wanted.get(key):
+                evidence_diffs.append({
+                    "area": "assessment_evidence",
+                    "id": f"{wanted['subtopic_id']}/{wanted['position']}",
+                    "kind": "inconsistent",
+                    "detail": f"assessment_evidence field {key} disagrees with history mapping",
+                })
+                break
+    evidence_normalized_ok = True
+    with store._read_connection() as repo:
+        rows = repo.conn.execute(
+            "SELECT subtopic_id, position, evidence_id, context, concept, independence, follow_up, "
+            "unseen_scenario, delayed, retention_credit, prepared_eligible, legacy_mapped, data "
+            "FROM assessment_evidence ORDER BY subtopic_id, position"
+        ).fetchall()
+        if len(rows) != len(expected_flat):
+            evidence_normalized_ok = False
+        row_map = {(row["subtopic_id"], int(row["position"])): row for row in rows}
+        for wanted in expected_flat:
+            row = row_map.get((wanted["subtopic_id"], wanted["position"]))
+            unseen = wanted.get("unseen_scenario")
+            expected_unseen = None if unseen is None else (1 if unseen else 0)
+            if row is None or (
+                row["context"] != wanted.get("context")
+                or row["concept"] != wanted.get("concept")
+                or row["independence"] != wanted.get("independence")
+                or row["follow_up"] != wanted.get("follow_up")
+                or row["unseen_scenario"] != expected_unseen
+                or int(row["delayed"]) != (1 if wanted.get("delayed") else 0)
+                or int(row["retention_credit"]) != (1 if wanted.get("retention_credit") else 0)
+                or int(row["prepared_eligible"]) != (1 if wanted.get("prepared_eligible") else 0)
+                or int(row["legacy_mapped"]) != (1 if wanted.get("legacy_mapped") else 0)
+                or json.loads(row["data"]) != wanted
+            ):
+                evidence_normalized_ok = False
+                evidence_diffs.append({
+                    "area": "assessment_evidence",
+                    "id": f"{wanted['subtopic_id']}/{wanted['position']}",
+                    "kind": "inconsistent",
+                    "detail": "normalized assessment_evidence columns disagree with payload",
+                })
+                break
+    _recompute_ok = True
+    with store._read_connection() as repo:
+        try:
+            recomputation_rows = repo.conn.execute(
+                "SELECT * FROM assessment_recomputations ORDER BY rowid"
+            ).fetchall()
+        except sqlite3.Error:
+            recomputation_rows = []
+            _recompute_ok = False
+            _append_difference(
+                differences, "assessment_recomputations", "table", "inconsistent",
+                "assessment_recomputations table is unavailable or unreadable",
+            )
+        seen_runs = set()
+        for row in recomputation_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or row["run_id"] in seen_runs
+                or payload.get("run_id") != row["run_id"]
+                or payload.get("run_at") != row["run_at"]
+                or payload.get("mapping_version") != row["mapping_version"]
+                or payload.get("policy_fingerprint") != row["policy_fingerprint"]
+                or payload.get("records_fingerprint") != row["records_fingerprint"]
+                or payload.get("trigger") != row["trigger"]
+                or int(payload.get("subtopic_count", -1)) != int(row["subtopic_count"])
+                or int(payload.get("evidence_count", -1)) != int(row["evidence_count"])
+                or int(payload.get("legacy_mapped_count", -1)) != int(row["legacy_mapped_count"])
+                or int(payload.get("changed_count", -1)) != int(row["changed_count"])
+                or json.loads(row["contexts_json"]) != payload.get("contexts")
+                or json.loads(row["changes_json"]) != payload.get("changes")
+                or json.loads(row["summary_json"]) != payload.get("summary")
+            ):
+                _recompute_ok = False
+                _append_difference(
+                    differences, "assessment_recomputations", str(row["run_id"]), "inconsistent",
+                    "normalized recomputation row disagrees with audit payload",
+                )
+            seen_runs.add(row["run_id"])
+    differences.extend(evidence_diffs)
+    checks["assessment_evidence"] = not evidence_diffs
+    checks["assessment_evidence_normalized"] = evidence_normalized_ok and not evidence_diffs
+    checks["assessment_recomputations_normalized"] = _recompute_ok
+
     # Referential/duplicate event checks.
     unique_events = len(db_event_ids) == len(set(db_event_ids))
     checks["event_ids_unique"] = unique_events
@@ -1295,6 +1500,8 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "sessions": len(db_sessions),
         "events": len(db_events),
         "preflights": len(preflight_rows),
+        "assessment_evidence": len(db_evidence),
+        "assessment_recomputations": len(store.list_assessment_recomputations()),
         "current_session": 1 if db_pointer.get("active") else 0,
     }
     return {
@@ -1380,6 +1587,7 @@ def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
             "differences": differences,
             "difference_count": len(differences),
             "reconciled": import_result["reconciled"],
+            "evidence_mapping": import_result.get("evidence_mapping"),
             "source_checksums": import_result["source_checksums"],
             "parity": parity,
             "initialized": True,
@@ -1523,8 +1731,33 @@ def verify_root(root: Path) -> dict:
     return report
 
 
+def _run_evidence_recompute_transaction(store: StudyStore, policy: dict, *,
+                                        force: bool = False,
+                                        trigger: str = "migration") -> dict:
+    class _NoEvidenceApply(Exception):
+        def __init__(self, report: dict):
+            super().__init__("no evidence changes")
+            self.report = report
+
+    def callback(tx):
+        report = apply_evidence_recompute(tx, policy, trigger=trigger, force=force)
+        if not report.get("applied"):
+            raise _NoEvidenceApply(report)
+        return report
+
+    try:
+        commit = store.execute_transaction("evidence_recompute", callback)
+    except _NoEvidenceApply as noop:
+        return noop.report
+    result = dict(commit["result"])
+    result["transaction_id"] = commit["transaction_id"]
+    result["state_version"] = commit["state_version"]
+    result["replayed"] = commit.get("replayed", False)
+    return result
+
+
 def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | None = None,
-                 export_output: Path | None = None) -> dict:
+                 export_output: Path | None = None, recompute_evidence: bool = False) -> dict:
     """Run idempotent backfill or report differences against an existing DB."""
 
     root = Path(root)
@@ -1532,20 +1765,53 @@ def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | No
     started_at = iso(now_utc())
     if backup_dir is not None:
         _backup_legacy_inputs(root, Path(backup_dir))
+    exported_files: list[str] | None = None
     if not db_path.exists():
         report = bootstrap_database(root)
         report["mode"] = "initial"
+        if recompute_evidence:
+            store = StudyStore(root)
+            recompute = _run_evidence_recompute_transaction(
+                store, store.get_document("policy") or {},
+                force=True, trigger="migration",
+            )
+            report["evidence_recompute"] = recompute
+            if recompute.get("applied"):
+                report["state_version"] = recompute.get("state_version")
+        if export_json:
+            from .exports import export_store
+            written = export_store(StudyStore(root), root=export_output or root)
+            exported_files = [str(path) for path in written]
+            report["exported_files"] = exported_files
     else:
         store = StudyStore(root)
         # Ensure schema is current before comparing.
         store.apply_migrations()
         import_result = _import_into_store(store, root)
+        policy_document = store.get_document("policy") or {}
+        recompute_report: dict = {
+            "applied": False,
+            "trigger": "migration",
+            "skipped_reason": "not_requested",
+            "idempotent": True,
+        }
+        if recompute_evidence or needs_evidence_mapping(store, policy_document):
+            recompute_report = _run_evidence_recompute_transaction(
+                store, policy_document, force=recompute_evidence, trigger="migration"
+            )
+        if export_json:
+            from .exports import export_store
+            written = export_store(store, root=export_output or root)
+            exported_files = [str(path) for path in written]
         parity = parity_report(root, store=store)
+        state_version = import_result.get("state_version")
+        if recompute_report.get("applied"):
+            state_version = recompute_report.get("state_version", state_version)
         report = {
             "mode": "incremental",
             "database": str(db_path.relative_to(root)),
             "schema_version": store.schema_version(),
-            "state_version": import_result.get("state_version"),
+            "state_version": state_version,
             "transaction_id": import_result.get("transaction_id"),
             "inserted": import_result["inserted"],
             "skipped": import_result["skipped"],
@@ -1554,11 +1820,15 @@ def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | No
             "differences": import_result["differences"],
             "difference_count": len(import_result["differences"]),
             "reconciled": import_result["reconciled"],
+            "evidence_mapping": import_result.get("evidence_mapping"),
+            "evidence_recompute": recompute_report,
             "source_checksums": import_result["source_checksums"],
             "parity": parity,
             "initialized": False,
             "original_json_untouched": True,
         }
+        if exported_files is not None:
+            report["exported_files"] = exported_files
         # Include parity-level differences in the reported difference count/details.
         if parity["differences"]:
             seen = {
@@ -1577,7 +1847,7 @@ def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | No
     report["schema_version"] = store.schema_version()
     report["started_at"] = started_at
     report["finished_at"] = iso(now_utc())
-    if export_json:
+    if export_json and "exported_files" not in report:
         from .exports import export_store
         written = export_store(store, root=export_output or root)
         report["exported_files"] = [str(path) for path in written]

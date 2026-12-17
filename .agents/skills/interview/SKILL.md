@@ -25,11 +25,13 @@ Measure recall, explanation, application, independence, and retention through a 
    - examples, comparisons, edge cases, and “why/what-if” follow-ups;
    - SQL/schema problems, Java code/design, OS numericals/traces, or network walkthroughs.
 6. Do not reveal a model answer before the attempt. Offer at most the hint needed to continue and record it. Keep corrective feedback concise; save extended reteaching for a later `learn` action. Use canonical terms in your own prompts, but never require specific vocabulary from the learner.
-7. Immediately record every scored item:
+7. Immediately record every scored item with `--context interview` and honest provenance:
    ```bash
-   python3 scripts/study.py assess --target <id> --score <0-4> --kind <recall|application|retention> --hints <n> --question "..." --answer "Short evidence summary"
+   python3 scripts/study.py assess --target <id> --score <0-4> --kind <recall|application> --context interview --hints <n> --independence <independent|hinted|assisted> --scenario <unseen|seen|unknown> --follow-up <handled|partial|missed|not_assessed> --question "..." --answer "Short evidence summary"
    ```
-8. Vary difficulty based on evidence. Cover the requested scope without asking so many questions that later answers measure fatigue rather than knowledge.
+   - Interview assessments get normal mastery and confidence effect, but do not extend the retention streak/interval (that belongs to delayed `retention` in `revise`).
+   - A score ≥ 3 `application` item is **Prepared evidence** only when independent (`--hints 0 --independence independent`), `--scenario unseen`, and `--follow-up handled`; the recorder rejects missing Prepared fields atomically. Otherwise use a lower score or record a diagnostic/formative check appropriately.
+8. Vary difficulty based on evidence. Cover the requested scope without asking so many questions that later answers measure fatigue rather than knowledge. Multiple items in one session establish one confidence session/day, not volume-based confidence.
 9. For an eligible subject gate, record the overall gate result after the items:
    ```bash
    python3 scripts/study.py gate --subject <subject-id> --milestone <interview-ready|prepared> --score <0-4> --notes "..."
