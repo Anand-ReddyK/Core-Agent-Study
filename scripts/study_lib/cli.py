@@ -4,40 +4,53 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 from .common import MODES, ROOT
 from .core import Study
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
+from .store import StoreError
 
 
 def comma_targets(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def add_request_id(parser) -> None:
+    parser.add_argument(
+        "--request-id", default=None,
+        help="optional idempotency key; retrying the same request returns the stored commit result",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("validate")
-    sub.add_parser("sync")
+    add_request_id(sub.add_parser("sync"))
     sub.add_parser("status")
     sub.add_parser("current")
     suggest = sub.add_parser("suggest")
     suggest.add_argument("--available-minutes", type=int, default=30)
     suggest.add_argument("--json", action="store_true")
+    add_request_id(suggest)
     start = sub.add_parser("start")
     start.add_argument("--mode", required=True, choices=sorted(MODES))
     start.add_argument("--targets", required=True, type=comma_targets)
-    sub.add_parser("pause")
-    sub.add_parser("resume")
+    add_request_id(start)
+    add_request_id(sub.add_parser("pause"))
+    add_request_id(sub.add_parser("resume"))
     note = sub.add_parser("note")
     note.add_argument("--target", required=True)
     note.add_argument("--text", required=True)
+    add_request_id(note)
     card = sub.add_parser("flashcard")
     card.add_argument("--target", required=True)
     card.add_argument("--front", required=True)
     card.add_argument("--back", required=True)
+    add_request_id(card)
     due = sub.add_parser("due-cards")
     due.add_argument("--all", action="store_true")
     assess = sub.add_parser("assess")
@@ -48,32 +61,39 @@ def build_parser() -> argparse.ArgumentParser:
     assess.add_argument("--kind", default="recall", choices=["recall", "application", "retention"])
     assess.add_argument("--hints", type=int, default=0)
     assess.add_argument("--card")
+    add_request_id(assess)
     gate = sub.add_parser("gate")
     gate.add_argument("--subject", required=True)
     gate.add_argument("--milestone", required=True, choices=["interview-ready", "prepared"])
     gate.add_argument("--score", required=True, type=float)
     gate.add_argument("--notes", default="")
+    add_request_id(gate)
     finish = sub.add_parser("finish")
     finish.add_argument("--summary", required=True)
     finish.add_argument("--interrupted", action="store_true")
+    add_request_id(finish)
     external = sub.add_parser("external")
     external.add_argument("--targets", required=True, type=comma_targets)
     external.add_argument("--minutes", type=int, required=True)
     external.add_argument("--note", required=True)
+    add_request_id(external)
     artifact = sub.add_parser("artifact")
     artifact.add_argument("--target", required=True)
     artifact.add_argument("--path", required=True)
     artifact.add_argument("--standalone", action="store_true")
+    add_request_id(artifact)
     event = sub.add_parser("event")
     event.add_argument("--type", required=True)
     event.add_argument("--message", required=True)
     event.add_argument("--targets", type=comma_targets, default=[])
     event.add_argument("--standalone", action="store_true")
+    add_request_id(event)
     retime = sub.add_parser("retime")
     retime.add_argument("--session")
     retime.add_argument("--minutes", type=int)
     retime.add_argument("--reason", default="")
     retime.add_argument("--all", action="store_true")
+    add_request_id(retime)
     sub.add_parser("dashboard")
     register_glossary_parser(sub)
     return parser
@@ -89,7 +109,7 @@ def main(argv=None, root: Path = ROOT) -> int:
                 raise ValueError("\n".join(errors))
             print(f"OK: {len(study.index)} subtopics, prerequisites, sources, and state validated")
         elif args.command == "sync":
-            added, archived = study.sync()
+            added, archived = study.sync(request_id=args.request_id)
             print(f"Synchronized: {added} added, {archived} archived")
         elif args.command == "status":
             print(study.status_text())
@@ -102,7 +122,7 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "suggest":
             suggestions = study.suggestions(args.available_minutes)
             logged_actions = [{"action": item["action"], "target": item["target"], "priority": item["priority"], "reason": item["reason"]} for item in suggestions]
-            study.log_activity(None, "suggestion", f"{len(suggestions)} study action(s) suggested", suggestions[0]["targets"] if suggestions else [], {"available_minutes": args.available_minutes, "actions": logged_actions})
+            study.log_activity(None, "suggestion", f"{len(suggestions)} study action(s) suggested", suggestions[0]["targets"] if suggestions else [], {"available_minutes": args.available_minutes, "actions": logged_actions}, request_id=args.request_id)
             study.generate_dashboard()
             if args.json:
                 print_json(suggestions)
@@ -112,39 +132,39 @@ def main(argv=None, root: Path = ROOT) -> int:
                 for index, item in enumerate(suggestions, 1):
                     print(f"{index}. {item['action']} [{item['skill']}] {item['title']} ({item['target']}) — {item['reason']} ~{item['estimated_minutes']}m")
         elif args.command == "start":
-            print_json(study.start(args.mode, args.targets))
+            print_json(study.start(args.mode, args.targets, request_id=args.request_id))
         elif args.command == "pause":
-            print_json(study.pause())
+            print_json(study.pause(request_id=args.request_id))
         elif args.command == "resume":
-            print_json(study.resume())
+            print_json(study.resume(request_id=args.request_id))
         elif args.command == "note":
-            study.note(args.target, args.text)
+            study.note(args.target, args.text, request_id=args.request_id)
             print("Note recorded")
         elif args.command == "flashcard":
-            print_json(study.flashcard(args.target, args.front, args.back))
+            print_json(study.flashcard(args.target, args.front, args.back, request_id=args.request_id))
         elif args.command == "due-cards":
             print_json(study.due_cards(args.all))
         elif args.command == "assess":
-            print_json(study.assess(args.target, args.score, args.question, args.answer, args.kind, args.hints, args.card))
+            print_json(study.assess(args.target, args.score, args.question, args.answer, args.kind, args.hints, args.card, request_id=args.request_id))
         elif args.command == "gate":
-            print_json(study.gate(args.subject, args.milestone, args.score, args.notes))
+            print_json(study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id))
         elif args.command == "finish":
-            print_json(study.finish(args.summary, args.interrupted))
+            print_json(study.finish(args.summary, args.interrupted, request_id=args.request_id))
         elif args.command == "external":
-            print_json(study.external(args.targets, args.minutes, args.note))
+            print_json(study.external(args.targets, args.minutes, args.note, request_id=args.request_id))
         elif args.command == "artifact":
-            study.artifact(args.target, args.path, args.standalone)
+            study.artifact(args.target, args.path, args.standalone, request_id=args.request_id)
             print("Artifact recorded")
         elif args.command == "event":
-            study.event(args.type, args.message, args.targets, args.standalone)
+            study.event(args.type, args.message, args.targets, args.standalone, request_id=args.request_id)
             print("Event recorded")
         elif args.command == "retime":
-            print_json(study.retime(args.session, args.minutes, args.reason, args.all))
+            print_json(study.retime(args.session, args.minutes, args.reason, args.all, request_id=args.request_id))
         elif args.command == "dashboard":
             print(study.generate_dashboard().relative_to(study.root))
         elif args.command == "glossary":
             run_glossary(study, args)
-    except (ValueError, KeyError, json.JSONDecodeError) as error:
+    except (ValueError, KeyError, StoreError, sqlite3.Error, json.JSONDecodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
     return 0

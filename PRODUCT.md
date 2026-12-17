@@ -20,7 +20,7 @@ Success means two things together: the learner keeps showing up on a sustainable
 
 ## Positioning
 
-The mechanism a neighbouring product could not truthfully copy: teaching, assessment, and spaced review are all bound to one deterministic recorder and one evidence rubric. Mastery moves only on scored retrieval, explanation, application, or problem-solving; opening a lesson or dashboard is never evidence. The next action is computed from that evidence through explicit weights in `policy.json`, not from a generic roadmap or a chat transcript.
+The mechanism a neighbouring product could not truthfully copy: teaching, assessment, and spaced review are all bound to one deterministic recorder and one evidence rubric. Mastery moves only on scored retrieval, explanation, application, or problem-solving; opening a lesson or dashboard is never evidence. The next action is computed from that evidence through explicit weights in the SQLite policy document imported from `policy.json`, not from a generic roadmap or a chat transcript.
 
 ## Operating Context
 
@@ -28,7 +28,7 @@ The mechanism a neighbouring product could not truthfully copy: teaching, assess
 - The learner asks naturally ("continue", "teach me X", "interview me", "revise") and the skills route themselves.
 - Every learning, revision, and interview session is timestamped and scored through `python3 scripts/study.py`.
 - Artifacts are static HTML opened from disk in the browser inside VS Code. No local server, no dev server, no build step, no install.
-- Durable records live in the repository: `sessions/`, `notes/`, `state/`, `curriculum.json`, `glossary/<subject>.json`, and the generated `artifacts/*-data.js` files.
+- Durable records live in the repository: `state/study.db` (authoritative structured store), `notes/`, `curriculum.json`/`policy.json` authoring inputs, compatibility exports under `state/`, `sessions/`, and `glossary/`, and generated `artifacts/*-data.js` views.
 
 ## Capabilities and Constraints
 
@@ -40,7 +40,7 @@ Constraints:
 - **Static delivery only.** Pages are HTML plus generated `data.js` files, opened from disk.
 - **No runtime network dependencies.** Third-party assets are vendored locally with licence notices.
 - **Must look good on a phone-sized viewport**, and must work inside a narrow embedded browser.
-- **Numbers live in `policy.json`**; it is authoritative for thresholds, weights, and intervals.
+- **Numbers live in `policy.json`** as the editable authoring input; `study.py sync` imports it into `state/study.db`, whose policy document is authoritative for thresholds, weights, and intervals after cutover.
 - **Claims need provenance.** Learning content cites source IDs from `resources.md`, with primary references for technical truth and interview reports for coverage and question style only.
 - **Depth is locked by default.** The destination is Safe Target: every `core` subtopic at level 2 plus subtopics marked `safe_practical` at level 3. Deeper material requires an explicit request for that request and is logged.
 - **Generated files are not hand-edited**, and history is archived rather than rewritten.
@@ -58,7 +58,7 @@ Open, deliberately undecided: the target interview context. No company, role, or
 ## Evidence on Hand
 
 - `resources.md`: the annotated source registry with stable IDs, types, intended uses, cautions, and access dates.
-- Learner evidence: `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `sessions/YYYY/MM/`, `notes/`, and linked lesson artifacts. Glossaries (`glossary/<subject>.json`) record terminology exposure with sources, not mastery evidence.
+- Learner evidence: `state/study.db` (exported to `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, and `sessions/YYYY/MM/*.json`), `notes/`, and linked lesson artifacts. Glossaries in `state/study.db` (exported to `glossary/<subject>.json`) record terminology exposure with sources, not mastery evidence.
 - Absences future work must not fabricate: no testimonials, customers, benchmarks, pricing, press, or usage analytics.
 
 ## Product Principles
@@ -66,7 +66,7 @@ Open, deliberately undecided: the target interview context. No company, role, or
 1. **Evidence over exposure.** Mastery changes only on scored performance; reading, opening, or generating an artifact proves nothing.
 2. **Zero setup.** Anything that adds a server, build, or install is friction the learner has explicitly rejected.
 3. **Depth is a decision, not a drift.** Safe Target is the default; going deeper is an explicit, logged request.
-4. **One place for numbers, one place for sources.** `policy.json` owns thresholds and weights; `resources.md` owns what may be claimed.
+4. **One place for numbers, one place for sources.** `policy.json` is the authoring input for thresholds and weights (imported into the authoritative `state/study.db` policy document); `resources.md` owns what may be claimed.
 5. **One learner, one honest record.** The history is preserved rather than rewritten — archive instead of delete, and never inflate a score for encouragement.
 
 ## Accessibility & Inclusion

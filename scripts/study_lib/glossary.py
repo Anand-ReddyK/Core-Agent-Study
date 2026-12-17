@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from .common import iso, load_json, now_utc, parse_aware_time, parse_utc_timestamp, write_json
+from .common import iso, now_utc, parse_aware_time, parse_utc_timestamp
 
 GLOSSARY_TIERS = ("must-know", "recognise", "incidental")
 
@@ -244,26 +243,20 @@ class GlossaryMixin:
             )
 
     def validate_glossaries(self) -> list[str]:
-        directory = self.glossary_dir
-        if not directory.exists():
-            return []
         subject_ids = self.subject_ids()
         subtopic_ids = set(self.index)
         subtopic_subjects = self.subtopic_subjects()
         sources = self.source_ids()
-        card_ids = {card.get("id") for card in self.cards.get("cards", []) if isinstance(card, dict)}
+        cards = self.store.get_cards().get("cards", [])
+        card_ids = {card.get("id") for card in cards if isinstance(card, dict)}
         errors: list[str] = []
-        for path in sorted(directory.glob("*.json")):
-            label = f"glossary/{path.name}"
-            try:
-                data = load_json(path)
-            except (OSError, json.JSONDecodeError) as error:
-                errors.append(f"{label}: invalid JSON: {error}")
-                continue
+        for subject_id in self.store.list_glossary_subjects():
+            label = f"glossary/{subject_id}.json"
+            data = self.store.get_glossary(subject_id)
             errors.extend(validate_glossary_document(
                 data,
                 label=label,
-                expected_subject=path.stem,
+                expected_subject=subject_id,
                 subject_ids=subject_ids,
                 subtopic_ids=subtopic_ids,
                 sources=sources,
@@ -277,15 +270,29 @@ class GlossaryMixin:
 
     def _read_glossary(self, subject_id: str) -> dict:
         self.require_glossary_subject(subject_id)
-        path = self.glossary_path(subject_id)
-        if not path.exists():
+        if self._active_tx is not None:
+            data = self._active_tx.get_glossary(subject_id)
+        else:
+            data = self.store.get_glossary(subject_id)
+        if data is None:
             return empty_glossary(subject_id)
-        data = load_json(path)
         if not isinstance(data, dict) or not isinstance(data.get("terms"), list):
-            raise ValueError(f"invalid glossary file glossary/{subject_id}.json")
+            raise ValueError(f"invalid glossary record glossary/{subject_id}.json")
         return data
 
+    def _write_glossary(self, subject_id: str, data: dict) -> None:
+        if self._active_tx is not None:
+            self._active_tx.save_glossary(subject_id, data)
+            self._mark_dirty("glossaries")
+            return
+        self.store.save_glossary(subject_id, data)
+
     def _validate_candidate(self, subject_id: str, data: dict) -> None:
+        cards = (
+            self._active_tx.get_cards().get("cards", [])
+            if self._active_tx is not None
+            else self.cards.get("cards", [])
+        )
         errors = validate_glossary_document(
             data,
             label=f"glossary/{subject_id}.json",
@@ -293,7 +300,7 @@ class GlossaryMixin:
             subject_ids=self.subject_ids(),
             subtopic_ids=set(self.index),
             sources=self.source_ids(),
-            card_ids={card.get("id") for card in self.cards.get("cards", []) if isinstance(card, dict)},
+            card_ids={card.get("id") for card in cards if isinstance(card, dict)},
             subtopic_subjects=self.subtopic_subjects(),
         )
         if errors:
@@ -400,144 +407,148 @@ class GlossaryMixin:
         backfill: bool = False,
         session_id: str | None = None,
         timestamp: str | None = None,
+        request_id: str | None = None,
     ) -> dict:
-        self.require_subject_target(subject_id, target)
+        def operation():
+            self.require_subject_target(subject_id, target)
 
-        active = None
-        historical_session_id = None
-        if backfill:
-            if not isinstance(session_id, str) or not session_id.strip():
-                raise ValueError("--session-id is required for glossary backfill")
-            if timestamp is None or not str(timestamp).strip():
-                raise ValueError("--timestamp is required for glossary backfill")
-            parsed = parse_aware_time(timestamp)
-            if parsed is None:
-                raise ValueError(f"invalid ISO timestamp {timestamp!r}")
-            timestamp_iso = iso(parsed)
-            historical_session_id = session_id.strip()
-        else:
-            if session_id is not None or timestamp is not None:
-                raise ValueError("--session-id and --timestamp are only valid with --backfill")
+            active = None
+            historical_session_id = None
+            if backfill:
+                if not isinstance(session_id, str) or not session_id.strip():
+                    raise ValueError("--session-id is required for glossary backfill")
+                if timestamp is None or not str(timestamp).strip():
+                    raise ValueError("--timestamp is required for glossary backfill")
+                parsed = parse_aware_time(timestamp)
+                if parsed is None:
+                    raise ValueError(f"invalid ISO timestamp {timestamp!r}")
+                timestamp_iso = iso(parsed)
+                historical_session_id = session_id.strip()
+            else:
+                if session_id is not None or timestamp is not None:
+                    raise ValueError("--session-id and --timestamp are only valid with --backfill")
+                active = self.current_session()
+                if not active or active.get("status") != "active":
+                    raise ValueError("glossary additions require an active learn or revise session")
+                if active.get("mode") not in {"learn", "revise"}:
+                    raise ValueError("glossary additions require a learn or revise session")
+                if target not in active.get("targets", []):
+                    raise ValueError("glossary target is outside the active session scope")
+                timestamp_iso = iso(now_utc())
+
+            clean_aliases = [
+                item.strip() if isinstance(item, str) else item
+                for item in (aliases or [])
+            ]
+            clean_avoid = []
+            for item in avoid or []:
+                if isinstance(item, dict):
+                    clean_avoid.append({
+                        "term": item.get("term").strip() if isinstance(item.get("term"), str) else item.get("term"),
+                        "why": item.get("why").strip() if isinstance(item.get("why"), str) else item.get("why"),
+                    })
+                else:
+                    clean_avoid.append(item)
+            source_list = list(dict.fromkeys(sources or []))
+            entry = {
+                "term": term.strip() if isinstance(term, str) else term,
+                "aliases": clean_aliases,
+                "definition": definition.strip() if isinstance(definition, str) else definition,
+                "tier": tier,
+                "avoid": clean_avoid,
+                "source_ids": source_list,
+                "introduced_in": {
+                    "subtopic": target,
+                    "session_id": historical_session_id if backfill else active["id"],
+                    "timestamp": timestamp_iso,
+                },
+                "used_in": [target],
+                "card_id": card_id,
+            }
+            existing = self._read_glossary(subject_id)
+            candidate = {
+                "schema_version": 1,
+                "subject": subject_id,
+                "terms": [*existing.get("terms", []), entry],
+            }
+            self._validate_candidate(subject_id, candidate)
+            self._write_glossary(subject_id, candidate)
+
+            data = {
+                "subject": subject_id,
+                "term": entry["term"],
+                "tier": tier,
+                "target": target,
+            }
+            if backfill:
+                data["backfill"] = True
+                data["historical_session_id"] = historical_session_id
+                self.log_activity(
+                    None, "glossary_add", f"Glossary term added: {entry['term']}",
+                    [target], data, timestamp=timestamp_iso,
+                )
+            else:
+                self.log_activity(
+                    active, "glossary_add", f"Glossary term added: {entry['term']}",
+                    [target], data, timestamp=timestamp_iso,
+                )
+            return entry
+
+        return self._mutate("glossary_add", operation, request_id=request_id)
+
+    def glossary_use(self, subject_id: str, requested_terms: list[str], target: str,
+                     request_id: str | None = None) -> list[dict]:
+        def operation():
+            self.require_subject_target(subject_id, target)
             active = self.current_session()
             if not active or active.get("status") != "active":
-                raise ValueError("glossary additions require an active learn or revise session")
+                raise ValueError("glossary use requires an active learn or revise session")
             if active.get("mode") not in {"learn", "revise"}:
-                raise ValueError("glossary additions require a learn or revise session")
+                raise ValueError("glossary use requires a learn or revise session")
             if target not in active.get("targets", []):
                 raise ValueError("glossary target is outside the active session scope")
-            timestamp_iso = iso(now_utc())
+            cleaned = []
+            for raw in requested_terms or []:
+                if not isinstance(raw, str) or not raw.strip():
+                    raise ValueError("glossary term cannot be empty")
+                cleaned.append(raw.strip())
+            if not cleaned:
+                raise ValueError("at least one glossary term is required")
 
-        clean_aliases = [
-            item.strip() if isinstance(item, str) else item
-            for item in (aliases or [])
-        ]
-        clean_avoid = []
-        for item in avoid or []:
-            if isinstance(item, dict):
-                clean_avoid.append({
-                    "term": item.get("term").strip() if isinstance(item.get("term"), str) else item.get("term"),
-                    "why": item.get("why").strip() if isinstance(item.get("why"), str) else item.get("why"),
-                })
-            else:
-                clean_avoid.append(item)
-        source_list = list(dict.fromkeys(sources or []))
-        entry = {
-            "term": term.strip() if isinstance(term, str) else term,
-            "aliases": clean_aliases,
-            "definition": definition.strip() if isinstance(definition, str) else definition,
-            "tier": tier,
-            "avoid": clean_avoid,
-            "source_ids": source_list,
-            "introduced_in": {
-                "subtopic": target,
-                "session_id": historical_session_id if backfill else active["id"],
-                "timestamp": timestamp_iso,
-            },
-            "used_in": [target],
-            "card_id": card_id,
-        }
-        existing = self._read_glossary(subject_id)
-        candidate = {
-            "schema_version": 1,
-            "subject": subject_id,
-            "terms": [*existing.get("terms", []), entry],
-        }
-        self._validate_candidate(subject_id, candidate)
-        write_json(self.glossary_path(subject_id), candidate)
+            data = self._read_glossary(subject_id)
+            by_term = {}
+            for entry in data["terms"]:
+                if isinstance(entry, dict) and isinstance(entry.get("term"), str):
+                    by_term.setdefault(canonical_term(entry["term"]), entry)
+            matched = []
+            missing = []
+            seen = set()
+            for raw in cleaned:
+                canonical = canonical_term(raw)
+                if canonical in seen:
+                    continue
+                seen.add(canonical)
+                if canonical in by_term:
+                    matched.append(by_term[canonical])
+                else:
+                    missing.append(raw)
+            if missing:
+                raise ValueError(f"unknown glossary term(s): {', '.join(missing)}")
+            for entry in matched:
+                used_in = entry.setdefault("used_in", [])
+                if not isinstance(used_in, list):
+                    raise ValueError(f"invalid used_in for term {entry.get('term')!r}")
+                if target not in used_in:
+                    used_in.append(target)
+            self._validate_candidate(subject_id, data)
+            self._write_glossary(subject_id, data)
 
-        data = {
-            "subject": subject_id,
-            "term": entry["term"],
-            "tier": tier,
-            "target": target,
-        }
-        if backfill:
-            data["backfill"] = True
-            data["historical_session_id"] = historical_session_id
+            displays = [entry["term"] for entry in matched]
             self.log_activity(
-                None, "glossary_add", f"Glossary term added: {entry['term']}",
-                [target], data, timestamp=timestamp_iso,
+                active, "glossary_use",
+                f"Glossary term(s) used: {', '.join(displays)}",
+                [target], {"subject": subject_id, "terms": displays, "target": target},
             )
-        else:
-            self.log_activity(
-                active, "glossary_add", f"Glossary term added: {entry['term']}",
-                [target], data, timestamp=timestamp_iso,
-            )
-        self.generate_dashboard()
-        self.generate_flashcards_data()
-        return entry
+            return matched
 
-    def glossary_use(self, subject_id: str, requested_terms: list[str], target: str) -> list[dict]:
-        self.require_subject_target(subject_id, target)
-        active = self.current_session()
-        if not active or active.get("status") != "active":
-            raise ValueError("glossary use requires an active learn or revise session")
-        if active.get("mode") not in {"learn", "revise"}:
-            raise ValueError("glossary use requires a learn or revise session")
-        if target not in active.get("targets", []):
-            raise ValueError("glossary target is outside the active session scope")
-        cleaned = []
-        for raw in requested_terms or []:
-            if not isinstance(raw, str) or not raw.strip():
-                raise ValueError("glossary term cannot be empty")
-            cleaned.append(raw.strip())
-        if not cleaned:
-            raise ValueError("at least one glossary term is required")
-
-        data = self._read_glossary(subject_id)
-        by_term = {}
-        for entry in data["terms"]:
-            if isinstance(entry, dict) and isinstance(entry.get("term"), str):
-                by_term.setdefault(canonical_term(entry["term"]), entry)
-        matched = []
-        missing = []
-        seen = set()
-        for raw in cleaned:
-            canonical = canonical_term(raw)
-            if canonical in seen:
-                continue
-            seen.add(canonical)
-            if canonical in by_term:
-                matched.append(by_term[canonical])
-            else:
-                missing.append(raw)
-        if missing:
-            raise ValueError(f"unknown glossary term(s): {', '.join(missing)}")
-        for entry in matched:
-            used_in = entry.setdefault("used_in", [])
-            if not isinstance(used_in, list):
-                raise ValueError(f"invalid used_in for term {entry.get('term')!r}")
-            if target not in used_in:
-                used_in.append(target)
-        self._validate_candidate(subject_id, data)
-        write_json(self.glossary_path(subject_id), data)
-
-        displays = [entry["term"] for entry in matched]
-        self.log_activity(
-            active, "glossary_use",
-            f"Glossary term(s) used: {', '.join(displays)}",
-            [target], {"subject": subject_id, "terms": displays, "target": target},
-        )
-        self.generate_dashboard()
-        self.generate_flashcards_data()
-        return matched
+        return self._mutate("glossary_use", operation, request_id=request_id)

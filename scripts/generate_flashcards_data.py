@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Generate artifacts/flashcards-data.js for the flashcards practice page.
 
-Reads the recorded study state and writes a static, self-contained data file the
-page loads as a <script> (fetch() is unavailable under file://). Rerun after any
-study event that changes flashcards or mastery:
+Reads the authoritative SQLite store (``state/study.db``) and writes a static,
+self-contained data file the page loads as a <script> (fetch() is unavailable
+under file://). Rerun after any study event that changes flashcards or mastery:
 
     python3 scripts/generate_flashcards_data.py
 
 The page never writes learning evidence back; scheduling thresholds are copied
-from policy.json for display and grouping only.
+from the policy document in SQLite for display and grouping only.
 """
 
 from __future__ import annotations
@@ -19,13 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-SOURCES = {
-    "flashcards": ROOT / "state" / "flashcards.json",
-    "curriculum": ROOT / "curriculum.json",
-    "policy": ROOT / "policy.json",
-    "progress": ROOT / "state" / "progress.json",
-}
 OUTPUT = ROOT / "artifacts" / "flashcards-data.js"
 
 CARD_FIELDS = ("id", "target", "front", "back", "due_at", "interval_days", "streak", "created_at")
@@ -33,26 +29,20 @@ POLICY_FIELDS = ("due_soon_days", "stale_assessment_days", "weak_level")
 MASTERY_FIELDS = ("mastery", "confidence", "last_score", "last_assessed_at", "recall_streak", "lapses")
 
 
-def load(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        print(f"warning: missing {path.relative_to(ROOT)}; continuing without it", file=sys.stderr)
-        return {}
-
-
 def generate(root: Path = ROOT) -> Path:
-    """Build and write the data file; returns the output path.
+    """Build and write the data file from SQLite; returns the output path.
 
     Called by study.py after every state-changing command so the practice page
     never shows stale cards. Kept separate from main() so it can be imported;
     root is parameterised so tests can run against a temporary project.
     """
-    sources = {name: root / rel for name, rel in ((k, v.relative_to(ROOT)) for k, v in SOURCES.items())}
-    flashcards = load(sources["flashcards"])
-    curriculum = load(sources["curriculum"])
-    policy = load(sources["policy"])
-    progress = load(sources["progress"])
+    from study_lib.store import StudyStore
+
+    store = StudyStore(root)
+    flashcards = store.get_cards()
+    curriculum = store.get_document("curriculum") or {}
+    policy = store.get_document("policy") or {}
+    progress = store.get_progress()
 
     subjects = [
         {
@@ -102,13 +92,15 @@ def generate(root: Path = ROOT) -> Path:
 
     body = json.dumps(payload, ensure_ascii=False, indent=1)
     output = root / OUTPUT.relative_to(ROOT)
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(f"window.FLASHCARDS_DATA = {body};\n", encoding="utf-8")
-    print(f"wrote {output.relative_to(root)} ({len(cards)} cards, {len(mastery)} subtopics)")
     return output
 
 
 def main() -> int:
-    generate()
+    output = generate()
+    payload = json.loads(output.read_text(encoding="utf-8").split(" = ", 1)[1].rstrip(";\n"))
+    print(f"wrote {output.relative_to(ROOT)} ({len(payload.get('cards', []))} cards, {len(payload.get('mastery', {}))} subtopics)")
     return 0
 
 

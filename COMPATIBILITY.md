@@ -1,6 +1,6 @@
 # Cross-agent compatibility
 
-The learning state and recorder are independent of any AI vendor. They use Python 3.10+, JSON, JSONL, Markdown, CSS, and browser JavaScript. No MCP server, host-specific hook, API key, or proprietary tool is required.
+The learning state and recorder are independent of any AI vendor. They use Python 3.10+ (including the standard-library `sqlite3` module), SQLite, JSON/JSONL exports, Markdown, CSS, and browser JavaScript. No MCP server, host-specific hook, API key, or proprietary tool is required.
 
 ## Skill discovery
 
@@ -30,14 +30,16 @@ No host can be guaranteed to choose a skill autonomously in every conversation: 
 
 - Real UTC timestamps from Python's `datetime`, never model-authored times.
 - Active-duration segments exclude pauses.
-- Atomic JSON replacement reduces partial-file writes.
+- `state/study.db` is the authoritative SQLite store; each logical mutation commits progress, cards, glossaries, session/current-session records, and events in one immediate transaction with rollback on failure.
+- Concurrent recorder writers serialize read-modify-write transactions instead of overwriting stale snapshots.
+- Structured commit results include transaction ID, event IDs, and state version; `--request-id` retries are idempotent.
+- JSON/JSONL compatibility exports are regenerated atomically from SQLite; migration backfills legacy records once and parity-checks counts, history, provenance, and event IDs. See `STORAGE.md`.
 - One active session per project prevents duplicate metric updates.
-- Detailed session files plus append-only activity JSONL preserve evidence.
-- Standard-library unit tests cover timing, scoring, prerequisites, suggestions, and persistence.
+- Standard-library unit tests cover timing, scoring, prerequisites, suggestions, migration, rollback, retries, crash recovery, concurrency, and persistence.
 - Dashboard data is generated JavaScript, so `artifacts/dashboard.html` works over `file://` without CORS or a local server.
 
 ## Host limitations
 
-- Manually opening an HTML file cannot reliably update project JSON. Report external/manual study to an agent so it can record honest unverified study time.
-- File permissions and simultaneous agents are environment concerns. Use one active session and avoid concurrent recorder commands.
+- Manually opening an HTML file cannot reliably update project state. Report external/manual study to an agent so it can record honest unverified study time.
+- File permissions and simultaneous agents are environment concerns. SQLite local-file locking handles concurrent commands on a local filesystem; avoid unreliable network filesystems and keep one active session.
 - Skill auto-discovery may require a host reload/restart after adding files. The canonical files can always be read manually.

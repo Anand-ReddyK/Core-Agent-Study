@@ -60,12 +60,14 @@ def register_glossary_parser(sub) -> None:
     add.add_argument("--backfill", action="store_true")
     add.add_argument("--session-id")
     add.add_argument("--timestamp")
+    add.add_argument("--request-id", default=None)
 
     use = actions.add_parser("use", help="mark glossary terms as used in a subtopic")
     use.add_argument("--subject", required=True)
     use.add_argument("--terms", action="append", default=[])
     use.add_argument("--term", action="append", default=[])
     use.add_argument("--target", required=True)
+    use.add_argument("--request-id", default=None)
 
     render = actions.add_parser("render", help="generate per-subject glossary HTML pages")
     render.add_argument("--subject")
@@ -103,6 +105,7 @@ def _add(study, args) -> int:
         backfill=args.backfill,
         session_id=args.session_id,
         timestamp=args.timestamp,
+        request_id=args.request_id,
     )
     print(f"Glossary term added: {entry['term']}")
     return 0
@@ -110,7 +113,7 @@ def _add(study, args) -> int:
 
 def _use(study, args) -> int:
     requested = flatten_comma(args.terms) + flatten_comma(args.term)
-    entries = study.glossary_use(args.subject, requested, args.target)
+    entries = study.glossary_use(args.subject, requested, args.target, request_id=args.request_id)
     print("Glossary terms used: " + ", ".join(entry["term"] for entry in entries))
     return 0
 

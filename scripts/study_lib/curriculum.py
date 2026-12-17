@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .common import blank_progress, load_json
+from .common import blank_progress, iso, load_json, now_utc
+from .store import data_checksum
 
 
 class CurriculumMixin:
     def validate(self) -> list[str]:
+        if self._active_tx is None:
+            self._refresh_state_from_store()
         errors = []
         sources = self.source_ids()
         ids = []
@@ -55,32 +58,68 @@ class CurriculumMixin:
             score = entry.get("mastery", 0)
             if not 0 <= score <= 4:
                 errors.append(f"{node}: mastery outside 0–4")
-        active = load_json(self.current_path, {"active": None}).get("active")
-        if active and not (self.root / active["path"]).exists():
-            errors.append("current session file is missing")
+        active = self.current_session_pointer().get("active")
+        if active:
+            session = self.store.get_session(active.get("id"))
+            if session is None:
+                errors.append("current session record is missing from state/study.db")
+            elif session.get("path") != active.get("path"):
+                errors.append("current session pointer path does not match the stored session")
+        errors.extend(self.store.integrity_check())
         errors.extend(self.validate_glossaries())
         return errors
 
-    def sync(self) -> tuple[int, int]:
-        added = 0
-        for node, (_, _, subtopic) in self.index.items():
-            if node not in self.progress["subtopics"]:
-                self.progress["subtopics"][node] = blank_progress()
-                added += 1
-            self.progress["subtopics"][node]["archived"] = False
-        archived = 0
-        for node, entry in self.progress["subtopics"].items():
-            if node not in self.index and not entry.get("archived"):
-                entry["archived"] = True
-                archived += 1
-        for subject in self.curriculum["subjects"]:
-            gates = self.progress["milestones"].setdefault(subject["id"], {})
-            for milestone in ("interview-ready", "prepared"):
-                gates.setdefault(milestone, {"passed": False, "attempts": []})
-        self.save_progress()
-        self.generate_dashboard()
-        self.generate_flashcards_data()
-        return added, archived
+    def _import_changed_config(self) -> list[str]:
+        changed = []
+        for name, filename in (("curriculum", "curriculum.json"), ("policy", "policy.json")):
+            path = self.root / filename
+            if not path.exists():
+                continue
+            data = load_json(path)
+            record = self._active_tx.get_document_record(name)
+            checksum = data_checksum(data)
+            if record is None or record.get("checksum") != checksum:
+                self._active_tx.save_document(
+                    name, data, kind="configuration", source_path=filename,
+                    preserve_imported=True, checksum=checksum,
+                )
+                changed.append(name)
+        if changed:
+            self.curriculum = self._active_tx.get_document("curriculum")
+            self.policy = self._active_tx.get_document("policy") or {}
+            self._rebuild_index()
+            self.log_activity(
+                None, "config_import",
+                f"Imported configuration: {', '.join(changed)}",
+                [], {"documents": changed},
+            )
+        return changed
+
+    def sync(self, request_id: str | None = None) -> tuple[int, int]:
+        def operation():
+            self._import_changed_config()
+            added = 0
+            for node in self.index:
+                if node not in self.progress["subtopics"]:
+                    self.progress["subtopics"][node] = blank_progress()
+                    added += 1
+                self.progress["subtopics"][node]["archived"] = False
+            archived = 0
+            for node, entry in self.progress["subtopics"].items():
+                if node not in self.index and not entry.get("archived"):
+                    entry["archived"] = True
+                    archived += 1
+            for subject in self.curriculum["subjects"]:
+                gates = self.progress["milestones"].setdefault(subject["id"], {})
+                for milestone in ("interview-ready", "prepared"):
+                    gates.setdefault(milestone, {"passed": False, "attempts": []})
+            self.save_progress()
+            return (added, archived)
+
+        result = self._mutate("sync", operation, request_id=request_id)
+        if isinstance(result, list):
+            return tuple(result)
+        return result
 
     def require_targets(self, targets: list[str]) -> None:
         if not targets:

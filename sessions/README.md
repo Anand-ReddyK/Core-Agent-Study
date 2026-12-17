@@ -1,3 +1,1 @@
-# Session history
-
-Detailed recorder-created sessions are stored as `YYYY/MM/<session-id>.json`. Each includes timing segments, targets, status, summary, and timestamped events. Use the CLI instead of manually constructing these files. `state/activity.jsonl` links them into a cross-session learning graph.
+Detailed recorder-created sessions live in `state/study.db` and are exported to `YYYY/MM/<session-id>.json` with timing segments, targets, status, summary, and timestamped events. Use the CLI instead of manually constructing or editing these files. `state/activity.jsonl` is exported from the same SQLite event table, so session history and exported activity share event IDs. See `../STORAGE.md` for migration and rollback.

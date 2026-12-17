@@ -25,13 +25,25 @@ class Study(
 ):
     def __init__(self, root: Path = ROOT):
         self.root = Path(root)
-        self.curriculum = load_json(self.root / "curriculum.json")
-        self.policy = load_json(self.root / "policy.json")
-        self.progress = load_json(self.root / "state/progress.json", {"subtopics": {}, "milestones": {}})
-        self.progress.setdefault("subtopics", {})
-        self.progress.setdefault("milestones", {})
-        self.cards = load_json(self.root / "state/flashcards.json", {"cards": []})
-        self.cards.setdefault("cards", [])
+        self._init_storage()
+        self._load_config()
+
+    def _load_config(self) -> None:
+        curriculum = self.store.get_document("curriculum")
+        policy = self.store.get_document("policy")
+        if curriculum is None and (self.root / "curriculum.json").exists():
+            curriculum = load_json(self.root / "curriculum.json")
+            self.store.save_document("curriculum", curriculum, source_path="curriculum.json")
+        if policy is None and (self.root / "policy.json").exists():
+            policy = load_json(self.root / "policy.json")
+            self.store.save_document("policy", policy, source_path="policy.json")
+        if curriculum is None:
+            raise ValueError("curriculum is missing from state/study.db and curriculum.json")
+        self.curriculum = curriculum
+        self.policy = policy or {}
+        self._rebuild_index()
+
+    def _rebuild_index(self) -> None:
         self.index = {}
         self.order = {}
         position = 0

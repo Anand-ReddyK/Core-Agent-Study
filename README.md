@@ -48,21 +48,27 @@ The research rationale and citations are in `resources.md`.
 | `policy.json` | Session lengths, mastery updates, review intervals, suggestion weights, and anomaly thresholds |
 | `RULEBOOK.md` | Human-readable behaviour; numeric values stay in `policy.json` |
 | `resources.md` | Required annotated source registry and evidence-quality rules |
-| `state/progress.json` | Current evidence; normally updated by the recorder |
-| `state/flashcards.json` | Flashcards and their review schedules |
-| `glossary/<subject>.json` | Authoritative per-subject terminology (`db`, `oop`, `os`, `cn`); exposure only, never mastery |
+| `state/study.db` | Authoritative SQLite store for structured state, config documents, progress, sessions/events, flashcards, glossaries, and transactions |
+| `curriculum.json`, `policy.json` | Editable authoring inputs; imported into SQLite by `study.py sync` (database documents are authoritative after import) |
+| `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `state/current_session.json`, `sessions/YYYY/MM/*.json`, `glossary/<subject>.json` | Derived compatibility exports and migration inputs; regenerate from SQLite with `python3 scripts/migrate_json_to_sqlite.py --export-json` |
 | `artifacts/glossaries/<subject>.html` | Generated glossary views linked from the dashboard |
 | `artifacts/library/manifest.json` | Reusable visual patterns and fit boundaries |
 
-Do not hand-edit generated `artifacts/dashboard-data.js`. Prefer recorder commands over manually changing scores or timestamps.
+Do not hand-edit generated `artifacts/dashboard-data.js` or compatibility state exports. Prefer recorder commands over manually changing scores or timestamps. See `STORAGE.md` for schema, transactions, migration, parity checks, and rollback.
+
+```bash
+python3 scripts/migrate_json_to_sqlite.py --check
+python3 scripts/study.py validate
+python3 scripts/study.py dashboard
+```
 
 ## Glossary
 
-Each subject has an authoritative glossary at `glossary/<subject>.json` holding canonical technical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes (`avoid`), source IDs, and introduction/use provenance. It records vocabulary exposure only and never changes mastery or scores.
+Each subject has an authoritative glossary in `state/study.db` (exported to `glossary/<subject>.json`) holding canonical technical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes (`avoid`), source IDs, and introduction/use provenance. It records vocabulary exposure only and never changes mastery or scores.
 
 Agents read the compact index (`glossary list --subject <subject>`), fetch details only when needed (`glossary show` / `glossary search`), record newly taught terms during `learn`/`revise` sessions (`glossary add`), and mark reuse (`glossary use`). `interview`, `coach`, and `syllabus` are read-only for glossary content. Interview scoring never rewards or penalises terminology or wording; only conceptual accuracy matters.
 
-Generated HTML glossary pages live at `artifacts/glossaries/<subject>.html`, use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Regenerate them from the JSON with `python3 scripts/study.py glossary render [--subject <subject>]`; never hand-edit generated pages.
+Generated HTML glossary pages live at `artifacts/glossaries/<subject>.html`, use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Regenerate them from the SQLite glossary records with `python3 scripts/study.py glossary render [--subject <subject>]`; never hand-edit generated pages.
 
 ## Session recorder
 
@@ -85,7 +91,7 @@ Every command has `--help`. Other commands support interviews, milestone gates, 
 
 ## Learning graph and anomalies
 
-`state/activity.jsonl` combines timestamped events from every session. Detailed evidence remains in `sessions/YYYY/MM/`. The dashboard visualizes activity and detects:
+`state/study.db` stores the canonical timestamped event graph and full session history; `state/activity.jsonl` and `sessions/YYYY/MM/*.json` are derived exports containing the same event IDs. The dashboard visualizes activity and detects:
 
 - repeated interviews without learning/revision;
 - subject overfocus or neglect;
@@ -105,6 +111,8 @@ These signals inform recommendations; they never reduce mastery automatically.
 - `RULEBOOK.md` — action and assessment rules
 - `resources.md` — research and provenance
 - `COMPATIBILITY.md` — cross-agent design and limitations
+- `STORAGE.md` — SQLite schema, transactions, JSON migration/parity, exports, and rollback
 - `workflows/` — shared session and interview protocols
 - `scripts/study.py` — deterministic recorder, glossary, suggestions, and dashboard data
+- `scripts/migrate_json_to_sqlite.py` — idempotent JSON backfill, parity check, and reproducible export
 - `tests/` — isolated automated verification

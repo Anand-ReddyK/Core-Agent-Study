@@ -25,6 +25,13 @@ from study_lib.common import (
 )
 from study_lib.core import Study
 from study_lib.curriculum import CurriculumMixin
+from study_lib.exports import export_store
+from study_lib.migration import (
+    bootstrap_database,
+    inventory_documents,
+    migrate_root,
+    parity_report,
+)
 from study_lib.dashboard import DashboardMixin
 from study_lib.glossary import (
     GLOSSARY_TIERS,
@@ -34,6 +41,7 @@ from study_lib.glossary import (
     validate_glossary_document,
 )
 from study_lib.recorder import RecorderMixin
+from study_lib.store import StudyStore
 from study_lib.storage import StorageMixin
 
 __all__ = [
@@ -49,20 +57,26 @@ __all__ = [
     "RecorderMixin",
     "StorageMixin",
     "Study",
+    "StudyStore",
     "active_seconds",
     "append_jsonl",
     "atomic_text",
     "blank_progress",
+    "bootstrap_database",
     "build_parser",
     "canonical_term",
     "comma_targets",
     "days_old",
     "empty_glossary",
     "engaged_seconds",
+    "export_store",
+    "inventory_documents",
     "iso",
     "load_json",
     "main",
+    "migrate_root",
     "now_utc",
+    "parity_report",
     "parse_time",
     "print_json",
     "validate_glossary_document",

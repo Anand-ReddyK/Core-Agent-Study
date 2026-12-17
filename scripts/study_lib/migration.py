@@ -1,0 +1,1567 @@
+"""JSON inventory, idempotent SQLite backfill, parity checks, and rollback helpers."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import uuid
+from pathlib import Path
+
+from .common import iso, load_json, now_utc, write_json
+from .store import (
+    DEFAULT_DB_RELATIVE,
+    SCHEMA_MIGRATIONS,
+    StoreError,
+    StudyStore,
+    canonical_json,
+    data_checksum,
+)
+
+AUTHORITATIVE_STATE_FILES = (
+    "state/progress.json",
+    "state/flashcards.json",
+    "state/current_session.json",
+    "state/activity.jsonl",
+)
+CONFIGURATION_FILES = ("curriculum.json", "policy.json")
+GENERATED_VIEWS = (
+    "artifacts/dashboard-data.js",
+    "artifacts/flashcards-data.js",
+    "artifacts/glossaries",
+)
+
+
+def _read_json_if_exists(path: Path, default=None):
+    if not path.exists():
+        return default
+    return load_json(path)
+
+
+def _read_activity(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    events = []
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                events.append(json.loads(line))
+    return events
+
+
+def _source_sessions(root: Path) -> dict[str, dict]:
+    sessions: dict[str, dict] = {}
+    directory = root / "sessions"
+    if not directory.exists():
+        return sessions
+    for path in sorted(directory.glob("**/*.json")):
+        # sessions/README.md is not a session record.
+        if not path.is_file():
+            continue
+        try:
+            record = load_json(path)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"invalid session JSON {path}: {error}") from error
+        if isinstance(record, dict) and record.get("id"):
+            sessions[record["id"]] = record
+    return sessions
+
+
+def _source_glossaries(root: Path) -> dict[str, dict]:
+    glossaries: dict[str, dict] = {}
+    directory = root / "glossary"
+    if not directory.exists():
+        return glossaries
+    for path in sorted(directory.glob("*.json")):
+        try:
+            data = load_json(path)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"invalid glossary JSON {path}: {error}") from error
+        if isinstance(data, dict):
+            glossaries[path.stem] = data
+    return glossaries
+
+
+def _source_snapshot(root: Path) -> dict:
+    root = Path(root)
+    progress_path = root / "state/progress.json"
+    progress = _read_json_if_exists(
+        progress_path, {"schema_version": 1, "subtopics": {}, "milestones": {}}
+    )
+    if not isinstance(progress, dict):
+        progress = {"schema_version": 1, "subtopics": {}, "milestones": {}}
+    progress.setdefault("schema_version", 1)
+    progress.setdefault("subtopics", {})
+    progress.setdefault("milestones", {})
+    cards = _read_json_if_exists(root / "state/flashcards.json", {"schema_version": 1, "cards": []})
+    if not isinstance(cards, dict):
+        cards = {"schema_version": 1, "cards": []}
+    cards.setdefault("schema_version", 1)
+    cards.setdefault("cards", [])
+    activities = _read_activity(root / "state/activity.jsonl")
+    sessions = _source_sessions(root)
+    glossaries = _source_glossaries(root)
+    current = _read_json_if_exists(root / "state/current_session.json", {"active": None})
+    if not isinstance(current, dict):
+        current = {"active": None}
+    current.setdefault("active", None)
+    documents = {}
+    for name, relative in (("curriculum", "curriculum.json"), ("policy", "policy.json")):
+        data = _read_json_if_exists(root / relative)
+        if data is not None:
+            documents[name] = {"data": data, "source_path": relative}
+    return {
+        "progress": progress,
+        "cards": cards,
+        "activity": activities,
+        "sessions": sessions,
+        "glossaries": glossaries,
+        "current": current,
+        "documents": documents,
+        "checksums": _source_checksums(root),
+    }
+
+
+def _source_checksums(root: Path) -> dict[str, str]:
+    checksums: dict[str, str] = {}
+    candidates: list[Path] = []
+    for relative in AUTHORITATIVE_STATE_FILES + CONFIGURATION_FILES:
+        path = root / relative
+        if path.exists() and path.is_file():
+            candidates.append(path)
+    for directory, pattern in ((root / "sessions", "**/*.json"), (root / "glossary", "*.json")):
+        if directory.exists():
+            candidates.extend(sorted(path for path in directory.glob(pattern) if path.is_file()))
+    for path in sorted(set(candidates)):
+        relative = str(path.relative_to(root))
+        try:
+            import hashlib
+            checksums[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            continue
+    return checksums
+
+
+def _merged_source_events(snapshot: dict) -> tuple[list[dict], int]:
+    """All unique events, activity.jsonl order first, then session-only events.
+
+    Returns ``(events, reconciled_count)`` where ``reconciled_count`` counts
+    session-file events that were absent from activity (normally zero).
+    """
+    activity = snapshot["activity"]
+    events: list[dict] = []
+    by_id: dict[str, dict] = {}
+    missing_from_activity = 0
+    for event in activity:
+        if not isinstance(event, dict) or not event.get("event_id"):
+            continue
+        if event["event_id"] in by_id:
+            continue
+        by_id[event["event_id"]] = event
+        events.append(event)
+    session_only: list[dict] = []
+    for session_id in sorted(snapshot["sessions"]):
+        session = snapshot["sessions"][session_id]
+        for event in session.get("events") or []:
+            if not isinstance(event, dict) or not event.get("event_id"):
+                continue
+            if event["event_id"] in by_id:
+                continue
+            normalized = dict(event)
+            normalized.setdefault("session_id", session_id)
+            normalized.setdefault("mode", session.get("mode", "standalone"))
+            by_id[event["event_id"]] = normalized
+            session_only.append(normalized)
+            missing_from_activity += 1
+    session_only.sort(key=lambda item: (item.get("timestamp") or "", item.get("event_id") or ""))
+    events.extend(session_only)
+    activity_timestamps = [
+        event.get("timestamp") or "" for event in snapshot["activity"]
+        if isinstance(event, dict) and event.get("event_id")
+    ]
+    if activity_timestamps == sorted(activity_timestamps):
+        indexed = list(enumerate(events))
+        indexed.sort(key=lambda pair: (pair[1].get("timestamp") or "", pair[0]))
+        events = [event for _, event in indexed]
+    return events, missing_from_activity
+
+
+def inventory_documents(root: Path) -> dict:
+    """Classify existing JSON/JSONL and generated documents by authority."""
+
+    root = Path(root)
+    authoritative = []
+    for relative in AUTHORITATIVE_STATE_FILES:
+        path = root / relative
+        if not path.exists():
+            continue
+        entry = {"path": relative, "format": "jsonl" if relative.endswith(".jsonl") else "json"}
+        if relative == "state/progress.json":
+            data = load_json(path, {})
+            entry["records"] = len(data.get("subtopics", {}))
+            entry["destination"] = "progress_subtopics, progress_history, milestones, milestone_attempts"
+        elif relative == "state/flashcards.json":
+            data = load_json(path, {})
+            entry["records"] = len(data.get("cards", []))
+            entry["destination"] = "flashcards"
+        elif relative == "state/current_session.json":
+            data = load_json(path, {"active": None})
+            entry["records"] = 1 if data.get("active") else 0
+            entry["destination"] = "current_session"
+        else:
+            entry["records"] = len(_read_activity(path))
+            entry["destination"] = "events"
+        authoritative.append(entry)
+    session_files = sorted(
+        path for path in (root / "sessions").glob("**/*.json") if path.is_file()
+    ) if (root / "sessions").exists() else []
+    if session_files:
+        authoritative.append({
+            "path": "sessions/**/*.json",
+            "format": "json",
+            "records": len(session_files),
+            "destination": "sessions, events",
+        })
+    glossary_files = sorted((root / "glossary").glob("*.json")) if (root / "glossary").exists() else []
+    if glossary_files:
+        terms = 0
+        for path in glossary_files:
+            data = load_json(path, {})
+            terms += len(data.get("terms", [])) if isinstance(data, dict) else 0
+        authoritative.append({
+            "path": "glossary/*.json",
+            "format": "json",
+            "records": terms,
+            "destination": "glossaries, glossary_terms, glossary_aliases, glossary_avoid, glossary_sources, glossary_used_in",
+        })
+    configuration = []
+    for relative in CONFIGURATION_FILES:
+        path = root / relative
+        if path.exists():
+            configuration.append({
+                "path": relative,
+                "format": "json",
+                "records": 1,
+                "destination": "documents" + (", curriculum_subjects/topics/subtopics" if relative == "curriculum.json" else ""),
+                "note": "editable authoring input; imported into SQLite by sync or migration",
+            })
+    generated = []
+    for relative in GENERATED_VIEWS:
+        path = root / relative
+        if path.exists():
+            generated.append({
+                "path": relative,
+                "format": "directory" if path.is_dir() else ("javascript" if relative.endswith(".js") else "html"),
+                "records": None,
+                "destination": "derived view; regenerated from SQLite",
+            })
+    content = [
+        {"path": "notes/**", "format": "markdown", "destination": "durable human-readable content (not SQL)"},
+        {"path": "resources.md", "format": "markdown", "destination": "source registry content (not SQL)"},
+        {"path": "artifacts/lessons/**", "format": "html", "destination": "lesson artifacts (not SQL)"},
+        {"path": "workflows/**", "format": "markdown", "destination": "agent workflow content (not SQL)"},
+    ]
+    authoritative_database = []
+    if (root / DEFAULT_DB_RELATIVE).exists():
+        authoritative_database.append({
+            "path": str(DEFAULT_DB_RELATIVE),
+            "format": "sqlite",
+            "destination": "authoritative transactional store",
+        })
+    return {
+        "authoritative_database": authoritative_database,
+        "authoritative_state": authoritative,
+        "configuration": configuration,
+        "generated_or_derived": generated,
+        "content_files": content,
+    }
+
+
+def _append_difference(differences: list[dict], area: str, record_id: str, kind: str, detail: str) -> None:
+    differences.append({"area": area, "id": str(record_id), "kind": kind, "detail": detail})
+
+
+class _NoMigrationChanges(Exception):
+    def __init__(self, result: dict):
+        super().__init__("no migration changes")
+        self.result = result
+
+
+def _import_into_store(store: StudyStore, root: Path) -> dict:
+    """Backfill one transaction from legacy JSON without overwriting DB records."""
+
+    snapshot = _source_snapshot(root)
+    merged_events, missing_from_activity = _merged_source_events(snapshot)
+
+    def callback(tx):
+        inserted = {
+            "documents": 0,
+            "curriculum_subjects": 0,
+            "curriculum_topics": 0,
+            "curriculum_subtopics": 0,
+            "progress_state": 0,
+            "progress_subtopics": 0,
+            "progress_history": 0,
+            "milestones": 0,
+            "milestone_attempts": 0,
+            "flashcards": 0,
+            "sessions": 0,
+            "events": 0,
+            "glossaries": 0,
+            "glossary_terms": 0,
+            "current_session": 0,
+        }
+        skipped = {
+            "documents": 0,
+            "progress_subtopics": 0,
+            "milestones": 0,
+            "flashcards": 0,
+            "sessions": 0,
+            "events": 0,
+            "glossaries": 0,
+            "current_session": 0,
+        }
+        differences: list[dict] = []
+        reconciled: dict = {
+            "session_events_missing_from_activity": missing_from_activity,
+            "activity_session_events_missing_from_session_files": 0,
+        }
+        activity_session_ids = {
+            event.get("event_id") for event in snapshot["activity"]
+            if isinstance(event, dict) and event.get("event_id") and event.get("session_id")
+        }
+        session_event_ids = {
+            event.get("event_id")
+            for session in snapshot["sessions"].values()
+            for event in (session.get("events") or [])
+            if isinstance(event, dict) and event.get("event_id")
+        }
+        reconciled["activity_session_events_missing_from_session_files"] = len(
+            {eid for eid in activity_session_ids - session_event_ids if eid}
+        )
+
+        # Configuration documents.
+        for name, entry in sorted(snapshot["documents"].items()):
+            existing = tx.get_document_record(name)
+            if existing is None:
+                tx.save_document(
+                    name, entry["data"], kind="configuration",
+                    source_path=entry["source_path"], preserve_imported=True,
+                )
+                inserted["documents"] += 1
+                if name == "curriculum":
+                    curriculum = entry["data"]
+                    inserted["curriculum_subjects"] += len(curriculum.get("subjects", []))
+                    for subject in curriculum.get("subjects", []):
+                        inserted["curriculum_topics"] += len(subject.get("topics", []))
+                        for topic in subject.get("topics", []):
+                            inserted["curriculum_subtopics"] += len(topic.get("subtopics", []))
+            elif existing["data"] != entry["data"]:
+                _append_difference(
+                    differences, f"document:{name}", name, "changed",
+                    "legacy JSON differs from stored configuration document; retained database version",
+                )
+            else:
+                skipped["documents"] += 1
+
+        # Progress subtopics, history, milestones and gate attempts.
+        db_progress = tx.get_progress()
+        db_subtopics = db_progress.get("subtopics", {})
+        merged_subtopics = dict(db_subtopics)
+        for subtopic_id, entry in snapshot["progress"].get("subtopics", {}).items():
+            if subtopic_id in db_subtopics:
+                if db_subtopics[subtopic_id] != entry:
+                    _append_difference(
+                        differences, "progress_subtopic", subtopic_id, "changed",
+                        "legacy progress record differs from database; retained database version",
+                    )
+                else:
+                    skipped["progress_subtopics"] += 1
+            else:
+                merged_subtopics[subtopic_id] = entry
+                inserted["progress_subtopics"] += 1
+                inserted["progress_history"] += len(entry.get("history") or [])
+        for subtopic_id in db_subtopics:
+            if subtopic_id not in snapshot["progress"].get("subtopics", {}):
+                _append_difference(
+                    differences, "progress_subtopic", subtopic_id, "db_only",
+                    "database contains a progress record absent from the legacy input",
+                )
+        merged_milestones = {
+            subject_id: {name: dict(gate) for name, gate in gates.items()}
+            for subject_id, gates in db_progress.get("milestones", {}).items()
+        }
+        for subject_id, gates in snapshot["progress"].get("milestones", {}).items():
+            for milestone, gate in gates.items():
+                existing_gate = merged_milestones.get(subject_id, {}).get(milestone)
+                if existing_gate is not None:
+                    if existing_gate != gate:
+                        _append_difference(
+                            differences, "milestone", f"{subject_id}/{milestone}", "changed",
+                            "legacy milestone gate differs from database; retained database version",
+                        )
+                    else:
+                        skipped["milestones"] += 1
+                else:
+                    merged_milestones.setdefault(subject_id, {})[milestone] = gate
+                    inserted["milestones"] += 1
+                    inserted["milestone_attempts"] += len(gate.get("attempts") or [])
+        progress_state_exists = tx.conn.execute(
+            "SELECT 1 FROM progress_state WHERE singleton = 1"
+        ).fetchone() is not None
+        if not progress_state_exists:
+            inserted["progress_state"] = 1
+        if inserted["progress_subtopics"] or inserted["milestones"] or not progress_state_exists:
+            merged_progress = dict(db_progress)
+            merged_progress["subtopics"] = merged_subtopics
+            merged_progress["milestones"] = merged_milestones
+            if snapshot["progress"].get("updated_at") and "updated_at" not in db_progress:
+                merged_progress["updated_at"] = snapshot["progress"]["updated_at"]
+            tx.save_progress(merged_progress)
+
+        # Flashcards.
+        db_cards_doc = tx.get_cards()
+        db_cards = {card["id"]: card for card in db_cards_doc.get("cards", []) if card.get("id")}
+        merged_cards = list(db_cards_doc.get("cards", []))
+        for card in snapshot["cards"].get("cards", []):
+            card_id = card.get("id")
+            if card_id in db_cards:
+                if db_cards[card_id] != card:
+                    _append_difference(
+                        differences, "flashcard", str(card_id), "changed",
+                        "legacy flashcard differs from database; retained database version",
+                    )
+                else:
+                    skipped["flashcards"] += 1
+            else:
+                merged_cards.append(card)
+                db_cards[card_id] = card
+                inserted["flashcards"] += 1
+        for card_id in db_cards:
+            source_ids = {card.get("id") for card in snapshot["cards"].get("cards", [])}
+            if card_id not in source_ids:
+                _append_difference(
+                    differences, "flashcard", str(card_id), "db_only",
+                    "database contains a flashcard absent from the legacy input",
+                )
+        if inserted["flashcards"]:
+            tx.save_cards({"schema_version": 1, "cards": merged_cards})
+
+        # Glossaries.
+        db_glossaries = {subject_id: tx.get_glossary(subject_id) for subject_id in tx.list_glossary_subjects()}
+        for subject_id, data in sorted(snapshot["glossaries"].items()):
+            existing = db_glossaries.get(subject_id)
+            if existing is None:
+                tx.save_glossary(subject_id, data)
+                inserted["glossaries"] += 1
+                inserted["glossary_terms"] += len(data.get("terms") or [])
+                db_glossaries[subject_id] = data
+            elif existing != data:
+                _append_difference(
+                    differences, "glossary", subject_id, "changed",
+                    f"legacy glossary differs from database ({len(data.get('terms') or [])} source terms vs "
+                    f"{len(existing.get('terms') or [])} database terms); retained database version",
+                )
+            else:
+                skipped["glossaries"] += 1
+        for subject_id in db_glossaries:
+            if subject_id not in snapshot["glossaries"]:
+                _append_difference(
+                    differences, "glossary", subject_id, "db_only",
+                    "database contains a glossary absent from the legacy input",
+                )
+
+        # Events: activity.jsonl order first, then session-only events.
+        existing_events = {event["event_id"]: event for event in tx.list_events()}
+        source_event_ids = set()
+        for event in merged_events:
+            event_id = event.get("event_id")
+            if not event_id:
+                continue
+            source_event_ids.add(event_id)
+            if event_id in existing_events:
+                if existing_events[event_id] != {
+                    key: event.get(key) for key in existing_events[event_id]
+                }:
+                    _append_difference(
+                        differences, "event", event_id, "changed",
+                        "legacy event differs from database; retained database version",
+                    )
+                else:
+                    skipped["events"] += 1
+            else:
+                tx.append_event(event)
+                existing_events[event_id] = event
+                inserted["events"] += 1
+        for event_id in existing_events:
+            if event_id not in source_event_ids:
+                _append_difference(
+                    differences, "event", event_id, "db_only",
+                    "database contains an event absent from the legacy input",
+                )
+
+        # Sessions (events are already canonical in the events table).
+        db_sessions = {session["id"]: session for session in tx.list_sessions()}
+        for session_id, session in sorted(snapshot["sessions"].items()):
+            existing = db_sessions.get(session_id)
+            if existing is None:
+                record = {key: value for key, value in session.items() if key != "events"}
+                tx.save_session(record)
+                db_sessions[session_id] = record
+                inserted["sessions"] += 1
+            else:
+                existing_core = {key: value for key, value in existing.items() if key != "events"}
+                source_core = {key: value for key, value in session.items() if key != "events"}
+                if existing_core != source_core:
+                    _append_difference(
+                        differences, "session", session_id, "changed",
+                        "legacy session record differs from database; retained database version",
+                    )
+                else:
+                    skipped["sessions"] += 1
+        for session_id in db_sessions:
+            if session_id not in snapshot["sessions"]:
+                _append_difference(
+                    differences, "session", session_id, "db_only",
+                    "database contains a session absent from the legacy input",
+                )
+
+        # Current session pointer.
+        pointer = tx.get_current_session_pointer()
+        source_pointer = snapshot["current"]
+        row = tx.conn.execute("SELECT * FROM current_session WHERE singleton = 1").fetchone()
+        if row is None:
+            active = source_pointer.get("active")
+            if active:
+                active_session = snapshot["sessions"].get(active.get("id"))
+                tx.set_current_session(active_session or {"id": active.get("id"), "path": active.get("path")})
+            else:
+                tx.set_current_session(None)
+            inserted["current_session"] = 1
+        elif pointer != source_pointer:
+            _append_difference(
+                differences, "current_session", "active", "changed",
+                "legacy current_session.json differs from database pointer; retained database version",
+            )
+        else:
+            skipped["current_session"] += 1
+
+        result = {
+            "inserted": inserted,
+            "skipped": skipped,
+            "differences": differences,
+            "reconciled": reconciled,
+            "source_checksums": snapshot["checksums"],
+            "inserted_total": sum(inserted.values()),
+            "skipped_total": sum(skipped.values()),
+        }
+        if result["inserted_total"] == 0:
+            raise _NoMigrationChanges(result)
+        return result
+
+    try:
+        commit = store.execute_transaction("migration", callback)
+    except _NoMigrationChanges as unchanged:
+        result = dict(unchanged.result)
+        result["transaction_id"] = None
+        result["state_version"] = store.state_version()
+        result["replayed"] = False
+        result["committed"] = False
+        return result
+    result = dict(commit["result"])
+    result["transaction_id"] = commit["transaction_id"]
+    result["state_version"] = commit["state_version"]
+    result["replayed"] = commit.get("replayed", False)
+    result["committed"] = True
+    return result
+
+
+def _compare_section(differences: list[dict], area: str, source: dict, db: dict) -> None:
+    for key in sorted(set(source) - set(db)):
+        _append_difference(differences, area, str(key), "source_only", "present in legacy input but missing in database")
+    for key in sorted(set(db) - set(source)):
+        _append_difference(differences, area, str(key), "db_only", "present in database but missing from legacy input")
+    for key in sorted(set(source) & set(db)):
+        if source[key] != db[key]:
+            _append_difference(differences, area, str(key), "changed", "legacy input and database record differ")
+
+
+def parity_report(root: Path, store: StudyStore | None = None) -> dict:
+    """Reconcile legacy JSON inputs against the authoritative SQLite store."""
+
+    root = Path(root)
+    store = store or StudyStore(root)
+    snapshot = _source_snapshot(root)
+    differences: list[dict] = []
+    checks: dict[str, bool] = {}
+
+    # Configuration.
+    db_docs = {}
+    for name in ("curriculum", "policy"):
+        document = store.get_document(name)
+        if document is not None:
+            db_docs[name] = document
+    source_docs = {name: entry["data"] for name, entry in snapshot["documents"].items()}
+    paper_diffs: list[dict] = []
+    _compare_section(paper_diffs, "document", source_docs, db_docs)
+    differences.extend(paper_diffs)
+    checks["configuration_documents"] = not paper_diffs
+    curriculum_normalized_ok = True
+    with store._read_connection() as repo:
+        for name in ("curriculum", "policy"):
+            row = repo.conn.execute(
+                "SELECT checksum FROM documents WHERE name = ?", (name,)
+            ).fetchone()
+            if row is not None and name in db_docs and row["checksum"] != data_checksum(db_docs[name]):
+                curriculum_normalized_ok = False
+                _append_difference(
+                    differences, "document", name, "inconsistent",
+                    "stored document checksum does not match its data payload",
+                )
+        curriculum_doc = db_docs.get("curriculum")
+        if curriculum_doc is not None:
+            expected_subjects = curriculum_doc.get("subjects", [])
+            subject_rows = repo.conn.execute(
+                "SELECT subject_id, position, order_index, data FROM curriculum_subjects ORDER BY rowid"
+            ).fetchall()
+            if len(subject_rows) != len(expected_subjects):
+                curriculum_normalized_ok = False
+                _append_difference(
+                    differences, "curriculum_subjects", "count", "inconsistent",
+                    f"table {len(subject_rows)} != {len(expected_subjects)} document subjects",
+                )
+            expected_topics = []
+            expected_subtopics = []
+            for subject_position, subject in enumerate(expected_subjects):
+                expected_topics.extend((subject["id"], topic) for topic in subject.get("topics", []))
+                for topic in subject.get("topics", []):
+                    expected_subtopics.extend((subject["id"], topic["id"], subtopic) for subtopic in topic.get("subtopics", []))
+                if subject_position < len(subject_rows):
+                    row = subject_rows[subject_position]
+                    if (
+                        row["subject_id"] != subject.get("id")
+                        or json.loads(row["data"]) != subject
+                        or row["order_index"] != int(subject.get("order", subject_position))
+                    ):
+                        curriculum_normalized_ok = False
+                        _append_difference(
+                            differences, "curriculum_subject", str(subject.get("id")), "inconsistent",
+                            "normalized curriculum subject row disagrees with curriculum document",
+                        )
+            topic_rows = repo.conn.execute(
+                "SELECT topic_id, subject_id, position, order_index, data FROM curriculum_topics ORDER BY rowid"
+            ).fetchall()
+            if len(topic_rows) != len(expected_topics):
+                curriculum_normalized_ok = False
+                _append_difference(
+                    differences, "curriculum_topics", "count", "inconsistent",
+                    f"table {len(topic_rows)} != {len(expected_topics)} document topics",
+                )
+            for index, (subject_id, topic) in enumerate(expected_topics):
+                if index >= len(topic_rows):
+                    break
+                row = topic_rows[index]
+                if (
+                    row["topic_id"] != topic.get("id")
+                    or row["subject_id"] != subject_id
+                    or json.loads(row["data"]) != topic
+                    or row["order_index"] != int(topic.get("order", 0))
+                ):
+                    curriculum_normalized_ok = False
+                    _append_difference(
+                        differences, "curriculum_topic", str(topic.get("id")), "inconsistent",
+                        "normalized curriculum topic row disagrees with curriculum document",
+                    )
+            subtopic_rows = repo.conn.execute(
+                "SELECT subtopic_id, subject_id, topic_id, position, tier, safe_practical, data "
+                "FROM curriculum_subtopics ORDER BY rowid"
+            ).fetchall()
+            if len(subtopic_rows) != len(expected_subtopics):
+                curriculum_normalized_ok = False
+                _append_difference(
+                    differences, "curriculum_subtopics", "count", "inconsistent",
+                    f"table {len(subtopic_rows)} != {len(expected_subtopics)} document subtopics",
+                )
+            for index, (subject_id, topic_id, subtopic) in enumerate(expected_subtopics):
+                if index >= len(subtopic_rows):
+                    break
+                row = subtopic_rows[index]
+                if (
+                    row["subtopic_id"] != subtopic.get("id")
+                    or row["subject_id"] != subject_id
+                    or row["topic_id"] != topic_id
+                    or row["tier"] != subtopic.get("tier")
+                    or bool(row["safe_practical"]) != bool(subtopic.get("safe_practical"))
+                    or json.loads(row["data"]) != subtopic
+                ):
+                    curriculum_normalized_ok = False
+                    _append_difference(
+                        differences, "curriculum_subtopic", str(subtopic.get("id")), "inconsistent",
+                        "normalized curriculum subtopic row disagrees with curriculum document",
+                    )
+    checks["configuration_curriculum_tables"] = curriculum_normalized_ok
+
+    # Progress subtopics and history parity.
+    db_progress = store.get_progress()
+    source_subtopics = snapshot["progress"].get("subtopics", {})
+    db_subtopics = db_progress.get("subtopics", {})
+    progress_diffs: list[dict] = []
+    _compare_section(progress_diffs, "progress_subtopic", source_subtopics, db_subtopics)
+    differences.extend(progress_diffs)
+    history_diff = 0
+    for subtopic_id in set(source_subtopics) & set(db_subtopics):
+        source_history = source_subtopics[subtopic_id].get("history") or []
+        db_history = db_subtopics[subtopic_id].get("history") or []
+        if len(source_history) != len(db_history):
+            history_diff += 1
+        elif source_history != db_history:
+            history_diff += 1
+    checks["progress_subtopics"] = not progress_diffs
+    checks["progress_history"] = history_diff == 0
+    source_milestones = snapshot["progress"].get("milestones", {})
+    db_milestones = db_progress.get("milestones", {})
+    milestone_diffs: list[dict] = []
+    _compare_section(milestone_diffs, "milestone", source_milestones, db_milestones)
+    differences.extend(milestone_diffs)
+    checks["milestones"] = not milestone_diffs
+    # Normalized tables must agree with the reconstructed history/gates.
+    progress_normalized_ok = True
+    milestone_normalized_ok = True
+    with store._read_connection() as repo:
+        history_count = repo.conn.execute("SELECT COUNT(*) AS n FROM progress_history").fetchone()["n"]
+        expected_history = sum(len(entry.get("history") or []) for entry in db_subtopics.values())
+        attempt_count = repo.conn.execute("SELECT COUNT(*) AS n FROM milestone_attempts").fetchone()["n"]
+        expected_attempts = sum(
+            len(gate.get("attempts") or [])
+            for gates in db_milestones.values()
+            for gate in gates.values()
+        )
+        progress_rows = repo.conn.execute(
+            "SELECT * FROM progress_subtopics ORDER BY position, subtopic_id"
+        ).fetchall()
+        if len(progress_rows) != len(db_subtopics):
+            progress_normalized_ok = False
+            _append_difference(
+                differences, "progress_subtopics", "count", "inconsistent",
+                f"table {len(progress_rows)} != {len(db_subtopics)} payload records",
+            )
+        ordered_subtopics = list(db_subtopics.items())
+        for index, row in enumerate(progress_rows):
+            if index >= len(ordered_subtopics):
+                break
+            subtopic_id, entry = ordered_subtopics[index]
+            expected_data = dict(entry)
+            if history_count and "history" in expected_data:
+                pass
+            try:
+                stored_data = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                stored_data = None
+            if (
+                row["subtopic_id"] != subtopic_id
+                or row["position"] != index
+                or float(row["mastery"]) != float(entry.get("mastery", 0) or 0)
+                or float(row["confidence"]) != float(entry.get("confidence", 0) or 0)
+                or int(row["study_sessions"]) != int(entry.get("study_sessions", 0) or 0)
+                or int(row["assessments"]) != int(entry.get("assessments", 0) or 0)
+                or row["last_studied_at"] != entry.get("last_studied_at")
+                or row["last_assessed_at"] != entry.get("last_assessed_at")
+                or row["last_score"] != entry.get("last_score")
+                or row["next_review_at"] != entry.get("next_review_at")
+                or int(row["recall_streak"]) != int(entry.get("recall_streak", 0) or 0)
+                or int(row["lapses"]) != int(entry.get("lapses", 0) or 0)
+                or int(row["total_hints"]) != int(entry.get("total_hints", 0) or 0)
+                or bool(row["archived"]) != bool(entry.get("archived"))
+                or json.loads(row["dimensions"]) != (entry.get("dimensions") or {})
+                or stored_data != entry
+            ):
+                progress_normalized_ok = False
+                _append_difference(
+                    differences, "progress_subtopic", subtopic_id, "inconsistent",
+                    "normalized progress columns/data disagree with record payload",
+                )
+            expected_history_items = entry.get("history") or []
+            history_rows = repo.conn.execute(
+                "SELECT * FROM progress_history WHERE subtopic_id = ? ORDER BY position",
+                (subtopic_id,),
+            ).fetchall()
+            if len(history_rows) != len(expected_history_items):
+                progress_normalized_ok = False
+                _append_difference(
+                    differences, "progress_history", subtopic_id, "inconsistent",
+                    f"history table {len(history_rows)} != {len(expected_history_items)} payload entries",
+                )
+            for history_position, item in enumerate(expected_history_items):
+                if history_position >= len(history_rows):
+                    break
+                history_row = history_rows[history_position]
+                expected_item = item if isinstance(item, dict) else {}
+                if (
+                    history_row["position"] != history_position
+                    or history_row["session_id"] != expected_item.get("session_id")
+                    or history_row["timestamp"] != expected_item.get("timestamp")
+                    or history_row["score"] != expected_item.get("score")
+                    or history_row["kind"] != expected_item.get("kind")
+                    or history_row["hints"] != expected_item.get("hints")
+                    or json.loads(history_row["data"]) != expected_item
+                ):
+                    progress_normalized_ok = False
+                    _append_difference(
+                        differences, "progress_history", f"{subtopic_id}/{history_position}",
+                        "inconsistent", "normalized progress history row disagrees with payload",
+                    )
+        milestone_rows = repo.conn.execute(
+            "SELECT * FROM milestones ORDER BY position, subject_id, milestone_position, milestone"
+        ).fetchall()
+        expected_gates = [
+            (subject_id, milestone, gate)
+            for subject_id, gates in db_milestones.items()
+            for milestone, gate in gates.items()
+        ]
+        if len(milestone_rows) != len(expected_gates):
+            milestone_normalized_ok = False
+            _append_difference(
+                differences, "milestones", "count", "inconsistent",
+                f"table {len(milestone_rows)} != {len(expected_gates)} payload gates",
+            )
+        for index, row in enumerate(milestone_rows):
+            if index >= len(expected_gates):
+                break
+            subject_id, milestone, gate = expected_gates[index]
+            if (
+                row["subject_id"] != subject_id
+                or row["milestone"] != milestone
+                or bool(row["passed"]) != bool(gate.get("passed"))
+                or row["last_result"] != gate.get("last_result")
+                or json.loads(row["data"]) != gate
+            ):
+                milestone_normalized_ok = False
+                _append_difference(
+                    differences, "milestone", f"{subject_id}/{milestone}", "inconsistent",
+                    "normalized milestone row disagrees with gate payload",
+                )
+            expected_attempts_items = gate.get("attempts") or []
+            attempt_rows = repo.conn.execute(
+                "SELECT * FROM milestone_attempts WHERE subject_id = ? AND milestone = ? ORDER BY position",
+                (subject_id, milestone),
+            ).fetchall()
+            if len(attempt_rows) != len(expected_attempts_items):
+                milestone_normalized_ok = False
+                _append_difference(
+                    differences, "milestone_attempts", f"{subject_id}/{milestone}", "inconsistent",
+                    f"attempt table {len(attempt_rows)} != {len(expected_attempts_items)} payload entries",
+                )
+            for attempt_position, attempt in enumerate(expected_attempts_items):
+                if attempt_position >= len(attempt_rows):
+                    break
+                attempt_row = attempt_rows[attempt_position]
+                expected_attempt = attempt if isinstance(attempt, dict) else {}
+                if (
+                    attempt_row["position"] != attempt_position
+                    or attempt_row["timestamp"] != expected_attempt.get("timestamp")
+                    or attempt_row["session_id"] != expected_attempt.get("session_id")
+                    or attempt_row["score"] != expected_attempt.get("score")
+                    or json.loads(attempt_row["data"]) != expected_attempt
+                ):
+                    milestone_normalized_ok = False
+                    _append_difference(
+                        differences, "milestone_attempt", f"{subject_id}/{milestone}/{attempt_position}",
+                        "inconsistent", "normalized milestone attempt row disagrees with payload",
+                    )
+    checks["progress_subtopics_normalized"] = progress_normalized_ok
+    checks["progress_history_table"] = history_count == expected_history and progress_normalized_ok
+    checks["milestone_attempts_table"] = attempt_count == expected_attempts and milestone_normalized_ok
+    if history_count != expected_history:
+        _append_difference(differences, "progress_history", "count", "inconsistent", f"table {history_count} != {expected_history}")
+    if attempt_count != expected_attempts:
+        _append_difference(differences, "milestone_attempts", "count", "inconsistent", f"table {attempt_count} != {expected_attempts}")
+    if not milestone_normalized_ok:
+        checks["milestones"] = False
+
+    # Flashcards.
+    source_cards = {card.get("id"): card for card in snapshot["cards"].get("cards", []) if card.get("id")}
+    db_cards = {card.get("id"): card for card in store.get_cards().get("cards", []) if card.get("id")}
+    card_diffs: list[dict] = []
+    _compare_section(card_diffs, "flashcard", source_cards, db_cards)
+    differences.extend(card_diffs)
+    checks["flashcards"] = not card_diffs
+    cards_normalized_ok = True
+    with store._read_connection() as repo:
+        card_rows = repo.conn.execute("SELECT * FROM flashcards ORDER BY position, id").fetchall()
+        db_card_list = store.get_cards().get("cards", [])
+        if len(card_rows) != len(db_card_list):
+            cards_normalized_ok = False
+            _append_difference(
+                differences, "flashcards", "count", "inconsistent",
+                f"table {len(card_rows)} != {len(db_card_list)} payload cards",
+            )
+        for index, row in enumerate(card_rows):
+            if index >= len(db_card_list):
+                break
+            card = db_card_list[index]
+            expected = card if isinstance(card, dict) else {}
+            def _field(value):
+                return "" if value is None else str(value)
+            if (
+                row["id"] != expected.get("id")
+                or row["position"] != index
+                or row["target"] != _field(expected.get("target"))
+                or row["front"] != _field(expected.get("front"))
+                or row["back"] != _field(expected.get("back"))
+                or row["created_at"] != expected.get("created_at")
+                or row["due_at"] != expected.get("due_at")
+                or row["interval_days"] != expected.get("interval_days")
+                or row["streak"] != expected.get("streak")
+                or row["last_score"] != expected.get("last_score")
+                or row["last_reviewed_at"] != expected.get("last_reviewed_at")
+                or json.loads(row["data"]) != expected
+            ):
+                cards_normalized_ok = False
+                _append_difference(
+                    differences, "flashcard", str(expected.get("id")), "inconsistent",
+                    "normalized flashcard columns/data disagree with record payload",
+                )
+    checks["flashcards_normalized"] = cards_normalized_ok
+    if not cards_normalized_ok:
+        checks["flashcards"] = False
+
+    # Glossaries (including provenance, aliases, avoid, source IDs, used_in).
+    db_glossaries = {subject_id: store.get_glossary(subject_id) for subject_id in store.list_glossary_subjects()}
+    glossary_diffs: list[dict] = []
+    _compare_section(glossary_diffs, "glossary", snapshot["glossaries"], db_glossaries)
+    differences.extend(glossary_diffs)
+    checks["glossaries"] = not glossary_diffs
+    # Verify normalized glossary child rows reconcile to the JSON term payloads.
+    normalized_ok = True
+    with store._read_connection() as repo:
+        for subject_id, data in db_glossaries.items():
+            terms = data.get("terms") or []
+            glossary_row = repo.conn.execute(
+                "SELECT schema_version, data FROM glossaries WHERE subject_id = ?", (subject_id,)
+            ).fetchone()
+            if (
+                glossary_row is None
+                or glossary_row["schema_version"] != int(data.get("schema_version", 1) or 1)
+                or json.loads(glossary_row["data"]) != data
+            ):
+                normalized_ok = False
+                _append_difference(
+                    differences, "glossary", subject_id, "inconsistent",
+                    "normalized glossary row disagrees with glossary payload",
+                )
+            row = repo.conn.execute(
+                "SELECT COUNT(*) AS n FROM glossary_terms WHERE subject_id = ?", (subject_id,)
+            ).fetchone()
+            if row["n"] != len(terms):
+                normalized_ok = False
+                _append_difference(
+                    differences, "glossary_terms", subject_id, "inconsistent",
+                    f"table {row['n']} != {len(terms)} terms in payload",
+                )
+            expected_alias_total = 0
+            expected_avoid_total = 0
+            expected_source_total = 0
+            expected_used_total = 0
+            for term_position, term in enumerate(terms):
+                if not isinstance(term, dict):
+                    continue
+                term_name = term.get("term") or ""
+                introduced = term.get("introduced_in") if isinstance(term.get("introduced_in"), dict) else {}
+                expected_sources = [s for s in term.get("source_ids") or [] if isinstance(s, str)]
+                expected_used = [s for s in term.get("used_in") or [] if isinstance(s, str)]
+                expected_aliases = [a for a in term.get("aliases") or [] if isinstance(a, str)]
+                expected_avoid = [
+                    (item.get("term") or "", item.get("why") or "")
+                    for item in term.get("avoid") or [] if isinstance(item, dict)
+                ]
+                expected_alias_total += len(expected_aliases)
+                expected_avoid_total += len(expected_avoid)
+                expected_source_total += len(expected_sources)
+                expected_used_total += len(expected_used)
+                term_row = repo.conn.execute(
+                    "SELECT * FROM glossary_terms WHERE subject_id = ? AND position = ?",
+                    (subject_id, term_position),
+                ).fetchone()
+                if (
+                    term_row is None
+                    or term_row["term"] != term_name
+                    or term_row["term_key"] != term_name.strip().casefold()
+                    or term_row["definition"] != (term.get("definition") or "")
+                    or term_row["tier"] != (term.get("tier") or "")
+                    or term_row["card_id"] != term.get("card_id")
+                    or term_row["introduced_subtopic"] != introduced.get("subtopic")
+                    or term_row["introduced_session_id"] != introduced.get("session_id")
+                    or term_row["introduced_timestamp"] != introduced.get("timestamp")
+                    or json.loads(term_row["data"]) != term
+                ):
+                    normalized_ok = False
+                    _append_difference(
+                        differences, "glossary_term", f"{subject_id}/{term_name}", "inconsistent",
+                        "normalized glossary term fields disagree with entry payload",
+                    )
+                alias_rows = repo.conn.execute(
+                    "SELECT alias FROM glossary_aliases WHERE subject_id = ? AND term_position = ? ORDER BY position",
+                    (subject_id, term_position),
+                ).fetchall()
+                if [r["alias"] for r in alias_rows] != expected_aliases:
+                    normalized_ok = False
+                    _append_difference(
+                        differences, "glossary_aliases", f"{subject_id}/{term_name}", "inconsistent",
+                        "normalized glossary aliases disagree with entry payload",
+                    )
+                avoid_rows = repo.conn.execute(
+                    "SELECT term, why FROM glossary_avoid WHERE subject_id = ? AND term_position = ? ORDER BY position",
+                    (subject_id, term_position),
+                ).fetchall()
+                if [(r["term"], r["why"]) for r in avoid_rows] != expected_avoid:
+                    normalized_ok = False
+                    _append_difference(
+                        differences, "glossary_avoid", f"{subject_id}/{term_name}", "inconsistent",
+                        "normalized glossary avoid entries disagree with entry payload",
+                    )
+                source_rows = repo.conn.execute(
+                    "SELECT source_id FROM glossary_sources WHERE subject_id = ? AND term_position = ? ORDER BY position",
+                    (subject_id, term_position),
+                ).fetchall()
+                used_rows = repo.conn.execute(
+                    "SELECT subtopic_id FROM glossary_used_in WHERE subject_id = ? AND term_position = ? ORDER BY position",
+                    (subject_id, term_position),
+                ).fetchall()
+                if (
+                    [r["source_id"] for r in source_rows] != expected_sources
+                    or [r["subtopic_id"] for r in used_rows] != expected_used
+                ):
+                    normalized_ok = False
+                    _append_difference(
+                        differences, "glossary_provenance", f"{subject_id}/{term_name}",
+                        "inconsistent", "normalized provenance rows disagree with entry payload",
+                    )
+            table_totals = {
+                "glossary_aliases": (repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM glossary_aliases WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"], expected_alias_total),
+                "glossary_avoid": (repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM glossary_avoid WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"], expected_avoid_total),
+                "glossary_sources": (repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM glossary_sources WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"], expected_source_total),
+                "glossary_used_in": (repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM glossary_used_in WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"], expected_used_total),
+            }
+            for table_name, (actual, expected) in table_totals.items():
+                if actual != expected:
+                    normalized_ok = False
+                    _append_difference(
+                        differences, table_name, subject_id, "inconsistent",
+                        f"table {actual} != {expected} payload rows",
+                    )
+    checks["glossary_provenance"] = normalized_ok
+    checks["glossary_normalized"] = normalized_ok
+
+    # Sessions and events.
+    db_sessions = {session["id"]: session for session in store.list_sessions()}
+    source_session_cores = {
+        session_id: {key: value for key, value in session.items() if key != "events"}
+        for session_id, session in snapshot["sessions"].items()
+    }
+    db_session_cores = {
+        session_id: {key: value for key, value in session.items() if key != "events"}
+        for session_id, session in db_sessions.items()
+    }
+    session_diffs: list[dict] = []
+    _compare_section(session_diffs, "session", source_session_cores, db_session_cores)
+    differences.extend(session_diffs)
+    checks["sessions"] = not session_diffs
+    sessions_normalized_ok = True
+    with store._read_connection() as repo:
+        session_rows = repo.conn.execute("SELECT * FROM sessions ORDER BY position, id").fetchall()
+        ordered_sessions = list(db_sessions.values())
+        if len(session_rows) != len(ordered_sessions):
+            sessions_normalized_ok = False
+            _append_difference(
+                differences, "sessions", "count", "inconsistent",
+                f"table {len(session_rows)} != {len(ordered_sessions)} session payloads",
+            )
+        for index, row in enumerate(session_rows):
+            if index >= len(ordered_sessions):
+                break
+            session = ordered_sessions[index]
+            core = {key: value for key, value in session.items() if key != "events"}
+            expected_time_corrections = (
+                canonical_json(core["time_corrections"]) if "time_corrections" in core else None
+            )
+            if (
+                row["id"] != core.get("id")
+                or row["position"] != index
+                or row["path"] != str(core.get("path") or f"sessions/{core.get('id')}.json")
+                or row["schema_version"] != core.get("schema_version")
+                or row["mode"] != (core.get("mode") or "learn")
+                or row["owner"] != core.get("owner")
+                or json.loads(row["targets"]) != (core.get("targets") or [])
+                or row["status"] != (core.get("status") or "active")
+                or row["started_at"] != core.get("started_at")
+                or row["ended_at"] != core.get("ended_at")
+                or row["closed_at"] != core.get("closed_at")
+                or row["active_seconds"] != core.get("active_seconds")
+                or row["wall_seconds"] != core.get("wall_seconds")
+                or row["summary"] != core.get("summary")
+                or json.loads(row["segments"]) != (core.get("segments") or [])
+                or row["time_corrections"] != expected_time_corrections
+                or json.loads(row["data"]) != core
+            ):
+                sessions_normalized_ok = False
+                _append_difference(
+                    differences, "session", str(core.get("id")), "inconsistent",
+                    "normalized session columns/data disagree with record payload",
+                )
+    checks["sessions_normalized"] = sessions_normalized_ok
+    if not sessions_normalized_ok:
+        checks["sessions"] = False
+
+    source_activity_ids = [
+        event.get("event_id") for event in snapshot["activity"] if isinstance(event, dict) and event.get("event_id")
+    ]
+    db_events = store.list_events()
+    db_event_ids = [event["event_id"] for event in db_events]
+    activity_diffs = []
+    # Allow database-only events after cutover; source activity order must be a prefix-preserving subsequence.
+    db_event_set = set(db_event_ids)
+    missing_activity = [event_id for event_id in source_activity_ids if event_id not in db_event_set]
+    if missing_activity:
+        _append_difference(
+            differences, "activity", "event_ids", "source_only",
+            f"{len(missing_activity)} legacy event ID(s) missing from database",
+        )
+    source_order_ok = [event_id for event_id in db_event_ids if event_id in set(source_activity_ids)] == [
+        event_id for event_id in source_activity_ids if event_id in db_event_set
+    ]
+    if not source_order_ok:
+        _append_difference(
+            differences, "activity", "order", "changed", "source event order differs from database order",
+        )
+    activity_diffs.append(not missing_activity and source_order_ok)
+    checks["activity_event_ids"] = all(activity_diffs)
+    source_events_by_id = {
+        event.get("event_id"): event for event in snapshot["activity"]
+        if isinstance(event, dict) and event.get("event_id")
+    }
+    event_content_diffs = 0
+    for event in db_events:
+        source_event = source_events_by_id.get(event["event_id"])
+        if source_event is None:
+            continue
+        if source_event != event:
+            event_content_diffs += 1
+            _append_difference(
+                differences, "event", event["event_id"], "changed",
+                "event fields differ between legacy activity input and database",
+            )
+    checks["event_content"] = event_content_diffs == 0
+
+    # Event reconciliation: every event associated with a session must appear in that session.
+    session_event_consistent = True
+    reconciled_ids: list[str] = []
+    expected_membership: dict[str, set[str]] = {}
+    for session_id, session in snapshot["sessions"].items():
+        expected_membership[session_id] = {
+            event.get("event_id") for event in (session.get("events") or [])
+            if isinstance(event, dict) and event.get("event_id")
+        }
+    for event in snapshot["activity"]:
+        if not isinstance(event, dict):
+            continue
+        session_id = event.get("session_id")
+        if session_id in expected_membership and event.get("event_id") not in expected_membership[session_id]:
+            if event.get("event_id"):
+                reconciled_ids.append(event["event_id"])
+                expected_membership[session_id].add(event["event_id"])
+    for event in db_events:
+        session_id = event.get("session_id")
+        if session_id in db_sessions and event["event_id"] not in {
+            item["event_id"] for item in db_sessions[session_id].get("events", [])
+        }:
+            session_event_consistent = False
+            _append_difference(
+                differences, "session_events", session_id, "inconsistent",
+                f"session is missing event {event['event_id']}",
+            )
+    for session_id, session in db_sessions.items():
+        source_ids = {
+            event.get("event_id") for event in snapshot["sessions"].get(session_id, {}).get("events", [])
+            if isinstance(event, dict) and event.get("event_id")
+        }
+        db_ids = {event["event_id"] for event in session.get("events", [])}
+        # Added events must be backed by activity events carrying the same session_id.
+        for event_id in db_ids - source_ids:
+            activity_event = next(
+                (item for item in snapshot["activity"] if item.get("event_id") == event_id), None
+            )
+            if activity_event is None or activity_event.get("session_id") != session_id:
+                session_event_consistent = False
+                _append_difference(
+                    differences, "session_events", session_id, "inconsistent",
+                    f"session contains event {event_id} absent from legacy session and activity inputs",
+                )
+        for event_id in source_ids - db_ids:
+            session_event_consistent = False
+            _append_difference(
+                differences, "session_events", session_id, "source_only",
+                f"legacy session event {event_id} missing from database session",
+            )
+    checks["session_event_ids"] = session_event_consistent
+
+    # Current session pointer.
+    source_pointer = snapshot["current"]
+    db_pointer = store.get_current_session_pointer()
+    pointer_diff = db_pointer != source_pointer
+    if pointer_diff:
+        _append_difference(
+            differences, "current_session", "active", "changed",
+            f"legacy {source_pointer!r} differs from database {db_pointer!r}",
+        )
+    checks["current_session"] = not pointer_diff
+    # Every current pointer must resolve to an existing session.
+    pointer_valid = True
+    active = db_pointer.get("active")
+    if active:
+        session = store.get_session(active.get("id"))
+        if session is None:
+            pointer_valid = False
+            _append_difference(
+                differences, "current_session", "active", "inconsistent",
+                "current session pointer references a missing session",
+            )
+    checks["current_session_pointer"] = pointer_valid
+
+    # Referential/duplicate event checks.
+    unique_events = len(db_event_ids) == len(set(db_event_ids))
+    checks["event_ids_unique"] = unique_events
+    if not unique_events:
+        _append_difference(differences, "events", "event_id", "duplicate", "duplicate event IDs present")
+    checks["schema_integrity"] = not store.integrity_check()
+
+    counts = {
+        "documents": len(db_docs),
+        "subtopics": len(db_subtopics),
+        "progress_history": expected_history,
+        "milestones": sum(len(gates) for gates in db_milestones.values()),
+        "milestone_attempts": expected_attempts,
+        "flashcards": len(db_cards),
+        "glossaries": len(db_glossaries),
+        "glossary_terms": sum(len(data.get("terms") or []) for data in db_glossaries.values()),
+        "sessions": len(db_sessions),
+        "events": len(db_events),
+        "current_session": 1 if db_pointer.get("active") else 0,
+    }
+    return {
+        "ok": all(checks.values()) and not differences,
+        "checks": checks,
+        "differences": differences,
+        "difference_count": len(differences),
+        "counts": counts,
+        "reconciled": {
+            "session_events_reconciled_from_activity": sorted(set(reconciled_ids)),
+        },
+    }
+
+
+def _record_migration_run(store: StudyStore, report: dict) -> None:
+    row = {}
+    try:
+        conn = sqlite3.connect(str(store.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO migration_runs(run_at, mode, schema_version, inserted, skipped, differences, "
+                "parity_ok, transaction_id, state_version, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    iso(now_utc()), report.get("mode", "migrate"), report.get("schema_version", 0),
+                    report.get("inserted_total", 0), report.get("skipped_total", 0),
+                    report.get("difference_count", 0), 1 if report.get("parity", {}).get("ok") else 0,
+                    report.get("transaction_id"), report.get("state_version"),
+                    canonical_json(report),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        # Audit logging must never make a successful migration fail.
+        return
+
+
+def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
+    """Create a fresh database from legacy JSON atomically (temp file + rename)."""
+
+    root = Path(root)
+    target = Path(db_path) if db_path is not None else root / DEFAULT_DB_RELATIVE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        return {"initialized": False, "database": str(target)}
+    temp = target.parent / f".{target.name}.{uuid.uuid4().hex[:12]}.tmp"
+    sidecars = [Path(str(temp) + "-wal"), Path(str(temp) + "-shm")]
+    try:
+        temp_store = StudyStore(root, initialize=False, db_path=temp)
+        temp_store.apply_migrations()
+        import_result = _import_into_store(temp_store, root)
+        parity = parity_report(root, store=temp_store)
+        if not parity["ok"]:
+            summary = "; ".join(
+                f"{item.get('area')}:{item.get('id')} {item.get('kind')}"
+                for item in parity["differences"][:5]
+            )
+            raise ValueError(f"initial migration parity failed before cutover: {summary}")
+        differences = list(import_result["differences"])
+        seen = {
+            (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+            for item in differences
+        }
+        for item in parity["differences"]:
+            key = (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+            if key not in seen:
+                differences.append(item)
+                seen.add(key)
+        report = {
+            "mode": "initial",
+            "database": str(target.relative_to(root)),
+            "schema_version": temp_store.schema_version(),
+            "state_version": import_result.get("state_version"),
+            "transaction_id": import_result.get("transaction_id"),
+            "inserted": import_result["inserted"],
+            "skipped": import_result["skipped"],
+            "inserted_total": import_result["inserted_total"],
+            "skipped_total": import_result["skipped_total"],
+            "differences": differences,
+            "difference_count": len(differences),
+            "reconciled": import_result["reconciled"],
+            "source_checksums": import_result["source_checksums"],
+            "parity": parity,
+            "initialized": True,
+            "original_json_untouched": True,
+        }
+        _record_migration_run(temp_store, report)
+        # Checkpoint WAL before moving the database file.
+        temp_store.checkpoint()
+        if target.exists():
+            # Another process won the initialization race.
+            for path in [temp, *sidecars]:
+                if path.exists():
+                    path.unlink()
+            return {"initialized": False, "database": str(target)}
+        os.replace(temp, target)
+        for path in sidecars:
+            if path.exists():
+                path.unlink()
+        return report
+    except Exception:
+        for path in [temp, *sidecars]:
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def verify_root(root: Path) -> dict:
+    """Read-only parity verification against an existing DB (no DB or audit writes)."""
+
+    root = Path(root)
+    db_path = root / DEFAULT_DB_RELATIVE
+    started_at = iso(now_utc())
+    latest_schema = max(version for version, _, _ in SCHEMA_MIGRATIONS)
+    if not db_path.exists():
+        differences = [{
+            "area": "database",
+            "id": str(DEFAULT_DB_RELATIVE),
+            "kind": "missing",
+            "detail": "authoritative database does not exist; run migration without --check first",
+        }]
+        parity = {
+            "ok": False,
+            "checks": {"database_exists": False},
+            "differences": differences,
+            "difference_count": len(differences),
+            "counts": {},
+            "reconciled": {},
+        }
+        return {
+            "mode": "check",
+            "database": str(DEFAULT_DB_RELATIVE),
+            "schema_version": 0,
+            "state_version": 0,
+            "transaction_id": None,
+            "inserted": {},
+            "skipped": {},
+            "inserted_total": 0,
+            "skipped_total": 0,
+            "differences": differences,
+            "difference_count": len(differences),
+            "reconciled": {},
+            "source_checksums": _source_checksums(root),
+            "parity": parity,
+            "initialized": False,
+            "original_json_untouched": True,
+            "read_only": True,
+            "started_at": started_at,
+            "finished_at": iso(now_utc()),
+            "inventory": inventory_documents(root),
+        }
+
+    # Verify a private copy so SQLite cannot create WAL/shm sidecars in the project.
+    with tempfile.TemporaryDirectory(prefix="study-check-") as temporary:
+        temp_db = Path(temporary) / "study.db"
+        shutil.copy2(db_path, temp_db)
+        for suffix in ("-wal", "-shm"):
+            source_sidecar = Path(str(db_path) + suffix)
+            if source_sidecar.exists():
+                shutil.copy2(source_sidecar, Path(str(temp_db) + suffix))
+        try:
+            store = StudyStore(root, initialize=False, db_path=temp_db)
+            parity = parity_report(root, store=store)
+            schema_version = store.schema_version()
+            state_version = store.state_version()
+        except (sqlite3.Error, StoreError, OSError) as error:
+            differences = [{
+                "area": "database",
+                "id": "state/study.db",
+                "kind": "unreadable",
+                "detail": str(error),
+            }]
+            parity = {
+                "ok": False,
+                "checks": {"database_readable": False},
+                "differences": differences,
+                "difference_count": len(differences),
+                "counts": {},
+                "reconciled": {},
+            }
+            schema_version = 0
+            state_version = 0
+        differences = list(parity.get("differences", []))
+        if schema_version != latest_schema:
+            difference = {
+                "area": "schema",
+                "id": "schema_migrations",
+                "kind": "changed",
+                "detail": f"database schema version {schema_version} != supported {latest_schema}",
+            }
+            differences.append(difference)
+            parity = dict(parity)
+            parity["differences"] = differences
+            parity["difference_count"] = len(differences)
+            parity["checks"] = dict(parity.get("checks", {}), schema_current=False)
+            parity["ok"] = False
+    report = {
+        "mode": "check",
+        "database": str(DEFAULT_DB_RELATIVE),
+        "schema_version": schema_version,
+        "state_version": state_version,
+        "transaction_id": None,
+        "inserted": {},
+        "skipped": {},
+        "inserted_total": 0,
+        "skipped_total": 0,
+        "differences": differences,
+        "difference_count": len(differences),
+        "reconciled": parity.get("reconciled", {}),
+        "source_checksums": _source_checksums(root),
+        "parity": parity,
+        "initialized": False,
+        "original_json_untouched": True,
+        "read_only": True,
+        "started_at": started_at,
+        "finished_at": iso(now_utc()),
+        "inventory": inventory_documents(root),
+    }
+    return report
+
+
+def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | None = None,
+                 export_output: Path | None = None) -> dict:
+    """Run idempotent backfill or report differences against an existing DB."""
+
+    root = Path(root)
+    db_path = root / DEFAULT_DB_RELATIVE
+    started_at = iso(now_utc())
+    if backup_dir is not None:
+        _backup_legacy_inputs(root, Path(backup_dir))
+    if not db_path.exists():
+        report = bootstrap_database(root)
+        report["mode"] = "initial"
+    else:
+        store = StudyStore(root)
+        # Ensure schema is current before comparing.
+        store.apply_migrations()
+        import_result = _import_into_store(store, root)
+        parity = parity_report(root, store=store)
+        report = {
+            "mode": "incremental",
+            "database": str(db_path.relative_to(root)),
+            "schema_version": store.schema_version(),
+            "state_version": import_result.get("state_version"),
+            "transaction_id": import_result.get("transaction_id"),
+            "inserted": import_result["inserted"],
+            "skipped": import_result["skipped"],
+            "inserted_total": import_result["inserted_total"],
+            "skipped_total": import_result["skipped_total"],
+            "differences": import_result["differences"],
+            "difference_count": len(import_result["differences"]),
+            "reconciled": import_result["reconciled"],
+            "source_checksums": import_result["source_checksums"],
+            "parity": parity,
+            "initialized": False,
+            "original_json_untouched": True,
+        }
+        # Include parity-level differences in the reported difference count/details.
+        if parity["differences"]:
+            seen = {
+                (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+                for item in report["differences"]
+            }
+            for item in parity["differences"]:
+                key = (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+                if key not in seen:
+                    report["differences"].append(item)
+                    seen.add(key)
+            report["difference_count"] = len(report["differences"])
+        _record_migration_run(store, report)
+    store = StudyStore(root)
+    report["inventory"] = inventory_documents(root)
+    report["schema_version"] = store.schema_version()
+    report["started_at"] = started_at
+    report["finished_at"] = iso(now_utc())
+    if export_json:
+        from .exports import export_store
+        written = export_store(store, root=export_output or root)
+        report["exported_files"] = [str(path) for path in written]
+    return report
+
+
+def _backup_legacy_inputs(root: Path, backup_dir: Path) -> list[str]:
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    candidates: list[Path] = []
+    for relative in AUTHORITATIVE_STATE_FILES + CONFIGURATION_FILES:
+        path = root / relative
+        if path.exists() and path.is_file():
+            candidates.append(path)
+    for directory, pattern in ((root / "sessions", "**/*.json"), (root / "glossary", "*.json")):
+        if directory.exists():
+            candidates.extend(sorted(path for path in directory.glob(pattern) if path.is_file()))
+    manifest = {}
+    for path in sorted(set(candidates)):
+        relative = path.relative_to(root)
+        destination = backup_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+        copied.append(str(relative))
+        manifest[str(relative)] = data_checksum(path.read_text(encoding="utf-8"))
+    write_json(backup_dir / "manifest.json", {"created_at": iso(now_utc()), "files": manifest})
+    return copied

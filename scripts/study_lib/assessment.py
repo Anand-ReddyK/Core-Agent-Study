@@ -19,70 +19,72 @@ class AssessmentMixin:
         return min(review["maximum_interval_days"], max(1, int(round(base))))
 
     def assess(self, target: str, score: float, question: str, answer: str,
-               kind: str, hints: int, card_id: str | None) -> dict:
-        self.require_targets([target])
-        if not 0 <= score <= 4:
-            raise ValueError("score must be between 0 and 4")
-        if hints < 0:
-            raise ValueError("hints cannot be negative")
-        session = self.current_session()
-        if not session or session["status"] != "active":
-            raise ValueError("assessments require an active session")
-        if session["mode"] == "external":
-            raise ValueError("external study is unverified and cannot update mastery")
-        if target not in session["targets"]:
-            raise ValueError("assessment target is outside the active session scope")
-        card = None
-        if card_id:
-            matches = [item for item in self.cards["cards"] if item["id"] == card_id]
-            if not matches:
-                raise ValueError(f"unknown flashcard {card_id}")
-            card = matches[0]
-            if card["target"] != target:
-                raise ValueError("flashcard target does not match assessment target")
-        timestamp = now_utc()
-        entry = self.progress["subtopics"].setdefault(target, blank_progress())
-        previous_count = entry.get("assessments", 0)
-        previous = float(entry.get("mastery", 0))
-        alpha = self.policy["mastery"]["mode_alpha"].get(session["mode"], 0.35)
-        updated = score if previous_count == 0 else previous + alpha * (score - previous)
-        previous_assessed = entry.get("last_assessed_at")
-        if score >= 2:
-            entry["recall_streak"] = entry.get("recall_streak", 0) + 1
-        else:
-            entry["recall_streak"] = 0
-            entry["lapses"] = entry.get("lapses", 0) + 1
-        entry.update({
-            "mastery": round(updated, 4),
-            "assessments": previous_count + 1,
-            "last_assessed_at": iso(timestamp),
-            "last_score": score,
-            "confidence": round(1 - math.exp(-(previous_count + 1) / self.policy["mastery"]["confidence_evidence_scale"]), 4),
-            "total_hints": entry.get("total_hints", 0) + hints,
-        })
-        interval = self.review_interval(score, entry["recall_streak"])
-        entry["next_review_at"] = iso(timestamp + timedelta(days=interval))
-        dimension = entry["dimensions"].setdefault(kind, {"count": 0, "score": 0.0})
-        dimension["score"] = score if dimension["count"] == 0 else dimension["score"] + alpha * (score - dimension["score"])
-        dimension["count"] += 1
-        entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints})
-        entry["history"] = entry["history"][-12:]
-        self.save_progress()
+               kind: str, hints: int, card_id: str | None,
+               request_id: str | None = None) -> dict:
+        def operation():
+            self.require_targets([target])
+            if not 0 <= score <= 4:
+                raise ValueError("score must be between 0 and 4")
+            if hints < 0:
+                raise ValueError("hints cannot be negative")
+            session = self.current_session()
+            if not session or session["status"] != "active":
+                raise ValueError("assessments require an active session")
+            if session["mode"] == "external":
+                raise ValueError("external study is unverified and cannot update mastery")
+            if target not in session["targets"]:
+                raise ValueError("assessment target is outside the active session scope")
+            card = None
+            if card_id:
+                matches = [item for item in self.cards["cards"] if item["id"] == card_id]
+                if not matches:
+                    raise ValueError(f"unknown flashcard {card_id}")
+                card = matches[0]
+                if card["target"] != target:
+                    raise ValueError("flashcard target does not match assessment target")
+            timestamp = now_utc()
+            entry = self.progress["subtopics"].setdefault(target, blank_progress())
+            previous_count = entry.get("assessments", 0)
+            previous = float(entry.get("mastery", 0))
+            alpha = self.policy["mastery"]["mode_alpha"].get(session["mode"], 0.35)
+            updated = score if previous_count == 0 else previous + alpha * (score - previous)
+            previous_assessed = entry.get("last_assessed_at")
+            if score >= 2:
+                entry["recall_streak"] = entry.get("recall_streak", 0) + 1
+            else:
+                entry["recall_streak"] = 0
+                entry["lapses"] = entry.get("lapses", 0) + 1
+            entry.update({
+                "mastery": round(updated, 4),
+                "assessments": previous_count + 1,
+                "last_assessed_at": iso(timestamp),
+                "last_score": score,
+                "confidence": round(1 - math.exp(-(previous_count + 1) / self.policy["mastery"]["confidence_evidence_scale"]), 4),
+                "total_hints": entry.get("total_hints", 0) + hints,
+            })
+            interval = self.review_interval(score, entry["recall_streak"])
+            entry["next_review_at"] = iso(timestamp + timedelta(days=interval))
+            dimension = entry["dimensions"].setdefault(kind, {"count": 0, "score": 0.0})
+            dimension["score"] = score if dimension["count"] == 0 else dimension["score"] + alpha * (score - dimension["score"])
+            dimension["count"] += 1
+            entry["history"].append({"session_id": session["id"], "timestamp": iso(timestamp), "score": score, "kind": kind, "hints": hints})
+            entry["history"] = entry["history"][-12:]
+            self.save_progress()
 
-        if card:
-            card["streak"] = card.get("streak", 0) + 1 if score >= 2 else 0
-            card["interval_days"] = self.review_interval(score, card["streak"])
-            card["due_at"] = iso(timestamp + timedelta(days=card["interval_days"]))
-            card["last_score"] = score
-            card["last_reviewed_at"] = iso(timestamp)
-            self.save_cards()
-        self.log_activity(session, "assessment", question.strip(), [target], {
-            "score": score, "answer_summary": answer.strip(), "kind": kind,
-            "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
-        })
-        self.generate_dashboard()
-        self.generate_flashcards_data()
-        return entry
+            if card:
+                card["streak"] = card.get("streak", 0) + 1 if score >= 2 else 0
+                card["interval_days"] = self.review_interval(score, card["streak"])
+                card["due_at"] = iso(timestamp + timedelta(days=card["interval_days"]))
+                card["last_score"] = score
+                card["last_reviewed_at"] = iso(timestamp)
+                self.save_cards()
+            self.log_activity(session, "assessment", question.strip(), [target], {
+                "score": score, "answer_summary": answer.strip(), "kind": kind,
+                "hints": hints, "card_id": card_id, "previous_assessed_at": previous_assessed,
+            })
+            return entry
+
+        return self._mutate("assess", operation, request_id=request_id)
 
     def coverage(self, subject_id: str, milestone: str) -> tuple[bool, list[str]]:
         required_level = 2 if milestone == "interview-ready" else 3
@@ -99,46 +101,50 @@ class AssessmentMixin:
                 missing.append(subtopic["id"])
         return not missing, missing
 
-    def gate(self, subject_id: str, milestone: str, score: float, notes: str) -> dict:
-        if not 0 <= score <= 4:
-            raise ValueError("score must be between 0 and 4")
-        session = self.current_session()
-        if not session or session["mode"] != "interview" or session["status"] != "active":
-            raise ValueError("a gate requires an active interview session")
-        if not any(self.index[target][0]["id"] == subject_id for target in session["targets"]):
-            raise ValueError("gate subject is outside the active interview scope")
-        if subject_id not in {subject["id"] for subject in self.curriculum["subjects"]}:
-            raise ValueError("unknown subject")
-        if milestone not in {"interview-ready", "prepared"}:
-            raise ValueError("milestone must be interview-ready or prepared")
-        eligible, missing = self.coverage(subject_id, milestone)
-        gates = self.progress["milestones"].setdefault(subject_id, {})
-        gate = gates.setdefault(milestone, {"passed": False, "attempts": []})
-        threshold = self.policy["milestones"]["gate_pass_scores"][milestone]
-        gate_satisfied = eligible and score >= threshold
-        timestamp = now_utc()
-        qualifying = False
-        if milestone == "interview-ready":
-            qualifying = gate_satisfied
-        elif gate_satisfied:
-            spacing = self.policy["milestones"]["prepared_gate_minimum_spacing_days"]
-            prior_passes = [parse_time(item["timestamp"]) for item in gate["attempts"] if item.get("gate_satisfied")]
-            qualifying = any((timestamp - prior).days >= spacing for prior in prior_passes)
-        attempt = {
-            "timestamp": iso(timestamp), "session_id": session["id"], "score": score,
-            "eligible": eligible, "missing": missing, "gate_satisfied": gate_satisfied,
-            "notes": notes.strip(),
-        }
-        gate["attempts"].append(attempt)
-        gate["passed"] = bool(gate.get("passed") or qualifying)
-        gate["last_result"] = "passed" if qualifying else "recorded"
-        self.save_progress()
-        self.log_activity(session, "gate", f"{subject_id} {milestone} gate", [target for target in session["targets"] if self.index[target][0]["id"] == subject_id], attempt)
-        self.generate_dashboard()
-        self.generate_flashcards_data()
-        return attempt | {"milestone_passed": gate["passed"]}
+    def gate(self, subject_id: str, milestone: str, score: float, notes: str,
+             request_id: str | None = None) -> dict:
+        def operation():
+            if not 0 <= score <= 4:
+                raise ValueError("score must be between 0 and 4")
+            session = self.current_session()
+            if not session or session["mode"] != "interview" or session["status"] != "active":
+                raise ValueError("a gate requires an active interview session")
+            if not any(self.index[target][0]["id"] == subject_id for target in session["targets"]):
+                raise ValueError("gate subject is outside the active interview scope")
+            if subject_id not in {subject["id"] for subject in self.curriculum["subjects"]}:
+                raise ValueError("unknown subject")
+            if milestone not in {"interview-ready", "prepared"}:
+                raise ValueError("milestone must be interview-ready or prepared")
+            eligible, missing = self.coverage(subject_id, milestone)
+            gates = self.progress["milestones"].setdefault(subject_id, {})
+            gate = gates.setdefault(milestone, {"passed": False, "attempts": []})
+            threshold = self.policy["milestones"]["gate_pass_scores"][milestone]
+            gate_satisfied = eligible and score >= threshold
+            timestamp = now_utc()
+            qualifying = False
+            if milestone == "interview-ready":
+                qualifying = gate_satisfied
+            elif gate_satisfied:
+                spacing = self.policy["milestones"]["prepared_gate_minimum_spacing_days"]
+                prior_passes = [parse_time(item["timestamp"]) for item in gate["attempts"] if item.get("gate_satisfied")]
+                qualifying = any((timestamp - prior).days >= spacing for prior in prior_passes)
+            attempt = {
+                "timestamp": iso(timestamp), "session_id": session["id"], "score": score,
+                "eligible": eligible, "missing": missing, "gate_satisfied": gate_satisfied,
+                "notes": notes.strip(),
+            }
+            gate["attempts"].append(attempt)
+            gate["passed"] = bool(gate.get("passed") or qualifying)
+            gate["last_result"] = "passed" if qualifying else "recorded"
+            self.save_progress()
+            self.log_activity(session, "gate", f"{subject_id} {milestone} gate", [target for target in session["targets"] if self.index[target][0]["id"] == subject_id], attempt)
+            return attempt | {"milestone_passed": gate["passed"]}
+
+        return self._mutate("gate", operation, request_id=request_id)
 
     def due_cards(self, include_future: bool = False) -> list[dict]:
+        if self._active_tx is None:
+            self._refresh_state_from_store()
         threshold = now_utc() + timedelta(days=self.policy["review"]["due_soon_days"])
         return sorted((card for card in self.cards["cards"] if include_future or parse_time(card["due_at"]) <= threshold), key=lambda card: card["due_at"])
 
@@ -182,6 +188,8 @@ class AssessmentMixin:
         }
 
     def suggestions(self, available_minutes: int = 30) -> list[dict]:
+        if self._active_tx is None:
+            self._refresh_state_from_store()
         if available_minutes <= 0:
             raise ValueError("available minutes must be positive")
         at = now_utc()

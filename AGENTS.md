@@ -7,9 +7,9 @@ Build durable, interview-ready CS fundamentals in **Databases, OOPS, Operating S
 ## Read first
 
 1. **Read `resources.md` before creating, modifying, or citing learning content.** Use its source IDs in curriculum entries, notes, lessons, and artifacts. Distinguish primary technical references from anecdotal interview reports.
-2. Read `RULEBOOK.md` for behaviour and `policy.json` for exact thresholds. `policy.json` is authoritative for numeric rules.
-3. For a study action, inspect `state/progress.json`, `state/current_session.json`, and recent activity through `python3 scripts/study.py status` and `suggest`.
-4. Use `artifacts/dashboard.html` for visual progress. Refresh it with `python3 scripts/study.py dashboard`; never hand-edit generated `artifacts/dashboard-data.js`.
+2. Read `RULEBOOK.md` for behaviour and `policy.json` for exact thresholds. `policy.json` is the editable authoring input for numeric rules; `study.py sync` imports it into the authoritative `state/study.db` policy document.
+3. For a study action, inspect authoritative state through `python3 scripts/study.py status`, `current`, and `suggest`. Structured records live in `state/study.db`; legacy `state/*.json` and `state/activity.jsonl` files are derived compatibility exports and migration inputs, not editable authorities.
+4. Use `artifacts/dashboard.html` for visual progress. Refresh it with `python3 scripts/study.py dashboard`; never hand-edit generated `artifacts/dashboard-data.js`. See `STORAGE.md` for schema, migration, exports, and rollback.
 
 ## Route the request
 
@@ -29,7 +29,7 @@ Skills are model-invocable. Invoke another skill natively when the host supports
 ## Teaching and assessment
 
 - Start at ground zero; no initial diagnostic is required.
-- **Terminology tiers and glossary:** teach with standard terms, but do not turn vocabulary into a memorisation target. Each subject has an authoritative glossary at `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`) recording vocabulary introduction/exposure only — it is never mastery evidence and never changes progress or scores.
+- **Terminology tiers and glossary:** teach with standard terms, but do not turn vocabulary into a memorisation target. Each subject has an authoritative glossary in `state/study.db` (`db`, `oop`, `os`, `cn`); `glossary/<subject>.json` is its derived compatibility export. It records vocabulary introduction/exposure only — it is never mastery evidence and never changes progress or scores.
   - **Glossary entries:** every explicitly taught or defined technical term gets one canonical entry per term per subject (case-insensitive; the same term may exist in multiple subjects) with a 1–2 sentence subject-specific definition, a tier, `source_ids`, and `introduced_in` provenance. `avoid` lists discouraged substitutes with a `why`; `aliases` lists genuinely accepted equivalents. An optional `card_id` links a flashcard; glossary and flashcards remain separate records.
   - **Type classification before teaching:** each term is `must-know`, `recognise`, or `incidental`:
     - **Must-know:** terms that appear in everyday interview answers (e.g. primary key, foreign key, unique, NOT NULL, NULL, process, thread, deadlock, context switch, system call, TCP, DNS). The learner must know the definition, how it is used, and must use it correctly in their own answer. Score these on explanation and application, as normal.
@@ -38,7 +38,7 @@ Skills are model-invocable. Invoke another skill natively when the host supports
   - **Flashcards for recognise-tier:** record one-line definitions for recognise-tier terms as flashcards with the front prefixed `Terminology (good to know):`. Use the `Terminology` prefix only for these cards; do not use it for must-know cards.
   - **Reading and using the glossary:** at the start of a relevant session read the compact index with `python3 scripts/study.py glossary list --subject <subject>` (optionally `--target <subtopic>` or `--tier <tier>`), and use `glossary show` / `glossary search` for details only as needed. Use known canonical terms directly with consistent casing. Any technical term not in the glossary must be defined briefly inline on first use before relying on it. `learn` records new terms with `glossary add` during the session; `revise` may repair or add missed terms; call `glossary use` when reusing terms in a new subtopic/session. `interview`, `coach`, and `syllabus` are read-only for glossary content.
   - **Canonical wording and interviews:** canonical terms, aliases, and `avoid` guidance apply to interviewer/agent prompts and explanations. Interview scoring must **never** consider whether the learner's answer uses glossary terms or wording: do not penalize or reward vocabulary or form. If the learner uses an avoided term during learning, correct gently; during interviews only conceptual confusion matters, never glossary term compliance.
-  - **Glossary views:** generated HTML pages `artifacts/glossaries/<subject>.html` use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Generate them from `glossary/<subject>.json`; never hand-edit generated pages.
+  - **Glossary views:** generated HTML pages `artifacts/glossaries/<subject>.html` use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips, and are linked from the dashboard. Generate them from the SQLite glossary records; never hand-edit generated pages.
   - Use a metaphor (referee, magician, "lie") at most as a labelled aside after the correct term is established, never as a concept's name in lessons, notes, artifacts, or explanations.
   - Examples must mix subjects (e.g. a DB table next to a process table, a TCP handshake next to an HTTP request, a Java class next to a scheduler queue). Do not default to one subject's examples, and do not generalise from a single subject's illustration.
 - **Pacing:** keep learn sessions to ~25–35 minutes of active time unless the learner explicitly asks for longer. Survey-style subtopics are the learner's most overwhelming — frame them as a map, not a checklist: state up front which few items must be retained now and which details belong to later subtopics. When the learner's questions pull ahead of the current subtopic, teach the preview briefly but say explicitly that it is preview and will not be assessed as part of the current target.
@@ -66,26 +66,31 @@ Call flags exactly as listed below. Values are validated strictly: `--kind` reje
 
 | Command | Flags (type) | Notes |
 |---|---|---|
-| `status`, `current`, `suggest`, `pause`, `resume`, `validate`, `sync`, `dashboard` | none | `suggest` accepts `--available-minutes` (int, default 30) and `--json` |
-| `start` | `--mode` (`learn`\|`revise`\|`interview`\|`external`), `--targets` (comma-separated subtopic IDs) | both required |
-| `note` | `--target`, `--text` | both required |
-| `flashcard` | `--target`, `--front`, `--back` | all required |
+| `status`, `current`, `validate`, `dashboard` | none | read/generate from `state/study.db` |
+| `sync` | `--request-id` | imports changed `curriculum.json`/`policy.json` into SQLite and synchronizes progress in one transaction |
+| `suggest` | `--available-minutes` (int, default 30); `--json` (flag); `--request-id` | logs a suggestion event |
+| `pause`, `resume` | `--request-id` | |
+| `start` | `--mode` (`learn`\|`revise`\|`interview`\|`external`), `--targets` (comma-separated subtopic IDs), `--request-id` | mode and targets required |
+| `note` | `--target`, `--text`, `--request-id` | target and text required; Markdown note file + SQL event |
+| `flashcard` | `--target`, `--front`, `--back`, `--request-id` | all required |
 | `due-cards` | `--all` (flag) | |
-| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card` | requires an active session covering the target |
-| `gate` | `--subject`, `--milestone` (`interview-ready`\|`prepared`), `--score` (float); `--notes` (default "") | |
-| `finish` | `--summary`; `--interrupted` (flag) | leaves a resumable session |
-| `external` | `--targets` (comma-separated), `--minutes` (int), `--note` | all required |
-| `artifact` | `--target`, `--path`; `--standalone` (flag) | |
-| `event` | `--type`, `--message`; `--targets` (comma-separated); `--standalone` (flag) | |
-| `retime` | `--session` (id) with `--minutes` (int) and `--reason`; or `--all` (flag) | appends a `time_correction` event and updates the session; `--all` recomputes closed sessions under `session.idle_gap_minutes` |
+| `assess` | `--target`, `--score` (float, 0–4), `--question`; `--answer` (default ""); `--kind` (`recall`\|`application`\|`retention`, default `recall`); `--hints` (int, default 0); `--card`; `--request-id` | requires an active session covering the target |
+| `gate` | `--subject`, `--milestone` (`interview-ready`\|`prepared`), `--score` (float); `--notes` (default ""); `--request-id` | |
+| `finish` | `--summary`; `--interrupted` (flag); `--request-id` | leaves a resumable session |
+| `external` | `--targets` (comma-separated), `--minutes` (int), `--note`, `--request-id` | all required |
+| `artifact` | `--target`, `--path`; `--standalone` (flag); `--request-id` | |
+| `event` | `--type`, `--message`; `--targets` (comma-separated); `--standalone` (flag); `--request-id` | |
+| `retime` | `--session` (id) with `--minutes` (int) and `--reason`; or `--all` (flag); `--request-id` | appends a `time_correction` event and updates the session; `--all` recomputes closed sessions under `session.idle_gap_minutes` |
 | `glossary list` | `--subject`; `--tier` (`must-know`\|`recognise`\|`incidental`); `--target` | prints compact canonical terms, one per line; read-only |
 | `glossary show` | `--subject`, `--terms` (comma-separated) and/or repeated `--term` | prints JSON with `subject`, `entries`, and `missing`; read-only |
 | `glossary search` | `--subject`, `--query` (comma-separated) and/or repeated `--query` | prints JSON `subject` and full matching `entries`; case-insensitive; read-only |
-| `glossary add` | `--subject`, `--term`, `--definition`, `--tier` (`must-know`\|`recognise`\|`incidental`), `--target`, `--source` (comma-separated, repeatable); `--alias` (repeatable); `--avoid` (`"term\|why"`, repeatable); `--card-id`; `--backfill` with `--session-id` and `--timestamp` (ISO) | normal mode requires an active learn/revise session covering `--target`; records introduction only, never mastery |
-| `glossary use` | `--subject`, `--terms` (comma-separated) and/or repeated `--term`, `--target` | requires an active learn/revise session covering `--target`; appends `--target` to `used_in` once; never mastery |
-| `glossary render` | `--subject` (optional) | generates `artifacts/glossaries/<subject>.html` from glossary JSON; linked from the dashboard |
+| `glossary add` | `--subject`, `--term`, `--definition`, `--tier` (`must-know`\|`recognise`\|`incidental`), `--target`, `--source` (comma-separated, repeatable); `--alias` (repeatable); `--avoid` (`"term\|why"`, repeatable); `--card-id`; `--backfill` with `--session-id` and `--timestamp` (ISO); `--request-id` | normal mode requires an active learn/revise session covering `--target`; records introduction only, never mastery |
+| `glossary use` | `--subject`, `--terms` (comma-separated) and/or repeated `--term`, `--target`; `--request-id` | requires an active learn/revise session covering `--target`; appends `--target` to `used_in` once; never mastery |
+| `glossary render` | `--subject` (optional) | generates `artifacts/glossaries/<subject>.html` from SQLite glossary records; linked from the dashboard |
 
-Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. Keep `state/activity.jsonl` as the combined chronological record; do not rewrite history to hide anomalies.
+`--request-id` is an optional idempotency key on mutating commands: retrying the same command with the same key returns the stored result without duplicate records/events and refreshes derived exports. Migration/export tooling lives in `python3 scripts/migrate_json_to_sqlite.py` (`--json`, `--check` read-only verification, `--export-json`, `--export-output`, `--inventory`, `--backup-dir`, `--report`); see `STORAGE.md`.
+
+Run `python3 scripts/study.py <command> --help` before the first use of a command not in this table, or when a call is rejected. Every learning, revision, and interview workflow must finish or deliberately leave a resumable active session. Timestamp every event through the CLI. SQLite events are the combined chronological record; `state/activity.jsonl` is its derived export. Do not rewrite history to hide anomalies.
 
 Standalone visualization and status checks may log activity but must not create learning evidence. External study can update study recency without changing verified mastery.
 
@@ -94,35 +99,36 @@ Standalone visualization and status checks may log activity but must not create 
 - Put a short **Sources** section with source IDs and links in substantial lessons and HTML artifacts.
 - Use primary documentation/textbooks for technical truth. Interview reports guide coverage and question style only; never present them as official company requirements or frequency statistics.
 - Preserve third-party licence notices under `artifacts/vendor` and record reused visual snippets in `artifacts/library/manifest.json`.
-- `glossary/<subject>.json` is authoritative terminology data; generated pages under `artifacts/glossaries/` are derived views and must not be hand-edited. Every glossary definition cites source IDs from `resources.md`, and each entry records its introducing subtopic/session/timestamp.
+- `state/study.db` is authoritative terminology data (exported to `glossary/<subject>.json`); generated pages under `artifacts/glossaries/` are derived views and must not be hand-edited. Every glossary definition cites source IDs from `resources.md`, and each entry records its introducing subtopic/session/timestamp.
 - Choose visuals for the current lesson. Reuse useful code, but copy/adapt it when an abstraction does not fit; do not force a generic component.
 
 ## Sources of truth
 
 | Data | Authoritative location |
 |---|---|
-| Curriculum hierarchy, prerequisites, outcomes, depth | `curriculum.json` |
-| Numeric decision and milestone rules | `policy.json` |
-| Current subtopic evidence and milestone gates | `state/progress.json` |
-| Full session records | `sessions/YYYY/MM/*.json` |
-| Combined chronological activity | `state/activity.jsonl` |
-| Flashcards | `state/flashcards.json` |
-| Durable learner notes | `notes/` |
-| Per-subject glossary terminology | `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`); generated views in `artifacts/glossaries/` |
+| Structured state, configuration documents, progress/history, milestones, sessions/events, current session, flashcards, glossaries, transactions | `state/study.db` (SQLite; `StudyStore` API in `scripts/study_lib/store.py`) |
+| Curriculum and policy authoring inputs | `curriculum.json`, `policy.json` (imported by `study.py sync`/migration; database documents are authoritative after import) |
+| Compatibility exports / migration inputs | `state/progress.json`, `state/flashcards.json`, `state/activity.jsonl`, `state/current_session.json`, `sessions/YYYY/MM/*.json`, `glossary/<subject>.json`; regenerate with `migrate_json_to_sqlite.py --export-json` |
+| Durable learner notes | `notes/` (Markdown content) |
+| Generated dashboards, flashcard data, glossary views | `artifacts/dashboard-data.js`, `artifacts/flashcards-data.js`, `artifacts/glossaries/` |
 | Sources and evidence quality | `resources.md` |
 | Visual snippet guidance | `artifacts/library/manifest.json` |
+
+See `STORAGE.md` for the document inventory, schema/migrations, transaction guarantees, migration/parity checks, and rollback/export procedures.
 
 Derived topic/subject scores and dashboard aggregates are calculated, not independently maintained. Archive curriculum nodes with history instead of silently deleting their evidence.
 
 ## Reliability and verification
 
-The recorder requires only Python 3.10+ and its standard library. Launch agents from the directory containing this file so project guidance and skills are discovered. After changing curriculum, recorder logic, or policy, run:
+The recorder requires only Python 3.10+ and its standard library (including `sqlite3`). Launch agents from the directory containing this file so project guidance and skills are discovered. After changing curriculum, recorder logic, or policy, run:
 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 scripts/study.py validate
 python3 scripts/study.py dashboard
 ```
+
+After migration/storage changes, also run `python3 scripts/migrate_json_to_sqlite.py --check` against a migrated copy and verify `python3 scripts/migrate_json_to_sqlite.py --export-json` rollback exports; see `STORAGE.md`.
 
 ## Commit style
 

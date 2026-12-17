@@ -1,0 +1,1281 @@
+"""SQLite authoritative store, versioned schema, and transaction API."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .common import iso, now_utc
+
+DEFAULT_DB_RELATIVE = Path("state/study.db")
+SCHEMA_MIGRATIONS = (
+    (
+        1,
+        "initial transactional study schema",
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            transaction_id TEXT PRIMARY KEY,
+            idempotency_key TEXT UNIQUE,
+            kind TEXT NOT NULL,
+            state_version INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            event_ids TEXT NOT NULL,
+            result_json TEXT,
+            metadata TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS migration_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_at TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            inserted INTEGER NOT NULL,
+            skipped INTEGER NOT NULL,
+            differences INTEGER NOT NULL,
+            parity_ok INTEGER NOT NULL,
+            transaction_id TEXT,
+            state_version INTEGER,
+            report TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS documents (
+            name TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            data TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            source_path TEXT,
+            imported_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS curriculum_subjects (
+            subject_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            order_index INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS curriculum_topics (
+            topic_id TEXT PRIMARY KEY,
+            subject_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            order_index INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS curriculum_subtopics (
+            subtopic_id TEXT PRIMARY KEY,
+            subject_id TEXT NOT NULL,
+            topic_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            tier TEXT,
+            safe_practical INTEGER NOT NULL DEFAULT 0,
+            data TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS progress_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT,
+            extra TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS progress_subtopics (
+            subtopic_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            mastery REAL NOT NULL DEFAULT 0,
+            confidence REAL NOT NULL DEFAULT 0,
+            study_sessions INTEGER NOT NULL DEFAULT 0,
+            assessments INTEGER NOT NULL DEFAULT 0,
+            last_studied_at TEXT,
+            last_assessed_at TEXT,
+            last_score REAL,
+            next_review_at TEXT,
+            recall_streak INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            total_hints INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            dimensions TEXT NOT NULL DEFAULT '{}',
+            data TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS progress_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subtopic_id TEXT NOT NULL REFERENCES progress_subtopics(subtopic_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            session_id TEXT,
+            timestamp TEXT,
+            score REAL,
+            kind TEXT,
+            hints INTEGER,
+            data TEXT NOT NULL,
+            UNIQUE(subtopic_id, position)
+        );
+
+        CREATE TABLE IF NOT EXISTS milestones (
+            subject_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            milestone_position INTEGER NOT NULL DEFAULT 0,
+            milestone TEXT NOT NULL,
+            passed INTEGER NOT NULL DEFAULT 0,
+            last_result TEXT,
+            data TEXT NOT NULL,
+            PRIMARY KEY (subject_id, milestone)
+        );
+
+        CREATE TABLE IF NOT EXISTS milestone_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_id TEXT NOT NULL,
+            milestone TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            timestamp TEXT,
+            session_id TEXT,
+            score REAL,
+            data TEXT NOT NULL,
+            UNIQUE (subject_id, milestone, position)
+        );
+
+        CREATE TABLE IF NOT EXISTS flashcards (
+            id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            target TEXT NOT NULL,
+            front TEXT NOT NULL,
+            back TEXT NOT NULL,
+            created_at TEXT,
+            due_at TEXT,
+            interval_days REAL,
+            streak INTEGER,
+            last_score REAL,
+            last_reviewed_at TEXT,
+            data TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            schema_version INTEGER,
+            mode TEXT NOT NULL,
+            owner TEXT,
+            targets TEXT NOT NULL,
+            status TEXT NOT NULL,
+            started_at TEXT,
+            ended_at TEXT,
+            closed_at TEXT,
+            active_seconds INTEGER,
+            wall_seconds INTEGER,
+            summary TEXT,
+            segments TEXT NOT NULL,
+            time_corrections TEXT,
+            data TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS events (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            timestamp TEXT NOT NULL,
+            type TEXT NOT NULL,
+            message TEXT,
+            session_id TEXT,
+            mode TEXT,
+            targets TEXT NOT NULL,
+            subjects TEXT NOT NULL,
+            data TEXT NOT NULL,
+            transaction_id TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS current_session (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            session_id TEXT,
+            path TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS glossaries (
+            subject_id TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            data TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS glossary_terms (
+            subject_id TEXT NOT NULL REFERENCES glossaries(subject_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            term_key TEXT NOT NULL,
+            term TEXT NOT NULL,
+            definition TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            card_id TEXT,
+            introduced_subtopic TEXT,
+            introduced_session_id TEXT,
+            introduced_timestamp TEXT,
+            data TEXT NOT NULL,
+            PRIMARY KEY (subject_id, position)
+        );
+
+        CREATE TABLE IF NOT EXISTS glossary_aliases (
+            subject_id TEXT NOT NULL,
+            term_position INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            alias TEXT NOT NULL,
+            PRIMARY KEY (subject_id, term_position, position),
+            FOREIGN KEY (subject_id, term_position) REFERENCES glossary_terms(subject_id, position) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS glossary_avoid (
+            subject_id TEXT NOT NULL,
+            term_position INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            term TEXT NOT NULL,
+            why TEXT NOT NULL,
+            PRIMARY KEY (subject_id, term_position, position),
+            FOREIGN KEY (subject_id, term_position) REFERENCES glossary_terms(subject_id, position) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS glossary_sources (
+            subject_id TEXT NOT NULL,
+            term_position INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            source_id TEXT NOT NULL,
+            PRIMARY KEY (subject_id, term_position, position),
+            FOREIGN KEY (subject_id, term_position) REFERENCES glossary_terms(subject_id, position) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS glossary_used_in (
+            subject_id TEXT NOT NULL,
+            term_position INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            subtopic_id TEXT NOT NULL,
+            PRIMARY KEY (subject_id, term_position, position),
+            FOREIGN KEY (subject_id, term_position) REFERENCES glossary_terms(subject_id, position) ON DELETE CASCADE
+        );
+        """,
+    ),
+    (
+        2,
+        "query indexes for events, scheduling, and glossary provenance",
+        """
+        CREATE INDEX IF NOT EXISTS idx_transactions_version ON transactions(state_version);
+        CREATE INDEX IF NOT EXISTS idx_curriculum_topics_subject ON curriculum_topics(subject_id, position);
+        CREATE INDEX IF NOT EXISTS idx_curriculum_subtopics_topic ON curriculum_subtopics(topic_id, position);
+        CREATE INDEX IF NOT EXISTS idx_progress_due ON progress_subtopics(next_review_at);
+        CREATE INDEX IF NOT EXISTS idx_progress_history_subtopic ON progress_history(subtopic_id, position);
+        CREATE INDEX IF NOT EXISTS idx_milestone_attempts_subject ON milestone_attempts(subject_id, milestone, position);
+        CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(due_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
+        CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq);
+        CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_glossary_terms_subject_position ON glossary_terms(subject_id, position);
+        CREATE INDEX IF NOT EXISTS idx_glossary_terms_key ON glossary_terms(term_key);
+        CREATE INDEX IF NOT EXISTS idx_glossary_used_in_subtopic ON glossary_used_in(subtopic_id);
+        """,
+    ),
+)
+
+
+class StoreError(RuntimeError):
+    """Raised for explicit storage contract failures."""
+
+
+def canonical_json(data) -> str:
+    return json.dumps(data, ensure_ascii=False, sort_keys=False)
+
+
+def data_checksum(data) -> str:
+    canonical = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _loads(value: str | None, default):
+    if value is None:
+        return default
+    return json.loads(value)
+
+
+def _text(value) -> str:
+    return "" if value is None else str(value)
+
+
+class Repository:
+    """Repository helpers bound to one SQLite connection."""
+
+    def __init__(self, conn: sqlite3.Connection, store: "StudyStore"):
+        self.conn = conn
+        self.store = store
+
+    # -- meta -----------------------------------------------------------
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return default if row is None else row["value"]
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+
+    def get_state_version(self) -> int:
+        return int(self.get_meta("state_version", "0"))
+
+    # -- configuration documents ---------------------------------------
+    def get_document_record(self, name: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM documents WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return None
+        return {
+            "name": row["name"],
+            "kind": row["kind"],
+            "schema_version": row["schema_version"],
+            "data": json.loads(row["data"]),
+            "checksum": row["checksum"],
+            "source_path": row["source_path"],
+            "imported_at": row["imported_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_document(self, name: str):
+        row = self.conn.execute("SELECT data FROM documents WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["data"])
+
+    def save_document(self, name: str, data, *, kind: str = "configuration",
+                      source_path: str | None = None, schema_version: int = 1,
+                      checksum: str | None = None, preserve_imported: bool = False) -> dict:
+        timestamp = iso(now_utc())
+        checksum = checksum or data_checksum(data)
+        existing = self.conn.execute("SELECT imported_at FROM documents WHERE name = ?", (name,)).fetchone()
+        imported_at = existing["imported_at"] if existing is not None and preserve_imported else timestamp
+        self.conn.execute(
+            "INSERT INTO documents(name, kind, schema_version, data, checksum, source_path, imported_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, schema_version=excluded.schema_version, "
+            "data=excluded.data, checksum=excluded.checksum, source_path=COALESCE(excluded.source_path, documents.source_path), "
+            "imported_at=excluded.imported_at, updated_at=excluded.updated_at",
+            (name, kind, int(schema_version), canonical_json(data), checksum, source_path, imported_at, timestamp),
+        )
+        if name == "curriculum":
+            self._replace_curriculum_rows(data)
+        return self.get_document_record(name)
+
+    def _replace_curriculum_rows(self, curriculum: dict) -> None:
+        self.conn.execute("DELETE FROM curriculum_subtopics")
+        self.conn.execute("DELETE FROM curriculum_topics")
+        self.conn.execute("DELETE FROM curriculum_subjects")
+        for subject_pos, subject in enumerate(curriculum.get("subjects", [])):
+            self.conn.execute(
+                "INSERT INTO curriculum_subjects(subject_id, position, order_index, data) VALUES (?, ?, ?, ?)",
+                (subject["id"], subject_pos, int(subject.get("order", subject_pos)), canonical_json(subject)),
+            )
+            for topic_pos, topic in enumerate(subject.get("topics", [])):
+                self.conn.execute(
+                    "INSERT INTO curriculum_topics(topic_id, subject_id, position, order_index, data) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (topic["id"], subject["id"], topic_pos, int(topic.get("order", topic_pos)), canonical_json(topic)),
+                )
+                for sub_pos, subtopic in enumerate(topic.get("subtopics", [])):
+                    self.conn.execute(
+                        "INSERT INTO curriculum_subtopics(subtopic_id, subject_id, topic_id, position, tier, "
+                        "safe_practical, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            subtopic["id"], subject["id"], topic["id"], sub_pos,
+                            subtopic.get("tier"), 1 if subtopic.get("safe_practical") else 0,
+                            canonical_json(subtopic),
+                        ),
+                    )
+
+    # -- progress -------------------------------------------------------
+    def get_progress(self) -> dict:
+        state = self.conn.execute("SELECT * FROM progress_state WHERE singleton = 1").fetchone()
+        schema_version = state["schema_version"] if state else 1
+        extra = _loads(state["extra"], {}) if state else {}
+        subtopics = {}
+        rows = self.conn.execute("SELECT subtopic_id, data FROM progress_subtopics ORDER BY position, subtopic_id").fetchall()
+        for row in rows:
+            entry = json.loads(row["data"])
+            history_rows = self.conn.execute(
+                "SELECT data FROM progress_history WHERE subtopic_id = ? ORDER BY position",
+                (row["subtopic_id"],),
+            ).fetchall()
+            if history_rows:
+                entry["history"] = [json.loads(item["data"]) for item in history_rows]
+            subtopics[row["subtopic_id"]] = entry
+        milestones: dict = {}
+        positions: dict[str, int] = {}
+        rows = self.conn.execute("SELECT subject_id, position FROM milestones ORDER BY position, subject_id").fetchall()
+        for row in rows:
+            if row["subject_id"] not in positions:
+                positions[row["subject_id"]] = row["position"]
+                milestones[row["subject_id"]] = {}
+        for row in self.conn.execute(
+            "SELECT subject_id, milestone, data FROM milestones ORDER BY position, subject_id, milestone_position, milestone"
+        ).fetchall():
+            subject_gates = milestones.setdefault(row["subject_id"], {})
+            gate = json.loads(row["data"])
+            attempts = self.conn.execute(
+                "SELECT data FROM milestone_attempts WHERE subject_id = ? AND milestone = ? ORDER BY position",
+                (row["subject_id"], row["milestone"]),
+            ).fetchall()
+            if attempts:
+                gate["attempts"] = [json.loads(item["data"]) for item in attempts]
+            subject_gates[row["milestone"]] = gate
+        # Preserve insertion order of milestone subjects according to stored position.
+        ordered_milestones = {}
+        for subject_row in self.conn.execute(
+            "SELECT subject_id FROM milestones GROUP BY subject_id ORDER BY MIN(position), subject_id"
+        ).fetchall():
+            ordered_milestones[subject_row["subject_id"]] = milestones.get(subject_row["subject_id"], {})
+        result = {
+            "schema_version": schema_version,
+            "subtopics": subtopics,
+            "milestones": ordered_milestones,
+        }
+        for key, value in extra.items():
+            if key not in result:
+                result[key] = value
+        if state and state["updated_at"] is not None:
+            result["updated_at"] = state["updated_at"]
+        return result
+
+    def save_progress(self, progress: dict) -> None:
+        timestamp = iso(now_utc())
+        schema_version = int(progress.get("schema_version", 1) or 1)
+        extra = {
+            key: value for key, value in progress.items()
+            if key not in {"schema_version", "subtopics", "milestones", "updated_at"}
+        }
+        self.conn.execute(
+            "INSERT INTO progress_state(singleton, schema_version, updated_at, extra) VALUES (1, ?, ?, ?) "
+            "ON CONFLICT(singleton) DO UPDATE SET schema_version=excluded.schema_version, "
+            "updated_at=excluded.updated_at, extra=excluded.extra",
+            (schema_version, progress.get("updated_at"), canonical_json(extra)),
+        )
+        existing_ids = {
+            row["subtopic_id"] for row in self.conn.execute("SELECT subtopic_id FROM progress_subtopics").fetchall()
+        }
+        new_ids = set((progress.get("subtopics") or {}).keys())
+        for removed in existing_ids - new_ids:
+            self.conn.execute("DELETE FROM progress_subtopics WHERE subtopic_id = ?", (removed,))
+        for position, (subtopic_id, entry) in enumerate((progress.get("subtopics") or {}).items()):
+            entry = entry if isinstance(entry, dict) else {}
+            data = dict(entry)
+            history_present = "history" in entry
+            history = entry.get("history") or []
+            if history_present or history:
+                data["history"] = history
+            self.conn.execute(
+                "INSERT INTO progress_subtopics(subtopic_id, position, mastery, confidence, study_sessions, "
+                "assessments, last_studied_at, last_assessed_at, last_score, next_review_at, recall_streak, "
+                "lapses, total_hints, archived, dimensions, data, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(subtopic_id) DO UPDATE SET position=excluded.position, mastery=excluded.mastery, "
+                "confidence=excluded.confidence, study_sessions=excluded.study_sessions, assessments=excluded.assessments, "
+                "last_studied_at=excluded.last_studied_at, last_assessed_at=excluded.last_assessed_at, "
+                "last_score=excluded.last_score, next_review_at=excluded.next_review_at, "
+                "recall_streak=excluded.recall_streak, lapses=excluded.lapses, total_hints=excluded.total_hints, "
+                "archived=excluded.archived, dimensions=excluded.dimensions, data=excluded.data, updated_at=excluded.updated_at",
+                (
+                    subtopic_id, position,
+                    float(entry.get("mastery", 0) or 0),
+                    float(entry.get("confidence", 0) or 0),
+                    int(entry.get("study_sessions", 0) or 0),
+                    int(entry.get("assessments", 0) or 0),
+                    entry.get("last_studied_at"), entry.get("last_assessed_at"),
+                    entry.get("last_score"), entry.get("next_review_at"),
+                    int(entry.get("recall_streak", 0) or 0),
+                    int(entry.get("lapses", 0) or 0),
+                    int(entry.get("total_hints", 0) or 0),
+                    1 if entry.get("archived") else 0,
+                    canonical_json(entry.get("dimensions") or {}),
+                    canonical_json(data),
+                    timestamp,
+                ),
+            )
+            self.conn.execute("DELETE FROM progress_history WHERE subtopic_id = ?", (subtopic_id,))
+            for history_position, item in enumerate(history):
+                if not isinstance(item, dict):
+                    item = {}
+                self.conn.execute(
+                    "INSERT INTO progress_history(subtopic_id, position, session_id, timestamp, score, kind, hints, data) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        subtopic_id, history_position, item.get("session_id"), item.get("timestamp"),
+                        item.get("score"), item.get("kind"), item.get("hints"), canonical_json(item),
+                    ),
+                )
+        existing_gate_keys = {
+            (row["subject_id"], row["milestone"])
+            for row in self.conn.execute("SELECT subject_id, milestone FROM milestones").fetchall()
+        }
+        new_gate_keys = {
+            (subject_id, milestone)
+            for subject_id, gates in (progress.get("milestones") or {}).items()
+            if isinstance(gates, dict)
+            for milestone in gates
+        }
+        for subject_id, milestone in existing_gate_keys - new_gate_keys:
+            self.conn.execute("DELETE FROM milestones WHERE subject_id = ? AND milestone = ?", (subject_id, milestone))
+            self.conn.execute(
+                "DELETE FROM milestone_attempts WHERE subject_id = ? AND milestone = ?", (subject_id, milestone)
+            )
+        for subject_position, (subject_id, gates) in enumerate((progress.get("milestones") or {}).items()):
+            if not isinstance(gates, dict):
+                continue
+            for milestone_position, (milestone, gate) in enumerate(gates.items()):
+                gate = gate if isinstance(gate, dict) else {}
+                attempts_present = "attempts" in gate
+                attempts = gate.get("attempts") or []
+                data = dict(gate)
+                if attempts_present or attempts:
+                    data["attempts"] = attempts
+                self.conn.execute(
+                    "INSERT INTO milestones(subject_id, position, milestone_position, milestone, passed, "
+                    "last_result, data) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(subject_id, milestone) DO UPDATE SET position=excluded.position, "
+                    "milestone_position=excluded.milestone_position, passed=excluded.passed, "
+                    "last_result=excluded.last_result, data=excluded.data",
+                    (
+                        subject_id, subject_position, milestone_position, milestone,
+                        1 if gate.get("passed") else 0, gate.get("last_result"), canonical_json(data),
+                    ),
+                )
+                self.conn.execute(
+                    "DELETE FROM milestone_attempts WHERE subject_id = ? AND milestone = ?", (subject_id, milestone)
+                )
+                for attempt_position, attempt in enumerate(attempts):
+                    if not isinstance(attempt, dict):
+                        attempt = {}
+                    self.conn.execute(
+                        "INSERT INTO milestone_attempts(subject_id, milestone, position, timestamp, session_id, score, data) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            subject_id, milestone, attempt_position, attempt.get("timestamp"),
+                            attempt.get("session_id"), attempt.get("score"), canonical_json(attempt),
+                        ),
+                    )
+
+    # -- flashcards -----------------------------------------------------
+    def get_cards(self) -> dict:
+        rows = self.conn.execute("SELECT data FROM flashcards ORDER BY position, id").fetchall()
+        schema = int(self.get_meta("flashcards_schema_version", "1") or 1)
+        return {"schema_version": schema, "cards": [json.loads(row["data"]) for row in rows]}
+
+    def save_cards(self, cards: dict) -> None:
+        timestamp = iso(now_utc())
+        self.set_meta("flashcards_schema_version", str(int(cards.get("schema_version", 1) or 1)))
+        card_list = cards.get("cards") or []
+        existing_ids = {row["id"] for row in self.conn.execute("SELECT id FROM flashcards").fetchall()}
+        new_ids = {card.get("id") for card in card_list if isinstance(card, dict)}
+        for removed in existing_ids - new_ids:
+            self.conn.execute("DELETE FROM flashcards WHERE id = ?", (removed,))
+        for position, card in enumerate(card_list):
+            if not isinstance(card, dict) or not card.get("id"):
+                continue
+            self.conn.execute(
+                "INSERT INTO flashcards(id, position, target, front, back, created_at, due_at, interval_days, "
+                "streak, last_score, last_reviewed_at, data, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET position=excluded.position, target=excluded.target, "
+                "front=excluded.front, back=excluded.back, created_at=excluded.created_at, due_at=excluded.due_at, "
+                "interval_days=excluded.interval_days, streak=excluded.streak, last_score=excluded.last_score, "
+                "last_reviewed_at=excluded.last_reviewed_at, data=excluded.data, updated_at=excluded.updated_at",
+                (
+                    card["id"], position, _text(card.get("target")), _text(card.get("front")),
+                    _text(card.get("back")), card.get("created_at"), card.get("due_at"),
+                    card.get("interval_days"), card.get("streak"), card.get("last_score"),
+                    card.get("last_reviewed_at"), canonical_json(card), timestamp,
+                ),
+            )
+
+    # -- events ---------------------------------------------------------
+    def _event_dict(self, row: sqlite3.Row) -> dict:
+        return {
+            "event_id": row["event_id"],
+            "timestamp": row["timestamp"],
+            "type": row["type"],
+            "message": row["message"],
+            "session_id": row["session_id"],
+            "mode": row["mode"],
+            "targets": _loads(row["targets"], []),
+            "subjects": _loads(row["subjects"], []),
+            "data": _loads(row["data"], {}),
+        }
+
+    def list_events(self) -> list[dict]:
+        return [
+            self._event_dict(row)
+            for row in self.conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+        ]
+
+    def get_session_events(self, session_id: str) -> list[dict]:
+        return [
+            self._event_dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM events WHERE session_id = ? ORDER BY seq", (session_id,)
+            ).fetchall()
+        ]
+
+    def get_event(self, event_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
+        return self._event_dict(row) if row is not None else None
+
+    def insert_event(self, event: dict, transaction_id: str | None = None) -> dict:
+        values = {
+            "event_id": event.get("event_id") or uuid.uuid4().hex[:12],
+            "timestamp": event.get("timestamp") or iso(now_utc()),
+            "type": event.get("type") or "event",
+            "message": event.get("message") or "",
+            "session_id": event.get("session_id"),
+            "mode": event.get("mode") or "standalone",
+            "targets": event.get("targets") or [],
+            "subjects": event.get("subjects") or [],
+            "data": event.get("data") or {},
+        }
+        self.conn.execute(
+            "INSERT INTO events(event_id, timestamp, type, message, session_id, mode, targets, subjects, data, transaction_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                values["event_id"], values["timestamp"], values["type"], values["message"],
+                values["session_id"], values["mode"], canonical_json(values["targets"]),
+                canonical_json(values["subjects"]), canonical_json(values["data"]), transaction_id,
+            ),
+        )
+        # Return the canonical event dict shape while preserving normalized fields.
+        return {
+            "event_id": values["event_id"],
+            "timestamp": values["timestamp"],
+            "type": values["type"],
+            "message": values["message"],
+            "session_id": values["session_id"],
+            "mode": values["mode"],
+            "targets": values["targets"],
+            "subjects": values["subjects"],
+            "data": values["data"],
+        }
+
+    # -- sessions -------------------------------------------------------
+    def _session_dict(self, row: sqlite3.Row) -> dict:
+        record = json.loads(row["data"])
+        events = self.get_session_events(row["id"])
+        ordered = {}
+        inserted = False
+        for key, value in record.items():
+            ordered[key] = value
+            if key == "segments":
+                ordered["events"] = events
+                inserted = True
+        if not inserted:
+            ordered["events"] = events
+        return ordered
+
+    def list_sessions(self) -> list[dict]:
+        return [
+            self._session_dict(row)
+            for row in self.conn.execute("SELECT * FROM sessions ORDER BY position, id").fetchall()
+        ]
+
+    def get_session(self, session_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        return self._session_dict(row) if row is not None else None
+
+    def save_session(self, session: dict) -> dict:
+        timestamp = iso(now_utc())
+        session_id = session.get("id")
+        if not session_id:
+            raise StoreError("session is missing stable id")
+        events = session.get("events") or []
+        normalized_events = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            normalized = dict(event)
+            normalized.setdefault("event_id", uuid.uuid4().hex[:12])
+            normalized.setdefault("timestamp", timestamp)
+            normalized.setdefault("type", "event")
+            normalized.setdefault("message", "")
+            normalized.setdefault("session_id", session_id)
+            normalized.setdefault("mode", session.get("mode", "standalone"))
+            normalized.setdefault("targets", [])
+            normalized.setdefault("subjects", [])
+            normalized.setdefault("data", {})
+            event.update(normalized)
+            normalized_events.append(normalized)
+            if self.get_event(normalized["event_id"]) is None:
+                transaction_id = getattr(self, "transaction_id", None)
+                inserted = self.insert_event(normalized, transaction_id=transaction_id)
+                if hasattr(self, "event_ids") and inserted["event_id"] not in self.event_ids:
+                    self.event_ids.append(inserted["event_id"])
+        record = {key: value for key, value in session.items() if key != "events"}
+        existing = self.conn.execute("SELECT position FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if existing is not None:
+            position = existing["position"]
+        else:
+            row = self.conn.execute("SELECT COALESCE(MAX(position), -1) + 1 AS next FROM sessions").fetchone()
+            position = int(row["next"])
+        self.conn.execute(
+            "INSERT INTO sessions(id, position, path, schema_version, mode, owner, targets, status, started_at, "
+            "ended_at, closed_at, active_seconds, wall_seconds, summary, segments, time_corrections, data, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET position=excluded.position, path=excluded.path, "
+            "schema_version=excluded.schema_version, mode=excluded.mode, owner=excluded.owner, "
+            "targets=excluded.targets, status=excluded.status, started_at=excluded.started_at, "
+            "ended_at=excluded.ended_at, closed_at=excluded.closed_at, active_seconds=excluded.active_seconds, "
+            "wall_seconds=excluded.wall_seconds, summary=excluded.summary, segments=excluded.segments, "
+            "time_corrections=excluded.time_corrections, data=excluded.data, updated_at=excluded.updated_at",
+            (
+                session_id, position, str(session.get("path") or f"sessions/{session_id}.json"),
+                session.get("schema_version"), session.get("mode") or "learn", session.get("owner"),
+                canonical_json(session.get("targets") or []), session.get("status") or "active",
+                session.get("started_at"), session.get("ended_at"), session.get("closed_at"),
+                session.get("active_seconds"), session.get("wall_seconds"), session.get("summary"),
+                canonical_json(session.get("segments") or []),
+                canonical_json(session["time_corrections"]) if "time_corrections" in session else None,
+                canonical_json(record), timestamp,
+            ),
+        )
+        return session
+
+    # -- current session pointer ---------------------------------------
+    def get_current_session_pointer(self) -> dict:
+        row = self.conn.execute("SELECT * FROM current_session WHERE singleton = 1").fetchone()
+        if row is None or not row["session_id"]:
+            return {"active": None}
+        return {"active": {"id": row["session_id"], "path": row["path"]}}
+
+    def set_current_session(self, session: dict | None) -> None:
+        timestamp = iso(now_utc())
+        session_id = session.get("id") if session else None
+        path = session.get("path") if session else None
+        self.conn.execute(
+            "INSERT INTO current_session(singleton, session_id, path, updated_at) VALUES (1, ?, ?, ?) "
+            "ON CONFLICT(singleton) DO UPDATE SET session_id=excluded.session_id, path=excluded.path, "
+            "updated_at=excluded.updated_at",
+            (session_id, path, timestamp),
+        )
+
+    # -- glossaries -----------------------------------------------------
+    def list_glossary_subjects(self) -> list[str]:
+        return [
+            row["subject_id"]
+            for row in self.conn.execute("SELECT subject_id FROM glossaries ORDER BY subject_id").fetchall()
+        ]
+
+    def get_glossary(self, subject_id: str) -> dict | None:
+        row = self.conn.execute("SELECT data FROM glossaries WHERE subject_id = ?", (subject_id,)).fetchone()
+        return json.loads(row["data"]) if row is not None else None
+
+    def save_glossary(self, subject_id: str, data: dict) -> None:
+        timestamp = iso(now_utc())
+        schema_version = int(data.get("schema_version", 1) or 1)
+        self.conn.execute(
+            "INSERT INTO glossaries(subject_id, schema_version, data, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(subject_id) DO UPDATE SET schema_version=excluded.schema_version, "
+            "data=excluded.data, updated_at=excluded.updated_at",
+            (subject_id, schema_version, canonical_json(data), timestamp),
+        )
+        self.conn.execute("DELETE FROM glossary_terms WHERE subject_id = ?", (subject_id,))
+        for position, entry in enumerate(data.get("terms") or []):
+            if not isinstance(entry, dict):
+                continue
+            term = entry.get("term") or ""
+            term_key = term.strip().casefold()
+            introduced = entry.get("introduced_in") if isinstance(entry.get("introduced_in"), dict) else {}
+            self.conn.execute(
+                "INSERT INTO glossary_terms(subject_id, position, term_key, term, definition, tier, card_id, "
+                "introduced_subtopic, introduced_session_id, introduced_timestamp, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    subject_id, position, term_key, term, entry.get("definition") or "",
+                    entry.get("tier") or "", entry.get("card_id"),
+                    introduced.get("subtopic"), introduced.get("session_id"),
+                    introduced.get("timestamp"), canonical_json(entry),
+                ),
+            )
+            for child_position, alias in enumerate(entry.get("aliases") or []):
+                if isinstance(alias, str):
+                    self.conn.execute(
+                        "INSERT INTO glossary_aliases(subject_id, term_position, position, alias) VALUES (?, ?, ?, ?)",
+                        (subject_id, position, child_position, alias),
+                    )
+            for child_position, item in enumerate(entry.get("avoid") or []):
+                if isinstance(item, dict):
+                    self.conn.execute(
+                        "INSERT INTO glossary_avoid(subject_id, term_position, position, term, why) VALUES (?, ?, ?, ?, ?)",
+                        (
+                            subject_id, position, child_position,
+                            item.get("term") or "", item.get("why") or "",
+                        ),
+                    )
+            for child_position, source_id in enumerate(entry.get("source_ids") or []):
+                if isinstance(source_id, str):
+                    self.conn.execute(
+                        "INSERT INTO glossary_sources(subject_id, term_position, position, source_id) VALUES (?, ?, ?, ?)",
+                        (subject_id, position, child_position, source_id),
+                    )
+            for child_position, used in enumerate(entry.get("used_in") or []):
+                if isinstance(used, str):
+                    self.conn.execute(
+                        "INSERT INTO glossary_used_in(subject_id, term_position, position, subtopic_id) VALUES (?, ?, ?, ?)",
+                        (subject_id, position, child_position, used),
+                    )
+
+
+class Transaction(Repository):
+    """Repository bound to an open immediate transaction."""
+
+    def __init__(self, conn: sqlite3.Connection, store: "StudyStore", *, transaction_id: str,
+                 kind: str, idempotency_key: str | None = None, metadata: dict | None = None):
+        super().__init__(conn, store)
+        self.transaction_id = transaction_id
+        self.kind = kind
+        self.idempotency_key = idempotency_key
+        self.metadata = metadata or {}
+        self.event_ids: list[str] = []
+        self.state_version: int | None = None
+        self.commit_result: dict | None = None
+
+    def append_event(self, event: dict) -> dict:
+        existing = self.get_event(event.get("event_id")) if event.get("event_id") else None
+        if existing is not None:
+            if existing["event_id"] not in self.event_ids:
+                self.event_ids.append(existing["event_id"])
+            return existing
+        inserted = self.insert_event(event, transaction_id=self.transaction_id)
+        if inserted["event_id"] not in self.event_ids:
+            self.event_ids.append(inserted["event_id"])
+        return inserted
+
+
+@dataclass
+class TransactionContext:
+    """Public handle returned by :meth:`StudyStore.transaction`."""
+
+    store: "StudyStore"
+    conn: sqlite3.Connection
+    tx: Transaction
+    _repository: Repository | None = None
+
+    @property
+    def transaction_id(self) -> str:
+        return self.tx.transaction_id
+
+    @property
+    def event_ids(self) -> list[str]:
+        return self.tx.event_ids
+
+    @property
+    def state_version(self) -> int | None:
+        return self.tx.state_version
+
+    @property
+    def commit_result(self) -> dict | None:
+        return self.tx.commit_result
+
+    def __getattr__(self, name):
+        return getattr(self.tx, name)
+
+
+class StudyStore:
+    """Repository and transaction gateway for ``state/study.db``."""
+
+    def __init__(self, root: Path, *, initialize: bool = True, db_path: Path | None = None,
+                 busy_timeout_ms: int = 30000):
+        self.root = Path(root)
+        self.db_path = Path(db_path) if db_path is not None else self.root / DEFAULT_DB_RELATIVE
+        self.busy_timeout_ms = busy_timeout_ms
+        self.last_commit: dict | None = None
+        if initialize:
+            if not self.db_path.exists():
+                from .migration import bootstrap_database
+                bootstrap_database(self.root, db_path=self.db_path)
+            self.apply_migrations()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=self.busy_timeout_ms / 1000.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    def _close(self, conn: sqlite3.Connection) -> None:
+        conn.close()
+
+    def checkpoint(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.DatabaseError:
+            pass
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _read_connection(self):
+        conn = self._connect()
+        try:
+            yield Repository(conn, self)
+        finally:
+            self._close(conn)
+
+    def _existing_migrations(self, conn: sqlite3.Connection) -> set[int]:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if row is None:
+            return set()
+        return {
+            row["version"]
+            for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+
+    def apply_migrations(self) -> list[int]:
+        latest_known = max(version for version, _, _ in SCHEMA_MIGRATIONS)
+        conn = self._connect()
+        applied: list[int] = []
+        try:
+            existing = self._existing_migrations(conn)
+            if existing and max(existing) > latest_known:
+                raise StoreError(
+                    f"database schema version {max(existing)} is newer than supported {latest_known}"
+                )
+            if all(version in existing for version, _, _ in SCHEMA_MIGRATIONS) and existing:
+                return []
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)"
+            )
+            existing = {
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            for version, name, sql in SCHEMA_MIGRATIONS:
+                if version in existing:
+                    continue
+                for statement in (part.strip() for part in sql.split(";")):
+                    if statement:
+                        conn.execute(statement)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (version, name, hashlib.sha256(sql.encode("utf-8")).hexdigest(), iso(now_utc())),
+                )
+                applied.append(version)
+            now = iso(now_utc())
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('created_at', ?)", (now,))
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES ('updated_at', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (now,),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._close(conn)
+        return applied
+
+    def schema_version(self) -> int:
+        with self._read_connection() as repo:
+            row = repo.conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
+            return int(row["version"] or 0)
+
+    def state_version(self) -> int:
+        with self._read_connection() as repo:
+            return repo.get_state_version()
+
+    # -- reads ----------------------------------------------------------
+    def get_meta(self, key: str, default: str | None = None):
+        with self._read_connection() as repo:
+            return repo.get_meta(key, default)
+
+    def get_document(self, name: str):
+        with self._read_connection() as repo:
+            return repo.get_document(name)
+
+    def get_document_record(self, name: str):
+        with self._read_connection() as repo:
+            return repo.get_document_record(name)
+
+    def get_progress(self) -> dict:
+        with self._read_connection() as repo:
+            return repo.get_progress()
+
+    def get_cards(self) -> dict:
+        with self._read_connection() as repo:
+            return repo.get_cards()
+
+    def get_state_snapshot(self) -> dict:
+        """Read config documents, progress, and cards from one consistent snapshot."""
+        with self._read_connection() as repo:
+            repo.conn.execute("BEGIN")
+            try:
+                documents = {
+                    name: repo.get_document(name)
+                    for name in ("curriculum", "policy")
+                }
+                progress = repo.get_progress()
+                cards = repo.get_cards()
+            finally:
+                repo.conn.rollback()
+        return {"documents": documents, "progress": progress, "cards": cards}
+
+    def list_sessions(self) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_sessions()
+
+    def get_session(self, session_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_session(session_id)
+
+    def get_current_session_pointer(self) -> dict:
+        with self._read_connection() as repo:
+            return repo.get_current_session_pointer()
+
+    def list_events(self) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_events()
+
+    def get_session_events(self, session_id: str) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.get_session_events(session_id)
+
+    def list_glossary_subjects(self) -> list[str]:
+        with self._read_connection() as repo:
+            return repo.list_glossary_subjects()
+
+    def get_glossary(self, subject_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_glossary(subject_id)
+
+    def list_transactions(self, limit: int = 100) -> list[dict]:
+        with self._read_connection() as repo:
+            rows = repo.conn.execute(
+                "SELECT * FROM transactions ORDER BY state_version DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [
+                {
+                    "transaction_id": row["transaction_id"],
+                    "idempotency_key": row["idempotency_key"],
+                    "kind": row["kind"],
+                    "state_version": row["state_version"],
+                    "created_at": row["created_at"],
+                    "event_ids": json.loads(row["event_ids"]),
+                    "result": _loads(row["result_json"], None),
+                    "metadata": _loads(row["metadata"], {}),
+                }
+                for row in rows
+            ]
+
+    # -- direct repository writes (single transaction each) -------------
+    def save_document(self, name: str, data, **kwargs) -> dict:
+        result = {}
+        def callback(tx):
+            result["document"] = tx.save_document(name, data, **kwargs)
+            return result["document"]
+        commit = self.execute_transaction("save_document", callback)
+        return commit["result"]
+
+    def save_progress(self, progress: dict) -> dict:
+        commit = self.execute_transaction("save_progress", lambda tx: tx.save_progress(progress))
+        return commit
+
+    def save_cards(self, cards: dict) -> dict:
+        commit = self.execute_transaction("save_cards", lambda tx: tx.save_cards(cards))
+        return commit
+
+    def save_session(self, session: dict) -> dict:
+        commit = self.execute_transaction("save_session", lambda tx: tx.save_session(session))
+        return commit
+
+    def save_glossary(self, subject_id: str, data: dict) -> dict:
+        commit = self.execute_transaction(
+            "save_glossary", lambda tx: tx.save_glossary(subject_id, data)
+        )
+        return commit
+
+    def set_current_session(self, session: dict | None) -> dict:
+        commit = self.execute_transaction("set_current_session", lambda tx: tx.set_current_session(session))
+        return commit
+
+    def append_event(self, event: dict) -> dict:
+        commit = self.execute_transaction("append_event", lambda tx: tx.append_event(event))
+        return commit
+
+    # -- transactions ---------------------------------------------------
+    def _new_transaction_id(self) -> str:
+        return f"txn-{uuid.uuid4().hex[:16]}"
+
+    def _commit(self, conn: sqlite3.Connection, tx: Transaction, result) -> dict:
+        try:
+            result_json = canonical_json(result)
+        except (TypeError, ValueError) as error:
+            raise StoreError(f"transaction result is not JSON serializable: {error}") from error
+        state_version = int(conn.execute(
+            "SELECT value FROM meta WHERE key = 'state_version'"
+        ).fetchone()["value"]) + 1
+        now = iso(now_utc())
+        tx.state_version = state_version
+        conn.execute(
+            "UPDATE meta SET value = ? WHERE key = 'updated_at'", (now,)
+        )
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('state_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(state_version),),
+        )
+        conn.execute(
+            "INSERT INTO transactions(transaction_id, idempotency_key, kind, state_version, created_at, "
+            "event_ids, result_json, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                tx.transaction_id, tx.idempotency_key, tx.kind, state_version, now,
+                canonical_json(tx.event_ids), result_json, canonical_json(tx.metadata),
+            ),
+        )
+        conn.commit()
+        commit_result = {
+            "transaction_id": tx.transaction_id,
+            "idempotency_key": tx.idempotency_key,
+            "kind": tx.kind,
+            "event_ids": list(tx.event_ids),
+            "state_version": state_version,
+            "committed_at": now,
+            "result": result,
+            "replayed": False,
+        }
+        tx.commit_result = commit_result
+        self.last_commit = commit_result
+        return commit_result
+
+    def _replay(self, row: sqlite3.Row, kind: str) -> dict:
+        event_ids = _loads(row["event_ids"], [])
+        result = _loads(row["result_json"], None)
+        commit_result = {
+            "transaction_id": row["transaction_id"],
+            "idempotency_key": row["idempotency_key"],
+            "kind": row["kind"],
+            "event_ids": event_ids,
+            "state_version": row["state_version"],
+            "committed_at": row["created_at"],
+            "result": result,
+            "replayed": True,
+        }
+        self.last_commit = commit_result
+        return commit_result
+
+    @contextmanager
+    def transaction(self, kind: str = "mutation", *, idempotency_key: str | None = None,
+                    metadata: dict | None = None):
+        """Context manager for a single immediate transaction.
+
+        On normal exit the transaction commits and increments the state version;
+        on any exception all writes roll back.
+        """
+        conn = self._connect()
+        transaction_id = self._new_transaction_id()
+        tx = Transaction(
+            conn, self, transaction_id=transaction_id, kind=kind,
+            idempotency_key=idempotency_key, metadata=metadata,
+        )
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if idempotency_key:
+                existing = conn.execute(
+                    "SELECT * FROM transactions WHERE idempotency_key = ?", (idempotency_key,)
+                ).fetchone()
+                if existing is not None:
+                    if existing["kind"] != kind:
+                        raise StoreError(
+                            f"request id {idempotency_key!r} was already used for {existing['kind']!r}, "
+                            f"not {kind!r}"
+                        )
+                    tx.replayed = True
+                    context = TransactionContext(store=self, conn=conn, tx=tx)
+                    yield context
+                    conn.rollback()
+                    replay = self._replay(existing, kind)
+                    tx.commit_result = replay
+                    tx.state_version = replay["state_version"]
+                    return
+            context = TransactionContext(store=self, conn=conn, tx=tx)
+            yield context
+            self._commit(conn, tx, None)
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            self._close(conn)
+
+    def execute_transaction(self, kind: str, callback, *, idempotency_key: str | None = None,
+                            metadata: dict | None = None) -> dict:
+        """Run ``callback(tx)`` inside one transaction with retry/idempotency support.
+
+        Returns a structured commit result containing ``transaction_id``,
+        ``event_ids``, ``state_version``, ``committed_at`` and ``result``.
+        Reusing ``idempotency_key`` returns the stored commit result with
+        ``replayed=True`` and performs no new writes.
+        """
+        conn = self._connect()
+        transaction_id = self._new_transaction_id()
+        tx = Transaction(
+            conn, self, transaction_id=transaction_id, kind=kind,
+            idempotency_key=idempotency_key, metadata=metadata,
+        )
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if idempotency_key:
+                existing = conn.execute(
+                    "SELECT * FROM transactions WHERE idempotency_key = ?", (idempotency_key,)
+                ).fetchone()
+                if existing is not None:
+                    conn.rollback()
+                    if existing["kind"] != kind:
+                        raise StoreError(
+                            f"request id {idempotency_key!r} was already used for {existing['kind']!r}, "
+                            f"not {kind!r}"
+                        )
+                    return self._replay(existing, kind)
+            result = callback(tx)
+            return self._commit(conn, tx, result)
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            self._close(conn)
+
+    def integrity_check(self) -> list[str]:
+        with self._read_connection() as repo:
+            errors: list[str] = []
+            row = repo.conn.execute("PRAGMA integrity_check").fetchone()
+            if row is None or row[0] != "ok":
+                errors.append(f"sqlite integrity_check failed: {row[0] if row else 'unknown'}")
+            foreign = repo.conn.execute("PRAGMA foreign_key_check").fetchall()
+            if foreign:
+                errors.append(f"sqlite foreign_key_check reported {len(foreign)} violation(s)")
+            return errors

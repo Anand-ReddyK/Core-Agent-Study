@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .common import atomic_text, blank_progress, iso, load_json, now_utc, parse_time
+from .common import atomic_text, blank_progress, iso, now_utc, parse_time
 
 
 class DashboardMixin:
@@ -40,6 +40,7 @@ class DashboardMixin:
         return [daily[day] for day in sorted(daily)]
 
     def dashboard_payload(self) -> dict:
+        self._refresh_state_from_store()
         subjects = [self.subject_summary(subject) for subject in sorted(self.curriculum["subjects"], key=lambda item: item["order"])]
         topics = []
         for subject, topic, subtopic in self.index.values():
@@ -66,15 +67,19 @@ class DashboardMixin:
             "time_corrections": self.time_corrections(),
             "policy": {"idle_gap_minutes": self.policy.get("session", {}).get("idle_gap_minutes")},
             "artifacts": lessons, "source_links": self.source_links(),
-            "current_session": load_json(self.current_path, {"active": None})["active"],
+            "current_session": self.current_session_pointer().get("active"),
         }
 
     def generate_dashboard(self) -> Path:
-        path = self.root / self.policy["artifacts"]["generated_data_path"]
-        payload = self.dashboard_payload()
-        atomic_text(path, "window.STUDY_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n")
-        self.generate_glossary_pages()
-        return path
+        if self._active_tx is not None:
+            return self.root / self.policy["artifacts"]["generated_data_path"]
+        with self._export_lock():
+            self._refresh_state_from_store()
+            path = self.root / self.policy["artifacts"]["generated_data_path"]
+            payload = self.dashboard_payload()
+            atomic_text(path, "window.STUDY_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n")
+            self.generate_glossary_pages()
+            return path
 
     def generate_flashcards_data(self) -> Path:
         """Regenerate the flashcards practice page's data file after any state
@@ -82,9 +87,12 @@ class DashboardMixin:
         missing inputs; the generator only warns for absent source files."""
         import generate_flashcards_data
 
+        if self._active_tx is not None:
+            return self.root / "artifacts/flashcards-data.js"
         return generate_flashcards_data.generate(self.root)
 
     def status_text(self) -> str:
+        self._refresh_state_from_store()
         lines = []
         for subject in sorted(self.curriculum["subjects"], key=lambda item: item["order"]):
             summary = self.subject_summary(subject)

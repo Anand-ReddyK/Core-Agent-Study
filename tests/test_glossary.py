@@ -441,7 +441,7 @@ class GlossaryTestCase(unittest.TestCase):
                 },
             ],
         }
-        write_json(self.root / "glossary/os.json", bad)
+        self.study.store.save_glossary("os", bad)
         errors = self.study.validate()
         joined = "\n".join(errors)
         for expected in (
@@ -464,11 +464,11 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("glossary/os.json", err)
 
-        # Unknown subject file and subject/filename mismatch are rejected.
-        write_json(self.root / "glossary/foo.json", {"schema_version": 1, "subject": "foo", "terms": []})
+        # Unknown subject record and subject/filename mismatch are rejected.
+        self.study.store.save_glossary("foo", {"schema_version": 1, "subject": "foo", "terms": []})
         joined = "\n".join(self.study.validate())
         self.assertIn("glossary/foo.json: unknown subject foo", joined)
-        write_json(self.root / "glossary/foo.json", {"schema_version": 1, "subject": "os", "terms": []})
+        self.study.store.save_glossary("foo", {"schema_version": 1, "subject": "os", "terms": []})
         joined = "\n".join(self.study.validate())
         self.assertIn("glossary/foo.json: subject 'os' does not match filename subject 'foo'", joined)
 
@@ -491,7 +491,7 @@ class GlossaryTestCase(unittest.TestCase):
         def validate_with(edit):
             data = json.loads(json.dumps(valid))
             edit(data["terms"][0])
-            write_json(self.root / "glossary/db.json", data)
+            self.study.store.save_glossary("db", data)
             return "\n".join(self.study.validate())
 
         self.assertEqual(validate_with(lambda entry: None), "")

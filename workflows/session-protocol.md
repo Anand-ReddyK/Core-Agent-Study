@@ -5,7 +5,7 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 ## Before starting
 
 1. Read `resources.md` when creating or modifying content.
-2. Run `python3 scripts/study.py status` and inspect `state/current_session.json` through `python3 scripts/study.py current`.
+2. Run `python3 scripts/study.py status` and inspect the active session through `python3 scripts/study.py current` (authoritative state lives in `state/study.db`; `state/current_session.json` is a derived export).
 3. If a session is active or paused, offer to resume it or close it as interrupted. Do not silently start another.
 4. Run `python3 scripts/study.py suggest --available-minutes <minutes>` when the next action is not explicit.
 5. Start with the appropriate mode and stable subtopic IDs. Use `--help` for command syntax.

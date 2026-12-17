@@ -1,6 +1,6 @@
 # Learning Rulebook
 
-`policy.json` stores every numeric threshold and weight. This file explains when and why actions occur; keep exact values there rather than duplicating them here.
+`policy.json` stores every numeric threshold and weight as an authoring input (imported into `state/study.db` by `study.py sync`, which is authoritative after import). This file explains when and why actions occur; keep exact values there rather than duplicating them here.
 
 ## Depth lock
 
@@ -62,7 +62,7 @@ Every learning, revision, external-study, and interview session uses the recorde
 - `pause` and `resume` close/open timing segments.
 - `finish` closes the session, calculates active seconds, updates study recency, validates state, and refreshes dashboard data.
 
-The session file is the detailed record; `state/activity.jsonl` is the cross-session learning graph. Progress is current derived state, not a replacement for history.
+SQLite (`state/study.db`) is the authoritative store for session records, the cross-session event graph, and progress. The session JSON files and `state/activity.jsonl` are derived exports containing the same event IDs. Progress is current derived state, not a replacement for history.
 
 ## Engaged time and corrections
 
@@ -70,22 +70,22 @@ Active time measures engagement, not wall-clock. Within a session, each gap betw
 
 External study is a declared duration and is never recomputed.
 
-Recorded time can be corrected without rewriting history. `retime` appends a `time_correction` event carrying the old value, the new value, and the reason, and the session file keeps a `time_corrections` list. The dashboard and anomaly totals use the newest correction for a session. `retime --all` recomputes every closed session under the current idle-gap cap and appends a correction wherever the value changes.
+Recorded time can be corrected without rewriting history. `retime` appends a `time_correction` event carrying the old value, the new value, and the reason, and the session record keeps a `time_corrections` list. Each correction commits with its session update in one SQLite transaction; `retime --all` commits all corrections/events together. The dashboard and anomaly totals use the newest correction for a session. `retime --all` recomputes every closed session under the current idle-gap cap and appends a correction wherever the value changes.
 
 ## Review scheduling
 
-A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json`.
+A scored retrieval schedules its next review using the base interval for its score. Consecutive successful recalls expand the interval up to the configured cap; weak recalls shorten it. Exact intervals and multipliers live in `policy.json` (imported into the SQLite policy document).
 
 ## Glossary and terminology
 
-Each subject maintains an authoritative glossary in `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`). It records vocabulary exposure only: adding, using, or viewing glossary entries never changes mastery, progress, or recommendations.
+Each subject maintains an authoritative glossary in `state/study.db` (`db`, `oop`, `os`, `cn`), exported to `glossary/<subject>.json`. It records vocabulary exposure only: adding, using, or viewing glossary entries never changes mastery, progress, or recommendations.
 
 - One canonical entry per term per subject (case-insensitive); the same term may appear in different subjects.
 - Every entry has a 1–2 sentence subject-specific definition, a tier (`must-know`, `recognise`, `incidental`), valid `source_ids`, `introduced_in` provenance, and `used_in` subtopics. `aliases` are genuinely accepted equivalents; `avoid` lists discouraged substitutes with a `why`. An optional `card_id` links a flashcard without merging the two records.
 - Terminology tiers still govern teaching: recognise-tier terms keep one-line definition flashcards prefixed `Terminology (good to know):`; they are not scored alone.
 - `learn` and `revise` may add terms during an active session covering the target and may mark reuse with `glossary use`. `interview`, `coach`, and `syllabus` are read-only for glossary content.
 - Canonical terms, aliases, and avoid guidance shape agent prompts and explanations. Avoided wording may be corrected gently during learning. **Interview scoring never considers glossary terms or wording** — neither credit nor penalty; only conceptual accuracy, reasoning, and application count.
-- Generated pages in `artifacts/glossaries/` are derived views of the JSON and must not be hand-edited. Changes are validated by `validate` and tests.
+- Generated pages in `artifacts/glossaries/` are derived views of the SQLite records and must not be hand-edited. Changes are validated by `validate` and tests.
 
 ## Dashboard anomalies
 

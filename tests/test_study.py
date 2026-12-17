@@ -185,6 +185,7 @@ class StudyTestCase(unittest.TestCase):
         self.study.log_activity(None, "external_study", "Later study", [TARGET], {"minutes": 30}, "2026-01-02T12:00:00Z")
         self.study.log_activity(None, "assessment", "Scored retrieval", [TARGET], {"score": 3}, "2026-01-02T12:30:00Z")
         self.study.policy["activity"]["maximum_recent_events_in_dashboard"] = 1
+        self.study.store.save_document("policy", self.study.policy)
 
         payload = self.study.dashboard_payload()
         self.assertEqual(len(payload["activity"]), 1)
@@ -357,7 +358,7 @@ class StudyTestCase(unittest.TestCase):
             ],
             "summary": "Recorded before the idle-gap cap existed",
         }
-        write_json(self.root / legacy["path"], legacy)
+        self.study.write_session(legacy)
         external = self.study.external([TARGET], 45, "Read a chapter")
         results = self.study.retime(None, None, "", True)
         self.assertTrue(any(item["session_id"] == legacy["id"] and item["changed"] for item in results))

@@ -57,11 +57,11 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 
 ## Per-subject glossary
 
-Each subject has an authoritative terminology file at `glossary/<subject>.json` (`db`, `oop`, `os`, `cn`). It defines canonical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes with reasons, source IDs, and where each term was introduced/used. It records vocabulary exposure only — never mastery or progress.
+Each subject has an authoritative glossary in `state/study.db` (`db`, `oop`, `os`, `cn`), exported as `glossary/<subject>.json`. It defines canonical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes with reasons, source IDs, and where each term was introduced/used. It records vocabulary exposure only — never mastery or progress.
 
 Agents read the compact glossaries at the start of a relevant session, reuse canonical terms, and define any unlisted technical term briefly inline on first use. `learn` records newly taught terms with `study.py glossary add`; `revise` may repair or add missed terms; both can record reuse with `glossary use`. `interview`, `coach`, and `syllabus` only read the glossary. During interviews, wording is never scored: only conceptual accuracy matters.
 
-Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Regenerate them from glossary JSON; do not hand-edit generated pages.
+Generated HTML views live at `artifacts/glossaries/<subject>.html` and are linked from the dashboard. They use the Sketch Notebook lesson style with search/filter and expandable alias/avoid chips. Regenerate them from the SQLite glossary records; do not hand-edit generated pages or compatibility exports. See `STORAGE.md` for storage boundaries and rollback.
 
 ## Example study-flow roadmaps
 
@@ -124,7 +124,7 @@ These are illustrative sequences, not mandatory scripts. `coach` can skip, reord
 - `learn`, `revise`, and `interview` own timestamped sessions through `python3 scripts/study.py`.
 - Scored retrieval, explanation, application, and problem-solving update evidence; hints and weak answers remain visible.
 - Notes, flashcards, artifacts, sessions, and activity are separate records with different purposes.
-- `glossary/<subject>.json` records terminology introduction/exposure (with sources and provenance), not mastery evidence or scores.
+- `state/study.db` holds structured state and glossaries; `glossary/<subject>.json` is a compatibility export recording terminology introduction/exposure (with sources and provenance), not mastery evidence or scores.
 - `visualize` can log artifact creation but never mastery by itself.
 - `coach` can refresh the dashboard and study recency context without manufacturing learning evidence.
 - `syllabus` changes curriculum structure, not historical scores.

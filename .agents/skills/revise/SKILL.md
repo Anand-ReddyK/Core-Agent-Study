@@ -9,7 +9,7 @@ Use retrieval first and reading second. Revision is shorter and more targeted th
 
 ## Workflow
 
-1. Read `resources.md`, `workflows/session-protocol.md`, relevant notes, and `state/flashcards.json` through the CLI.
+1. Read `resources.md`, `workflows/session-protocol.md`, relevant notes, and flashcards through the CLI (`due-cards`); structured state lives in `state/study.db` and JSON files are derived exports.
 2. Get due material with `python3 scripts/study.py due-cards`. If the user names a topic, prioritize its notes and weak evidence even when its cards are not due.
 3. Read the compact glossary index for the subject(s) in scope before retrieving:
    ```bash

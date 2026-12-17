@@ -4,3 +4,6 @@ __pycache__/
 
 # Impeccable screenshot reviews — working aids only, never committed
 .impeccable/shots*/
+state/.study-export.lock
+state/study.db-wal
+state/study.db-shm
