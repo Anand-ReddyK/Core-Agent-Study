@@ -515,10 +515,7 @@ class PreflightMixin:
 
     def _preflight_glossary(self, target: str, prerequisite_ids: list[str]) -> dict:
         subject_id = self.index[target][0]["id"]
-        if self._active_tx is not None:
-            data = self._active_tx.get_glossary(subject_id)
-        else:
-            data = self.store.get_glossary(subject_id)
+        data = self.visible_glossary(subject_id)
         terms = []
         for entry in (data or {}).get("terms", []):
             if not isinstance(entry, dict) or not isinstance(entry.get("term"), str):
@@ -559,26 +556,27 @@ class PreflightMixin:
     def _preflight_previous_context(self, target: str, at) -> dict:
         subject, topic, subtopic = self.index[target]
         notes_path = self.root / "notes" / subject["id"] / topic["id"] / f"{target}.md"
-        notes_exists = notes_path.is_file()
+        trusted = self.trusted_notes(target)
+        notes_exists = bool(trusted)
         notes_excerpt = None
         notes_truncated = False
-        if notes_exists:
-            text = notes_path.read_text(encoding="utf-8").strip()
+        if trusted:
+            text = "\n\n".join(item["text"] for item in trusted).strip()
             if len(text) > NOTES_EXCERPT_LIMIT:
                 notes_excerpt = "…" + text[-NOTES_EXCERPT_LIMIT:]
                 notes_truncated = True
             else:
                 notes_excerpt = text
+        prior_notes = [
+            {
+                "timestamp": item.get("timestamp"),
+                "text": item["text"][:240],
+                "session_id": item.get("session_id"),
+                "content_id": item.get("content_id"),
+            }
+            for item in trusted
+        ][-3:]
         events = self.activity()
-        prior_notes = []
-        for event in events:
-            if event.get("type") == "note" and target in event.get("targets", []):
-                prior_notes.append({
-                    "timestamp": event.get("timestamp"),
-                    "text": (event.get("message") or "")[:240],
-                    "session_id": event.get("session_id"),
-                })
-        prior_notes = prior_notes[-3:]
         misconceptions = []
         for event in events:
             if event.get("type") != "assessment" or target not in event.get("targets", []):

@@ -90,6 +90,8 @@ python3 scripts/study.py assess --target db.foundations.purpose --concept outcom
 python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
 ```
 
+Before normal `finish`, run `python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json`, have a fresh read-only reviewer return a JSON result per `workflows/reviewer-contract.md` (`.agents/skills/verify-session/SKILL.md`), and submit `verify-session --reviewer-file /tmp/review-result.json`. New notes/cards/glossary/artifacts begin `draft` and are hidden from trusted views until approved; rejected/high-finding or legacy content is `quarantined`; `finish` refuses missing/changed verification or unresolved high findings atomically (explicit audited `--override --override-reason ... --maintainer ...` closes as `overridden`, never verified; `--interrupted` is safe). Use `correction --reason ... --target ...` after later technical review to mark dependent content stale, flag affected evidence, repair review scheduling, refresh views, and preserve original session/history. See `STORAGE.md` schema v5.
+
 Evidence contexts are explicit and separate from `kind`: `diagnostic` (no mastery/scheduling), `formative`/`immediate_correction` (limited learning effects, no confidence/retention credit), `interview` (independent mastery/confidence), and `retention` (only delayed independent retrieval extends the streak/interval). Prepared evidence requires independent application to an unseen scenario with follow-ups handled. See `RULEBOOK.md` and `STORAGE.md`; audit/recompute legacy evidence with `python3 scripts/study.py recompute-evidence` or `python3 scripts/migrate_json_to_sqlite.py --recompute-evidence`.
 
 `preflight` returns a compact human summary by default and structured JSON with `--json`. `start --mode learn` refuses missing, stale, wrong-depth, or blocked preflights and requires one valid current preflight per target; use `--depth safe|interview-ready|prepared|expert` to make an explicit depth choice and refresh preflight when target/depth/sources change.
@@ -118,7 +120,8 @@ These signals inform recommendations; they never reduce mastery automatically.
 - `RULEBOOK.md` — action and assessment rules
 - `resources.md` — research and provenance
 - `COMPATIBILITY.md` — cross-agent design and limitations
-- `STORAGE.md` — SQLite schema, transactions, JSON migration/parity, exports, and rollback
+- `STORAGE.md` — SQLite schema (v5 verification/quarantine/corrections), transactions, JSON migration/parity, exports, and rollback
+- `workflows/reviewer-contract.md` — host-independent independent reviewer result contract and #2/#8 interfaces
 - `workflows/` — shared session and interview protocols
 - `scripts/study.py` — deterministic recorder, glossary, suggestions, and dashboard data
 - `scripts/migrate_json_to_sqlite.py` — idempotent JSON backfill, parity check, and reproducible export

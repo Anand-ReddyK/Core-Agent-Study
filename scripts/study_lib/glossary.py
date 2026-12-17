@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import uuid
 
 from .common import iso, now_utc, parse_aware_time, parse_utc_timestamp
 
@@ -246,7 +247,7 @@ class GlossaryMixin:
         subject_ids = self.subject_ids()
         subtopic_ids = set(self.index)
         subtopic_subjects = self.subtopic_subjects()
-        sources = self.source_ids()
+        sources = self.all_approved_source_ids() if hasattr(self, "all_approved_source_ids") else self.source_ids()
         cards = self.store.get_cards().get("cards", [])
         card_ids = {card.get("id") for card in cards if isinstance(card, dict)}
         errors: list[str] = []
@@ -299,7 +300,7 @@ class GlossaryMixin:
             expected_subject=subject_id,
             subject_ids=self.subject_ids(),
             subtopic_ids=set(self.index),
-            sources=self.source_ids(),
+            sources=self.all_approved_source_ids() if hasattr(self, "all_approved_source_ids") else self.source_ids(),
             card_ids={card.get("id") for card in cards if isinstance(card, dict)},
             subtopic_subjects=self.subtopic_subjects(),
         )
@@ -313,7 +314,7 @@ class GlossaryMixin:
             raise ValueError(f"unknown glossary tier {tier}")
         if target is not None:
             self.require_subject_target(subject_id, target)
-        data = self._read_glossary(subject_id)
+        data = self.visible_glossary(subject_id)
         entries = []
         for entry in data["terms"]:
             if not isinstance(entry, dict):
@@ -335,7 +336,7 @@ class GlossaryMixin:
         self.require_glossary_subject(subject_id)
         if not requested_terms:
             raise ValueError("at least one glossary term is required")
-        data = self._read_glossary(subject_id)
+        data = self.visible_glossary(subject_id)
         by_term = {}
         for entry in data["terms"]:
             if isinstance(entry, dict) and isinstance(entry.get("term"), str):
@@ -365,7 +366,7 @@ class GlossaryMixin:
             normalized.append(query.strip().casefold())
         if not normalized:
             raise ValueError("at least one search query is required")
-        data = self._read_glossary(subject_id)
+        data = self.visible_glossary(subject_id)
         matches = []
         for entry in data["terms"]:
             if not isinstance(entry, dict):
@@ -474,24 +475,55 @@ class GlossaryMixin:
             self._validate_candidate(subject_id, candidate)
             self._write_glossary(subject_id, candidate)
 
+            event_id = uuid.uuid4().hex[:12]
+            content_id = f"glossary:{subject_id}:{canonical_term(entry['term'])}"
             data = {
                 "subject": subject_id,
                 "term": entry["term"],
                 "tier": tier,
                 "target": target,
+                "content_id": content_id,
+                "status": "draft",
             }
             if backfill:
                 data["backfill"] = True
                 data["historical_session_id"] = historical_session_id
                 self.log_activity(
                     None, "glossary_add", f"Glossary term added: {entry['term']}",
-                    [target], data, timestamp=timestamp_iso,
+                    [target], data, timestamp=timestamp_iso, event_id=event_id,
                 )
             else:
                 self.log_activity(
                     active, "glossary_add", f"Glossary term added: {entry['term']}",
-                    [target], data, timestamp=timestamp_iso,
+                    [target], data, timestamp=timestamp_iso, event_id=event_id,
                 )
+            tx = self._active_tx
+            tx.save_content_item({
+                "content_id": content_id,
+                "content_type": "glossary_term",
+                "target": target,
+                "session_id": active["id"] if not backfill else None,
+                "path": None,
+                "status": "draft",
+                "legacy": False,
+                "sources": source_list,
+                "data": {
+                    "subject": subject_id,
+                    "term": entry["term"],
+                    "term_key": canonical_term(entry["term"]),
+                    "tier": tier,
+                    "definition": entry["definition"],
+                    "card_id": card_id,
+                    "source_ids": source_list,
+                    "used_in": list(entry.get("used_in") or [target]),
+                    "introduced_in": entry.get("introduced_in"),
+                    "event_id": event_id,
+                    "session_id": active["id"] if not backfill else None,
+                },
+                "created_at": timestamp_iso,
+                "updated_at": timestamp_iso,
+            })
+            self._mark_dirty("glossaries")
             return entry
 
         return self._mutate("glossary_add", operation, request_id=request_id)
@@ -516,10 +548,16 @@ class GlossaryMixin:
                 raise ValueError("at least one glossary term is required")
 
             data = self._read_glossary(subject_id)
+            statuses = {
+                item["content_id"]: item["status"]
+                for item in self._active_tx.list_content_items(content_type="glossary_term")
+            }
             by_term = {}
             for entry in data["terms"]:
                 if isinstance(entry, dict) and isinstance(entry.get("term"), str):
-                    by_term.setdefault(canonical_term(entry["term"]), entry)
+                    key = canonical_term(entry["term"])
+                    if statuses.get(f"glossary:{subject_id}:{key}") == "approved":
+                        by_term.setdefault(key, entry)
             matched = []
             missing = []
             seen = set()
@@ -542,6 +580,14 @@ class GlossaryMixin:
                     used_in.append(target)
             self._validate_candidate(subject_id, data)
             self._write_glossary(subject_id, data)
+            for entry in matched:
+                content_id = f"glossary:{subject_id}:{canonical_term(entry['term'])}"
+                item = self._active_tx.get_content_item(content_id)
+                if item is not None:
+                    item_data = item.get("data") or {}
+                    item_data["used_in"] = list(entry.get("used_in") or [])
+                    item["data"] = item_data
+                    self._active_tx.save_content_item(item)
 
             displays = [entry["term"] for entry in matched]
             self.log_activity(

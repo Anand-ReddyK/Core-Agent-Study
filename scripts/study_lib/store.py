@@ -367,6 +367,111 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_assessment_recomputations_run_at ON assessment_recomputations(run_at);
         """,
     ),
+    (
+        5,
+        "verification runs, findings, content quarantine/status, corrections, and misconceptions",
+        """
+        CREATE TABLE IF NOT EXISTS content_items (
+            content_id TEXT PRIMARY KEY,
+            content_type TEXT NOT NULL,
+            target TEXT NOT NULL,
+            session_id TEXT,
+            path TEXT,
+            status TEXT NOT NULL,
+            legacy INTEGER NOT NULL DEFAULT 0,
+            sources_json TEXT NOT NULL DEFAULT '[]',
+            review_identity TEXT,
+            review_reason TEXT,
+            reviewed_at TEXT,
+            quarantined_reason TEXT,
+            stale_reason TEXT,
+            stale_at TEXT,
+            stale_by_correction TEXT,
+            data TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_content_items_type_status ON content_items(content_type, status);
+        CREATE INDEX IF NOT EXISTS idx_content_items_session ON content_items(session_id);
+        CREATE INDEX IF NOT EXISTS idx_content_items_target ON content_items(target);
+        CREATE INDEX IF NOT EXISTS idx_content_items_path ON content_items(path);
+        CREATE TABLE IF NOT EXISTS verification_runs (
+            verification_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            verified INTEGER NOT NULL DEFAULT 0,
+            automated_passed INTEGER NOT NULL DEFAULT 0,
+            automated_checks_json TEXT NOT NULL,
+            reviewer_identity TEXT,
+            reviewer_kind TEXT,
+            reviewer_decision TEXT,
+            reviewer_meta_json TEXT,
+            review_received_at TEXT,
+            open_high INTEGER NOT NULL DEFAULT 0,
+            open_medium INTEGER NOT NULL DEFAULT 0,
+            open_low INTEGER NOT NULL DEFAULT 0,
+            open_info INTEGER NOT NULL DEFAULT 0,
+            override INTEGER NOT NULL DEFAULT 0,
+            override_reason TEXT,
+            override_maintainer TEXT,
+            override_at TEXT,
+            subject_fingerprint TEXT,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_verification_runs_session ON verification_runs(session_id, created_at);
+        CREATE TABLE IF NOT EXISTS verification_findings (
+            finding_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            verification_id TEXT,
+            severity TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            detail TEXT,
+            affected_artifacts_json TEXT NOT NULL DEFAULT '[]',
+            reviewer_identity TEXT NOT NULL,
+            resolution TEXT,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_verification_findings_session ON verification_findings(session_id, status, severity);
+        CREATE TABLE IF NOT EXISTS corrections (
+            correction_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            scope_json TEXT NOT NULL,
+            affected_targets_json TEXT NOT NULL,
+            affected_content_json TEXT NOT NULL,
+            affected_assessments_json TEXT NOT NULL,
+            affected_sessions_json TEXT NOT NULL,
+            before_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_corrections_created_at ON corrections(created_at);
+        CREATE TABLE IF NOT EXISTS misconceptions (
+            misconception_id TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            session_id TEXT,
+            text TEXT NOT NULL,
+            status TEXT NOT NULL,
+            remediation TEXT,
+            review_within_days INTEGER,
+            review_due_at TEXT,
+            resolved_at TEXT,
+            resolution TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_misconceptions_target_status ON misconceptions(target, status);
+        CREATE INDEX IF NOT EXISTS idx_misconceptions_session ON misconceptions(session_id);
+        """,
+    ),
 )
 
 
@@ -391,6 +496,241 @@ def _loads(value: str | None, default):
 
 def _text(value) -> str:
     return "" if value is None else str(value)
+
+
+def _legacy_note_file_sources(path: Path) -> list[str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()[:12]
+    except OSError:
+        return []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.lower().startswith("sources:"):
+            raw = stripped.split(":", 1)[1]
+            return [item.strip() for item in raw.split(",") if item.strip()]
+    return []
+
+
+def collect_legacy_content(conn: sqlite3.Connection, root: Path, timestamp: str | None = None) -> list[dict]:
+    """Build explicit quarantined content_item rows for pre-v5 durable content.
+
+    Legacy cards, glossary terms, note events/files, and artifact events/files
+    are preserved in their original tables/exports but registered as
+    ``quarantined`` with ``legacy = 1`` until reviewed and approved.
+    """
+    root = Path(root)
+    now = timestamp or iso(now_utc())
+    subtopic_ids = {
+        row[0] for row in conn.execute("SELECT subtopic_id FROM curriculum_subtopics").fetchall()
+    }
+    items: dict[str, dict] = {}
+
+    def add_item(content_id, content_type, target, session_id, path, sources, data):
+        if content_id in items:
+            return
+        items[content_id] = {
+            "content_id": content_id,
+            "content_type": content_type,
+            "target": target or "",
+            "session_id": session_id,
+            "path": path,
+            "status": "quarantined",
+            "legacy": True,
+            "sources": [str(item) for item in sources if str(item).strip()],
+            "review_identity": None,
+            "review_reason": None,
+            "reviewed_at": None,
+            "quarantined_reason": "legacy content has no verification approval",
+            "stale_reason": None,
+            "stale_at": None,
+            "stale_by_correction": None,
+            "data": data,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    event_rows = conn.execute(
+        "SELECT event_id, timestamp, type, message, session_id, targets, data FROM events ORDER BY seq"
+    ).fetchall()
+    events = []
+    for row in event_rows:
+        events.append({
+            "event_id": row["event_id"],
+            "timestamp": row["timestamp"],
+            "type": row["type"],
+            "message": row["message"] or "",
+            "session_id": row["session_id"],
+            "targets": _loads(row["targets"], []),
+            "data": _loads(row["data"], {}),
+        })
+    card_sessions = {}
+    for event in events:
+        if event["type"] == "flashcard":
+            card_id = (event["data"] or {}).get("card_id")
+            if card_id and event["session_id"]:
+                card_sessions.setdefault(card_id, event["session_id"])
+
+    for row in conn.execute("SELECT data FROM flashcards ORDER BY position, id").fetchall():
+        try:
+            card = json.loads(row["data"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        card_id = card.get("id") if isinstance(card, dict) else None
+        if not card_id:
+            continue
+        sources = card.get("source_ids") if isinstance(card.get("source_ids"), list) else []
+        add_item(
+            f"card:{card_id}", "flashcard", card.get("target") or "",
+            card_sessions.get(card_id), None, sources,
+            {
+                "card_id": card_id,
+                "front": card.get("front"),
+                "back": card.get("back"),
+                "sources": sources,
+                "created_at": card.get("created_at"),
+                "legacy": True,
+            },
+        )
+
+    for row in conn.execute("SELECT subject_id, data FROM glossaries ORDER BY subject_id").fetchall():
+        try:
+            data = json.loads(row["data"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        for entry in (data.get("terms") or []) if isinstance(data, dict) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("term"), str):
+                continue
+            term_key = entry["term"].strip().casefold()
+            introduced = entry.get("introduced_in") if isinstance(entry.get("introduced_in"), dict) else {}
+            sources = entry.get("source_ids") if isinstance(entry.get("source_ids"), list) else []
+            add_item(
+                f"glossary:{row['subject_id']}:{term_key}", "glossary_term",
+                introduced.get("subtopic") or "", introduced.get("session_id"), None, sources,
+                {
+                    "subject": row["subject_id"],
+                    "term": entry.get("term"),
+                    "term_key": term_key,
+                    "tier": entry.get("tier"),
+                    "definition": entry.get("definition"),
+                    "card_id": entry.get("card_id"),
+                    "source_ids": sources,
+                    "used_in": entry.get("used_in") or [],
+                    "introduced_in": introduced,
+                    "legacy": True,
+                },
+            )
+
+    covered_note_paths: set[str] = set()
+    for event in events:
+        if event["type"] == "note":
+            data = dict(event["data"] or {})
+            target = (event["targets"] or [""])[0]
+            note_path = data.get("note_path")
+            if note_path:
+                covered_note_paths.add(str(note_path))
+            sources = data.get("sources") if isinstance(data.get("sources"), list) else []
+            if not sources and note_path and (root / str(note_path)).is_file():
+                sources = _legacy_note_file_sources(root / str(note_path))
+            add_item(
+                f"note:{event['event_id']}", "note", target, event["session_id"], note_path,
+                sources,
+                {
+                    "event_id": event["event_id"],
+                    "note_path": note_path,
+                    "text": event["data"].get("text") if isinstance(event["data"], dict) else None,
+                    "message": event.get("message") or "",
+                    "sources": sources,
+                    "timestamp": event["timestamp"],
+                    "legacy": True,
+                },
+            )
+        elif event["type"] == "artifact":
+            data = dict(event["data"] or {})
+            path = data.get("path")
+            if not path:
+                continue
+            target = (event["targets"] or [""])[0]
+            sources = data.get("sources") if isinstance(data.get("sources"), list) else []
+            add_item(
+                f"artifact:{path}", "artifact", target, event["session_id"], path,
+                sources,
+                {
+                    "event_id": event["event_id"],
+                    "path": path,
+                    "target": target,
+                    "sources": sources,
+                    "test_evidence": data.get("test_evidence"),
+                    "legacy": True,
+                },
+            )
+
+    notes_dir = root / "notes"
+    if notes_dir.is_dir():
+        for path in sorted(notes_dir.glob("**/*.md")):
+            relative = str(path.relative_to(root))
+            if relative in covered_note_paths:
+                continue
+            target = path.stem
+            if target not in subtopic_ids:
+                continue
+            sources = _legacy_note_file_sources(path)
+            add_item(
+                f"note-file:{relative}", "note", target, None, relative, sources,
+                {
+                    "note_path": relative,
+                    "file_level": True,
+                    "sources": sources,
+                    "legacy": True,
+                },
+            )
+
+    lessons_dir = root / "artifacts" / "lessons"
+    if lessons_dir.is_dir():
+        for path in sorted(lessons_dir.glob("**/*.html")):
+            relative = str(path.relative_to(root))
+            target = path.stem
+            if target not in subtopic_ids:
+                continue
+            add_item(
+                f"artifact:{relative}", "artifact", target, None, relative, [],
+                {
+                    "path": relative,
+                    "target": target,
+                    "sources": [],
+                    "test_evidence": None,
+                    "file_level": True,
+                    "legacy": True,
+                },
+            )
+    return list(items.values())
+
+
+def backfill_legacy_content_conn(conn: sqlite3.Connection, root: Path,
+                                 timestamp: str | None = None) -> int:
+    existing = {
+        row["content_id"]
+        for row in conn.execute("SELECT content_id FROM content_items").fetchall()
+    }
+    inserted = 0
+    for item in collect_legacy_content(conn, root, timestamp=timestamp):
+        if item["content_id"] in existing:
+            continue
+        conn.execute(
+            "INSERT OR IGNORE INTO content_items(content_id, content_type, target, session_id, path, "
+            "status, legacy, sources_json, review_identity, review_reason, reviewed_at, "
+            "quarantined_reason, stale_reason, stale_at, stale_by_correction, data, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                item["content_id"], item["content_type"], item["target"], item["session_id"],
+                item["path"], item["status"], 1 if item["legacy"] else 0,
+                canonical_json(item.get("sources") or []), item.get("review_identity"),
+                item.get("review_reason"), item.get("reviewed_at"), item.get("quarantined_reason"),
+                item.get("stale_reason"), item.get("stale_at"), item.get("stale_by_correction"),
+                canonical_json(item.get("data") or {}), item["created_at"], item["updated_at"],
+            ),
+        )
+        inserted += 1
+    return inserted
 
 
 class Repository:
@@ -1088,6 +1428,313 @@ class Repository:
                     )
 
 
+    # -- verification, quarantine, corrections, misconceptions --------
+    def _content_item_dict(self, row: sqlite3.Row) -> dict:
+        return {
+            "content_id": row["content_id"],
+            "content_type": row["content_type"],
+            "target": row["target"],
+            "session_id": row["session_id"],
+            "path": row["path"],
+            "status": row["status"],
+            "legacy": bool(row["legacy"]),
+            "sources": _loads(row["sources_json"], []),
+            "review_identity": row["review_identity"],
+            "review_reason": row["review_reason"],
+            "reviewed_at": row["reviewed_at"],
+            "quarantined_reason": row["quarantined_reason"],
+            "stale_reason": row["stale_reason"],
+            "stale_at": row["stale_at"],
+            "stale_by_correction": row["stale_by_correction"],
+            "data": _loads(row["data"], {}),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def save_content_item(self, item: dict) -> dict:
+        timestamp = iso(now_utc())
+        content_id = item.get("content_id")
+        if not content_id:
+            raise StoreError("content item is missing content_id")
+        existing = self.conn.execute(
+            "SELECT created_at FROM content_items WHERE content_id = ?", (content_id,)
+        ).fetchone()
+        created_at = existing["created_at"] if existing is not None else (item.get("created_at") or timestamp)
+        updated_at = item.get("updated_at") or timestamp
+        data = item.get("data") if isinstance(item.get("data"), dict) else {}
+        sources = item.get("sources")
+        if not isinstance(sources, list):
+            sources = data.get("sources") or data.get("source_ids") or []
+        self.conn.execute(
+            "INSERT INTO content_items(content_id, content_type, target, session_id, path, status, legacy, "
+            "sources_json, review_identity, review_reason, reviewed_at, quarantined_reason, stale_reason, "
+            "stale_at, stale_by_correction, data, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(content_id) DO UPDATE SET content_type=excluded.content_type, target=excluded.target, "
+            "session_id=excluded.session_id, path=excluded.path, status=excluded.status, legacy=excluded.legacy, "
+            "sources_json=excluded.sources_json, review_identity=excluded.review_identity, "
+            "review_reason=excluded.review_reason, reviewed_at=excluded.reviewed_at, "
+            "quarantined_reason=excluded.quarantined_reason, stale_reason=excluded.stale_reason, "
+            "stale_at=excluded.stale_at, stale_by_correction=excluded.stale_by_correction, "
+            "data=excluded.data, updated_at=excluded.updated_at",
+            (
+                content_id, str(item.get("content_type") or "note"), str(item.get("target") or ""),
+                item.get("session_id"), item.get("path"), str(item.get("status") or "draft"),
+                1 if item.get("legacy") else 0, canonical_json(list(sources)),
+                item.get("review_identity"), item.get("review_reason"), item.get("reviewed_at"),
+                item.get("quarantined_reason"), item.get("stale_reason"), item.get("stale_at"),
+                item.get("stale_by_correction"), canonical_json(data), created_at, updated_at,
+            ),
+        )
+        return self.get_content_item(content_id)
+
+    def get_content_item(self, content_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM content_items WHERE content_id = ?", (content_id,)
+        ).fetchone()
+        return self._content_item_dict(row) if row is not None else None
+
+    def list_content_items(self, *, content_type: str | None = None, status: str | None = None,
+                           session_id: str | None = None, target: str | None = None,
+                           path: str | None = None) -> list[dict]:
+        query = "SELECT * FROM content_items"
+        clauses = []
+        params: list = []
+        for column, value in (
+            ("content_type", content_type), ("status", status),
+            ("session_id", session_id), ("target", target), ("path", path),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at, content_id"
+        return [
+            self._content_item_dict(row)
+            for row in self.conn.execute(query, params).fetchall()
+        ]
+
+    def register_legacy_content(self, timestamp: str | None = None) -> int:
+        return backfill_legacy_content_conn(self.conn, self.store.root, timestamp=timestamp)
+
+    def save_verification_run(self, record: dict) -> dict:
+        verification_id = record.get("verification_id")
+        if not verification_id:
+            raise StoreError("verification run is missing verification_id")
+        self.conn.execute(
+            "INSERT INTO verification_runs(verification_id, session_id, created_at, status, verified, "
+            "automated_passed, automated_checks_json, reviewer_identity, reviewer_kind, reviewer_decision, "
+            "reviewer_meta_json, review_received_at, open_high, open_medium, open_low, open_info, override, "
+            "override_reason, override_maintainer, override_at, subject_fingerprint, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                verification_id, record.get("session_id"), record.get("created_at"),
+                record.get("status"), 1 if record.get("verified") else 0,
+                1 if record.get("automated_passed") else 0,
+                canonical_json(record.get("automated_checks") or []),
+                record.get("reviewer_identity"), record.get("reviewer_kind"),
+                record.get("reviewer_decision"),
+                canonical_json(record.get("reviewer_meta") or {}),
+                record.get("review_received_at"),
+                int((record.get("open_findings") or {}).get("high", 0) or 0),
+                int((record.get("open_findings") or {}).get("medium", 0) or 0),
+                int((record.get("open_findings") or {}).get("low", 0) or 0),
+                int((record.get("open_findings") or {}).get("info", 0) or 0),
+                1 if record.get("override") else 0,
+                record.get("override_reason"), record.get("override_maintainer"),
+                record.get("override_at"), record.get("subject_fingerprint"),
+                canonical_json(record),
+            ),
+        )
+        return record
+
+    def _verification_dict(self, row: sqlite3.Row) -> dict:
+        try:
+            return json.loads(row["data"])
+        except (TypeError, json.JSONDecodeError):
+            return {
+                "verification_id": row["verification_id"],
+                "session_id": row["session_id"],
+                "created_at": row["created_at"],
+                "status": row["status"],
+                "verified": bool(row["verified"]),
+                "automated_passed": bool(row["automated_passed"]),
+                "automated_checks": _loads(row["automated_checks_json"], []),
+                "reviewer_identity": row["reviewer_identity"],
+                "reviewer_kind": row["reviewer_kind"],
+                "reviewer_decision": row["reviewer_decision"],
+                "review_received_at": row["review_received_at"],
+                "subject_fingerprint": row["subject_fingerprint"],
+            }
+
+    def get_verification_run(self, verification_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM verification_runs WHERE verification_id = ?", (verification_id,)
+        ).fetchone()
+        return self._verification_dict(row) if row is not None else None
+
+    def list_verification_runs(self, session_id: str | None = None) -> list[dict]:
+        query = "SELECT * FROM verification_runs"
+        params: tuple = ()
+        if session_id is not None:
+            query += " WHERE session_id = ?"
+            params = (session_id,)
+        query += " ORDER BY rowid"
+        return [
+            self._verification_dict(row)
+            for row in self.conn.execute(query, params).fetchall()
+        ]
+
+    def latest_verification_run(self, session_id: str) -> dict | None:
+        rows = self.list_verification_runs(session_id)
+        return rows[-1] if rows else None
+
+    def _finding_dict(self, row: sqlite3.Row) -> dict:
+        return {
+            "finding_id": row["finding_id"],
+            "session_id": row["session_id"],
+            "verification_id": row["verification_id"],
+            "severity": row["severity"],
+            "status": row["status"],
+            "summary": row["summary"],
+            "detail": row["detail"],
+            "affected_artifacts": _loads(row["affected_artifacts_json"], []),
+            "reviewer": row["reviewer_identity"],
+            "resolution": row["resolution"],
+            "resolved_at": row["resolved_at"],
+            "resolved_by": row["resolved_by"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def save_finding(self, finding: dict) -> dict:
+        finding_id = finding.get("finding_id")
+        if not finding_id:
+            raise StoreError("finding is missing finding_id")
+        self.conn.execute(
+            "INSERT INTO verification_findings(finding_id, session_id, verification_id, severity, status, "
+            "summary, detail, affected_artifacts_json, reviewer_identity, resolution, resolved_at, "
+            "resolved_by, created_at, updated_at, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(finding_id) DO UPDATE SET verification_id=excluded.verification_id, "
+            "severity=excluded.severity, status=excluded.status, summary=excluded.summary, "
+            "detail=excluded.detail, affected_artifacts_json=excluded.affected_artifacts_json, "
+            "reviewer_identity=excluded.reviewer_identity, resolution=excluded.resolution, "
+            "resolved_at=excluded.resolved_at, resolved_by=excluded.resolved_by, "
+            "updated_at=excluded.updated_at, data=excluded.data",
+            (
+                finding_id, finding.get("session_id"), finding.get("verification_id"),
+                finding.get("severity"), finding.get("status"), finding.get("summary") or "",
+                finding.get("detail") or "", canonical_json(finding.get("affected_artifacts") or []),
+                finding.get("reviewer") or "", finding.get("resolution"), finding.get("resolved_at"),
+                finding.get("resolved_by"), finding.get("created_at"), finding.get("updated_at"),
+                canonical_json(finding),
+            ),
+        )
+        return self.get_finding(finding_id)
+
+    def get_finding(self, finding_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM verification_findings WHERE finding_id = ?", (finding_id,)
+        ).fetchone()
+        return self._finding_dict(row) if row is not None else None
+
+    def list_findings(self, *, session_id: str | None = None, status: str | None = None,
+                      severity: str | None = None) -> list[dict]:
+        query = "SELECT * FROM verification_findings"
+        clauses = []
+        params: list = []
+        for column, value in (("session_id", session_id), ("status", status), ("severity", severity)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at, finding_id"
+        return [self._finding_dict(row) for row in self.conn.execute(query, params).fetchall()]
+
+    def save_correction(self, record: dict) -> dict:
+        correction_id = record.get("correction_id")
+        if not correction_id:
+            raise StoreError("correction is missing correction_id")
+        self.conn.execute(
+            "INSERT INTO corrections(correction_id, created_at, actor, reason, scope_json, "
+            "affected_targets_json, affected_content_json, affected_assessments_json, "
+            "affected_sessions_json, before_json, summary_json, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                correction_id, record.get("created_at"), record.get("actor") or "maintainer",
+                record.get("reason") or "", canonical_json(record.get("scope") or {}),
+                canonical_json(record.get("affected_targets") or []),
+                canonical_json(record.get("affected_content") or []),
+                canonical_json(record.get("affected_assessments") or []),
+                canonical_json(record.get("affected_sessions") or []),
+                canonical_json(record.get("before") or {}),
+                canonical_json(record.get("summary") or {}), canonical_json(record),
+            ),
+        )
+        return record
+
+    def list_corrections(self) -> list[dict]:
+        return [
+            json.loads(row["data"])
+            for row in self.conn.execute("SELECT data FROM corrections ORDER BY rowid").fetchall()
+        ]
+
+    def get_correction(self, correction_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data FROM corrections WHERE correction_id = ?", (correction_id,)
+        ).fetchone()
+        return json.loads(row["data"]) if row is not None else None
+
+    def save_misconception(self, record: dict) -> dict:
+        misconception_id = record.get("misconception_id")
+        if not misconception_id:
+            raise StoreError("misconception is missing misconception_id")
+        self.conn.execute(
+            "INSERT INTO misconceptions(misconception_id, target, session_id, text, status, remediation, "
+            "review_within_days, review_due_at, resolved_at, resolution, created_at, updated_at, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(misconception_id) DO UPDATE SET target=excluded.target, session_id=excluded.session_id, "
+            "text=excluded.text, status=excluded.status, remediation=excluded.remediation, "
+            "review_within_days=excluded.review_within_days, review_due_at=excluded.review_due_at, "
+            "resolved_at=excluded.resolved_at, resolution=excluded.resolution, updated_at=excluded.updated_at, "
+            "data=excluded.data",
+            (
+                misconception_id, record.get("target"), record.get("session_id"), record.get("text") or "",
+                record.get("status") or "open", record.get("remediation"),
+                record.get("review_within_days"), record.get("review_due_at"),
+                record.get("resolved_at"), record.get("resolution"),
+                record.get("created_at"), record.get("updated_at"), canonical_json(record),
+            ),
+        )
+        return self.get_misconception(misconception_id)
+
+    def _misconception_dict(self, row: sqlite3.Row) -> dict:
+        return json.loads(row["data"])
+
+    def get_misconception(self, misconception_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM misconceptions WHERE misconception_id = ?", (misconception_id,)
+        ).fetchone()
+        return self._misconception_dict(row) if row is not None else None
+
+    def list_misconceptions(self, *, status: str | None = None, session_id: str | None = None,
+                            target: str | None = None) -> list[dict]:
+        query = "SELECT * FROM misconceptions"
+        clauses = []
+        params: list = []
+        for column, value in (("status", status), ("session_id", session_id), ("target", target)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at, misconception_id"
+        return [self._misconception_dict(row) for row in self.conn.execute(query, params).fetchall()]
+
+
 class Transaction(Repository):
     """Repository bound to an open immediate transaction."""
 
@@ -1231,6 +1878,8 @@ class StudyStore:
                     (version, name, hashlib.sha256(sql.encode("utf-8")).hexdigest(), iso(now_utc())),
                 )
                 applied.append(version)
+                if version == 5:
+                    backfill_legacy_content_conn(conn, self.root)
             now = iso(now_utc())
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('created_at', ?)", (now,))
@@ -1343,6 +1992,38 @@ class StudyStore:
     def get_assessment_recomputation(self, run_id: str) -> dict | None:
         with self._read_connection() as repo:
             return repo.get_assessment_recomputation(run_id)
+
+    def get_content_item(self, content_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_content_item(content_id)
+
+    def list_content_items(self, **filters) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_content_items(**filters)
+
+    def get_verification_run(self, verification_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_verification_run(verification_id)
+
+    def list_verification_runs(self, session_id: str | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_verification_runs(session_id)
+
+    def latest_verification_run(self, session_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.latest_verification_run(session_id)
+
+    def list_findings(self, **filters) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_findings(**filters)
+
+    def list_corrections(self) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_corrections()
+
+    def list_misconceptions(self, **filters) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_misconceptions(**filters)
 
     def list_transactions(self, limit: int = 100) -> list[dict]:
         with self._read_connection() as repo:

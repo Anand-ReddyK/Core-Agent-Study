@@ -12,6 +12,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from study import Study, active_seconds, blank_progress, iso, main, write_json
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 NEXT = "db.foundations.relational"
@@ -110,7 +141,7 @@ class StudyTestCase(unittest.TestCase):
         self.start_learn(TARGET)
         self.study.note(TARGET, "DBMS manages integrity and concurrency.")
         self.study.assess(TARGET, 2, "Why a DBMS?", "Correct standard examples", "recall", 0, None)
-        finished = self.study.finish("Initial DBMS lesson")
+        finished = finish_verified(self.study, "Initial DBMS lesson")
         self.assertGreaterEqual(finished["active_seconds"], 0)
         entry = self.study.progress["subtopics"][TARGET]
         self.assertEqual(entry["mastery"], 1.0)
@@ -125,7 +156,7 @@ class StudyTestCase(unittest.TestCase):
             TARGET, 4, "Apply DBMS concepts", "Strong application", "application", 0, None,
             context="interview", unseen_scenario=True, follow_up="handled",
         )
-        self.study.finish("DBMS interview")
+        finish_verified(self.study, "DBMS interview")
         entry = self.study.progress["subtopics"][TARGET]
         self.assertAlmostEqual(entry["mastery"], 2.2)
         self.assertEqual(entry["study_sessions"], 1)
@@ -143,7 +174,7 @@ class StudyTestCase(unittest.TestCase):
 
     def test_flashcard_scheduling(self):
         self.start_learn(TARGET)
-        self.study.finish("taught ACID")
+        finish_verified(self.study, "taught ACID")
         self.study.start("revise", [TARGET])
         card = self.study.flashcard(TARGET, "What does ACID stand for?", "Atomicity, Consistency, Isolation, Durability")
         taught = iso(datetime.now(timezone.utc) - timedelta(days=2))
@@ -154,7 +185,7 @@ class StudyTestCase(unittest.TestCase):
         stored = next(item for item in self.study.cards["cards"] if item["id"] == card["id"])
         self.assertEqual(stored["streak"], 1)
         self.assertEqual(stored["interval_days"], 7)
-        self.study.finish("Revision")
+        finish_verified(self.study, "Revision")
 
     def test_due_review_becomes_suggestion(self):
         entry = self.study.progress["subtopics"][TARGET]
@@ -171,7 +202,7 @@ class StudyTestCase(unittest.TestCase):
         result = self.study.gate("db", "interview-ready", 4, "Coverage not yet present")
         self.assertFalse(result["eligible"])
         self.assertFalse(result["milestone_passed"])
-        self.study.finish("Early gate attempt")
+        finish_verified(self.study, "Early gate attempt")
 
     def test_artifact_standalone_is_not_learning_evidence(self):
         path = self.root / "artifacts/lessons/db/example.html"
@@ -216,7 +247,7 @@ class StudyTestCase(unittest.TestCase):
     def test_flashcard_regenerates_flashcards_data(self):
         self.start_learn(TARGET)
         card = self.study.flashcard(TARGET, "Front?", "Back!")
-        self.study.finish("done")
+        finish_verified(self.study, "done")
         path = self.root / "artifacts" / "flashcards-data.js"
         text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("window.FLASHCARDS_DATA = "))
@@ -229,7 +260,7 @@ class StudyTestCase(unittest.TestCase):
         entry = self.study.progress["subtopics"][TARGET]
         self.assertEqual(entry["mastery"], 0)
         self.assertEqual(entry["assessments"], 0)
-        self.study.finish("Invalid card check")
+        finish_verified(self.study, "Invalid card check")
 
     def test_milestone_recommendation_contains_all_required_targets(self):
         core = [subtopic for subject, _, subtopic in self.study.index.values() if subject["id"] == "db" and subtopic["tier"] == "core"]
@@ -243,7 +274,7 @@ class StudyTestCase(unittest.TestCase):
         self.study.start("interview", milestone["targets"])
         result = self.study.gate("db", "interview-ready", 2, "Covered standard fundamentals")
         self.assertTrue(result["milestone_passed"])
-        self.study.finish("Interview Ready gate")
+        finish_verified(self.study, "Interview Ready gate")
 
     def test_cli_suggestion_is_added_to_learning_graph(self):
         output = io.StringIO()
@@ -272,7 +303,7 @@ class StudyTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.study.note(TARGET, "This should not be recorded while paused")
         self.study.resume()
-        finished = self.study.finish("Lifecycle check")
+        finished = finish_verified(self.study, "Lifecycle check")
         self.assertEqual(len(finished["segments"]), 2)
         self.assertTrue(all(segment["ended_at"] for segment in finished["segments"]))
         self.assertIsNone(self.study.current_session())
@@ -281,7 +312,7 @@ class StudyTestCase(unittest.TestCase):
         self.start_learn(TARGET)
         self.study.note(TARGET, "Last useful event")
         last_event_time = self.study.current_session()["events"][-1]["timestamp"]
-        finished = self.study.finish("Recovered later", interrupted=True)
+        finished = finish_verified(self.study, "Recovered later", interrupted=True)
         self.assertEqual(finished["ended_at"], last_event_time)
         self.assertEqual(finished["status"], "interrupted")
 
@@ -290,7 +321,7 @@ class StudyTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.study.assess(NEXT, 3, "Out of scope", "Answer", "recall", 0, None)
         self.assertEqual(self.study.progress["subtopics"][NEXT]["assessments"], 0)
-        self.study.finish("Scope check")
+        finish_verified(self.study, "Scope check")
 
     def test_engaged_time_caps_idle_gaps_between_events(self):
         segments = [{"started_at": "2026-01-01T10:00:00Z", "ended_at": "2026-01-01T12:00:00Z"}]
@@ -324,7 +355,7 @@ class StudyTestCase(unittest.TestCase):
             {"timestamp": "2026-01-01T10:04:00Z", "type": "note"},
         ]
         self.study.write_session(session)
-        finished = self.study.finish("Engaged time check")
+        finished = finish_verified(self.study, "Engaged time check")
         self.assertEqual(finished["wall_seconds"], 7200)
         # 4 minutes of recorded activity plus a capped 2-hour tail.
         self.assertEqual(finished["active_seconds"], 840)
@@ -338,7 +369,7 @@ class StudyTestCase(unittest.TestCase):
             {"timestamp": "2026-01-01T10:03:00Z", "type": "note"},
         ]
         self.study.write_session(session)
-        finished = self.study.finish("Retime check")
+        finished = finish_verified(self.study, "Retime check")
         self.assertEqual(self.study.dashboard_payload()["daily_activity"][-1]["learn_seconds"], finished["active_seconds"])
         results = self.study.retime(finished["id"], 20, "Real study time was 20 minutes")
         self.assertTrue(results[0]["changed"])
@@ -355,7 +386,7 @@ class StudyTestCase(unittest.TestCase):
             self.study.retime(session["id"], 20, "Still open")
         with self.assertRaises(ValueError):
             self.study.retime("does-not-exist", 20, "Unknown session")
-        self.study.finish("Closed")
+        finish_verified(self.study, "Closed")
         with self.assertRaises(ValueError):
             self.study.retime(session["id"], 0, "Zero minutes")
         with self.assertRaises(ValueError):

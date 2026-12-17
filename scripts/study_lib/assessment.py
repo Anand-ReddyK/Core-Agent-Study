@@ -232,6 +232,14 @@ class AssessmentMixin:
                 card = matches[0]
                 if card["target"] != target:
                     raise ValueError("flashcard target does not match assessment target")
+                card_status, card_item = self._card_status(card_id)
+                if card_status in {"quarantined", "stale"} or (
+                    card_status == "draft"
+                    and (card_item is None or card_item.get("session_id") != session["id"])
+                ):
+                    raise ValueError(
+                        f"flashcard {card_id} is {card_status or 'unregistered'} and cannot be used for trusted assessment"
+                    )
             timestamp = now_utc()
             timestamp_iso = iso(timestamp)
             entry = self.progress["subtopics"].setdefault(target, blank_progress())
@@ -392,7 +400,12 @@ class AssessmentMixin:
         if self._active_tx is None:
             self._refresh_state_from_store()
         threshold = now_utc() + timedelta(days=self.policy["review"]["due_soon_days"])
-        return sorted((card for card in self.cards["cards"] if include_future or parse_time(card["due_at"]) <= threshold), key=lambda card: card["due_at"])
+        trusted = self._trusted_card_ids()
+        return sorted((
+            card for card in self.cards["cards"]
+            if card.get("id") in trusted
+            and (include_future or parse_time(card["due_at"]) <= threshold)
+        ), key=lambda card: card["due_at"])
 
     def subject_summary(self, subject: dict) -> dict:
         subtopics = [item for item in self.index.values() if item[0]["id"] == subject["id"]]
@@ -489,6 +502,11 @@ class AssessmentMixin:
             mastery = entry.get("mastery", 0)
             assessments = entry.get("assessments", 0)
             studied = entry.get("study_sessions", 0)
+            if entry.get("flagged_for_reevaluation") or int(entry.get("stale_evidence_count", 0) or 0) > 0:
+                add("INTERVIEW", target, weights["critical_repair"],
+                    "Evidence for this subtopic was marked stale by a correction; re-evaluate before relying on it or reviewing notes/cards.",
+                    [("Stale evidence repair", weights["critical_repair"])])
+                continue
             if assessments and mastery < self.policy["mastery"]["weak_level"]:
                 weakness_bonus = (2 - mastery) * weights["weakness_bonus"]
                 add("RELEARN", target, weights["critical_repair"] + weakness_bonus,

@@ -57,12 +57,24 @@ Teach toward the curriculum outcome, not toward a long information dump.
     - Feedback-comprehension checks after a correction: `--context immediate_correction` (minimal/no compounding mastery effect, no spaced-retention credit).
     - Do not use `interview` or `retention` contexts for same-session learning checks; `retention` is reserved for genuinely delayed independent retrieval in `revise`, and Prepared evidence requires independent unseen-scenario application with handled follow-up. Learning checks never count as Prepared evidence. Record `--independence`, `--scenario`, `--follow-up`, and answer summary honestly; hints > 0 is hinted evidence.
     During learn sessions, only preflight-approved core concepts or previously verified concepts are accepted; deferred/preview concepts are rejected by the recorder. If preflight must be refreshed mid-session because depth/scope changed, finish the current session first and start from the refreshed preflight rather than assessing out-of-scope material.
-11. Summarize what the learner can now do, remaining misconceptions, and the next evidence needed. Finish:
+11. Summarize what the learner can now do, remaining misconceptions, and the next evidence needed. Record any unresolved misconception with a remediation or near-term review plan:
+    ```bash
+    python3 scripts/study.py misconception --target <id> --text "..." --remediation "..." --review-within-days 7
+    ```
+12. **Verify before finish.** Run automated checks and write a reviewer packet:
+    ```bash
+    python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json
+    ```
+    A fresh read-only reviewer (invoke the `verify-session` skill/agent or read `.agents/skills/verify-session/SKILL.md`; result contract in `workflows/reviewer-contract.md`) inspects the durable notes/cards/glossary/artifacts, sources, assessments, and artifact test evidence, then returns a host-independent JSON result file. Submit it and resolve every finding (resubmit resolved findings with their `finding_id` through a fresh review round):
+    ```bash
+    python3 scripts/study.py verify-session --reviewer-file /tmp/review-result.json --json
+    ```
+    New notes/cards/glossary terms/artifacts are `draft` and hidden from trusted views until verification approves them. Normal `finish` refuses missing/changed verification or unresolved high-severity findings atomically; only an explicit maintainer override (`--override --override-reason ... --maintainer ...`, audited and never marking content verified) bypasses it. Interrupted finish with `finish --interrupted` remains safe without verification. Then close normally:
     ```bash
     python3 scripts/study.py finish --summary "..."
     ```
-12. Run `suggest` and offer the next action without automatically starting another session unless the user asked for a longer continuous session.
+13. Run `suggest` and offer the next action without automatically starting another session unless the user asked for a longer continuous session.
 
 ## Completion
 
-The preflight was recorded and respected (including primer/blocker decisions and core/deferred/preview boundaries), the learner has attempted the target outcome, misconceptions and useful notes are saved, visual artifacts are linked when used, new/reused glossary terms are recorded, assessments reference approved or previously verified concepts, and the session is closed or deliberately left resumable.
+The preflight was recorded and respected (including primer/blocker decisions and core/deferred/preview boundaries), the learner has attempted the target outcome, misconceptions and useful notes are saved, visual artifacts are linked with explicit passing test evidence, new/reused glossary terms are recorded, assessments reference approved or previously verified concepts, verification was run with an independent reviewer result (or override/interrupt was explicitly audited), and the session is closed or deliberately left resumable.

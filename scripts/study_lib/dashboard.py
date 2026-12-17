@@ -47,19 +47,33 @@ class DashboardMixin:
             entry = self.progress["subtopics"].get(subtopic["id"], blank_progress())
             required = 3 if subtopic.get("safe_practical") else (2 if subtopic["tier"] == "core" else 3)
             note_path = self.root / "notes" / subject["id"] / topic["id"] / f"{subtopic['id']}.md"
+            trusted_notes = self.trusted_notes(subtopic["id"])
+            visible_note_path = (
+                trusted_notes[-1].get("path") if trusted_notes else None
+            )
             topics.append({
                 "subject": subject["id"], "subject_title": subject["title"],
                 "topic": topic["id"], "topic_title": topic["title"], "id": subtopic["id"],
                 "title": subtopic["title"], "tier": subtopic["tier"],
                 "safe_practical": subtopic.get("safe_practical", False), "required_level": required,
                 "outcomes": subtopic.get("outcomes", {}), "source_ids": subtopic.get("source_ids", []),
-                "note_path": str(note_path.relative_to(self.root)) if note_path.exists() else None,
+                "note_path": visible_note_path,
                 **{key: value for key, value in entry.items() if key != "history"},
                 "history": entry.get("history", []),
             })
         activity = self.activity()
         limit = self.policy["activity"]["maximum_recent_events_in_dashboard"]
-        lessons = sorted(str(path.relative_to(self.root)) for path in (self.root / "artifacts/lessons").glob("**/*.html")) if (self.root / "artifacts/lessons").exists() else []
+        content_items = self.content_list(include_legacy=True)
+        content_counts = {}
+        for item in content_items:
+            content_counts[item["status"]] = content_counts.get(item["status"], 0) + 1
+        open_findings = {}
+        for finding in self.findings(status="open"):
+            open_findings[finding["severity"]] = open_findings.get(finding["severity"], 0) + 1
+        lessons = sorted(
+            item["path"] for item in self.trusted_artifacts()
+            if str(item.get("path", "")).startswith("artifacts/lessons/")
+        )
         return {
             "generated_at": iso(now_utc()), "target": self.policy["default_target"],
             "subjects": subjects, "subtopics": topics, "suggestions": self.suggestions(),
@@ -68,6 +82,8 @@ class DashboardMixin:
             "policy": {"idle_gap_minutes": self.policy.get("session", {}).get("idle_gap_minutes")},
             "artifacts": lessons, "source_links": self.source_links(),
             "current_session": self.current_session_pointer().get("active"),
+            "content_status_counts": content_counts,
+            "open_findings": open_findings,
         }
 
     def generate_dashboard(self) -> Path:

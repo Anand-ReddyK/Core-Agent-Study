@@ -17,7 +17,7 @@ Keep the curriculum editable without corrupting evidence or recommendations.
    - Check prerequisites form a valid, understandable sequence with no cycles.
    - Keep `prepared` and `expert` entries outside normal next-lesson selection.
    - Archive a node with history instead of deleting it. If an unstarted, newly created node is removed, confirm that no session, note, flashcard, or progress entry references it.
-5. Run:
+5. Content status/quarantine, verification findings, and corrections are owned by session workflows, not syllabus edits; `validate` checks the v5 content/verification/correction tables. Run:
    ```bash
    python3 scripts/study.py sync
    python3 scripts/study.py validate

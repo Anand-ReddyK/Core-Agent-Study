@@ -37,8 +37,8 @@ Measure recall, explanation, application, independence, and retention through a 
    python3 scripts/study.py gate --subject <subject-id> --milestone <interview-ready|prepared> --score <0-4> --notes "..."
    ```
    The recorder enforces competency coverage and Prepared spacing before awarding a milestone.
-10. Finish with strengths, specific misconceptions, missing practical evidence, terminology gaps for later `learn`/`revise`, and recommended repair/review. Close using `finish --summary "..."`, then run `suggest`.
+10. Finish with strengths, specific misconceptions, missing practical evidence, terminology gaps for later `learn`/`revise`, and recommended repair/review. Record open misconceptions with remediation or near-term review plans (`misconception --target ... --text ... --remediation ...`). Run `python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json`, obtain a fresh read-only reviewer result through the `verify-session` skill (`workflows/reviewer-contract.md`), and submit `verify-session --reviewer-file /tmp/review-result.json --json`; resolve high findings before normal finish. Close using `finish --summary "..."` (or `finish --interrupted` deliberately), then run `suggest`.
 
 ## Completion
 
-Every asked item is accounted for, scores include hints/evidence summaries, progress and review dates are updated, any gate is validated, and the learner receives a concise performance report rather than an answer dump.
+Every asked item is accounted for, scores include hints/evidence summaries, progress and review dates are updated, any gate is validated, verification ran with an independent reviewer result, and the learner receives a concise performance report rather than an answer dump.

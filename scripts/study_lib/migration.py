@@ -318,6 +318,7 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
             "glossaries": 0,
             "glossary_terms": 0,
             "current_session": 0,
+            "content_items": 0,
         }
         skipped = {
             "documents": 0,
@@ -553,6 +554,11 @@ def _import_into_store(store: StudyStore, root: Path) -> dict:
             )
         else:
             skipped["current_session"] += 1
+
+        # Register legacy durable cards/glossaries/notes/artifacts in the explicit
+        # quarantined legacy state. Original payloads are never modified.
+        legacy_content = tx.register_legacy_content()
+        inserted["content_items"] += legacy_content
 
         # Map legacy history into normalized evidence rows without changing
         # original history records or derived metrics during initial import.
@@ -1355,6 +1361,175 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                 )
     checks["preflights_normalized"] = preflights_normalized_ok
 
+    # Content status quarantine registry and verification audit tables.
+    content_normalized_ok = True
+    content_count = 0
+    with store._read_connection() as repo:
+        try:
+            content_rows = repo.conn.execute(
+                "SELECT * FROM content_items ORDER BY content_id"
+            ).fetchall()
+        except sqlite3.Error:
+            content_rows = []
+            content_normalized_ok = False
+            _append_difference(
+                differences, "content_items", "table", "inconsistent",
+                "content_items table is unavailable or unreadable",
+            )
+        content_count = len(content_rows)
+        for row in content_rows:
+            try:
+                payload = json.loads(row["data"])
+                sources = json.loads(row["sources_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+                sources = None
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(sources, list)
+                or not row["content_id"]
+                or not row["content_type"]
+                or not row["target"]
+                or row["status"] not in {"draft", "approved", "quarantined", "stale"}
+                or not row["created_at"]
+                or not row["updated_at"]
+                or (row["status"] == "stale" and not row["stale_by_correction"])
+                or (row["status"] == "approved" and not row["review_identity"])
+            ):
+                content_normalized_ok = False
+                _append_difference(
+                    differences, "content_items", str(row["content_id"]), "inconsistent",
+                    "normalized content item row is malformed",
+                )
+        try:
+            finding_rows = repo.conn.execute(
+                "SELECT * FROM verification_findings ORDER BY finding_id"
+            ).fetchall()
+        except sqlite3.Error:
+            finding_rows = []
+            content_normalized_ok = False
+            _append_difference(
+                differences, "verification_findings", "table", "inconsistent",
+                "verification_findings table is unavailable or unreadable",
+            )
+        for row in finding_rows:
+            try:
+                affected = json.loads(row["affected_artifacts_json"])
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                affected = None
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(affected, list)
+                or row["severity"] not in {"high", "medium", "low", "info"}
+                or row["status"] not in {"open", "resolved"}
+                or not row["reviewer_identity"]
+                or not row["created_at"]
+                or (row["status"] == "resolved" and (not row["resolution"] or not row["resolved_at"]))
+                or (row["status"] == "open" and row["resolved_at"])
+            ):
+                content_normalized_ok = False
+                _append_difference(
+                    differences, "verification_findings", str(row["finding_id"]), "inconsistent",
+                    "normalized verification finding row is malformed",
+                )
+        try:
+            run_rows = repo.conn.execute(
+                "SELECT * FROM verification_runs ORDER BY rowid"
+            ).fetchall()
+        except sqlite3.Error:
+            run_rows = []
+            content_normalized_ok = False
+            _append_difference(
+                differences, "verification_runs", "table", "inconsistent",
+                "verification_runs table is unavailable or unreadable",
+            )
+        for row in run_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("verification_id") != row["verification_id"]
+                or payload.get("session_id") != row["session_id"]
+                or payload.get("status") != row["status"]
+                or bool(payload.get("verified")) != bool(row["verified"])
+                or bool(payload.get("override")) != bool(row["override"])
+                or payload.get("override_reason") != row["override_reason"]
+                or payload.get("override_maintainer") != row["override_maintainer"]
+                or payload.get("override_at") != row["override_at"]
+                or (row["override"] and row["verified"])
+                or (row["override"] and not (row["override_reason"] and row["override_maintainer"]))
+            ):
+                content_normalized_ok = False
+                _append_difference(
+                    differences, "verification_runs", str(row["verification_id"]), "inconsistent",
+                    "normalized verification run row disagrees with payload",
+                )
+        try:
+            correction_rows = repo.conn.execute(
+                "SELECT * FROM corrections ORDER BY rowid"
+            ).fetchall()
+        except sqlite3.Error:
+            correction_rows = []
+            content_normalized_ok = False
+            _append_difference(
+                differences, "corrections", "table", "inconsistent",
+                "corrections table is unavailable or unreadable",
+            )
+        for row in correction_rows:
+            try:
+                payload = json.loads(row["data"])
+                affected_targets = json.loads(row["affected_targets_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+                affected_targets = None
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(affected_targets, list)
+                or payload.get("correction_id") != row["correction_id"]
+                or payload.get("created_at") != row["created_at"]
+                or payload.get("actor") != row["actor"]
+                or payload.get("reason") != row["reason"]
+                or payload.get("affected_targets") != affected_targets
+            ):
+                content_normalized_ok = False
+                _append_difference(
+                    differences, "corrections", str(row["correction_id"]), "inconsistent",
+                    "normalized correction row disagrees with payload",
+                )
+        try:
+            misconception_rows = repo.conn.execute(
+                "SELECT * FROM misconceptions ORDER BY misconception_id"
+            ).fetchall()
+        except sqlite3.Error:
+            misconception_rows = []
+            content_normalized_ok = False
+            _append_difference(
+                differences, "misconceptions", "table", "inconsistent",
+                "misconceptions table is unavailable or unreadable",
+            )
+        for row in misconception_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("misconception_id") != row["misconception_id"]
+                or payload.get("target") != row["target"]
+                or payload.get("status") != row["status"]
+                or payload.get("text") != row["text"]
+            ):
+                content_normalized_ok = False
+                _append_difference(
+                    differences, "misconceptions", str(row["misconception_id"]), "inconsistent",
+                    "normalized misconception row disagrees with payload",
+                )
+    checks["content_items_normalized"] = content_normalized_ok
+
     # Assessment evidence rows reconciled with progress history/events.
     db_policy = db_docs.get("policy") or {}
     try:
@@ -1486,7 +1661,9 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
     checks["event_ids_unique"] = unique_events
     if not unique_events:
         _append_difference(differences, "events", "event_id", "duplicate", "duplicate event IDs present")
-    checks["schema_integrity"] = not store.integrity_check() and preflights_normalized_ok
+    checks["schema_integrity"] = (
+        not store.integrity_check() and preflights_normalized_ok and content_normalized_ok
+    )
 
     counts = {
         "documents": len(db_docs),
@@ -1502,6 +1679,11 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "preflights": len(preflight_rows),
         "assessment_evidence": len(db_evidence),
         "assessment_recomputations": len(store.list_assessment_recomputations()),
+        "content_items": content_count,
+        "verification_runs": len(store.list_verification_runs()),
+        "verification_findings": len(store.list_findings()),
+        "corrections": len(store.list_corrections()),
+        "misconceptions": len(store.list_misconceptions()),
         "current_session": 1 if db_pointer.get("active") else 0,
     }
     return {

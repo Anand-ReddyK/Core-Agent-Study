@@ -161,5 +161,17 @@
     "dashboard_path": "artifacts/dashboard.html",
     "generated_data_path": "artifacts/dashboard-data.js",
     "default_visual_library": "artifacts/library/manifest.json"
+  },
+  "verification": {
+    "schema_version": 1,
+    "require_independent_review": true,
+    "blocking_severities": [
+      "high"
+    ],
+    "review_result_schema_version": 1,
+    "artifact_evidence_schema_version": 1,
+    "legacy_content_default_status": "quarantined",
+    "misconception_review_days": 14,
+    "review_packet_schema_version": 1
   }
 }

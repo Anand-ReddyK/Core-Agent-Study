@@ -381,7 +381,7 @@ def render_glossary_html(study, subject_id: str) -> str:
     """Render one subject's glossary page as a complete offline HTML document."""
     study.require_glossary_subject(subject_id)
     title, _ = _subject_meta(study, subject_id)
-    data = study._read_glossary(subject_id)
+    data = study.visible_glossary(subject_id)
     entries = _normalize_entries(data)
     registry = _source_registry(study.root)
     source_ids = {source for entry in entries for source in entry["source_ids"]}

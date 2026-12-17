@@ -27,6 +27,37 @@ from study import (  # noqa: E402
 from study_lib.migration import inventory_documents  # noqa: E402
 from study_lib.store import SCHEMA_MIGRATIONS, StoreError  # noqa: E402
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 NEXT = "db.foundations.relational"
@@ -313,7 +344,7 @@ class MigrationTests(StorageTestCase):
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["difference_count"], 0)
-        self.assertEqual(report["schema_version"], 4)
+        self.assertEqual(report["schema_version"], 5)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual(report["reconciled"]["activity_session_events_missing_from_session_files"], 1)
         self.assertEqual(report["parity"]["reconciled"]["session_events_reconciled_from_activity"], ["evt-assessment-legacy"])
@@ -321,7 +352,7 @@ class MigrationTests(StorageTestCase):
         self.assertEqual(self.snapshot_sources(), before, "migration must not modify legacy JSON inputs")
 
         store = StudyStore(self.root)
-        self.assertEqual(store.schema_version(), 4)
+        self.assertEqual(store.schema_version(), 5)
         self.assertEqual(store.get_document("curriculum"), json.loads((self.root / "curriculum.json").read_text()))
         progress = store.get_progress()
         self.assertEqual(progress["updated_at"], "2026-01-02T04:05:06Z")
@@ -598,7 +629,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         self.assertEqual(store.apply_migrations(), [])
         with store._read_connection() as repo:
             versions = [row["version"] for row in repo.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        self.assertEqual(versions, [1, 2, 3, 4])
+        self.assertEqual(versions, [1, 2, 3, 4, 5])
 
         # Create a v1-only database and prove the pending migrations apply.
         upgraded_root = Path(tempfile.mkdtemp(dir=self.temporary.name))
@@ -617,7 +648,7 @@ class RepositoryAndTransactionTests(StorageTestCase):
         conn.commit()
         conn.close()
         upgraded = StudyStore(upgraded_root)
-        self.assertEqual(upgraded.schema_version(), 4)
+        self.assertEqual(upgraded.schema_version(), 5)
         self.assertEqual(upgraded.apply_migrations(), [])
 
         calls = []
@@ -904,7 +935,11 @@ for i in range(4):
         self.assertTrue(started.wait(10), "first writer did not reach the post-commit delay point")
         with quiet():
             study_b.assess(TARGET, 3, "Second?", "Answer", "recall", 0, None)
-            study_b.flashcard(TARGET, "Card?", "Back.")
+            created_card = study_b.flashcard(TARGET, "Card?", "Back.")
+            study_b.content_set_status(
+                f"card:{created_card['id']}", "approved",
+                reviewer="test-reviewer", reason="fixture",
+            )
         release.set()
         thread.join(timeout=15)
         self.assertFalse(thread.is_alive())
@@ -948,7 +983,7 @@ for i in range(4):
             study.note(TARGET, "A note.")
             card = study.flashcard(TARGET, "Q?", "A!")
             study.assess(TARGET, 3, "Q?", "A", "recall", 0, card["id"])
-            finished = study.finish("Done")
+            finished = finish_verified(study, "Done")
         store = StudyStore(self.root)
         db_events = store.list_events()
         exported_activity = [
@@ -1063,6 +1098,9 @@ with store.transaction("crash") as tx:
         self.assertTrue((self.root / "artifacts/glossaries/db.html").is_file())
         self.assertTrue(study.suggestions())
         self.assertIn("Active session: active-session", study.status_text())
+        self.assertEqual(study.glossary_list("db"), [])
+        approve_content_for_test(study, "glossary:db:dbms")
+        approve_content_for_test(study, "glossary:db:acid")
         self.assertEqual(study.glossary_list("db"), ["ACID", "DBMS"])
         output = io.StringIO()
         errors = io.StringIO()

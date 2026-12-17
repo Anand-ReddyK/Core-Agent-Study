@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -121,35 +122,76 @@ class RecorderMixin:
 
         return self._mutate("resume", operation, request_id=request_id)
 
-    def note(self, target: str, text: str, request_id: str | None = None) -> None:
+    def note(self, target: str, text: str, request_id: str | None = None,
+             sources: list[str] | None = None) -> None:
         def operation():
             self.require_targets([target])
             session = self.current_session()
             if not session or session["status"] != "active":
                 raise ValueError("notes require an active session")
             subject, topic, subtopic = self.index[target]
+            source_list = [str(item).strip() for item in (sources if sources is not None else subtopic.get("source_ids", [])) if str(item).strip()]
             path = self.root / "notes" / subject["id"] / topic["id"] / f"{target}.md"
             if not path.exists():
-                source_text = ", ".join(subtopic.get("source_ids", []))
+                source_text = ", ".join(source_list)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_text(path, f"# {subtopic['title']}\n\nSources: {source_text}\n")
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(f"\n## {iso(now_utc())}\n\n{text.strip()}\n\n_Session: {session['id']}_\n")
-            self.log_activity(session, "note", text.strip(), [target], {"note_path": str(path.relative_to(self.root))})
+            event_id = uuid.uuid4().hex[:12]
+            content_id = f"note:{event_id}"
+            relative = str(path.relative_to(self.root))
+            self.log_activity(
+                session, "note", text.strip(), [target],
+                {
+                    "note_path": relative,
+                    "content_id": content_id,
+                    "sources": source_list,
+                    "status": "draft",
+                },
+                event_id=event_id,
+            )
+            tx = self._active_tx
+            tx.save_content_item({
+                "content_id": content_id,
+                "content_type": "note",
+                "target": target,
+                "session_id": session["id"],
+                "path": relative,
+                "status": "draft",
+                "legacy": False,
+                "sources": source_list,
+                "data": {
+                    "event_id": event_id,
+                    "note_path": relative,
+                    "text": text.strip(),
+                    "sources": source_list,
+                    "timestamp": iso(now_utc()),
+                    "session_id": session["id"],
+                },
+                "created_at": iso(now_utc()),
+                "updated_at": iso(now_utc()),
+            })
+            self._mark_dirty("activity")
+            self._mark_dirty("sessions")
 
         self._mutate("note", operation, request_id=request_id)
 
-    def flashcard(self, target: str, front: str, back: str, request_id: str | None = None) -> dict:
+    def flashcard(self, target: str, front: str, back: str, request_id: str | None = None,
+                  sources: list[str] | None = None) -> dict:
         def operation():
             self.require_targets([target])
             session = self.current_session()
             if not session or session["status"] != "active":
                 raise ValueError("flashcards require an active session")
+            subject, topic, subtopic = self.index[target]
+            source_list = [str(item).strip() for item in (sources if sources is not None else subtopic.get("source_ids", [])) if str(item).strip()]
             card = {
                 "id": f"card-{uuid.uuid4().hex[:10]}",
                 "target": target,
                 "front": front.strip(),
                 "back": back.strip(),
+                "source_ids": source_list,
                 "created_at": iso(now_utc()),
                 "due_at": iso(now_utc()),
                 "interval_days": 0,
@@ -157,16 +199,59 @@ class RecorderMixin:
             }
             self.cards["cards"].append(card)
             self.save_cards()
-            self.log_activity(session, "flashcard", front.strip(), [target], {"card_id": card["id"]})
+            event_id = uuid.uuid4().hex[:12]
+            content_id = f"card:{card['id']}"
+            self.log_activity(
+                session, "flashcard", front.strip(), [target],
+                {
+                    "card_id": card["id"],
+                    "content_id": content_id,
+                    "sources": source_list,
+                    "status": "draft",
+                },
+                event_id=event_id,
+            )
+            tx = self._active_tx
+            tx.save_content_item({
+                "content_id": content_id,
+                "content_type": "flashcard",
+                "target": target,
+                "session_id": session["id"],
+                "path": None,
+                "status": "draft",
+                "legacy": False,
+                "sources": source_list,
+                "data": {
+                    "card_id": card["id"],
+                    "front": card["front"],
+                    "back": card["back"],
+                    "sources": source_list,
+                    "event_id": event_id,
+                    "session_id": session["id"],
+                    "created_at": card["created_at"],
+                },
+                "created_at": iso(now_utc()),
+                "updated_at": iso(now_utc()),
+            })
+            self._mark_dirty("cards")
+            self._mark_dirty("activity")
+            self._mark_dirty("sessions")
             return card
 
         return self._mutate("flashcard", operation, request_id=request_id)
 
-    def finish(self, summary: str, interrupted: bool = False, request_id: str | None = None) -> dict:
+    def finish(self, summary: str, interrupted: bool = False, request_id: str | None = None,
+               *, override: bool = False, override_reason: str | None = None,
+               maintainer: str | None = None) -> dict:
         def operation():
             session = self.current_session()
             if not session:
                 raise ValueError("no active or paused session to finish")
+            # The verification gate runs before any session/progress/event write.
+            verification = self._finish_verification_state(
+                session, interrupted=interrupted, override=override,
+                override_reason=override_reason, maintainer=maintainer,
+            )
             effective = now_utc()
             if interrupted and session.get("events"):
                 effective = parse_time(session["events"][-1]["timestamp"])
@@ -181,6 +266,7 @@ class RecorderMixin:
             session["closed_at"] = iso(now_utc())
             session["status"] = "interrupted" if interrupted else "finished"
             session["summary"] = summary.strip()
+            session["verification"] = verification
             if session["mode"] in {"learn", "revise", "external"}:
                 for target in session["targets"]:
                     entry = self.progress["subtopics"].setdefault(target, blank_progress())
@@ -195,6 +281,8 @@ class RecorderMixin:
             self.log_activity(session, "session_finish", summary.strip(), session["targets"], {
                 "interrupted": interrupted, "active_seconds": session["active_seconds"],
                 "wall_seconds": session["wall_seconds"],
+                "verification": verification,
+                "verification_override": bool(verification.get("status") == "overridden"),
             }, timestamp=iso(now_utc()))
             self.set_current_session(None)
             return session
@@ -288,7 +376,11 @@ class RecorderMixin:
 
         return self._mutate("external", operation, request_id=request_id)
 
-    def artifact(self, target: str, path: str, standalone: bool, request_id: str | None = None) -> None:
+    def artifact(self, target: str, path: str, standalone: bool,
+                 request_id: str | None = None, sources: list[str] | None = None,
+                 test_evidence: dict | None = None) -> None:
+        if test_evidence is not None and not isinstance(test_evidence, dict):
+            raise ValueError("test_evidence must be an object")
         def operation():
             self.require_targets([target])
             artifact_path = self.root / path
@@ -299,7 +391,51 @@ class RecorderMixin:
                 raise ValueError("artifacts require an active session")
             if not session and not standalone:
                 raise ValueError("no active session; use --standalone for artifact-only activity")
-            self.log_activity(session, "artifact", f"Created {path}", [target], {"path": path, "evidence": False})
+            subject, topic, subtopic = self.index[target]
+            source_list = [
+                str(item).strip()
+                for item in (sources if sources is not None else subtopic.get("source_ids", []))
+                if str(item).strip()
+            ]
+            evidence = json.loads(json.dumps(test_evidence)) if test_evidence is not None else None
+            event_id = uuid.uuid4().hex[:12]
+            content_id = f"artifact:{path}"
+            self.log_activity(
+                session, "artifact", f"Created {path}", [target],
+                {
+                    "path": path,
+                    "evidence": False,
+                    "content_id": content_id,
+                    "sources": source_list,
+                    "test_evidence": evidence,
+                    "status": "draft",
+                },
+                event_id=event_id,
+            )
+            tx = self._active_tx
+            tx.save_content_item({
+                "content_id": content_id,
+                "content_type": "artifact",
+                "target": target,
+                "session_id": session["id"] if session else None,
+                "path": path,
+                "status": "draft",
+                "legacy": False,
+                "sources": source_list,
+                "data": {
+                    "path": path,
+                    "target": target,
+                    "event_id": event_id,
+                    "sources": source_list,
+                    "test_evidence": evidence,
+                    "session_id": session["id"] if session else None,
+                },
+                "created_at": iso(now_utc()),
+                "updated_at": iso(now_utc()),
+            })
+            self._mark_dirty("activity")
+            if session:
+                self._mark_dirty("sessions")
 
         self._mutate("artifact", operation, request_id=request_id)
 

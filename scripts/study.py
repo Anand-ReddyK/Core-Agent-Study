@@ -63,6 +63,20 @@ from study_lib.preflight import (
 from study_lib.recorder import RecorderMixin
 from study_lib.store import StudyStore
 from study_lib.storage import StorageMixin
+from study_lib.verification import (
+    ARTIFACT_EVIDENCE_SCHEMA_VERSION,
+    CONTENT_STATUSES,
+    CONTENT_TYPES,
+    FINDING_SEVERITIES,
+    FINDING_STATUSES,
+    REVIEW_DECISIONS,
+    REVIEW_RESULT_SCHEMA_VERSION,
+    VERIFICATION_SCHEMA_VERSION,
+    VerificationMixin,
+    normalize_test_evidence,
+    validate_review_result,
+    verification_policy,
+)
 
 __all__ = [
     "ACTION_SKILL",
@@ -85,6 +99,15 @@ __all__ = [
     "ROOT",
     "RecorderMixin",
     "SCENARIO_STATUSES",
+    "ARTIFACT_EVIDENCE_SCHEMA_VERSION",
+    "CONTENT_STATUSES",
+    "CONTENT_TYPES",
+    "FINDING_SEVERITIES",
+    "FINDING_STATUSES",
+    "REVIEW_DECISIONS",
+    "REVIEW_RESULT_SCHEMA_VERSION",
+    "VERIFICATION_SCHEMA_VERSION",
+    "VerificationMixin",
     "StorageMixin",
     "Study",
     "StudyStore",
@@ -113,9 +136,12 @@ __all__ = [
     "parse_time",
     "print_json",
     "apply_evidence_recompute",
+    "normalize_test_evidence",
     "resource_entries",
+    "validate_review_result",
     "validate_evidence_state",
     "validate_glossary_document",
+    "verification_policy",
     "write_json",
 ]
 

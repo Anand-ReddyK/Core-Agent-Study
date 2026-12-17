@@ -113,6 +113,11 @@ DERIVED_FIELDS = (
     "last_retention_at",
     "dimensions",
     "evidence_summary",
+    "stale_evidence_count",
+    "flagged_for_reevaluation",
+)
+STALE_EVIDENCE_FIELDS = (
+    "stale", "stale_by_correction", "stale_reason", "stale_at", "needs_reevaluation",
 )
 
 
@@ -336,6 +341,7 @@ def _compact_record(record: dict) -> dict:
         "answer_summary", "teaching_session_id", "teaching_timestamp", "teaching_source",
         "session_mode", "delayed", "retention_credit", "prepared_eligible",
         "legacy_mapped", "legacy_mapping", "raw_event_id",
+        "stale", "stale_by_correction", "stale_reason", "stale_at", "needs_reevaluation",
     )
     return {key: record[key] for key in keys if key in record}
 
@@ -550,6 +556,13 @@ def build_evidence_records(progress: dict, events: list[dict], sessions: list[di
                 "raw_event_id": raw_event_id,
             }
             record["prepared_eligible"] = is_prepared_eligible(record, policy)
+            if any(key in raw for key in STALE_EVIDENCE_FIELDS):
+                record["stale"] = bool(raw.get("stale"))
+                for key in STALE_EVIDENCE_FIELDS:
+                    if key == "stale":
+                        continue
+                    if raw.get(key) is not None:
+                        record[key] = raw.get(key)
             if "evidence_id" not in raw and not new_record:
                 pass  # evidence_id is generated for the normalized record only.
             records.append(_compact_record(record))
@@ -574,8 +587,10 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
     cfg = evidence_policy(policy)
     contexts = cfg["contexts"]
     session_modes = session_modes or {}
-    non_diagnostic = [record for record in records if record.get("context") != "diagnostic"]
-    if not non_diagnostic:
+    stale_records = [record for record in records if record.get("stale")]
+    active_records = [record for record in records if not record.get("stale")]
+    non_diagnostic = [record for record in active_records if record.get("context") != "diagnostic"]
+    if not non_diagnostic and not stale_records:
         return None
     mode_alpha = (policy or {}).get("mastery", {}).get("mode_alpha", {})
     same_session_decay = float(cfg.get("same_session_decay", 0.35))
@@ -596,7 +611,7 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
     legacy_mapped_count = 0
     session_quality: dict[str, tuple[float, str]] = {}
     session_context_counts: Counter = Counter()
-    for record in records:
+    for record in active_records:
         context = record.get("context")
         context_counts[context] += 1
         if record.get("legacy_mapped"):
@@ -651,7 +666,7 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
         dimension["count"] += 1
         last_assessed_at = record.get("timestamp")
         last_score = score
-    if assessments == 0:
+    if assessments == 0 and not stale_records:
         return None
     sessions_count = len(session_quality)
     days = set()
@@ -681,10 +696,17 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
         parsed = parse_time(entry.get("last_studied_at"))
         if parsed is not None:
             next_review_at = iso(parsed + timedelta(days=initial_review_interval(policy)))
+    if not non_diagnostic and stale_records:
+        next_review_at = entry.get("next_review_at")
+    latest_correction = None
+    for record in stale_records:
+        if record.get("stale_by_correction"):
+            latest_correction = record.get("stale_by_correction")
     summary = {
         "contexts": dict(sorted(context_counts.items())),
         "legacy_mapped": legacy_mapped_count,
-        "last_context": records[-1].get("context") if records else None,
+        "last_context": active_records[-1].get("context") if active_records else None,
+        "stale_count": len(stale_records),
         "confidence_basis": {
             "sessions": sessions_count,
             "days": days_count,
@@ -697,7 +719,7 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
         kind: {"count": int(value["count"]), "score": round(float(value["score"]), 4)}
         for kind, value in dimensions.items()
     }
-    return {
+    result = {
         "mastery": round(mastery, 4),
         "confidence": round(confidence, 4),
         "assessments": assessments,
@@ -714,7 +736,12 @@ def recompute_entry_metrics(entry: dict, records: list[dict], policy: dict,
         "last_retention_at": last_retention_at,
         "dimensions": dimensions,
         "evidence_summary": summary,
+        "stale_evidence_count": len(stale_records),
+        "flagged_for_reevaluation": bool(stale_records),
     }
+    if latest_correction:
+        result["last_correction_id"] = latest_correction
+    return result
 
 
 def validate_record_fields(record: dict, policy: dict, *, legacy_mapped: bool = False,
@@ -818,6 +845,13 @@ def validate_record_fields(record: dict, policy: dict, *, legacy_mapped: bool = 
     else:
         if record.get("prepared_eligible") and not is_prepared_eligible(record, policy):
             errors.append(f"{label}: legacy assessment claims prepared evidence without required fields")
+    if "stale" in record and not isinstance(record.get("stale"), bool):
+        errors.append(f"{label}: stale flag must be a boolean")
+    if record.get("stale"):
+        if not record.get("stale_by_correction"):
+            errors.append(f"{label}: stale evidence requires stale_by_correction")
+        if record.get("stale_at") is not None and parse_aware_time(record.get("stale_at")) is None:
+            errors.append(f"{label}: stale_at must be an ISO-8601 timestamp with timezone")
     return errors
 
 
@@ -884,6 +918,10 @@ def validate_evidence_state(progress: dict, evidence_rows: list[dict], events: l
                         "follow_up", "delayed", "retention_credit", "prepared_eligible",
                     ):
                         if row.get(field) != item.get(field):
+                            errors.append(f"{label}: assessment_evidence {field} disagrees with history")
+                    for field in STALE_EVIDENCE_FIELDS:
+                        default = False if field in {"stale", "needs_reevaluation"} else None
+                        if row.get(field, default) != item.get(field, default):
                             errors.append(f"{label}: assessment_evidence {field} disagrees with history")
             elif row is not None:
                 label = f"{subtopic_id}[{position}] normalized"
@@ -985,6 +1023,7 @@ def evidence_fingerprints(policy: dict, evidence_by_subtopic: dict[str, list[dic
         "context", "independence", "unseen_scenario", "follow_up",
         "teaching_session_id", "teaching_timestamp", "teaching_source",
         "delayed", "retention_credit", "prepared_eligible", "legacy_mapped",
+        "stale", "stale_by_correction", "stale_reason", "stale_at", "needs_reevaluation",
     )
     records = {
         subtopic_id: [{key: record.get(key) for key in keys} for record in items]
@@ -1025,6 +1064,7 @@ def _rows_match(existing: list[dict], expected_by_subtopic: dict[str, list[dict]
         "follow_up", "hints", "answer_summary", "teaching_session_id",
         "teaching_timestamp", "teaching_source", "delayed", "retention_credit",
         "prepared_eligible", "legacy_mapped",
+        "stale", "stale_by_correction", "stale_reason", "stale_at", "needs_reevaluation",
     )
     for actual, wanted in zip(existing_sorted, expected):
         for key in keys:

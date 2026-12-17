@@ -11,6 +11,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from study import Study, iso, main, now_utc, write_json
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 NEXT = "db.foundations.relational"
@@ -69,11 +100,13 @@ class GlossaryTestCase(unittest.TestCase):
                      timestamp="2026-01-02T03:04:05Z"):
         target = target or (TARGET if subject == "db" else self.os_target)
         sources = sources or ["POSTGRES-TUTORIAL" if subject == "db" else "OSTEP"]
-        return self.study.glossary_add(
+        entry = self.study.glossary_add(
             subject, term, definition, tier, target, sources,
             aliases=aliases, avoid=avoid, card_id=card_id,
             backfill=True, session_id=session_id, timestamp=timestamp,
         )
+        approve_content_for_test(self.study, f"glossary:{subject}:{term.strip().casefold()}")
+        return entry
 
     def read_glossary(self, subject):
         return json.loads((self.root / "glossary" / f"{subject}.json").read_text(encoding="utf-8"))
@@ -123,7 +156,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(self.study.progress["subtopics"][TARGET]["assessments"], 0)
         dashboard_text = (self.root / "artifacts/dashboard-data.js").read_text(encoding="utf-8")
         self.assertIn("glossary_add", dashboard_text)
-        self.study.finish("Glossary add test")
+        finish_verified(self.study, "Glossary add test")
 
     def test_add_card_id_validation(self):
         self.start_learn(TARGET)
@@ -145,7 +178,7 @@ class GlossaryTestCase(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read_glossary("db")["terms"][0]["card_id"], card["id"])
-        self.study.finish("Card link test")
+        finish_verified(self.study, "Card link test")
 
     def test_backfill_skips_active_session_and_logs_standalone_event(self):
         progress_before = (self.root / "state/progress.json").read_text(encoding="utf-8")
@@ -209,7 +242,7 @@ class GlossaryTestCase(unittest.TestCase):
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.assertIn("learn or revise", err)
-        self.study.finish("Interview")
+        finish_verified(self.study, "Interview")
 
         # Target outside active scope.
         self.start_learn(NEXT)
@@ -221,7 +254,7 @@ class GlossaryTestCase(unittest.TestCase):
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.study.resume()
-        self.study.finish("Scope check")
+        finish_verified(self.study, "Scope check")
         self.assertFalse((self.root / "glossary/db.json").exists())
 
     def test_list_filters_tier_target_and_sorts_case_insensitively(self):
@@ -244,7 +277,7 @@ class GlossaryTestCase(unittest.TestCase):
         # used_in also participates in target filtering.
         self.start_learn(NEXT)
         self.study.glossary_use("db", ["alpha"], NEXT)
-        self.study.finish("Use alpha")
+        finish_verified(self.study, "Use alpha")
         code, out, err = self.run_cli("glossary", "search", "--subject", "db", "--query", "alpha")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["entries"][0]["used_in"], [TARGET, NEXT])
@@ -335,7 +368,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(event["data"]["terms"], ["ACID"])
         self.assertEqual((self.root / "state/progress.json").read_text(encoding="utf-8"), progress_before)
         self.assertEqual(self.study.progress["subtopics"][NEXT]["mastery"], 0)
-        self.study.finish("Use test")
+        finish_verified(self.study, "Use test")
 
     def test_use_missing_term_does_not_partially_modify_glossary(self):
         self.add_backfill("db", "ACID")
@@ -348,7 +381,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("ghost", err)
         self.assertEqual(self.read_glossary("db"), before)
-        self.study.finish("Missing use")
+        finish_verified(self.study, "Missing use")
 
     def test_use_requires_active_learn_or_revise_session_covering_target(self):
         self.add_backfill("db", "ACID")
@@ -359,12 +392,12 @@ class GlossaryTestCase(unittest.TestCase):
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.assertIn("learn or revise", err)
-        self.study.finish("Interview")
+        finish_verified(self.study, "Interview")
         self.start_learn(NEXT)
         code, _, err = self.run_cli(*args)
         self.assertEqual(code, 2)
         self.assertIn("outside", err)
-        self.study.finish("Scope")
+        finish_verified(self.study, "Scope")
         self.assertEqual(self.read_glossary("db")["terms"][0]["used_in"], [TARGET])
 
     def test_uniqueness_and_validation_rejections(self):
@@ -580,7 +613,7 @@ class GlossaryTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("belongs to subject 'os', not 'db'", err)
         self.assertEqual(db_path.read_text(encoding="utf-8"), db_before)
-        self.study.finish("Cross-subject rejection test")
+        finish_verified(self.study, "Cross-subject rejection test")
 
 
 if __name__ == "__main__":

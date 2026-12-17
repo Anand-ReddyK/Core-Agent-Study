@@ -65,10 +65,16 @@ def generate(root: Path = ROOT) -> Path:
         for subject in curriculum.get("subjects", [])
     ]
 
+    trusted_card_ids = {
+        item["content_id"].split(":", 1)[1]
+        for item in store.list_content_items(content_type="flashcard", status="approved")
+        if item.get("content_id", "").startswith("card:")
+    }
     cards = [
         {field: card.get(field) for field in CARD_FIELDS}
         for card in flashcards.get("cards", [])
         if card.get("id") and card.get("front") and card.get("back")
+        and card.get("id") in trusted_card_ids
     ]
 
     subtopic_progress = progress.get("subtopics", {})

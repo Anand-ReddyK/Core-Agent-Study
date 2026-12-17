@@ -8,7 +8,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from .common import MODES, ROOT
+from .common import MODES, ROOT, iso, load_json, now_utc, write_json
 from .core import Study
 from .evidence import (
     EVIDENCE_CONTEXTS,
@@ -20,6 +20,7 @@ from .evidence import (
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
 from .preflight import PREFLIGHT_DEPTHS
 from .store import StoreError
+from .verification import CONTENT_STATUSES, CONTENT_TYPES
 
 
 def comma_targets(value: str) -> list[str]:
@@ -31,6 +32,65 @@ def add_request_id(parser) -> None:
         "--request-id", default=None,
         help="optional idempotency key; retrying the same request returns the stored commit result",
     )
+
+
+def flatten_values(values) -> list[str]:
+    items = []
+    for value in values or []:
+        for part in str(value).split(","):
+            part = part.strip()
+            if part:
+                items.append(part)
+    return items
+
+
+def coerce_sources(values) -> list[str] | None:
+    items = flatten_values(values)
+    return items if values else None
+
+
+def build_test_evidence(root: Path, args) -> dict | None:
+    base = None
+    if args.test_evidence_file:
+        path = Path(args.test_evidence_file)
+        if not path.is_absolute():
+            path = root / path
+        if not path.is_file():
+            raise ValueError(f"test evidence file does not exist: {args.test_evidence_file}")
+        try:
+            base = load_json(path)
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"invalid test evidence file {args.test_evidence_file}: {error}") from error
+        if not isinstance(base, dict):
+            raise ValueError("test evidence file must contain a JSON object")
+    flag_used = any((
+        args.test_status, args.test_command, args.test_exit_code is not None,
+        args.test_summary is not None, args.tested_at, args.test_evidence_file,
+    ))
+    if not flag_used:
+        return None
+    evidence = dict(base or {})
+    if args.test_status is not None:
+        evidence["status"] = args.test_status
+    evidence.setdefault("status", "not_run")
+    if args.test_command is not None:
+        evidence["command"] = args.test_command
+    if args.test_exit_code is not None:
+        evidence["exit_code"] = args.test_exit_code
+    elif "exit_code" not in evidence and evidence.get("status") == "passed":
+        evidence["exit_code"] = 0
+    if args.test_summary is not None:
+        evidence["summary"] = args.test_summary
+    if args.tested_at is not None:
+        evidence["tested_at"] = args.tested_at
+    elif not evidence.get("tested_at") and evidence.get("status") in {"passed", "failed", "skipped"}:
+        evidence["tested_at"] = iso(now_utc())
+    if args.tester is not None:
+        evidence["tester"] = args.tester
+    elif not evidence.get("tester"):
+        evidence["tester"] = "recording-agent"
+    evidence.setdefault("schema_version", 1)
+    return evidence
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,11 +125,13 @@ def build_parser() -> argparse.ArgumentParser:
     note = sub.add_parser("note")
     note.add_argument("--target", required=True)
     note.add_argument("--text", required=True)
+    note.add_argument("--source", action="append", default=[], help="approved source ID(s), repeatable or comma-separated")
     add_request_id(note)
     card = sub.add_parser("flashcard")
     card.add_argument("--target", required=True)
     card.add_argument("--front", required=True)
     card.add_argument("--back", required=True)
+    card.add_argument("--source", action="append", default=[], help="approved source ID(s), repeatable or comma-separated")
     add_request_id(card)
     due = sub.add_parser("due-cards")
     due.add_argument("--all", action="store_true")
@@ -139,7 +201,66 @@ def build_parser() -> argparse.ArgumentParser:
     finish = sub.add_parser("finish")
     finish.add_argument("--summary", required=True)
     finish.add_argument("--interrupted", action="store_true")
+    finish.add_argument(
+        "--override", action="store_true",
+        help="explicit maintainer override allowing finish with unresolved verification findings (never marks content verified)",
+    )
+    finish.add_argument("--override-reason", default=None, help="required reason for a maintainer override")
+    finish.add_argument("--maintainer", default=None, help="required maintainer identity/audit marker for override")
     add_request_id(finish)
+    verify = sub.add_parser(
+        "verify-session", aliases=["verify_session"],
+        help="run mandatory pre-finish verification checks and store independent reviewer findings",
+    )
+    verify.add_argument("--session", default=None, help="target session id (default current active/paused session)")
+    verify.add_argument("--reviewer-file", default=None, help="host-independent JSON reviewer result file")
+    verify.add_argument("--packet", default=None, help="optional path to write the reviewer packet JSON")
+    verify.add_argument("--json", action="store_true")
+    add_request_id(verify)
+    content = sub.add_parser("content", help="inspect and review durable content status/quarantine")
+    content_sub = content.add_subparsers(dest="content_action", required=True)
+    content_list = content_sub.add_parser("list")
+    content_list.add_argument("--type", default=None, choices=list(CONTENT_TYPES))
+    content_list.add_argument("--status", default=None, choices=list(CONTENT_STATUSES))
+    content_list.add_argument("--session", default=None)
+    content_list.add_argument("--target", default=None)
+    content_list.add_argument("--trusted", action="store_true")
+    content_list.add_argument("--json", action="store_true")
+    content_show = content_sub.add_parser("show")
+    content_show.add_argument("--id", required=True)
+    content_set = content_sub.add_parser("set-status", help="explicit review decision for one content item")
+    content_set.add_argument("--id", required=True)
+    content_set.add_argument("--status", required=True, choices=list(CONTENT_STATUSES))
+    content_set.add_argument("--reviewer", required=True)
+    content_set.add_argument("--reason", required=True)
+    add_request_id(content_set)
+    content_migrate = content_sub.add_parser("migrate-legacy", help="register unregistered legacy content as quarantined")
+    content_migrate.add_argument("--json", action="store_true")
+    add_request_id(content_migrate)
+    notes = sub.add_parser("notes", help="read approved durable notes for a target")
+    notes.add_argument("--target", required=True)
+    notes.add_argument("--json", action="store_true")
+    misconception = sub.add_parser("misconception", help="record, update, or resolve an open misconception plan")
+    misconception.add_argument("--target", default=None)
+    misconception.add_argument("--text", default=None)
+    misconception.add_argument("--remediation", default=None)
+    misconception.add_argument("--review-within-days", type=int, default=None)
+    misconception.add_argument("--resolve", default=None, help="misconception id to resolve")
+    misconception.add_argument("--resolution", default=None)
+    misconception.add_argument("--json", action="store_true")
+    add_request_id(misconception)
+    correction = sub.add_parser(
+        "correction", help="record a technical correction and propagate stale/quarantine to dependents",
+    )
+    correction.add_argument("--reason", required=True)
+    correction.add_argument("--target", action="append", default=[])
+    correction.add_argument("--content-id", action="append", default=[])
+    correction.add_argument("--path", action="append", default=[])
+    correction.add_argument("--term", action="append", default=[])
+    correction.add_argument("--evidence-id", action="append", default=[])
+    correction.add_argument("--actor", default="maintainer")
+    correction.add_argument("--json", action="store_true")
+    add_request_id(correction)
     external = sub.add_parser("external")
     external.add_argument("--targets", required=True, type=comma_targets)
     external.add_argument("--minutes", type=int, required=True)
@@ -149,6 +270,14 @@ def build_parser() -> argparse.ArgumentParser:
     artifact.add_argument("--target", required=True)
     artifact.add_argument("--path", required=True)
     artifact.add_argument("--standalone", action="store_true")
+    artifact.add_argument("--source", action="append", default=[], help="approved source ID(s), repeatable or comma-separated")
+    artifact.add_argument("--test-status", default=None, choices=["passed", "failed", "skipped", "not_run"])
+    artifact.add_argument("--test-command", default=None)
+    artifact.add_argument("--test-exit-code", type=int, default=None)
+    artifact.add_argument("--test-summary", default=None)
+    artifact.add_argument("--tested-at", default=None)
+    artifact.add_argument("--tester", default=None)
+    artifact.add_argument("--test-evidence-file", default=None)
     add_request_id(artifact)
     event = sub.add_parser("event")
     event.add_argument("--type", required=True)
@@ -212,10 +341,16 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "resume":
             print_json(study.resume(request_id=args.request_id))
         elif args.command == "note":
-            study.note(args.target, args.text, request_id=args.request_id)
+            study.note(
+                args.target, args.text, request_id=args.request_id,
+                sources=coerce_sources(args.source),
+            )
             print("Note recorded")
         elif args.command == "flashcard":
-            print_json(study.flashcard(args.target, args.front, args.back, request_id=args.request_id))
+            print_json(study.flashcard(
+                args.target, args.front, args.back, request_id=args.request_id,
+                sources=coerce_sources(args.source),
+            ))
         elif args.command == "due-cards":
             print_json(study.due_cards(args.all))
         elif args.command == "assess":
@@ -248,11 +383,99 @@ def main(argv=None, root: Path = ROOT) -> int:
         elif args.command == "gate":
             print_json(study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id))
         elif args.command == "finish":
-            print_json(study.finish(args.summary, args.interrupted, request_id=args.request_id))
+            print_json(study.finish(
+                args.summary, args.interrupted, request_id=args.request_id,
+                override=args.override, override_reason=args.override_reason,
+                maintainer=args.maintainer,
+            ))
+        elif args.command in {"verify-session", "verify_session"}:
+            result = study.verify_session(
+                reviewer_result=args.reviewer_file, session_id=args.session,
+                request_id=args.request_id,
+            )
+            if args.packet:
+                packet_path = Path(args.packet)
+                if not packet_path.is_absolute():
+                    packet_path = study.root / packet_path
+                write_json(packet_path, study.build_review_packet(
+                    result["session_id"], checks=result.get("automated_checks") or [],
+                ))
+            if args.json:
+                print_json(result)
+            else:
+                print(study.verification_summary(result) if hasattr(study, "verification_summary") else
+                      f"Verification {result['verification_id']}: {result['status']} (verified={result['verified']}, automated_passed={result['automated_passed']})")
+        elif args.command == "content":
+            if args.content_action == "list":
+                items = study.content_list(
+                    content_type=args.type, status=args.status,
+                    session_id=args.session, target=args.target,
+                    trusted_only=args.trusted,
+                )
+                if args.json:
+                    print_json(items)
+                else:
+                    for item in items:
+                        print(f"{item['content_id']}\t{item['content_type']}\t{item['status']}\t{item['target']}")
+            elif args.content_action == "show":
+                print_json(study.content_show(args.id))
+            elif args.content_action == "set-status":
+                print_json(study.content_set_status(
+                    args.id, args.status, args.reviewer, args.reason,
+                    request_id=args.request_id,
+                ))
+            elif args.content_action == "migrate-legacy":
+                report = study.content_migrate_legacy(request_id=args.request_id)
+                if args.json:
+                    print_json(report)
+                else:
+                    print(
+                        f"Legacy content migration: {report.get('migrated', 0)} item(s) registered as "
+                        f"{report.get('status')}"
+                    )
+        elif args.command == "notes":
+            notes = study.trusted_notes(args.target)
+            if args.json:
+                print_json(notes)
+            elif not notes:
+                print("No approved notes for this target.")
+            else:
+                for item in notes:
+                    print(item["text"])
+        elif args.command == "misconception":
+            record = study.misconception(
+                target=args.target, text=args.text, remediation=args.remediation,
+                review_within_days=args.review_within_days, resolve=args.resolve,
+                resolution=args.resolution, request_id=args.request_id,
+            )
+            print_json(record)
+        elif args.command == "correction":
+            record = study.correction(
+                args.reason,
+                content_ids=flatten_values(args.content_id),
+                targets=flatten_values(args.target),
+                paths=flatten_values(args.path),
+                terms=flatten_values(args.term),
+                evidence_ids=flatten_values(args.evidence_id),
+                actor=args.actor,
+                request_id=args.request_id,
+            )
+            if args.json:
+                print_json(record)
+            else:
+                print(
+                    f"Correction {record['correction_id']}: {len(record['affected_content'])} content item(s) stale, "
+                    f"{len(record['affected_assessments'])} assessment(s) flagged for re-evaluation, "
+                    f"{len(record['affected_sessions'])} session(s) linked"
+                )
         elif args.command == "external":
             print_json(study.external(args.targets, args.minutes, args.note, request_id=args.request_id))
         elif args.command == "artifact":
-            study.artifact(args.target, args.path, args.standalone, request_id=args.request_id)
+            study.artifact(
+                args.target, args.path, args.standalone, request_id=args.request_id,
+                sources=coerce_sources(args.source),
+                test_evidence=build_test_evidence(root, args),
+            )
             print("Artifact recorded")
         elif args.command == "event":
             study.event(args.type, args.message, args.targets, args.standalone, request_id=args.request_id)

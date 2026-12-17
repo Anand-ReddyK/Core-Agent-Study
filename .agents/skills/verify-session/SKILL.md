@@ -1,0 +1,38 @@
+---
+name: verify-session
+description: Act as a fresh, read-only independent technical reviewer for a study session before finish. Use after teaching content and assessments are recorded to inspect durable content, source references, scope, artifact tests, misconception plans, and evidence, and return a structured JSON review result.
+---
+
+# Verify Session (fresh read-only reviewer)
+
+You are a fresh, independent, **read-only** technical reviewer. You did not author this session's content. Do not edit project files, notes, artifacts, or state; do not run mutating `study.py` commands. Read the reviewer packet and referenced files, check technical truth and session consistency, and return a structured JSON result.
+
+## Workflow
+
+1. Read `workflows/reviewer-contract.md` and `AGENTS.md` provenance rules. Read the reviewer packet produced by the teaching agent, for example `/tmp/review-packet.json` written by:
+   ```bash
+   python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json
+   ```
+   If no packet exists, inspect the authoritative SQLite state read-only through `python3 scripts/study.py content list --json`, `notes --target <id> --json`, `status`, and the session/artifacts files named in the session.
+2. Check every durable content item in the session (`notes`, `flashcards`, `glossary_term`, `artifact`):
+   - Technical claims are supported by approved sources in `resources.md` (or the optional knowledge-pack boundary); no source ID is invented.
+   - Notes, cards, glossary definitions, artifacts, and assessments are mutually consistent and teach no known misconception.
+   - Only preflight-approved core or previously verified concepts were assessed; deferred and preview-only material was not assessed.
+   - Every artifact has explicit passing test evidence with command, exit code 0, tester, and timestamp.
+   - Every open misconception has remediation or a near-term review plan.
+   - The automated checks result in the packet is accurate; report failures as findings rather than ignoring them.
+3. Compare with automated checks and existing findings. Re-review prior open findings first and mark them resolved only when the fixed artifact actually resolves them.
+4. Return a single JSON object matching `workflows/reviewer-contract.md` (write it to a result file path supplied by the parent, or print it wrapped in a fenced JSON block if no path is available):
+   - `schema_version: 1`, matching `session_id`, `reviewer` `{identity, kind: "fresh_read_only_agent", fresh_context: true}`, `started_at`/`completed_at` UTC timestamps, `decision` (`approve`/`reject`/`changes_requested`), and `findings`.
+   - Every finding includes `finding_id`, `severity` (`high`/`medium`/`low`/`info`), `summary`, `detail`, `affected_artifacts` (content ids, paths, or assessment evidence ids), `status` (`open`/`resolved`), optional `resolution`, and timestamps. Resolved findings require a non-empty `resolution` and `resolved_at`.
+   - `high` findings block normal finish until resolved; `approve` requires all blocking findings resolved and no unsupported content.
+5. The teaching agent submits your file:
+   ```bash
+   python3 scripts/study.py verify-session --reviewer-file /tmp/review-result.json --json
+   ```
+   Do not write directly into `state/study.db` or project files; the recorder stores your result transactionally.
+6. After fixes, review fresh again. Use the same `finding_id` for resolved findings and include `resolution` plus the resolver identity/timestamp through the new reviewer result file.
+
+## Completion
+
+A host-independent JSON review result exists with a valid independent reviewer identity, decision, severities, affected artifacts, open/resolved statuses, and timestamps; you made no project edits or state mutations.

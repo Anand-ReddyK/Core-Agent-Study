@@ -13,6 +13,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from study import Study, iso, main, now_utc, write_json
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 NEXT = "db.foundations.relational"
@@ -66,11 +97,13 @@ class GlossaryRenderTestCase(unittest.TestCase):
                      timestamp="2026-01-02T03:04:05Z"):
         target = target or (TARGET if subject == "db" else "os.foundations.role")
         sources = sources or ["POSTGRES-TUTORIAL" if subject == "db" else "OSTEP"]
-        return self.study.glossary_add(
+        entry = self.study.glossary_add(
             subject, term, definition, tier, target, sources,
             aliases=aliases, avoid=avoid, backfill=True,
             session_id=session_id, timestamp=timestamp,
         )
+        approve_content_for_test(self.study, f"glossary:{subject}:{term.strip().casefold()}")
+        return entry
 
     def page(self, subject):
         return (self.root / "artifacts/glossaries" / f"{subject}.html").read_text(encoding="utf-8")
@@ -206,7 +239,7 @@ class GlossaryRenderTestCase(unittest.TestCase):
 
         self.start_learn(NEXT)
         self.study.glossary_use("db", ["BaseTerm"], NEXT)
-        self.study.finish("Use refresh")
+        finish_verified(self.study, "Use refresh")
         text = self.page("db")
         self.assertIn('value="db.foundations.relational"', text)
         self.assertIn("db.foundations.relational", text)

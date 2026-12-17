@@ -33,6 +33,37 @@ from study_lib.evidence import (  # noqa: E402
 )
 from study_lib.migration import verify_root  # noqa: E402
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 OTHER_TARGET = "db.foundations.architecture"
@@ -127,7 +158,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(formative["confidence"], 0.0)
         self.assertIsNone(formative["next_review_at"])
         self.assertEqual(formative["history"][-1]["context"], "formative")
-        study.finish("learned target")
+        finish_verified(study, "learned target")
         baseline_review = self.entry()["next_review_at"]
         self.assertIsNotNone(baseline_review)
 
@@ -143,7 +174,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(interview["next_review_at"], baseline_review)
         self.assertEqual(interview["history"][-1]["context"], "interview")
         self.assertEqual(interview["history"][-1]["kind"], "recall")
-        study.finish("interview")
+        finish_verified(study, "interview")
 
         study.start("revise", [TARGET])
         taught = iso(now_utc() - timedelta(hours=30))
@@ -182,7 +213,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(len(evidence_rows), len(retained["history"]))
         self.assertEqual(evidence_rows[-1]["context"], "retention")
         self.assertTrue(evidence_rows[-1]["retention_credit"])
-        study.finish("revise")
+        finish_verified(study, "revise")
         self.assertEqual(study.validate(), [])
 
     def test_repeated_same_session_formative_checks_cannot_compound_or_extend(self):
@@ -203,7 +234,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(entry["confidence"], 0.0)
         self.assertEqual(entry["retention_reviews"], 0)
         self.assertEqual(entry["recall_streak"], 0)
-        study.finish("many checks")
+        finish_verified(study, "many checks")
         after_finish = self.entry()
         parsed_finish = datetime.fromisoformat(after_finish["next_review_at"].replace("Z", "+00:00"))
         parsed_studied = datetime.fromisoformat(after_finish["last_studied_at"].replace("Z", "+00:00"))
@@ -242,13 +273,13 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(entry["retention_reviews"], 0)
         self.assertFalse(entry["history"][-1]["retention_credit"])
         self.assertEqual(entry["confidence"], 0.0)
-        study.finish("hints check")
+        finish_verified(study, "hints check")
         self.assertEqual(study.validate(), [])
 
     def test_prepared_evidence_validation_and_coverage(self):
         self.start_learn()
         self.study.assess(TARGET, 2, "Baseline", "answer", "recall", 0, None)
-        self.study.finish("taught")
+        finish_verified(self.study, "taught")
         self.study.start("interview", [TARGET])
         study = self.study
         version = study.store.state_version()
@@ -299,7 +330,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(entry["prepared_evidence"], 1)
         self.assertTrue(entry["history"][-1]["prepared_eligible"])
         self.assertEqual(study.validate(), [])
-        study.finish("prepared valid")
+        finish_verified(study, "prepared valid")
 
         # Validation catches a tampered Prepared claim missing follow-up handling.
         conn = sqlite3.connect(self.root / "state/study.db")
@@ -347,7 +378,7 @@ class EvidenceTestCase(unittest.TestCase):
         for _ in range(5):
             self.study.assess(TARGET, 4, "Formative", "answer", "application", 0, None)
         self.assertEqual(self.entry()["confidence"], 0.0)
-        self.study.finish("lesson")
+        finish_verified(self.study, "lesson")
 
         self.study.start("interview", [TARGET])
         self.study.assess(
@@ -369,7 +400,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(after_repeats, first)
         self.assertEqual(self.entry()["independent_sessions"], 1)
         self.assertEqual(self.entry()["independent_days"], 1)
-        self.study.finish("interview")
+        finish_verified(self.study, "interview")
 
         self.study.start("interview", [TARGET])
         self.study.assess(
@@ -382,7 +413,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(second["independent_days"], 1)
         # Quality score 3/4 lowers/anchors the second session's representative.
         self.assertEqual(second["evidence_summary"]["confidence_basis"]["sessions"], 2)
-        self.study.finish("interview two")
+        finish_verified(self.study, "interview two")
         self.assertEqual(self.study.validate(), [])
 
     def test_confidence_recompute_depends_on_days_and_quality(self):
@@ -438,7 +469,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(entry["lapses"], 0)
         self.assertEqual(entry["confidence"], 0.0)
         self.assertIsNone(entry["next_review_at"])
-        self.study.finish("untaught")
+        finish_verified(self.study, "untaught")
         self.study.start("revise", [OTHER_TARGET])
         self.study.assess(
             OTHER_TARGET, 4, "Explicit interview on untaught", "guess", "application", 0, None,
@@ -448,13 +479,13 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(entry["history"][-1]["context"], "diagnostic")
         self.assertEqual(entry["assessments"], 0)
         self.assertEqual(entry["mastery"], 0.0)
-        self.study.finish("untaught revise")
+        finish_verified(self.study, "untaught revise")
         self.assertEqual(self.study.validate(), [])
 
     def test_delayed_retention_streak_interval_caps_reset_and_flashcards(self):
         self.start_learn()
         self.study.assess(TARGET, 2, "Baseline", "answer", "recall", 0, None)
-        self.study.finish("lesson")
+        finish_verified(self.study, "lesson")
         card = None
         expected_intervals = []
         for streak in range(1, 7):
@@ -478,7 +509,7 @@ class EvidenceTestCase(unittest.TestCase):
             stored_card = next(item for item in self.study.cards["cards"] if item["id"] == card["id"])
             self.assertEqual(stored_card["streak"], streak)
             self.assertEqual(stored_card["interval_days"], interval_days)
-            self.study.finish("delayed revise")
+            finish_verified(self.study, "delayed revise")
         self.assertEqual(expected_intervals[0], 7)
         self.assertEqual(expected_intervals[-1], self.study.policy["review"]["maximum_interval_days"])
         self.assertEqual(expected_intervals, sorted(expected_intervals))
@@ -514,7 +545,7 @@ class EvidenceTestCase(unittest.TestCase):
         failed = self.entry()
         self.assertEqual(failed["recall_streak"], 0)
         self.assertEqual(failed["next_review_at"] == after_hinted["next_review_at"], False)
-        self.study.finish("failed retention")
+        finish_verified(self.study, "failed retention")
         self.assertEqual(self.study.validate(), [])
 
         # Huge streaks stay capped.
@@ -524,13 +555,13 @@ class EvidenceTestCase(unittest.TestCase):
     def test_dashboard_payload_and_js_show_evidence_contexts(self):
         self.start_learn()
         self.study.assess(TARGET, 2, "Formative check", "answer", "recall", 0, None, context="formative")
-        self.study.finish("lesson")
+        finish_verified(self.study, "lesson")
         self.study.start("interview", [TARGET])
         self.study.assess(
             TARGET, 3, "Prepared application", "answer", "application", 0, None,
             context="interview", unseen_scenario=True, follow_up="handled",
         )
-        self.study.finish("interview")
+        finish_verified(self.study, "interview")
         with quiet():
             self.study.generate_dashboard()
         payload = self.study.dashboard_payload()
@@ -589,7 +620,7 @@ class EvidenceTestCase(unittest.TestCase):
         report = json.loads(out)
         self.assertFalse(report["applied"])
         self.assertEqual(report["evidence_count"], 1)
-        self.study.finish("cli")
+        finish_verified(self.study, "cli")
         self.assertEqual(self.study.validate(), [])
 
     def test_assess_idempotent_retry_and_validation_failure_is_atomic(self):
@@ -634,13 +665,13 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertEqual(study.store.state_version(), version_before_bad)
         self.assertEqual(len(study.activity()), events_before_bad)
         self.assertEqual(len(study.store.get_assessment_evidence(TARGET)), rows_after_first)
-        self.study.finish("atomic")
+        finish_verified(self.study, "atomic")
         self.assertEqual(self.study.validate(), [])
 
     def test_taught_at_requires_timezone_and_accepts_offsets(self):
         self.start_learn()
         self.study.assess(TARGET, 2, "Baseline", "answer", "recall", 0, None)
-        self.study.finish("lesson")
+        finish_verified(self.study, "lesson")
         self.study.start("revise", [TARGET])
         naive = (now_utc() - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%S")
         version = self.study.store.state_version()
@@ -673,7 +704,7 @@ class EvidenceTestCase(unittest.TestCase):
         self.assertTrue(last["teaching_timestamp"].endswith("Z"))
         self.assertTrue(last["delayed"])
         self.assertTrue(last["retention_credit"])
-        self.study.finish("aware offset")
+        finish_verified(self.study, "aware offset")
         self.assertEqual(self.study.validate(), [])
 
     def test_policy_validation_errors_are_reported(self):
@@ -827,7 +858,7 @@ class EvidenceMigrationTests(unittest.TestCase):
         report = migrate_root(self.root)
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"][:3])
-        self.assertEqual(report["schema_version"], 4)
+        self.assertEqual(report["schema_version"], 5)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual((self.root / "state/progress.json").read_bytes(), source_progress_bytes)
         self.assertTrue(report["evidence_mapping"]["applied"])

@@ -1,0 +1,73 @@
+# Independent reviewer contract (pre-finish verification)
+
+A fresh, read-only reviewer inspects a session's durable content, source references, curriculum outcomes, automated checks, and assessment evidence. The reviewer never edits project files, never runs mutating recorder commands, and never trusts the teaching agent's summary over the artifacts themselves.
+
+## Workflow
+
+1. The teaching agent runs automated checks and optionally writes a reviewer packet:
+   ```bash
+   python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json
+   ```
+   The command records a `pending_review` verification run and returns automated check results. `--packet` writes the read-only packet (session, targets, outcomes, sources, knowledge-pack boundary, content items, assessments, findings, misconceptions, automated checks, and this contract).
+2. In a fresh context (a separate read-only agent/subagent, fresh chat, or host fallback prompt) the reviewer reads the packet and referenced files and returns a structured JSON result file. The result file is host-independent and is submitted with:
+   ```bash
+   python3 scripts/study.py verify-session --reviewer-file /tmp/review-result.json --json
+   ```
+3. The result is stored transactionally with verification runs, findings, and content status changes. A reviewer approval transitions this session's `draft`/`quarantined` content to `approved`; a rejection or open blocking finding quarantines the affected content.
+4. If the reviewer requests changes or reports findings, fix the content/evidence, then obtain a fresh review round. To resolve an existing finding, resubmit its `finding_id` with `"status": "resolved"`, a non-empty `resolution`, and an ISO timestamp; timestamps and reviewer provenance are preserved.
+5. Normal `finish` requires the latest verification run to match the current session content fingerprint and be `verified` with no open blocking (default `high`) findings. An interrupted finish is always allowed and leaves drafts unverified.
+
+## Reviewer identity and independence
+
+- `reviewer` is required: either a non-empty identity string or an object with `identity`, `kind` (default `fresh_read_only_agent`), optional `model`/`run_id`, and `fresh_context` (must not be `false`).
+- The reviewer must be a fresh read-only context that did not author the session content. The local CLI records this identity and freshness declaration; it is an audit marker, not cryptographic authentication.
+- `started_at` and `completed_at` are optional aware ISO-8601 timestamps and are stored with the review; finding timestamps default to the recording time.
+
+## Result JSON schema (schema_version 1)
+
+```json
+{
+  "schema_version": 1,
+  "session_id": "<active session id>",
+  "reviewer": {
+    "identity": "fresh-reviewer-session-or-agent",
+    "kind": "fresh_read_only_agent",
+    "fresh_context": true,
+    "model": "optional-model-name",
+    "run_id": "optional-run-id"
+  },
+  "started_at": "2026-12-17T10:00:00Z",
+  "completed_at": "2026-12-17T10:04:30Z",
+  "decision": "approve",
+  "findings": [
+    {
+      "finding_id": "fnd-unique-id",
+      "severity": "high",
+      "summary": "Unsupported claim in the note/card/glossary/artifact.",
+      "detail": "Why it is wrong and what must change.",
+      "affected_artifacts": [
+        "note:<event_id>",
+        "card:<card_id>",
+        "glossary:<subject>:<term_key>",
+        "artifact:<relative/path>",
+        "assessment:<evidence_id>"
+      ],
+      "status": "open",
+      "resolution": null,
+      "created_at": "2026-12-17T10:01:00Z",
+      "resolved_at": null
+    }
+  ]
+}
+```
+
+- `schema_version` must be `1` and `session_id` must match the target session.
+- `decision` is `approve`, `reject`, or `changes_requested`. Only `approve` with passing automated checks and zero open blocking findings verifies a session.
+- Each finding requires `severity` (`high`, `medium`, `low`, `info`), `summary`, `status` (`open` or `resolved`), and `affected_artifacts` (a list of strings; may be empty for a general finding). `resolution` is required when `status` is `resolved`; open findings must not carry `resolved_at`.
+- Findings are stored in `verification_findings` with severity, status, affected artifacts, original reviewer identity, created/updated timestamps, resolver identity, and resolution. Unknown severity/status/decision or malformed timestamps reject atomically with no state change.
+- Reusing an existing `finding_id` updates that finding (resolution workflow); using another session's `finding_id` is rejected.
+
+## Interfaces to later issues
+
+- **#8 artifact evidence:** an artifact's `test_evidence` object must contain `schema_version` (1), `status` (`passed`), non-empty `command`, integer `exit_code` (`0`), non-empty `tester`, aware ISO `tested_at`, optional `summary`, and optional `evidence_path` (if present the relative path must exist). Record via `artifact --test-status passed --test-command ...`, `--test-summary`, `--test-evidence-file`, etc. Verification fails unless every session artifact has explicit passing evidence. A future centralized verifier can produce this same object/file without changing the contract.
+- **#2 knowledge packs:** an item's `source_ids`/`sources` must reference IDs in `resources.md` or, when `knowledge_packs/<target>.json` is available through the preflight boundary (`schema_version: 1`, matching target), source IDs declared in the pack's `sources` list. Invalid/missing packs fall back to `resources.md`.

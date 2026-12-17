@@ -25,13 +25,29 @@ Use this protocol from `coach`, `learn`, `interview`, and `revise`. Resolve all 
 - Reuse the active session. For example, `learn` → `visualize` does not start a visualization study session.
 - The skill that owns the active session remains responsible for closing it unless ownership is explicitly transferred in an `event`.
 
+## Verification, quarantine, and corrections
+
+- New durable `note`, `flashcard`, `glossary add`, and `artifact` records are `draft` (or `quarantined` after rejection/high findings) and excluded from trusted revision/reference views (`due-cards`, `notes`, `glossary list/show/search`, generated glossary pages, preflight notes/glossary context, dashboard note/artifact links, `flashcards-data.js`) until verification approves them.
+- Artifacts must include explicit passing structured test evidence (`--test-status passed --test-command ... --test-exit-code 0 --tester ... --tested-at ...` or `--test-evidence-file`). Record any misconception remediation or near-term review plan with `misconception` before finishing.
+- Legacy imported notes/cards/glossary/artifacts are explicitly registered `quarantined` with history preserved; approve or reject them with `content set-status --id ... --status ... --reviewer ... --reason ...`.
+- A later technical correction is a first-class operation: `correction --reason "..." --target <id>` (or `--content-id`, `--path`, `--term`, `--evidence-id`) marks dependent content stale, flags affected evidence for re-evaluation, recomputes metrics and review scheduling, regenerates learner-facing views, and preserves original sessions/history.
+
 ## Finishing
 
-1. Record the final assessment, note, or artifact first.
-2. Run `finish --summary "..."` with concrete coverage and remaining difficulty.
-3. Run `suggest` for the next recommendation. The recorder refreshes dashboard data after mutations; regenerate explicitly after manual curriculum edits.
-4. Report the session result briefly: what changed, evidence quality, files created, and what is next.
+1. Record the final assessment, note, artifact, or misconception plan first.
+2. Run automated pre-finish verification and optionally write a read-only reviewer packet:
+   ```bash
+   python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json
+   ```
+3. In a fresh read-only reviewer context (invoke the `verify-session` skill/agent or read `.agents/skills/verify-session/SKILL.md`), review the actual durable content, sources, outcomes, and evidence against `workflows/reviewer-contract.md`; return a host-independent JSON result file. Submit it:
+   ```bash
+   python3 scripts/study.py verify-session --reviewer-file /tmp/review-result.json --json
+   ```
+   Approval approves the session's draft/quarantined content; rejection or open high findings quarantine affected content. Resolve findings and repeat a fresh review round (reuse `finding_id` with `status: resolved`, `resolution`, timestamp). Never edit `state/study.db` directly or bypass verification silently.
+4. Run `finish --summary "..."` with concrete coverage and remaining difficulty. Normal finish refuses missing/changed verification or unresolved high-severity findings atomically and leaves the session active. Only an explicit maintainer override (`--override --override-reason "..." --maintainer "..."`) closes with an audited `overridden` status that is never verified and does not approve content. Use it only when the maintainer explicitly authorizes closure.
+5. Run `suggest` for the next recommendation. The recorder refreshes dashboard/flashcard/glossary data after mutations; regenerate explicitly after manual curriculum edits.
+6. Report the session result briefly: what changed, verification outcome/findings, evidence quality, files created, and what is next.
 
 ## Interrupted sessions
 
-`current` reports the active session and last event. Resume only if the learner wants to continue. To close without counting the abandoned gap, use `finish --interrupted --summary "..."`; active time ends at the last recorded event rather than the recovery time.
+`current` reports the active session and last event. Resume only if the learner wants to continue. To close without counting the abandoned gap, use `finish --interrupted --summary "..."`; active time ends at the last recorded event rather than the recovery time. Interrupted finish is safe without verification and leaves draft/quarantined content unapproved.

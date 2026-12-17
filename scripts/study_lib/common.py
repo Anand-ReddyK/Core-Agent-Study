@@ -124,6 +124,8 @@ def blank_progress() -> dict:
             "confidence_basis": {},
         },
         "dimensions": {},
+        "stale_evidence_count": 0,
+        "flagged_for_reevaluation": False,
         "history": [],
         "archived": False,
     }

@@ -24,6 +24,37 @@ from study import (  # noqa: E402
 )
 from study_lib.store import StoreError  # noqa: E402
 
+def _test_review_payload(study, decision="approve", findings=None, reviewer="test-fresh-reviewer"):
+    session = study.current_session()
+    return {
+        "schema_version": 1,
+        "session_id": session["id"],
+        "reviewer": {
+            "identity": reviewer,
+            "kind": "fresh_read_only_agent",
+            "fresh_context": True,
+            "model": "test-fixture",
+        },
+        "decision": decision,
+        "findings": findings or [],
+    }
+
+
+def finish_verified(study, summary, **kwargs):
+    if kwargs.get("interrupted"):
+        return study.finish(summary, **kwargs)
+    current = study.current_session()
+    if current and current.get("status") in {"active", "paused"}:
+        study.verify_session(reviewer_result=_test_review_payload(study))
+    return study.finish(summary, **kwargs)
+
+
+def approve_content_for_test(study, content_id):
+    return study.content_set_status(
+        content_id, "approved", reviewer="test-reviewer", reason="test fixture approval"
+    )
+
+
 PROJECT = Path(__file__).resolve().parent.parent
 TARGET = "db.foundations.purpose"
 NEXT = "db.foundations.relational"
@@ -95,12 +126,17 @@ class PreflightTestCase(unittest.TestCase):
             avoid=[{"term": "database", "why": "Use DBMS for the managing system."}],
             backfill=True, session_id="seed", timestamp="2026-01-01T00:00:00Z",
         )
+        approve_content_for_test(self.study, "glossary:db:dbms")
         notes_dir = self.root / "notes/db/db.foundations"
         notes_dir.mkdir(parents=True)
         (notes_dir / f"{TARGET}.md").write_text(
             "# DBMS purpose and advantages\n\n## 2026-01-02T00:00:00Z\n\n"
             "A DBMS centralizes integrity, concurrency, and recovery.\n",
             encoding="utf-8",
+        )
+        self.study.content_migrate_legacy()
+        approve_content_for_test(
+            self.study, f"note-file:notes/db/db.foundations/{TARGET}.md"
         )
         self.study.log_activity(
             None, "assessment", "Why is a DBMS better than files?",
@@ -303,7 +339,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(set(session["preflight_ids"]), {TARGET, OTHER_TARGET})
         self.assertEqual(len(session["preflights"]), 2)
         self.assertEqual(session["depth"], "safe")
-        self.study.finish("multi-target lesson")
+        finish_verified(self.study, "multi-target lesson")
 
         # Wrong depth is refused and requires a matching preflight refresh.
         with self.assertRaises(ValueError) as error:
@@ -317,20 +353,20 @@ class PreflightTestCase(unittest.TestCase):
         session = self.study.start("learn", [TARGET], depth="prepared")
         self.assertEqual(session["depth"], "prepared")
         self.assertEqual(session["preflights"][0]["depth"], "prepared")
-        self.study.finish("prepared-depth lesson")
+        finish_verified(self.study, "prepared-depth lesson")
 
         # Non-learn modes do not require lesson preflight.
         interview = self.study.start("interview", [NEXT])
         self.assertEqual(interview["mode"], "interview")
-        self.study.finish("interview")
+        finish_verified(self.study, "interview")
         revise = self.study.start("revise", [TARGET])
         self.assertEqual(revise["mode"], "revise")
-        self.study.finish("revise")
+        finish_verified(self.study, "revise")
 
     def test_stale_preflight_on_target_source_policy_manifest_and_scope_changes(self):
         self.study.preflight(TARGET)
         session = self.study.start("learn", [TARGET])
-        self.study.finish("initial lesson")
+        finish_verified(self.study, "initial lesson")
 
         def rewrite_json(name, mutate):
             path = self.root / name
@@ -356,7 +392,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(refreshed["version"], 2)
         self.assertIn("integrity and concurrency", refreshed["curriculum"]["outcomes"]["interview_ready"])
         self.study.start("learn", [TARGET])
-        self.study.finish("refreshed outcome lesson")
+        finish_verified(self.study, "refreshed outcome lesson")
 
         # Source documentation change.
         resources = self.root / "resources.md"
@@ -373,7 +409,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("sources", str(error.exception))
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
-        self.study.finish("refreshed source lesson")
+        finish_verified(self.study, "refreshed source lesson")
 
         # Curriculum source_ids change.
         rewrite_json("curriculum.json", lambda data: target_subtopic(data)["source_ids"].append("OSTEP"))
@@ -384,7 +420,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("sources", str(error.exception))
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
-        self.study.finish("refreshed source ids lesson")
+        finish_verified(self.study, "refreshed source ids lesson")
 
         # Policy pacing change.
         rewrite_json("policy.json", lambda data: data["session"].__setitem__("default_minutes", 40))
@@ -396,7 +432,7 @@ class PreflightTestCase(unittest.TestCase):
         refreshed = self.study.preflight(TARGET)
         self.assertEqual(refreshed["pacing"]["budget_minutes"], 40)
         self.study.start("learn", [TARGET])
-        self.study.finish("refreshed policy lesson")
+        finish_verified(self.study, "refreshed policy lesson")
 
         # Visual library manifest change.
         manifest_path = self.root / "artifacts/library/manifest.json"
@@ -408,7 +444,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("visual_library", str(error.exception))
         self.study.preflight(TARGET)
         self.study.start("learn", [TARGET])
-        self.study.finish("refreshed manifest lesson")
+        finish_verified(self.study, "refreshed manifest lesson")
 
         # Scope change (safe_practical toggled) invalidates and changes scope shape.
         rewrite_json("curriculum.json", lambda data: target_subtopic(data).__setitem__("safe_practical", True))
@@ -425,7 +461,7 @@ class PreflightTestCase(unittest.TestCase):
             {f"outcome:{TARGET}:interview_ready", f"outcome:{TARGET}:prepared"},
         )
         self.study.start("learn", [TARGET])
-        self.study.finish("safe practical lesson")
+        finish_verified(self.study, "safe practical lesson")
 
         # A separate long-lived Study detects curriculum staleness from the database.
         other = Study(self.root)
@@ -446,7 +482,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn(f"outcome:{TARGET}:expert_extension", [item["id"] for item in first["scope"]["deferred"]])
         self.study.start("learn", [TARGET], depth="interview-ready")
         self.study.assess(TARGET, 2, "Explain DBMS purpose", "answer", "recall", 0, None)
-        self.study.finish("interview-ready lesson")
+        finish_verified(self.study, "interview-ready lesson")
 
         prepared = self.study.preflight(TARGET, "prepared")
         self.assertEqual(prepared["version"], 2)
@@ -467,7 +503,7 @@ class PreflightTestCase(unittest.TestCase):
             TARGET, 3, "Apply DBMS choice to a scenario", "reasoning", "application", 0, None,
             concept=f"outcome:{TARGET}:prepared",
         )
-        self.study.finish("prepared lesson")
+        finish_verified(self.study, "prepared lesson")
         self.assertEqual(self.study.preflight_history(TARGET)[0]["version"], 1)
         self.assertEqual(self.study.get_preflight(first["preflight_id"])["depth"], "interview-ready")
 
@@ -482,7 +518,7 @@ class PreflightTestCase(unittest.TestCase):
             expert["assessment_blueprint"]["approved_concepts"],
         )
         self.study.start("learn", [TARGET], depth="expert")
-        self.study.finish("expert lesson")
+        finish_verified(self.study, "expert lesson")
 
         # Safe Target default for safe_practical includes prepared at level 3.
         self.satisfy_prerequisites(SAFE_PRACTICAL_TARGET)
@@ -537,7 +573,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(primer["scope"]["primer_prerequisites"], [TARGET])
         session = self.study.start("learn", [NEXT])
         self.assertEqual(session["preflights"][0]["decision"], "primer")
-        self.study.finish("primer lesson")
+        finish_verified(self.study, "primer lesson")
 
         # Weak and stale evidence also choose primer.
         from datetime import datetime, timedelta, timezone
@@ -580,7 +616,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertEqual(ready["prerequisites"]["missing"], [])
         self.assertEqual(ready["scope"]["primer_prerequisites"], [])
         self.study.start("learn", [NEXT])
-        self.study.finish("ready lesson")
+        finish_verified(self.study, "ready lesson")
 
     def test_assessment_concept_validation_previously_verified_and_legacy_flows(self):
         self.study.preflight(TARGET)
@@ -627,7 +663,7 @@ class PreflightTestCase(unittest.TestCase):
             "--concept", f"outcome:{TARGET}:interview_ready",
         )
         self.assertEqual(code, 0, err)
-        study.finish("concept checks")
+        finish_verified(study, "concept checks")
 
         # Previously verified concept survives a shallower refreshed preflight.
         study.preflight(TARGET, "prepared")
@@ -636,7 +672,7 @@ class PreflightTestCase(unittest.TestCase):
             TARGET, 3, "Prepared application", "answer", "application", 0, None,
             concept=f"outcome:{TARGET}:prepared",
         )
-        study.finish("prepared assessment")
+        finish_verified(study, "prepared assessment")
         study.preflight(TARGET, "interview-ready")
         session = study.start("learn", [TARGET], depth="interview-ready")
         self.assertEqual(session["depth"], "interview-ready")
@@ -644,7 +680,7 @@ class PreflightTestCase(unittest.TestCase):
             TARGET, 2, "Previously verified prepared", "answer", "recall", 0, None,
             concept=f"outcome:{TARGET}:prepared",
         )
-        study.finish("previously verified check")
+        finish_verified(study, "previously verified check")
 
         # Legacy active learn session without preflight binding remains usable.
         legacy = {
@@ -668,7 +704,7 @@ class PreflightTestCase(unittest.TestCase):
         study.log_activity(legacy, "session_start", "legacy learn session started", [TARGET])
         study.assess(TARGET, 2, "Legacy default", "answer", "recall", 0, None)
         study.assess(TARGET, 2, "Legacy explicit", "answer", "recall", 0, None, concept="legacy:custom")
-        study.finish("legacy session")
+        finish_verified(study, "legacy session")
         self.assertEqual(study.validate(), [])
 
         # Interview and revise flows do not require preflight or restrict concepts.
@@ -677,10 +713,10 @@ class PreflightTestCase(unittest.TestCase):
             TARGET, 3, "Interview concept", "answer", "application", 0, None,
             concept="interview:open", unseen_scenario=True, follow_up="handled",
         )
-        study.finish("interview flow")
+        finish_verified(study, "interview flow")
         study.start("revise", [TARGET])
         study.assess(TARGET, 3, "Revise concept", "answer", "retention", 0, None, concept="revise:card")
-        study.finish("revise flow")
+        finish_verified(study, "revise flow")
 
     def test_active_session_reuse_and_refresh_compatibility(self):
         self.study.preflight(TARGET)
@@ -705,13 +741,13 @@ class PreflightTestCase(unittest.TestCase):
             self.study.start("interview", [TARGET])
 
         # A requested subset of an active multi-target learn session is reused too.
-        self.study.finish("subset setup")
+        finish_verified(self.study, "subset setup")
         self.study.preflight(OTHER_TARGET)
         multi = self.study.start("learn", [TARGET, OTHER_TARGET])
         subset = self.study.start("learn", [TARGET])
         self.assertEqual(subset["id"], multi["id"])
         self.assertTrue(subset["reused"])
-        subset_finish = self.study.finish("subset reuse")
+        subset_finish = finish_verified(self.study, "subset reuse")
         self.assertEqual(subset_finish["id"], multi["id"])
 
         first_session = self.study.start("learn", [TARGET])
@@ -734,7 +770,7 @@ class PreflightTestCase(unittest.TestCase):
             self.study.preflight_history(TARGET)[0]["preflight_id"],
         )
         self.study.assess(TARGET, 2, "Still bound to start preflight", "answer", "recall", 0, None)
-        self.study.finish("active refresh compatibility")
+        finish_verified(self.study, "active refresh compatibility")
 
         # CLI start returns reused flag for same-target active session.
         current = self.study.start("learn", [TARGET], depth="prepared")
@@ -747,7 +783,7 @@ class PreflightTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.study.start("learn", [TARGET])
         self.study.resume()
-        self.study.finish("paused reuse check")
+        finish_verified(self.study, "paused reuse check")
 
     def test_preflight_transaction_rollback_idempotency_validation_and_parity(self):
         store = StudyStore(self.root)
@@ -901,7 +937,7 @@ class PreflightTestCase(unittest.TestCase):
         self.assertTrue(refreshed["knowledge_pack"]["digest"])
         session = self.study.start("learn", [TARGET])
         self.assertEqual(session["targets"], [TARGET])
-        self.study.finish("pack lesson")
+        finish_verified(self.study, "pack lesson")
 
         # Changing the pack invalidates the current preflight.
         pack = json.loads(pack_path.read_text(encoding="utf-8"))
@@ -923,7 +959,7 @@ class PreflightTestCase(unittest.TestCase):
             "curriculum_outcomes_plus_resources_md",
         )
         self.study.start("learn", [TARGET])
-        self.study.finish("invalid pack fallback")
+        finish_verified(self.study, "invalid pack fallback")
 
     def test_cli_documentation_parity(self):
         agents = (PROJECT / "AGENTS.md").read_text(encoding="utf-8")
