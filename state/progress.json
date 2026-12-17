@@ -1094,19 +1094,71 @@
       "archived": false
     },
     "os.processes.ipc": {
-      "mastery": 0.0,
-      "confidence": 0.0,
-      "study_sessions": 0,
-      "assessments": 0,
-      "last_studied_at": null,
-      "last_assessed_at": null,
-      "last_score": null,
-      "next_review_at": null,
-      "recall_streak": 0,
+      "mastery": 2.9181,
+      "confidence": 0.8647,
+      "study_sessions": 1,
+      "assessments": 6,
+      "last_studied_at": "2026-12-16T17:43:19Z",
+      "last_assessed_at": "2026-12-16T17:43:19Z",
+      "last_score": 3.0,
+      "next_review_at": "2027-02-14T17:43:19Z",
+      "recall_streak": 6,
       "lapses": 0,
       "total_hints": 0,
-      "dimensions": {},
-      "history": [],
+      "dimensions": {
+        "application": {
+          "count": 4,
+          "score": 2.872
+        },
+        "recall": {
+          "count": 2,
+          "score": 3.0
+        }
+      },
+      "history": [
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:04:55Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:20:29Z",
+          "score": 2.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:24:12Z",
+          "score": 3.0,
+          "kind": "recall",
+          "hints": 0
+        },
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:32:02Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        },
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:38:34Z",
+          "score": 3.0,
+          "kind": "recall",
+          "hints": 0
+        },
+        {
+          "session_id": "20261216-165324-58a358",
+          "timestamp": "2026-12-16T17:43:19Z",
+          "score": 3.0,
+          "kind": "application",
+          "hints": 0
+        }
+      ],
       "archived": false
     },
     "os.scheduling.algorithms": {
@@ -1750,5 +1802,5 @@
       }
     }
   },
-  "updated_at": "2026-12-16T06:08:31Z"
+  "updated_at": "2026-12-16T17:43:19Z"
 }

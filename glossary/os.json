@@ -652,7 +652,8 @@
       },
       "used_in": [
         "os.foundations.role",
-        "os.foundations.system-calls"
+        "os.foundations.system-calls",
+        "os.processes.ipc"
       ],
       "card_id": "card-09f1c01a1d"
     },
@@ -867,7 +868,8 @@
       },
       "used_in": [
         "os.foundations.role",
-        "os.processes.states"
+        "os.processes.states",
+        "os.processes.ipc"
       ],
       "card_id": "card-4747f8b001"
     },
@@ -1009,7 +1011,8 @@
         "timestamp": "2026-12-15T04:33:45Z"
       },
       "used_in": [
-        "os.processes.states"
+        "os.processes.states",
+        "os.processes.ipc"
       ],
       "card_id": "card-63b78e29a9"
     },
@@ -1370,6 +1373,265 @@
       "used_in": [
         "os.processes.context"
       ]
+    },
+    {
+      "term": "Inter-process communication (IPC)",
+      "aliases": [],
+      "definition": "Mechanisms the OS provides that let two or more processes exchange data or coordinate, despite each process having a private, isolated address space.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "ACM-CS2023"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T16:57:31Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Kernel buffer",
+      "aliases": [],
+      "definition": "Memory owned by the kernel, outside every process's address space, used to hold data in transit between processes (for example a pipe's bytes or a socket's queued segments).",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T16:57:31Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Shared memory",
+      "aliases": [],
+      "definition": "An IPC mechanism in which the kernel maps the same physical memory region into two or more processes' address spaces, so they exchange data with ordinary loads and stores after a one-time setup. Requires explicit synchronization because the kernel no longer mediates access.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "ACM-CS2023"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:04:47Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Message passing",
+      "aliases": [
+        "Message-based IPC"
+      ],
+      "definition": "An IPC mechanism in which processes exchange discrete messages through the kernel; each send and receive is a system call and the kernel copies the data between the sender's and receiver's address spaces via a kernel buffer.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "ACM-CS2023"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:04:50Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Pipe",
+      "aliases": [],
+      "definition": "A unidirectional IPC channel backed by a kernel buffer and exposed as two file descriptors, a write end and a read end; it carries an ordered byte stream with no message boundaries, and reads or writes block when the buffer is empty or full.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:05:35Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Anonymous pipe",
+      "aliases": [],
+      "definition": "A pipe created with pipe() whose descriptors are inherited across fork(), so it can only connect related processes such as a parent and its children.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:05:36Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Named pipe (FIFO)",
+      "aliases": [
+        "FIFO"
+      ],
+      "definition": "A pipe with a filesystem entry created by mkfifo(), allowing unrelated processes to connect by opening that path.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:05:36Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Message boundary",
+      "aliases": [],
+      "definition": "The boundary between one logical message and the next; preserved by message queues and sockets but absent from byte-stream channels such as pipes, where the receiver must frame messages itself.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:05:36Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Message queue",
+      "aliases": [],
+      "definition": "An IPC mechanism that stores discrete messages in a kernel-maintained queue, preserving message boundaries so each receive dequeues one whole message; usually supports message types or priorities.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:05:36Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "fork()",
+      "aliases": [],
+      "definition": "A system call that duplicates the calling process: after it returns, parent and child run the same program, the parent receiving the child's PID and the child receiving 0. The child gets a new PID, its own copy of the address space, and copies of the parent's open file descriptors.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:12:11Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "File descriptor",
+      "aliases": [],
+      "definition": "A small non-negative integer a process uses to refer to something it has open, such as a file, a pipe end, socket, or device; 0, 1, and 2 are conventionally stdin, stdout, and stderr.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:12:11Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Socket",
+      "aliases": [],
+      "definition": "A two-way IPC endpoint identified by an address (IP address plus port for network sockets, or a filesystem path for Unix domain sockets); data moves through a kernel buffer via send/recv system calls, and it is the only common IPC mechanism that works across machines.",
+      "tier": "must-know",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:24:12Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
+    },
+    {
+      "term": "Unix domain socket",
+      "aliases": [],
+      "definition": "A socket whose address is a filesystem path, usable only between processes on the same machine; faster than a network socket because it bypasses the network stack.",
+      "tier": "recognise",
+      "avoid": [],
+      "source_ids": [
+        "OSTEP",
+        "GFG-OS-QUESTIONS"
+      ],
+      "introduced_in": {
+        "subtopic": "os.processes.ipc",
+        "session_id": "20261216-165324-58a358",
+        "timestamp": "2026-12-16T17:24:12Z"
+      },
+      "used_in": [
+        "os.processes.ipc"
+      ],
+      "card_id": null
     }
   ]
 }

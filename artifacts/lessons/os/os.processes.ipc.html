@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (() => {
+      let theme = "warm";
+      try {
+        const param = new URLSearchParams(window.location.search).get("theme");
+        const saved = localStorage.getItem("cs-lesson-theme");
+        if (param === "kraft" || param === "night") theme = param;
+        else if (saved === "kraft" || saved === "night") theme = saved;
+      } catch { /* Storage may be restricted for local files. */ }
+      document.documentElement.dataset.lessonTheme = theme;
+    })();
+  </script>
+  <title>IPC: where the data lives and who moves it</title>
+  <link rel="stylesheet" href="../../assets/lesson.css">
+  <style>
+    .mode-switch { display:flex; flex-wrap:wrap; gap:12px; margin:18px 0 22px; }
+    .mode-switch button[aria-pressed="true"] { background:var(--yellow-wash); border-style:solid; font-weight:700; box-shadow:1px 2px 0 color-mix(in srgb, var(--pencil) 30%, transparent); }
+
+    .path-stage { display:grid; grid-template-columns:1fr 1.15fr 1fr; gap:14px; align-items:stretch; margin:6px 0 18px; }
+    .box { padding:14px 16px; border:2px solid var(--pencil); border-radius:16px 22px 14px 20px; background:var(--paper-card); box-shadow:var(--pencil-shadow); }
+    .box h3 { margin:0 0 4px; }
+    .box .box-meta { margin:0 0 10px; font-size:15px; color:var(--muted); }
+    .box.kernel { background:var(--blue-wash); }
+    .slot { margin:8px 0; padding:9px 12px; border:1.5px dashed var(--pencil-soft); border-radius:10px 14px 9px 13px; background:var(--paper-card); font-size:16px; }
+    .slot strong { display:block; font-size:17px; }
+    .slot.data { background:var(--green-wash); border-style:solid; }
+    .slot.shared { background:var(--yellow-wash); border-style:solid; }
+    .hop { margin:8px 0 0; padding:7px 10px; border:1.5px solid var(--pencil); border-radius:10px; background:var(--rose-wash); font-size:15px; }
+    .hop span { display:block; font-weight:700; }
+    .facts { margin:0; padding-left:22px; font-size:17px; line-height:1.55; }
+    .facts li { margin:5px 0; }
+
+    .pipe-controls { display:flex; flex-wrap:wrap; gap:10px; margin:16px 0; }
+    .pipe-view { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:64px; padding:14px 16px; border:2px solid var(--pencil); border-radius:16px 20px 14px 18px; background:var(--blue-wash); }
+    .pipe-view .label { font:700 22px/1 "Caveat",cursive; color:var(--accent-dark); }
+    .byte { display:inline-grid; place-items:center; min-width:38px; padding:6px 8px; border:1.5px solid var(--pencil); border-radius:8px 11px 7px 10px; background:var(--paper-card); font:700 17px/1 monospace; }
+    .empty-note { color:var(--muted); font-size:16px; }
+    .pipe-result { margin-top:12px; padding:12px 15px; border:1.5px solid var(--pencil); border-radius:12px 16px 10px 14px; background:var(--paper-card); font-size:17px; min-height:3em; }
+    .pipe-result[data-kind="blocked"] { background:var(--yellow-wash); }
+    .pipe-result[data-kind="eof"] { background:var(--rose-wash); }
+    .pipe-result[data-kind="read"] { background:var(--green-wash); }
+
+    table.ipc { width:100%; margin:22px 0 0; border-collapse:collapse; font-size:16px; }
+    table.ipc th, table.ipc td { padding:9px 10px; border:1.5px solid var(--pencil-soft); text-align:left; vertical-align:top; }
+    table.ipc thead th { background:var(--blue-wash); font:700 20px/1.2 "Caveat",cursive; color:var(--accent-dark); }
+    table.ipc tbody th { background:var(--paper-card); font-weight:700; }
+    table.ipc td { background:var(--paper-card); }
+    @media (max-width:820px) {
+      .path-stage { grid-template-columns:1fr; }
+      table.ipc, table.ipc thead, table.ipc tbody, table.ipc tr, table.ipc th, table.ipc td { display:block; }
+      table.ipc thead { display:none; }
+      table.ipc tr { margin-bottom:14px; border:1.5px solid var(--pencil-soft); border-radius:10px; }
+      table.ipc th, table.ipc td { border:none; }
+      table.ipc td::before { content:attr(data-label) ": "; font-weight:700; color:var(--accent-dark); }
+    }
+  </style>
+</head>
+<body>
+  <main class="lesson-shell">
+    <nav class="lesson-nav" aria-label="Lesson navigation">
+      <a href="../../dashboard.html"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12.2 4.5 11.8M10.2 5.7 4.4 11.8l5.9 6.1"/></svg>Learning dashboard</a>
+      <span class="lesson-context">Operating Systems · os.processes.ipc</span>
+      <div class="lesson-themes" role="group" aria-label="Lesson colour theme">
+        <p>Theme:</p>
+        <button type="button" data-theme-option="warm" aria-pressed="true">Warm</button>
+        <button type="button" data-theme-option="kraft" aria-pressed="false">Kraft</button>
+        <button type="button" data-theme-option="night" aria-pressed="false">Night</button>
+      </div>
+    </nav>
+
+    <header class="lesson-hero">
+      <div class="lesson-intro">
+        <h1>Where the data lives, and who moves it</h1>
+        <p class="outcome">By the end, you should be able to <mark>compare shared memory, pipes, message passing, and sockets</mark> — and pick one for a given situation.</p>
+      </div>
+      <aside class="try-note" aria-label="Suggested first step">
+        <span class="note-label"><svg class="sketch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.2 16.8 1.1-4.4L15.8 2.9c1.1-.9 3.9 1.1 3.3 2.4L8.6 15.8l-4.4 1ZM5.3 12.4l3.3 3.4M14.3 4.5l3.3 3.4M3.1 21.1c4.8-1.3 10.5-.7 17.9.1"/></svg>Try this first</span>
+        <strong>Predict, then switch.</strong>
+        <p>Pick a mechanism below and guess where the bytes sit before you read the diagram. Then try the pipe simulator with two writes and one read.</p>
+        <svg class="sketch-arrow" viewBox="0 0 90 55" aria-hidden="true"><path pathLength="1" d="M82 5C60 2 26 12 16 41m0 0 2-14m-2 14 15-3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </aside>
+    </header>
+
+    <section class="concept-block">
+      <span class="margin-note">Two questions explain almost every IPC mechanism.</span>
+      <h2>Why processes need help at all</h2>
+      <p>Each process has a private <strong>address space</strong>. The MMU translates addresses using the page table of the process that is currently running, so a store in process A never reaches process B's memory. To share data, the OS has to step in.</p>
+      <p>Every IPC mechanism answers the same two questions: <strong>where does the data live</strong> (in a kernel buffer, or in memory both processes can see), and <strong>who moves it</strong> (the kernel on every message, or the processes themselves).</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Four mechanisms, one axis</h2>
+      <div class="mode-switch" role="group" aria-label="Choose an IPC mechanism">
+        <button type="button" data-mode="shared" aria-pressed="true">Shared memory</button>
+        <button type="button" data-mode="pipe" aria-pressed="false">Pipe</button>
+        <button type="button" data-mode="queue" aria-pressed="false">Message queue</button>
+        <button type="button" data-mode="socket" aria-pressed="false">Socket</button>
+      </div>
+      <div id="path-stage" aria-live="polite"></div>
+      <ul class="facts" id="facts" aria-live="polite"></ul>
+      <details class="text-equivalent">
+        <summary>Read all four as text</summary>
+        <ol>
+          <li><strong>Shared memory:</strong> the kernel maps the same physical frames into both address spaces once. After that, A writes with an ordinary store and B reads with an ordinary load — no system call, no copy. Nothing coordinates them, so the processes must synchronize themselves. Same machine only.</li>
+          <li><strong>Pipe:</strong> a kernel buffer with a write end and a read end, one direction only. A byte stream: order is preserved, message boundaries are not. Reads block when empty; writes block when full. Same machine only.</li>
+          <li><strong>Message queue:</strong> a kernel queue of whole messages. Each send enqueues one message, each receive dequeues one message, so boundaries survive. Same machine only.</li>
+          <li><strong>Socket:</strong> a two-way endpoint with an address — IP address plus port, or a filesystem path for a Unix domain socket. Kernel-buffered. The only one of the four that can reach a process on another machine.</li>
+        </ol>
+      </details>
+      <p class="caption">Notice who is in the middle. Shared memory removes the kernel from every exchange and hands you the synchronization job. The other three keep the kernel in the path, and get blocking and isolation for free.</p>
+    </section>
+
+    <section class="visual-block">
+      <h2>Try a pipe: two writes, one read</h2>
+      <p>Press the buttons in any order. Watch what a single <code>read(fd, buf, 8)</code> returns.</p>
+      <div class="pipe-controls" role="group" aria-label="Pipe simulator controls">
+        <button type="button" id="write-abcd">Parent writes <code>ABCD</code></button>
+        <button type="button" id="write-efgh">Parent writes <code>EFGH</code></button>
+        <button type="button" id="do-read">Child calls <code>read(fd, buf, 8)</code></button>
+        <button type="button" id="close-write">Parent closes the write end</button>
+        <button type="button" id="pipe-reset">Reset</button>
+      </div>
+      <div class="pipe-view" id="pipe-view" aria-label="Pipe contents"></div>
+      <p class="pipe-result" id="pipe-result" role="status">Nothing has happened yet. Predict: if both writes land first, how many bytes does one read return?</p>
+      <details class="text-equivalent">
+        <summary>What the simulator shows</summary>
+        <ul>
+          <li>Both writes before the read: one read returns all 8 bytes, <code>ABCDEFGH</code>.</li>
+          <li>One write before the read: the read returns 4 bytes, <code>ABCD</code>. A read returns as soon as <em>any</em> data is available; it never waits to fill the buffer. That is a short read, and nothing is lost — the next read gets <code>EFGH</code>.</li>
+          <li>Read on an empty pipe while a write end is still open: the child sleeps in the <strong>Blocked</strong> state and uses no CPU.</li>
+          <li>Read on an empty pipe after every write end is closed: <code>read()</code> returns 0. That is EOF — it means no writer will ever send more, not that the pipe is merely empty now.</li>
+        </ul>
+      </details>
+      <p class="caption">A write of up to <code>PIPE_BUF</code> bytes (4096 on Linux) is atomic, so a 4-byte write cannot arrive split. Only larger writes can be broken across reads.</p>
+    </section>
+
+    <section class="concept-block">
+      <span class="margin-note">This table is the interview answer.</span>
+      <h2>The four side by side</h2>
+      <table class="ipc">
+        <caption class="caption">Comparison of four IPC mechanisms</caption>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">Where the data lives</th>
+            <th scope="col">Direction</th>
+            <th scope="col">Message boundaries</th>
+            <th scope="col">Synchronization</th>
+            <th scope="col">Across machines?</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Shared memory</th>
+            <td data-label="Where the data lives">Physical frames mapped into both address spaces</td>
+            <td data-label="Direction">Both ways, freely</td>
+            <td data-label="Message boundaries">None — you design the layout</td>
+            <td data-label="Synchronization">Yours: mutex, semaphore, atomics</td>
+            <td data-label="Across machines?">No</td>
+          </tr>
+          <tr>
+            <th scope="row">Pipe</th>
+            <td data-label="Where the data lives">Kernel buffer (64 KB by default on Linux)</td>
+            <td data-label="Direction">One way (two pipes for two-way)</td>
+            <td data-label="Message boundaries">No — byte stream, sender must frame</td>
+            <td data-label="Synchronization">Free: blocking reads and writes</td>
+            <td data-label="Across machines?">No</td>
+          </tr>
+          <tr>
+            <th scope="row">Message queue</th>
+            <td data-label="Where the data lives">Kernel queue of messages</td>
+            <td data-label="Direction">Both ways</td>
+            <td data-label="Message boundaries">Yes — one whole message per receive</td>
+            <td data-label="Synchronization">Free: blocking sends and receives</td>
+            <td data-label="Across machines?">No</td>
+          </tr>
+          <tr>
+            <th scope="row">Socket</th>
+            <td data-label="Where the data lives">Kernel buffer, addressed endpoint</td>
+            <td data-label="Direction">Both ways on one socket</td>
+            <td data-label="Message boundaries">No for TCP; yes for UDP</td>
+            <td data-label="Synchronization">Free: blocking send and receive</td>
+            <td data-label="Across machines?">Yes — the only one</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="caption">Choosing: large or frequent data on one machine → shared memory plus your own locking. A simple parent-to-child stream → pipe. Discrete structured messages → message queue. Anything that might move to another host → socket.</p>
+    </section>
+
+    <section class="concept-block">
+      <h2>Decide for yourself</h2>
+      <p>Answer each one out loud before revealing.</p>
+      <details class="flashcard">
+        <summary>Two processes on one machine swap 8 MB frames 60 times a second. Which mechanism, and what must you add?</summary>
+        <div class="flashcard-answer">
+          <p><strong>Shared memory.</strong> Message passing would pay two copies and system calls per frame. Because the kernel is no longer in the path, you must add synchronization yourself — and to keep both sides working at once, use two buffers (double buffering or a ring buffer) with a mutex or semaphore guarding only the handoff.</p>
+          <p class="misconception">A single region with one lock around the whole 8 MB transfer serializes the pipeline: the writer waits while the reader copies.</p>
+        </div>
+      </details>
+      <details class="flashcard">
+        <summary>A shell runs <code>ls | grep foo</code>. Which mechanism, and why does it work only because of <code>fork()</code>?</summary>
+        <div class="flashcard-answer">
+          <p><strong>An anonymous pipe.</strong> The shell creates the pipe first, then forks; both children inherit the two file descriptors. One child's stdout is wired to the write end, the other's stdin to the read end. Only related processes can connect, because the descriptors are handed down through <code>fork()</code> — a named pipe (FIFO) with a filesystem path is what lets strangers connect.</p>
+        </div>
+      </details>
+      <details class="flashcard">
+        <summary>A service and its client may run on separate machines next year. Which mechanism do you adopt today?</summary>
+        <div class="flashcard-answer">
+          <p><strong>Sockets.</strong> Pipes, message queues, and shared memory all rely on one kernel owning the buffer or the mapping, so both processes must sit on that machine. Sockets are the only one of the four whose address can be on another host, so nothing has to be redesigned later.</p>
+        </div>
+      </details>
+    </section>
+
+    <section class="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>[OSTEP] — <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/process-api.pdf">Operating Systems: Three Easy Pieces, “Process API”</a>: fork, file descriptors, pipes, and redirection between related processes.</li>
+        <li>[GFG-OS-QUESTIONS] — <a href="https://www.geeksforgeeks.org/operating-systems/operating-systems-interview-questions/">Operating Systems Interview Questions</a>: question coverage only; technical explanations follow OSTEP and POSIX semantics.</li>
+        <li>[ACM-CS2023] — <a href="https://csed.acm.org/">ACM CS2023 curricula</a>: operating systems knowledge area, including concurrency and communication between processes.</li>
+      </ul>
+    </section>
+
+    <footer class="lesson-footer">Shared memory buys speed and costs isolation. Everything else keeps the kernel in the middle.</footer>
+  </main>
+  <script src="../../assets/lesson.js"></script>
+  <script>
+    (() => {
+      const MODES = {
+        shared: {
+          facts: [
+            "<strong>Setup once:</strong> the kernel maps the same physical frames into both page tables.",
+            "<strong>Per exchange:</strong> an ordinary store and an ordinary load. No system call, no copy.",
+            "<strong>Synchronization:</strong> entirely yours — mutex, semaphore, or atomics. Without it a reader can see a half-written value.",
+            "<strong>Reach:</strong> same machine only.",
+            "<strong>Best when:</strong> large or very frequent data."
+          ],
+          render: () => `
+            <div class="box"><h3>Process A</h3><p class="box-meta">its own address space</p>
+              <div class="slot"><strong>Private memory</strong>stack, heap, code</div>
+              <div class="slot shared"><strong>Shared region</strong>maps the same frames</div>
+              <div class="hop"><span>store</span>plain instruction, no trap</div>
+            </div>
+            <div class="box kernel"><h3>Kernel</h3><p class="box-meta">sets up the mapping, then steps back</p>
+              <div class="slot"><strong>One-time setup</strong>choose frames, map into both page tables</div>
+              <div class="slot data"><strong>Physical frames</strong>the data lives here, once</div>
+              <div class="hop"><span>not in the path</span>no system call per exchange</div>
+            </div>
+            <div class="box"><h3>Process B</h3><p class="box-meta">its own address space</p>
+              <div class="slot"><strong>Private memory</strong>stack, heap, code</div>
+              <div class="slot shared"><strong>Shared region</strong>maps the same frames</div>
+              <div class="hop"><span>load</span>plain instruction, no trap</div>
+            </div>`
+        },
+        pipe: {
+          facts: [
+            "<strong>Where:</strong> a kernel buffer (64 KB by default on Linux) with a write end and a read end.",
+            "<strong>Direction:</strong> one way. Two pipes for two-way traffic.",
+            "<strong>Boundaries:</strong> none. It is an ordered byte stream; the sender must frame messages.",
+            "<strong>Synchronization:</strong> free — reads block when empty, writes block when full.",
+            "<strong>Reach:</strong> same machine; anonymous pipes connect related processes only, a FIFO connects anyone who can open its path."
+          ],
+          render: () => `
+            <div class="box"><h3>Process A</h3><p class="box-meta">writer</p>
+              <div class="slot"><strong>Private memory</strong>the bytes start here</div>
+              <div class="hop"><span>write(fd)</span>system call: kernel copies the bytes out</div>
+            </div>
+            <div class="box kernel"><h3>Kernel</h3><p class="box-meta">owns the pipe</p>
+              <div class="slot data"><strong>Pipe buffer</strong>ordered bytes, no boundaries</div>
+              <div class="slot"><strong>Blocking</strong>full → writer sleeps; empty → reader sleeps</div>
+              <div class="hop"><span>EOF</span>all write ends closed → read returns 0</div>
+            </div>
+            <div class="box"><h3>Process B</h3><p class="box-meta">reader</p>
+              <div class="slot"><strong>Private memory</strong>the bytes end up here</div>
+              <div class="hop"><span>read(fd)</span>system call: kernel copies the bytes in</div>
+            </div>`
+        },
+        queue: {
+          facts: [
+            "<strong>Where:</strong> a kernel queue of whole messages.",
+            "<strong>Boundaries:</strong> preserved — each send enqueues one message, each receive dequeues one message.",
+            "<strong>Synchronization:</strong> free — blocking sends and receives.",
+            "<strong>Cost:</strong> more kernel bookkeeping per message than a pipe pays per byte.",
+            "<strong>Reach:</strong> same machine only."
+          ],
+          render: () => `
+            <div class="box"><h3>Process A</h3><p class="box-meta">sender</p>
+              <div class="slot"><strong>Private memory</strong>one whole message is built here</div>
+              <div class="hop"><span>send()</span>system call: kernel copies the message out</div>
+            </div>
+            <div class="box kernel"><h3>Kernel</h3><p class="box-meta">owns the queue</p>
+              <div class="slot data"><strong>Queue</strong>message 1 · message 2 · message 3</div>
+              <div class="slot"><strong>Boundaries kept</strong>each receive returns exactly one message</div>
+              <div class="hop"><span>blocking</span>empty queue → receiver sleeps</div>
+            </div>
+            <div class="box"><h3>Process B</h3><p class="box-meta">receiver</p>
+              <div class="slot"><strong>Private memory</strong>one whole message arrives here</div>
+              <div class="hop"><span>receive()</span>system call: kernel copies the message in</div>
+            </div>`
+        },
+        socket: {
+          facts: [
+            "<strong>Where:</strong> a kernel buffer behind an addressed endpoint.",
+            "<strong>Direction:</strong> both ways on the same socket.",
+            "<strong>Address:</strong> IP address plus port (network socket) or a filesystem path (Unix domain socket, same machine only).",
+            "<strong>Boundaries:</strong> a TCP socket is a byte stream like a pipe; UDP keeps boundaries but may drop or reorder.",
+            "<strong>Reach:</strong> the only one of the four that can reach another machine."
+          ],
+          render: () => `
+            <div class="box"><h3>Process A</h3><p class="box-meta">one endpoint</p>
+              <div class="slot"><strong>Private memory</strong>the bytes start here</div>
+              <div class="hop"><span>send()</span>system call on a file descriptor</div>
+            </div>
+            <div class="box kernel"><h3>Kernel</h3><p class="box-meta">buffers and addresses</p>
+              <div class="slot data"><strong>Socket buffer</strong>ordered bytes for TCP</div>
+              <div class="slot"><strong>Address</strong>IP + port, or a filesystem path</div>
+              <div class="hop"><span>both ways</span>one socket carries traffic in each direction</div>
+            </div>
+            <div class="box"><h3>Process B</h3><p class="box-meta">the other endpoint</p>
+              <div class="slot"><strong>Private memory</strong>the bytes end up here</div>
+              <div class="hop"><span>recv()</span>system call on a file descriptor</div>
+            </div>`
+        }
+      };
+
+      const stage = document.getElementById("path-stage");
+      const facts = document.getElementById("facts");
+      stage.className = "path-stage";
+      let mode = "shared";
+
+      function render() {
+        stage.innerHTML = MODES[mode].render();
+        facts.innerHTML = MODES[mode].facts.map(f => `<li>${f}</li>`).join("");
+        document.querySelectorAll("[data-mode]").forEach(btn => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
+        });
+      }
+
+      document.querySelectorAll("[data-mode]").forEach(btn => {
+        btn.addEventListener("click", () => { mode = btn.dataset.mode; render(); });
+      });
+
+      // Pipe simulator: two writes, one read at a time.
+      const view = document.getElementById("pipe-view");
+      const result = document.getElementById("pipe-result");
+      let contents = "";
+      let writeEndOpen = true;
+
+      function renderPipe() {
+        const bytes = contents.split("").map(ch => `<span class="byte">${ch}</span>`).join("");
+        view.innerHTML = `<span class="label">Pipe holds:</span>${bytes || '<span class="empty-note">(empty)</span>'}`;
+      }
+
+      function say(kind, html) {
+        result.dataset.kind = kind;
+        result.innerHTML = html;
+      }
+
+      function write(text) {
+        if (!writeEndOpen) {
+          say("eof", "The write end is closed, so the parent cannot write any more. Reset to try again.");
+          return;
+        }
+        contents += text;
+        renderPipe();
+        say("write", `Parent wrote <code>${text}</code>. The pipe now holds <code>${contents}</code>.`);
+      }
+
+      function read() {
+        if (contents.length > 0) {
+          const got = contents.slice(0, 8);
+          contents = contents.slice(got.length);
+          renderPipe();
+          const short = got.length < 8;
+          say("read", `read(fd, buf, 8) returned <strong>${got.length}</strong> byte(s): <code>${got}</code>.` +
+            (short ? " A short read: a read returns as soon as any data is available, and it does not wait to fill the buffer. Nothing was lost." : " The whole buffer was filled."));
+          return;
+        }
+        if (writeEndOpen) {
+          say("blocked", "The pipe is empty but a write end is still open, so the child <strong>blocks</strong>: it sleeps in the Blocked state and uses no CPU until data arrives.");
+          return;
+        }
+        say("eof", "The pipe is empty and every write end is closed, so read() returns <strong>0</strong>. That is EOF — no writer will ever send more.");
+      }
+
+      document.getElementById("write-abcd").addEventListener("click", () => write("ABCD"));
+      document.getElementById("write-efgh").addEventListener("click", () => write("EFGH"));
+      document.getElementById("do-read").addEventListener("click", read);
+      document.getElementById("close-write").addEventListener("click", () => {
+        writeEndOpen = false;
+        say("eof", "Parent closed the write end. Any bytes still in the pipe can still be read; once it is empty, read() returns 0.");
+      });
+      document.getElementById("pipe-reset").addEventListener("click", () => {
+        contents = "";
+        writeEndOpen = true;
+        renderPipe();
+        say("write", "Reset. The pipe is empty and the write end is open.");
+      });
+
+      render();
+      renderPipe();
+    })();
+  </script>
+</body>
+</html>

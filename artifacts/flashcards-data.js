@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-16T06:08:31Z",
+ "generated_at": "2026-12-16T17:43:20Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -916,6 +916,46 @@ window.FLASHCARDS_DATA = {
    "interval_days": 0,
    "streak": 0,
    "created_at": "2026-12-16T05:55:30Z"
+  },
+  {
+   "id": "card-d0c69448e7",
+   "target": "os.processes.ipc",
+   "front": "What does read() do on an empty pipe when (a) a write end is still open, (b) all write ends are closed?",
+   "back": "(a) It blocks: the process enters the Blocked state until data arrives. (b) It returns 0, which is how EOF is signalled.",
+   "due_at": "2026-12-16T17:20:29Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-16T17:20:29Z"
+  },
+  {
+   "id": "card-a4cae7650c",
+   "target": "os.processes.ipc",
+   "front": "Why can one read(fd, buf, 8) on a pipe return only 4 bytes?",
+   "back": "A pipe read returns as soon as any data is available; it does not wait to fill the buffer. That is a short read. A write of up to PIPE_BUF (4096 B on Linux) is atomic, so a 4-byte write cannot arrive split.",
+   "due_at": "2026-12-16T17:20:29Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-16T17:20:29Z"
+  },
+  {
+   "id": "card-66a3e24507",
+   "target": "os.processes.ipc",
+   "front": "Does a pipe preserve message boundaries? How do you get them back?",
+   "back": "No. A pipe is an ordered byte stream; separate write() calls may merge or split across reads. The sender must frame messages (length prefix, delimiter, or fixed-size records), or use a message queue, which preserves boundaries.",
+   "due_at": "2026-12-16T17:20:29Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-16T17:20:29Z"
+  },
+  {
+   "id": "card-5f3288b02a",
+   "target": "os.processes.ipc",
+   "front": "Terminology (good to know): anonymous pipe vs named pipe (FIFO)",
+   "back": "Anonymous pipe: created with pipe() before fork(), so only related processes can share it. Named pipe (FIFO): has a filesystem path created by mkfifo(), so unrelated processes can open it.",
+   "due_at": "2026-12-16T17:20:30Z",
+   "interval_days": 0,
+   "streak": 0,
+   "created_at": "2026-12-16T17:20:30Z"
   }
  ],
  "mastery": {
@@ -1280,11 +1320,11 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "os.processes.ipc": {
-   "mastery": 0.0,
-   "confidence": 0.0,
-   "last_score": null,
-   "last_assessed_at": null,
-   "recall_streak": 0,
+   "mastery": 2.9181,
+   "confidence": 0.8647,
+   "last_score": 3.0,
+   "last_assessed_at": "2026-12-16T17:43:19Z",
+   "recall_streak": 6,
    "lapses": 0
   },
   "os.scheduling.algorithms": {

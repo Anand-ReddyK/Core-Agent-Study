@@ -424,6 +424,46 @@
       "due_at": "2026-12-16T05:55:30Z",
       "interval_days": 0,
       "streak": 0
+    },
+    {
+      "id": "card-d0c69448e7",
+      "target": "os.processes.ipc",
+      "front": "What does read() do on an empty pipe when (a) a write end is still open, (b) all write ends are closed?",
+      "back": "(a) It blocks: the process enters the Blocked state until data arrives. (b) It returns 0, which is how EOF is signalled.",
+      "created_at": "2026-12-16T17:20:29Z",
+      "due_at": "2026-12-16T17:20:29Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-a4cae7650c",
+      "target": "os.processes.ipc",
+      "front": "Why can one read(fd, buf, 8) on a pipe return only 4 bytes?",
+      "back": "A pipe read returns as soon as any data is available; it does not wait to fill the buffer. That is a short read. A write of up to PIPE_BUF (4096 B on Linux) is atomic, so a 4-byte write cannot arrive split.",
+      "created_at": "2026-12-16T17:20:29Z",
+      "due_at": "2026-12-16T17:20:29Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-66a3e24507",
+      "target": "os.processes.ipc",
+      "front": "Does a pipe preserve message boundaries? How do you get them back?",
+      "back": "No. A pipe is an ordered byte stream; separate write() calls may merge or split across reads. The sender must frame messages (length prefix, delimiter, or fixed-size records), or use a message queue, which preserves boundaries.",
+      "created_at": "2026-12-16T17:20:29Z",
+      "due_at": "2026-12-16T17:20:29Z",
+      "interval_days": 0,
+      "streak": 0
+    },
+    {
+      "id": "card-5f3288b02a",
+      "target": "os.processes.ipc",
+      "front": "Terminology (good to know): anonymous pipe vs named pipe (FIFO)",
+      "back": "Anonymous pipe: created with pipe() before fork(), so only related processes can share it. Named pipe (FIFO): has a filesystem path created by mkfifo(), so unrelated processes can open it.",
+      "created_at": "2026-12-16T17:20:30Z",
+      "due_at": "2026-12-16T17:20:30Z",
+      "interval_days": 0,
+      "streak": 0
     }
   ]
 }
