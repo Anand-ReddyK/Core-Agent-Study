@@ -96,12 +96,27 @@ trust model memory alone.
    create a new revision, review, and publish. Exported
    `knowledge_packs/export.json` is the reproducible rollback view
    (`research restore --file ...`).
-8. **Hand off to teaching.** `learn` runs `preflight` and loads only an active
-   trusted pack. With no current trusted pack, instruction is explicit
-   provisional fallback: `verify-session`'s `knowledge_pack_grounding` check
-   fails, durable content stays unverified, and normal `finish` refuses (safe
-   `--interrupted` or audited maintainer override only, never verified). Do not
-   bypass the gate; research and publish the pack first.
+8. **Automatic handoff from learn/revise/coach/interview and readiness.** Before
+   any learn/revise/interview start, run
+   `python3 scripts/study.py readiness --target <subtopic-id> --mode <learn|revise|interview> --json`.
+   When readiness is blocked because the pack is missing/untrusted/draft/stale/
+   quarantined, automatically execute this research workflow without waiting for
+   a separate user request: author/import a valid draft grounded in registered
+   primary sources; have a **fresh independent read-only reviewer distinct from
+   the author** review the revision (never self-approve); publish with an explicit
+   maintainer identity (`research publish --maintainer ... --reason ...`); then
+   reload readiness (and preflight for learn) and hand back to the study skill so
+   teaching/revision/interview loads the canonical pack, scope, and terminology
+   context. Publication still requires independent review and maintainer identity
+   — no bypass. Quarantined/draft/stale content is NOT teaching material.
+   `policy.json` defaults `knowledge_packs.allow_provisional_instruction` to
+   `false`: `start --mode learn` refuses `provisional_ungrounded` unless
+   explicitly opted in, and `start --mode revise`/`interview` always require a
+   current trusted published pack. Even with an explicit provisional opt-in,
+   `verify-session`'s `knowledge_pack_grounding` check fails, durable content
+   stays unverified, and normal `finish` refuses (safe `--interrupted` or audited
+   maintainer override only, never verified). Do not bypass the gate; research
+   and publish the pack first.
 
 ## Completion
 

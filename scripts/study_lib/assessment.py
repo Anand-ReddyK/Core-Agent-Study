@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_time
+from .readiness import normalize_ledger_id
 from .evidence import (
     EVIDENCE_CONTEXTS,
     FOLLOW_UP_STATES,
@@ -96,10 +97,38 @@ class AssessmentMixin:
         return list(dict.fromkeys(values))
 
     def _resolve_assessment_concepts(
-        self, session: dict, target: str, entry: dict, concept: str | None, concepts
+        self, session: dict, target: str, entry: dict, concept: str | None, concepts,
+        *, preview: bool = False,
     ) -> tuple[list[str], str]:
         raw_list = self._normalize_concepts_input(concept, concepts)
         default_concept = f"outcome:{target}:interview_ready"
+        if session.get("mode") == "revise":
+            normalized = [normalize_ledger_id(raw) for raw in raw_list]
+            if preview:
+                if not normalized:
+                    normalized = [default_concept]
+                return normalized, normalized[0]
+            ledger = self.taught_ledger(target)
+            allowed = list(ledger.get("allowed_concepts") or [])
+            if not normalized:
+                if default_concept in allowed:
+                    normalized = [default_concept]
+                elif allowed:
+                    normalized = [allowed[0]]
+                else:
+                    raise ValueError(
+                        f"no prior taught/assessed/trusted concepts or terms are recorded for {target}; "
+                        "allowed concepts: none; run learn from a trusted pack first or use --preview "
+                        "for an unscored diagnostic preview"
+                    )
+            outside = [item for item in normalized if item not in allowed]
+            if outside:
+                raise ValueError(
+                    f"concept(s) {', '.join(repr(item) for item in outside)} are outside the prior "
+                    f"taught/assessed/trusted scope for revise session on {target}; allowed concepts: "
+                    f"{', '.join(allowed) or 'none'}; use --preview for an unscored diagnostic preview"
+                )
+            return normalized, normalized[0]
         if not raw_list:
             if session.get("mode") != "learn":
                 return [default_concept], default_concept
@@ -210,7 +239,7 @@ class AssessmentMixin:
                *, context: str | None = None, concepts=None,
                independence: str | None = None, unseen_scenario: bool | None = None,
                follow_up: str | None = None, teaching_session_id: str | None = None,
-               teaching_timestamp: str | None = None) -> dict:
+               teaching_timestamp: str | None = None, preview: bool = False) -> dict:
         def operation():
             self.require_targets([target])
             if not 0 <= score <= 4:
@@ -224,6 +253,8 @@ class AssessmentMixin:
                 raise ValueError("external study is unverified and cannot update mastery")
             if target not in session["targets"]:
                 raise ValueError("assessment target is outside the active session scope")
+            if preview and session["mode"] != "revise":
+                raise ValueError("--preview is only available for revise-session assessments")
             card = None
             if card_id:
                 matches = [item for item in self.cards["cards"] if item["id"] == card_id]
@@ -244,7 +275,7 @@ class AssessmentMixin:
             timestamp_iso = iso(timestamp)
             entry = self.progress["subtopics"].setdefault(target, blank_progress())
             resolved_concepts, primary_concept = self._resolve_assessment_concepts(
-                session, target, entry, concept, concepts
+                session, target, entry, concept, concepts, preview=preview
             )
             sessions = (
                 self._active_tx.list_sessions()
@@ -262,9 +293,10 @@ class AssessmentMixin:
                 item for item in sessions
                 if item.get("id") != session.get("id") and target in (item.get("targets") or [])
             ]
+            effective_context = "diagnostic" if preview else context
             resolved = evaluate_record_for_assess(
                 self.policy, target=target, session=session, entry=entry,
-                context=context, kind=kind, hints=hints,
+                context=effective_context, kind=kind, hints=hints,
                 independence=independence, unseen_scenario=unseen_scenario,
                 follow_up=follow_up, teaching_timestamp=teaching_timestamp,
                 teaching_session_id=teaching_session_id, timestamp=timestamp_iso,
@@ -282,6 +314,8 @@ class AssessmentMixin:
                 "raw_event_id": event_id,
                 "legacy_mapped": False,
             })
+            if preview:
+                record["preview"] = True
             pack_binding = self.current_pack_binding(target)
             session_pack = None
             if isinstance(session.get("knowledge_packs"), dict):
@@ -348,6 +382,7 @@ class AssessmentMixin:
             event_data = record_to_event_data(record)
             event_data["previous_assessed_at"] = previous_assessed if previous_count else None
             event_data["hints"] = hints
+            event_data["preview"] = bool(preview)
             self.log_activity(
                 session, "assessment", question.strip(), [target], event_data,
                 event_id=event_id,

@@ -162,14 +162,54 @@ Packs combine four explicitly grounded content forms:
   This avoids a second unversioned authority while preserving claim-level
   provenance and downstream invalidation.
 
+## Start-time readiness and automatic research handoff
+
+- `study.py readiness --target <subtopic-id> [--mode learn|revise|interview] [--json]`
+  is a read-only gate run before any learn/revise/interview start. It reports
+  knowledge-pack status/trust/binding and canonical pack content when trusted,
+  trusted teaching content counts by type, explicit non-teaching counts
+  (quarantined/draft/stale/legacy), scope and trusted terminology context, the
+  taught-concept ledger, ready/blocked decision, blocked reasons, and
+  structured remediation. **Quarantined/draft/stale material is NOT teaching
+  material.** Session start does not rely on discovering a missing pack only at
+  finish; verification remains the end-of-session accuracy/evidence audit net.
+- `start --mode revise` and `start --mode interview` run the readiness gate for
+  every target and refuse atomically (no session/pointer/events) with clear
+  remediation when a target lacks a current trusted independently reviewed
+  published pack. A trusted pack is usable canonical material even if no
+  approved notes/cards exist; quarantined legacy content never makes revise
+  ready. `start --mode learn` refuses `provisional_ungrounded` unless policy
+  `knowledge_packs.allow_provisional_instruction` is explicitly `true`.
+  Interview sessions bind the current pack and use its canonical scope and
+  trusted terminology context.
+- When readiness is blocked because the pack is missing/untrusted/draft/stale/
+  quarantined, the agent **automatically runs the `research` workflow** (fresh independent
+  read-only reviewer required): author
+  or refresh the draft pack grounded in registered primary sources, use a fresh independent
+  read-only reviewer distinct from the author (never self-approve),
+  publish with an explicit maintainer identity (`research publish --maintainer
+  ... --reason ...`), then reload readiness/preflight and start from the
+  canonical pack. No independent review or maintainer bypass is permitted.
+- `content list` and `content show` add `teaching_allowed`/`trust_label`/
+  `teaching_note`; quarantined/draft/stale rows are marked NON-TEACHING (NOT
+  teaching material) and are never a teaching/revise/interview basis. The
+  per-target taught-concept ledger constrains revise assessments; out-of-scope
+  concepts are rejected with the allowed list, and `assess --preview` is an
+  explicit diagnostic/unscored preview excluded from the ledger.
+
 ## No current pack
 
-- `preflight` still records a versioned preflight and keeps instruction
-  possible: `knowledge_pack.status = "not_available"` (or
-  `draft`/`stale`/`quarantined`/`invalid`), `grounding.mode =
-  "provisional_ungrounded"`, `durable_content_verifiable = false`, and an
-  explicit fallback to curriculum outcomes + source registry views. Lessons
-  must label provisional explanations.
+- `preflight` still records a versioned preflight: `knowledge_pack.status =
+  "not_available"` (or `draft`/`stale`/`quarantined`/`invalid`),
+  `grounding.mode = "provisional_ungrounded"` with
+  `provisional_instruction_allowed: false` by default,
+  `durable_content_verifiable = false`, and fallback descriptions pointing to
+  the research workflow. `policy.json` defaults
+  `knowledge_packs.allow_provisional_instruction` to `false`; provisional
+  preflight/instruction remains available only as an explicit policy opt-in
+  fallback, and `start --mode learn` refuses `provisional_ungrounded` unless
+  that policy is explicitly `true`. Even under explicit opt-in, provisional
+  durable work remains unverified and cannot pass normal verification/finish.
 - Normal-path trust is closed: `verify-session`'s `knowledge_pack_grounding`
   automated check requires a current trusted pack, a session bound to that
   pack, and matching pack provenance on every durable content item and
@@ -220,9 +260,14 @@ state mutation):
   read paths, and refreshed preflight fallback.
 - Preflight pack loading, blueprint claim/concept mapping, revision staleness,
   dependency cascade, dynamic time-based freshness, dependency validation.
-- No-pack provisional start/instruction, failed verification approval, atomic
-  normal-finish refusal, safe interrupted finish, audited override never
-  verified, and interview/revise gating.
+- Start-time readiness gate (read-only), trusted vs quarantined/non-teaching
+  counts, canonical pack/scope/terminology output, atomic revise/interview
+  refusal with research remediation, taught-concept ledger and preview scope,
+  content quarantine marking, automatic research handoff docs/skills.
+- No-pack default learn refusal with explicit policy opt-in provisional
+  start/instruction, failed verification approval, atomic normal-finish refusal,
+  safe interrupted finish, audited override never verified, and revise/interview
+  gating including legacy ungrounded verification refusal.
 - Deterministic export, bootstrap/rollback restore, restore idempotency,
   normalized/digest backfill, tamper detection and recovery, failure rollback.
 - Pilot pack technical contract: exact curriculum outcomes, PostgreSQL 19

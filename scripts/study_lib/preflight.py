@@ -262,6 +262,7 @@ class PreflightMixin:
             "mastery": self.policy.get("mastery", {}),
             "milestones": self.policy.get("milestones", {}),
             "evidence": self.policy.get("evidence", {}),
+            "knowledge_packs": self.policy.get("knowledge_packs", {}),
             "artifacts": {
                 "default_visual_library": self.policy.get("artifacts", {}).get(
                     "default_visual_library", "artifacts/library/manifest.json"
@@ -1240,10 +1241,17 @@ class PreflightMixin:
         )
         grounding = knowledge.get("grounding") or {}
         if grounding.get("mode") == "provisional_ungrounded":
-            lines.append(
-                "Knowledge pack grounding: provisional only; durable work cannot become "
-                "trusted/verified through the normal path until a reviewed pack is published."
-            )
+            if grounding.get("provisional_instruction_allowed"):
+                lines.append(
+                    "Knowledge pack grounding: provisional only (explicit policy opt-in); durable work cannot become "
+                    "trusted/verified through the normal path until a reviewed pack is published."
+                )
+            else:
+                lines.append(
+                    "Knowledge pack grounding: provisional_ungrounded; provisional instruction is disabled by policy "
+                    "(knowledge_packs.allow_provisional_instruction=false), so start --mode learn refuses until "
+                    "the research workflow publishes a current reviewed pack."
+                )
         glossary = record["glossary"]
         lines.append(
             f"Glossary ({glossary['count']} target-related term(s)): "

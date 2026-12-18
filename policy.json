@@ -199,7 +199,7 @@
       "medium"
     ],
     "review_result_schema_version": 1,
-    "allow_provisional_instruction": true,
+    "allow_provisional_instruction": false,
     "export_path": "knowledge_packs/export.json"
   }
 }

@@ -726,7 +726,7 @@ class PreflightTestCase(unittest.TestCase):
         finish_verified(study, "legacy session")
         self.assertEqual(study.validate(), [])
 
-        # Interview and revise flows do not require preflight or restrict concepts.
+        # Interview stays compatible; revise validates concepts against the taught/trusted ledger.
         study.start("interview", [TARGET])
         study.assess(
             TARGET, 3, "Interview concept", "answer", "application", 0, None,
@@ -734,7 +734,28 @@ class PreflightTestCase(unittest.TestCase):
         )
         finish_verified(study, "interview flow")
         study.start("revise", [TARGET])
-        study.assess(TARGET, 3, "Revise concept", "answer", "retention", 0, None, concept="revise:card")
+        before_revise = (
+            study.progress["subtopics"][TARGET]["mastery"],
+            study.progress["subtopics"][TARGET]["assessments"],
+            len(study.activity()),
+        )
+        with self.assertRaises(ValueError) as error:
+            study.assess(TARGET, 3, "Revise out-of-scope", "answer", "retention", 0, None, concept="revise:card")
+        self.assertIn("allowed concepts", str(error.exception))
+        after_refused = (
+            study.progress["subtopics"][TARGET]["mastery"],
+            study.progress["subtopics"][TARGET]["assessments"],
+            len(study.activity()),
+        )
+        self.assertEqual(after_refused, before_revise)
+        study.assess(
+            TARGET, 3, "Revise concept", "answer", "retention", 0, None,
+            concept=f"outcome:{TARGET}:interview_ready",
+        )
+        study.assess(
+            TARGET, 2, "Preview concept", "Unscored preview", "recall", 0, None,
+            concept="preview:brand-new", preview=True,
+        )
         finish_verified(study, "revise flow")
 
     def test_active_session_reuse_and_refresh_compatibility(self):
@@ -975,6 +996,16 @@ class PreflightTestCase(unittest.TestCase):
         self.assertFalse(fallback["knowledge_pack"]["trusted"])
         self.assertIsNone(fallback["knowledge_pack"]["pack"])
         self.assertEqual(fallback["knowledge_pack"]["grounding"]["mode"], "provisional_ungrounded")
+        with self.assertRaises(ValueError) as error:
+            self.study.start("learn", [TARGET])
+        self.assertIn("research", str(error.exception).lower())
+        policy = json.loads((self.root / "policy.json").read_text(encoding="utf-8"))
+        policy["knowledge_packs"]["allow_provisional_instruction"] = True
+        write_json(self.root / "policy.json", policy)
+        with quiet():
+            self.study.sync()
+        fallback = self.study.preflight(TARGET)
+        self.assertTrue(fallback["knowledge_pack"]["grounding"]["provisional_instruction_allowed"])
         provisional = self.study.start("learn", [TARGET])
         self.assertIsNone(provisional["knowledge_packs"][TARGET])
         self.study.note(TARGET, "Provisionally taught fact.", sources=["POSTGRES-TUTORIAL"])

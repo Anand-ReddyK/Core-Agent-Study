@@ -281,16 +281,23 @@ class VerificationMixin:
             items = [item for item in items if not item.get("legacy")]
         if trusted_only:
             items = [item for item in items if self.is_content_trusted(item)]
-        return [
-            dict(item, trusted=self.is_content_trusted(item) if item.get("status") == "approved" else False)
-            for item in items
-        ]
+        from .readiness import content_teaching_metadata
+        results = []
+        for item in items:
+            trusted = self.is_content_trusted(item)
+            results.append({
+                **item,
+                **content_teaching_metadata(item, trusted),
+            })
+        return results
 
     def content_show(self, content_id: str) -> dict:
         item = self._repo().get_content_item(content_id)
         if item is None:
             raise ValueError(f"unknown content item {content_id!r}")
-        return dict(item, trusted=self.is_content_trusted(item))
+        from .readiness import content_teaching_metadata
+        trusted = self.is_content_trusted(item)
+        return {**item, **content_teaching_metadata(item, trusted)}
 
     def is_content_trusted(self, item: dict) -> bool:
         """Approved content is trusted only while its recorded pack binding is current."""

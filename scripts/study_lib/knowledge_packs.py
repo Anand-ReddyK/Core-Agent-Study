@@ -43,9 +43,25 @@ DEFAULT_PACK_POLICY = {
     ],
     "blocking_severities": ["high", "medium"],
     "review_result_schema_version": 1,
-    "allow_provisional_instruction": True,
+    "allow_provisional_instruction": False,
     "export_path": "knowledge_packs/export.json",
 }
+
+
+def _provisional_constraints(allowed: bool) -> list[str]:
+    if allowed:
+        first = "Instruction may proceed as explicitly provisional; label ungrounded explanations."
+    else:
+        first = (
+            "Provisional instruction is disabled by policy "
+            "(knowledge_packs.allow_provisional_instruction=false); start --mode learn refuses "
+            "provisional_ungrounded lessons until an independently reviewed pack is published."
+        )
+    return [
+        first,
+        "Durable notes/cards/glossary/artifacts/assessments cannot become trusted or be verified through the normal path.",
+        "Research and publish an independently reviewed pack for this target before normal verification/finish.",
+    ]
 
 PACK_CONTENT_KEYS = (
     "schema_version",
@@ -1877,13 +1893,11 @@ class KnowledgePackMixin:
                 "validation": {"valid": False, "errors": ["no reviewed knowledge pack recorded for target"]},
                 "grounding": {
                     "mode": "provisional_ungrounded",
-                    "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", True)),
+                    "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", False)),
                     "durable_content_verifiable": False,
-                    "constraints": [
-                        "Instruction may proceed as explicitly provisional; label ungrounded explanations.",
-                        "Durable notes/cards/glossary/artifacts/assessments cannot become trusted or be verified through the normal path.",
-                        "Research and publish an independently reviewed pack for this target before normal verification/finish.",
-                    ],
+                    "constraints": _provisional_constraints(
+                        bool(cfg.get("allow_provisional_instruction", False))
+                    ),
                 },
                 "fallback": {
                     "strategy": "curriculum_outcomes_plus_resources_and_provisional_instruction",
@@ -1920,11 +1934,11 @@ class KnowledgePackMixin:
                 },
                 "grounding": {
                     "mode": "provisional_ungrounded",
-                    "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", True)),
+                    "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", False)),
                     "durable_content_verifiable": False,
-                    "constraints": [
-                        "Instruction may proceed as explicitly provisional; label ungrounded explanations.",
-                        "Durable content cannot become trusted or be verified through the normal path.",
+                    "constraints": _provisional_constraints(
+                        bool(cfg.get("allow_provisional_instruction", False))
+                    )[:-1] + [
                         "Complete independent review and maintainer publish for the latest pack revision.",
                     ],
                 },
@@ -2012,13 +2026,13 @@ class KnowledgePackMixin:
             "trust_reasons": trust["reasons"],
             "grounding": {
                 "mode": "reviewed_pack" if trust["trusted"] else "provisional_ungrounded",
-                "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", True)),
+                "provisional_instruction_allowed": bool(cfg.get("allow_provisional_instruction", False)),
                 "durable_content_verifiable": bool(trust["trusted"]),
                 "constraints": (
                     ["Teach from this active independently reviewed pack; cite pack claims/locators; record pack provenance on content."]
-                    if trust["trusted"] else [
-                        "Instruction may proceed as explicitly provisional; label ungrounded explanations.",
-                        "Durable content cannot become trusted or be verified through the normal path.",
+                    if trust["trusted"] else _provisional_constraints(
+                        bool(cfg.get("allow_provisional_instruction", False))
+                    )[:-1] + [
                         "Refresh, independently review, and publish a current pack revision.",
                     ]
                 ),

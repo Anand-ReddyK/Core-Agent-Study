@@ -340,7 +340,7 @@ def _compact_record(record: dict) -> dict:
         "concept", "concepts", "context", "independence", "unseen_scenario", "follow_up",
         "answer_summary", "teaching_session_id", "teaching_timestamp", "teaching_source",
         "session_mode", "delayed", "retention_credit", "prepared_eligible",
-        "legacy_mapped", "legacy_mapping", "raw_event_id",
+        "preview", "legacy_mapped", "legacy_mapping", "raw_event_id",
         "stale", "stale_by_correction", "stale_reason", "stale_at", "needs_reevaluation",
     )
     return {key: record[key] for key in keys if key in record}
@@ -555,6 +555,8 @@ def build_evidence_records(progress: dict, events: list[dict], sessions: list[di
                 "legacy_mapping": legacy_mapping if legacy_mapped else raw.get("legacy_mapping"),
                 "raw_event_id": raw_event_id,
             }
+            if raw.get("preview") or event_data.get("preview"):
+                record["preview"] = True
             record["prepared_eligible"] = is_prepared_eligible(record, policy)
             if any(key in raw for key in STALE_EVIDENCE_FIELDS):
                 record["stale"] = bool(raw.get("stale"))
@@ -845,6 +847,11 @@ def validate_record_fields(record: dict, policy: dict, *, legacy_mapped: bool = 
     else:
         if record.get("prepared_eligible") and not is_prepared_eligible(record, policy):
             errors.append(f"{label}: legacy assessment claims prepared evidence without required fields")
+    if "preview" in record:
+        if not isinstance(record.get("preview"), bool):
+            errors.append(f"{label}: preview flag must be a boolean")
+        elif record.get("preview") and context != "diagnostic":
+            errors.append(f"{label}: preview assessments must use diagnostic context")
     if "stale" in record and not isinstance(record.get("stale"), bool):
         errors.append(f"{label}: stale flag must be a boolean")
     if record.get("stale"):

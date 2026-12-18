@@ -478,9 +478,11 @@ class GlossaryMixin:
 
             event_id = uuid.uuid4().hex[:12]
             content_id = f"glossary:{subject_id}:{canonical_term(entry['term'])}"
+            term_id = f"term:{subject_id.strip().casefold()}:{canonical_term(entry['term'])}"
             data = {
                 "subject": subject_id,
                 "term": entry["term"],
+                "term_id": term_id,
                 "tier": tier,
                 "target": target,
                 "content_id": content_id,
@@ -517,6 +519,7 @@ class GlossaryMixin:
                 "data": {
                     "subject": subject_id,
                     "term": entry["term"],
+                    "term_id": term_id,
                     "term_key": canonical_term(entry["term"]),
                     "tier": tier,
                     "definition": entry["definition"],

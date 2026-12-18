@@ -49,6 +49,9 @@ class RecorderMixin:
                 for target in clean_targets:
                     record = self.validate_preflight_for_start(target, depth=depth)
                     kp = record.get("knowledge_pack") or {}
+                    if not kp.get("trusted") and not self.provisional_instruction_allowed():
+                        readiness = self.readiness([target], mode="learn")
+                        raise ValueError(self.readiness_block_message(readiness))
                     binding = None
                     if kp.get("trusted") and kp.get("pack_id") and kp.get("revision") is not None:
                         binding = {
@@ -71,6 +74,10 @@ class RecorderMixin:
                         "knowledge_pack": binding,
                     })
             else:
+                if mode in {"revise", "interview"}:
+                    readiness = self.readiness(clean_targets, mode=mode)
+                    if not readiness["ready"]:
+                        raise ValueError(self.readiness_block_message(readiness))
                 for target in clean_targets:
                     knowledge_pack_bindings[target] = self.current_pack_binding(target)
             timestamp = iso(now_utc())
@@ -93,6 +100,10 @@ class RecorderMixin:
                 "summary": None,
             }
             session["knowledge_packs"] = knowledge_pack_bindings
+            session["taught_ledger_scope"] = {
+                target: self.taught_ledger(target)["allowed_concepts"]
+                for target in clean_targets
+            }
             if mode == "learn":
                 depths = {item["depth"] for item in preflight_bindings}
                 session["preflights"] = preflight_bindings
@@ -104,7 +115,13 @@ class RecorderMixin:
                 )
             self.write_session(session)
             self.set_current_session(session)
-            self.log_activity(session, "session_start", f"{mode} session started", clean_targets)
+            self.log_activity(
+                session, "session_start", f"{mode} session started", clean_targets,
+                {
+                    "taught_ledger_scope": session["taught_ledger_scope"],
+                    "knowledge_pack_bindings": knowledge_pack_bindings,
+                },
+            )
             return session
 
         try:

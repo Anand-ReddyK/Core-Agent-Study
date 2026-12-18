@@ -674,6 +674,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional learn-session depth; must match a current preflight for every learn target",
     )
     add_request_id(start)
+    readiness = sub.add_parser(
+        "readiness", help="read-only start-time readiness check for trusted knowledge and taught scope"
+    )
+    readiness.add_argument("--target", required=True, type=comma_targets, help="subtopic ID(s), comma-separated")
+    readiness.add_argument(
+        "--mode", default="revise", choices=["learn", "revise", "interview"],
+        help="intended session mode (default: revise)",
+    )
+    readiness.add_argument("--json", action="store_true")
     preflight = sub.add_parser("preflight", help="gather and record mandatory lesson preflight context")
     preflight.add_argument("--target", required=True)
     preflight.add_argument(
@@ -743,6 +752,10 @@ def build_parser() -> argparse.ArgumentParser:
     assess.add_argument(
         "--taught-at", default=None,
         help="explicit ISO-8601 teaching timestamp with timezone for delayed-retention calculation",
+    )
+    assess.add_argument(
+        "--preview", action="store_true",
+        help="revise-only unscored preview: marks the assessment diagnostic, bypasses revise taught-ledger scope, and never affects mastery/confidence/scheduling",
     )
     add_request_id(assess)
     recompute = sub.add_parser(
@@ -893,6 +906,12 @@ def main(argv=None, root: Path = ROOT) -> int:
             else:
                 for index, item in enumerate(suggestions, 1):
                     print(f"{index}. {item['action']} [{item['skill']}] {item['title']} ({item['target']}) — {item['reason']} ~{item['estimated_minutes']}m")
+        elif args.command == "readiness":
+            result = study.readiness(args.target, mode=args.mode)
+            if args.json:
+                print_json(result)
+            else:
+                print(study.readiness_summary(result))
         elif args.command == "preflight":
             record = study.preflight(args.target, args.depth, request_id=args.request_id)
             if args.json:
@@ -926,7 +945,7 @@ def main(argv=None, root: Path = ROOT) -> int:
                 context=args.context, concepts=args.concepts,
                 independence=args.independence, unseen_scenario=unseen_scenario,
                 follow_up=args.follow_up, teaching_session_id=args.teaching_session,
-                teaching_timestamp=args.taught_at,
+                teaching_timestamp=args.taught_at, preview=args.preview,
             ))
         elif args.command == "recompute-evidence":
             report = study.recompute_evidence(
@@ -981,7 +1000,15 @@ def main(argv=None, root: Path = ROOT) -> int:
                     print_json(items)
                 else:
                     for item in items:
-                        print(f"{item['content_id']}\t{item['content_type']}\t{item['status']}\t{item['target']}")
+                        marker = (
+                            "TEACHING_ALLOWED"
+                            if item.get("teaching_allowed")
+                            else f"NON-TEACHING ({item.get('trust_label')}; NOT teaching material)"
+                        )
+                        print(
+                            f"{item['content_id']}\t{item['content_type']}\t{item['status']}\t"
+                            f"{item['target']}\t{marker}"
+                        )
             elif args.content_action == "show":
                 print_json(study.content_show(args.id))
             elif args.content_action == "set-status":

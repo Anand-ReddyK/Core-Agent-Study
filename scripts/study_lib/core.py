@@ -12,6 +12,7 @@ from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
 from .knowledge_packs import KnowledgePackMixin
 from .preflight import PreflightMixin
+from .readiness import ReadinessMixin
 from .recorder import RecorderMixin
 from .sources import SourceMixin
 from .storage import StorageMixin
@@ -19,6 +20,7 @@ from .verification import VerificationMixin
 
 
 class Study(
+    ReadinessMixin,
     KnowledgePackMixin,
     SourceMixin,
     StorageMixin,

@@ -803,10 +803,31 @@ class KnowledgePackTestCase(unittest.TestCase):
         self.assertFalse(record["knowledge_pack"]["trusted"])
         self.assertIsNone(record["knowledge_pack"]["pack"])
         self.assertEqual(record["knowledge_pack"]["grounding"]["mode"], "provisional_ungrounded")
+        self.assertFalse(record["knowledge_pack"]["grounding"]["provisional_instruction_allowed"])
+        self.assertIn("provisional", self.study.preflight_summary(record).lower())
+
+        # Default policy refuses ungrounded learn starts atomically with research remediation.
+        version_before = self.study.store.state_version()
+        events_before = len(self.study.activity())
+        with self.assertRaises(ValueError) as error:
+            self.study.start("learn", [TARGET])
+        self.assertIn("research", str(error.exception).lower())
+        self.assertIn("trusted", str(error.exception).lower())
+        self.assertIsNone(self.study.current_session())
+        self.assertEqual(self.study.store.state_version(), version_before)
+        self.assertEqual(len(self.study.activity()), events_before)
+
+        # Explicit policy opt-in enables the provisional fallback for testing.
+        policy = json.loads((self.root / "policy.json").read_text(encoding="utf-8"))
+        policy["knowledge_packs"]["allow_provisional_instruction"] = True
+        write_json(self.root / "policy.json", policy)
+        with quiet():
+            self.study.sync()
+        record = self.study.preflight(TARGET)
         self.assertTrue(record["knowledge_pack"]["grounding"]["provisional_instruction_allowed"])
         self.assertIn("provisional", self.study.preflight_summary(record).lower())
 
-        # Instruction/start remains possible without a pack.
+        # Instruction/start remains possible under explicit opt-in without a pack.
         session = self.study.start("learn", [TARGET])
         self.assertIsNone(session["knowledge_packs"][TARGET])
         self.study.note(TARGET, "Provisional note", sources=["POSTGRES-TUTORIAL"])
@@ -859,13 +880,42 @@ class KnowledgePackTestCase(unittest.TestCase):
             if item.get("session_id") == overridden["id"]
         ))
 
-        # Interview/revise durable work on a target without a pack is also refused.
-        interview_session = self.study.start("interview", [OTHER_TARGET])
+        # Interview start now runs the same trusted-pack readiness gate.
+        other_version = self.study.store.state_version()
+        other_events = len(self.study.activity())
+        with self.assertRaises(ValueError) as error:
+            self.study.start("interview", [OTHER_TARGET])
+        self.assertIn("research", str(error.exception).lower())
+        self.assertIn("trusted", str(error.exception).lower())
+        self.assertIsNone(self.study.current_session())
+        self.assertEqual(self.study.store.state_version(), other_version)
+        self.assertEqual(len(self.study.activity()), other_events)
+        # A pre-existing ungrounded interview session still fails verification/finish auditing.
+        legacy_interview = {
+            "schema_version": 1,
+            "id": "legacy-interview-unpacked",
+            "path": "sessions/2026/01/legacy-interview-unpacked.json",
+            "mode": "interview",
+            "owner": "interview",
+            "targets": [OTHER_TARGET],
+            "status": "active",
+            "started_at": "2026-01-01T00:00:00Z",
+            "ended_at": None,
+            "closed_at": None,
+            "active_seconds": None,
+            "segments": [{"started_at": "2026-01-01T00:00:00Z", "ended_at": None}],
+            "events": [],
+            "knowledge_packs": {OTHER_TARGET: None},
+            "summary": None,
+        }
+        self.study.write_session(legacy_interview)
+        self.study.set_current_session(legacy_interview)
+        self.study.log_activity(legacy_interview, "session_start", "legacy interview started", [OTHER_TARGET])
         self.study.assess(OTHER_TARGET, 2, "Interview answer", "answer", "recall", 0, None)
         result = self.study.verify_session(reviewer_result=_session_review(self.study))
         self.assertFalse(result["verified"])
         self.assertFalse({c["id"]: c for c in result["automated_checks"]}["knowledge_pack_grounding"]["passed"])
-        self.assertEqual(interview_session["mode"], "interview")
+        self.assertEqual(self.study.finish("ungrounded interview", interrupted=True)["status"], "interrupted")
 
     def test_migration_export_rollback_restore_and_parity(self):
         _activate(self.study, TARGET)
@@ -1079,8 +1129,9 @@ class KnowledgePackTestCase(unittest.TestCase):
         # Checked-in authored pack file matches the active exported revision.
         authored = json.loads((PROJECT / "knowledge_packs/db.foundations.purpose.json").read_text(encoding="utf-8"))
         exported = json.loads((PROJECT / "knowledge_packs/export.json").read_text(encoding="utf-8"))
+        purpose_pack = next(pack for pack in exported["packs"] if pack["pack_id"] == TARGET)
         active_revision = next(
-            rev for rev in exported["packs"][0]["revisions"] if rev["status"] == "active"
+            rev for rev in purpose_pack["revisions"] if rev["status"] == "active"
         )
         self.assertEqual(pack_content_digest(authored), active_revision["content_digest"])
         self.assertEqual(authored["revision"], 1)

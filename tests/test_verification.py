@@ -745,6 +745,8 @@ class VerificationTestCase(unittest.TestCase):
         self.assertEqual(Study(self.root).validate(), [])
 
         # Interrupted finish is always safe without verification and leaves drafts quarantined.
+        with quiet():
+            ensure_reviewed_pack(self.study, NEXT)
         self.study.preflight(NEXT)
         # Satisfy prerequisite for NEXT so preflight is ready rather than blocked.
         entry = self.study.progress["subtopics"][TARGET]
