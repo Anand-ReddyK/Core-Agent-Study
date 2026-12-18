@@ -157,7 +157,7 @@ class RecorderMixin:
         return self._mutate("resume", operation, request_id=request_id)
 
     def note(self, target: str, text: str, request_id: str | None = None,
-             sources: list[str] | None = None) -> None:
+             sources: list[str] | None = None) -> dict:
         def operation():
             self.require_targets([target])
             session = self.current_session()
@@ -216,8 +216,17 @@ class RecorderMixin:
             })
             self._mark_dirty("activity")
             self._mark_dirty("sessions")
+            return {
+                "content_id": content_id,
+                "event_id": event_id,
+                "note_path": relative,
+                "target": target,
+                "session_id": session["id"],
+                "status": "draft",
+                "sources": source_list,
+            }
 
-        self._mutate("note", operation, request_id=request_id)
+        return self._mutate("note", operation, request_id=request_id)
 
     def flashcard(self, target: str, front: str, back: str, request_id: str | None = None,
                   sources: list[str] | None = None) -> dict:
@@ -428,7 +437,7 @@ class RecorderMixin:
 
     def artifact(self, target: str, path: str, standalone: bool,
                  request_id: str | None = None, sources: list[str] | None = None,
-                 test_evidence: dict | None = None) -> None:
+                 test_evidence: dict | None = None) -> dict:
         if test_evidence is not None and not isinstance(test_evidence, dict):
             raise ValueError("test_evidence must be an object")
         def operation():
@@ -490,11 +499,21 @@ class RecorderMixin:
             self._mark_dirty("activity")
             if session:
                 self._mark_dirty("sessions")
+            return {
+                "content_id": content_id,
+                "event_id": event_id,
+                "path": path,
+                "target": target,
+                "session_id": session["id"] if session else None,
+                "status": "draft",
+                "sources": source_list,
+                "test_evidence": evidence,
+            }
 
-        self._mutate("artifact", operation, request_id=request_id)
+        return self._mutate("artifact", operation, request_id=request_id)
 
     def event(self, event_type: str, message: str, targets: list[str], standalone: bool,
-              request_id: str | None = None) -> None:
+              request_id: str | None = None) -> dict:
         def operation():
             if targets:
                 self.require_targets(targets)
@@ -503,6 +522,14 @@ class RecorderMixin:
                 raise ValueError("events require an active session")
             if not session and not standalone:
                 raise ValueError("no active session; use --standalone for activity-only events")
-            self.log_activity(session, event_type, message, targets)
+            stored = self.log_activity(session, event_type, message, targets)
+            return {
+                "event_id": stored["event_id"],
+                "type": stored["type"],
+                "message": stored["message"],
+                "targets": stored["targets"],
+                "session_id": stored.get("session_id"),
+                "timestamp": stored["timestamp"],
+            }
 
-        self._mutate("event", operation, request_id=request_id)
+        return self._mutate("event", operation, request_id=request_id)

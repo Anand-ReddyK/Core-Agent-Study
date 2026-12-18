@@ -12,6 +12,7 @@ Coordinate the next useful action; do not manufacture learning evidence by coach
 1. Read the source registry (`python3 scripts/study.py source list` or generated `resources.md`), `RULEBOOK.md`, and `workflows/session-protocol.md`. Paths are relative to the project root containing `AGENTS.md`.
 2. Run:
    ```bash
+   set -euo pipefail
    python3 scripts/study.py current
    python3 scripts/study.py status
    ```

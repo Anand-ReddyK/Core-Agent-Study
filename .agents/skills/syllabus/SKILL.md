@@ -19,6 +19,7 @@ Keep the curriculum editable without corrupting evidence or recommendations.
    - Archive a node with history instead of deleting it. If an unstarted, newly created node is removed, confirm that no session, note, flashcard, or progress entry references it.
 5. Content status/quarantine, verification findings, and corrections are owned by session workflows, not syllabus edits; `validate` checks the v5 content/verification/correction tables. Run:
    ```bash
+   set -euo pipefail
    python3 scripts/study.py sync
    python3 scripts/study.py validate
    python3 -m unittest discover -s tests -v

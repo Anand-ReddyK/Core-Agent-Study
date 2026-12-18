@@ -54,7 +54,7 @@ Open `artifacts/dashboard.html` for current evidence, recommendations, activity,
 - **What it does:** creates a lesson-specific local HTML diagram, animation, trace, or simulation with accessible text and cited sources.
 - **Use when:** a process, state transition, hierarchy, packet path, memory layout, relationship, or timing would be clearer visually.
 - **Example:** “Show the TCP connection handshake as an interactive sequence diagram.”
-- **Good to know:** `learn` and `revise` invoke this automatically when useful. Opening or creating a visual does not prove mastery.
+- **Good to know:** `learn` and `revise` invoke this automatically when useful. Verify HTML lessons with `python3 scripts/verify_lesson.py <artifact-path> --evidence-out <json> --json` (headless Chrome/Chromium; validates local deps/JS, assertions, console/page errors, required screenshot/DOM outputs) and attach the structured evidence via `artifact --test-evidence-file` or `--attach-target`. Use separate commands or `set -euo pipefail`; ad hoc verification scripts do not replace managed entry points. Opening or creating a visual does not prove mastery.
 
 ### `syllabus` — change the learning roadmap safely
 

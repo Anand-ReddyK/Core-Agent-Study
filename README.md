@@ -19,6 +19,7 @@ Skills are model-invocable; you do not need to name them during ordinary use. Se
 ## Verify the installation
 
 ```bash
+set -euo pipefail
 python3 scripts/study.py validate
 python3 scripts/study.py sync
 python3 -m unittest discover -s tests -v
@@ -59,6 +60,7 @@ The research rationale and citations are in the structured source registry (`sta
 Do not hand-edit generated `artifacts/dashboard-data.js` or compatibility state exports. Prefer recorder commands over manually changing scores or timestamps. See `STORAGE.md` for schema, transactions, migration, parity checks, and rollback.
 
 ```bash
+set -euo pipefail
 python3 scripts/migrate_json_to_sqlite.py --check
 python3 scripts/study.py validate
 python3 scripts/study.py dashboard
@@ -75,6 +77,7 @@ Generated HTML glossary pages live at `artifacts/glossaries/<subject>.html`, use
 ## Session recorder
 
 ```bash
+set -euo pipefail
 # Check start-time readiness (read-only): trusted pack, trusted/non-teaching counts, taught ledger
 python3 scripts/study.py readiness --target db.foundations.purpose --mode learn --json
 
@@ -94,6 +97,21 @@ python3 scripts/study.py assess --target db.foundations.purpose --concept outcom
 # Close and regenerate state/dashboard
 python3 scripts/study.py finish --summary "Covered DBMS purpose; recovery needs reinforcement."
 ```
+
+Mutating commands accept `--json` and return consistent structured results (`ok`, `outcome`, `transaction_id`, `event_ids`, `state_version`, `replayed`, `result`, verified `postconditions`); retrying with the same `--request-id` returns the stored transaction with `replayed: true` and no duplicate records/events. Failures exit nonzero. Do not chain independent recorder mutations with `&&`/`;` or let cleanup/later commands mask an earlier failure: run separate commands or start multi-command shell blocks with `set -euo pipefail`. For HTML lesson artifacts, produce structured passing evidence with the shared runner (headless Chrome/Chromium; validates local dependencies/JavaScript, DOM/text/JS assertions, console/page errors, required DOM and optional screenshot outputs):
+
+```bash
+set -euo pipefail
+python3 scripts/verify_lesson.py artifacts/lessons/db/db.foundations.purpose.html \
+  --expect-selector "h1" --expect-text "Why a DBMS exists" \
+  --evidence-out artifacts/lessons/db/db.foundations.purpose.test-evidence.json --json
+python3 scripts/study.py artifact --target db.foundations.purpose \
+  --path artifacts/lessons/db/db.foundations.purpose.html \
+  --source POSTGRES-TUTORIAL \
+  --test-evidence-file artifacts/lessons/db/db.foundations.purpose.test-evidence.json --json
+```
+
+`scripts/verify_lesson.py` and `scripts/study.py` are the supported entry points; ad hoc verification scripts do not replace them. Use `verify_lesson.py --attach-target <id> --project-root .` to attach only passing evidence directly to an active session artifact flow. See `workflows/reviewer-contract.md` and `STORAGE.md` for the evidence contract.
 
 Before normal `finish`, run `python3 scripts/study.py verify-session --json --packet /tmp/review-packet.json`, have a fresh read-only reviewer return a JSON result per `workflows/reviewer-contract.md` (`.agents/skills/verify-session/SKILL.md`), and submit `verify-session --reviewer-file /tmp/review-result.json`. New notes/cards/glossary/artifacts begin `draft` and are hidden from trusted views until approved; rejected/high-finding or legacy content is `quarantined`; `finish` refuses missing/changed verification or unresolved high findings atomically (explicit audited `--override --override-reason ... --maintainer ...` closes as `overridden`, never verified; `--interrupted` is safe). Use `correction --reason ... --target ...` or `--pack <target>` after later technical review to mark dependent pack revisions/content stale, flag affected evidence, repair review scheduling, refresh views, and preserve original session/history. A current independently reviewed pack is required for normal verification and start readiness: without one, `start --mode revise` and `start --mode interview` refuse atomically with research remediation, `start --mode learn` refuses by default (`knowledge_packs.allow_provisional_instruction: false`; explicit opt-in permits only a labelled provisional fallback that still fails `knowledge_pack_grounding` and normal finish), and `verify-session` fails `knowledge_pack_grounding` (normal `finish` refuses; `--interrupted` or audited maintainer override never verifies/approves). Before learn/revise/interview, run `readiness --target <id> --mode <m> --json`; if the pack is missing/untrusted/draft/stale/quarantined, automatically run the `research` workflow (draft -> fresh independent read-only reviewer distinct from author, never self-approve -> maintainer publish with explicit identity), then reload readiness/preflight. Quarantined/draft/stale content is NOT teaching material; `content list`/`content show` include `teaching_allowed`/`trust_label`/`teaching_note` quarantine separation fields. The per-target taught-concept ledger constrains revise assessments (out-of-scope rejected; explicit `assess --preview` is diagnostic/unscored and excluded); interview uses the trusted pack scope and terminology context. Manage packs with `research` and see `KNOWLEDGE_PACKS.md`; see `STORAGE.md` schema v7.
 
@@ -116,7 +134,7 @@ These signals inform recommendations; they never reduce mastery automatically.
 
 ## Visual artifacts
 
-`visualize` uses `artifacts/library/manifest.json` to reuse only fitting code. Mermaid and Highlight.js are vendored locally with licences. Custom visuals are encouraged when a generic pattern does not fit. Each substantial artifact includes source IDs, links, and accessible text equivalents.
+`visualize` uses `artifacts/library/manifest.json` to reuse only fitting code. Mermaid and Highlight.js are vendored locally with licences. Custom visuals are encouraged when a generic pattern does not fit. Each substantial artifact includes source IDs, links, and accessible text equivalents. Verify HTML lessons with `python3 scripts/verify_lesson.py <artifact-path>` (headless Chrome/Chromium; configurable with `--browser`, clear error when unavailable) and attach its schema_version 1 evidence via `artifact --test-evidence-file` or `--attach-target`; missing dependencies/JS errors/assertions/console-page errors or missing/empty required screenshot or DOM outputs fail nonzero.
 
 ## Documentation map
 
@@ -130,5 +148,6 @@ These signals inform recommendations; they never reduce mastery automatically.
 - `workflows/reviewer-contract.md` — host-independent session reviewer result contract; `workflows/knowledge-pack-contract.md` — independent knowledge-pack review contract
 - `workflows/` — shared session and interview protocols
 - `scripts/study.py` — deterministic recorder, glossary, suggestions, and dashboard data
+- `scripts/verify_lesson.py` — shared lesson artifact verifier and structured test-evidence producer (headless Chrome/Chromium)
 - `scripts/migrate_json_to_sqlite.py` — idempotent JSON backfill, parity check, and reproducible export
 - `tests/` — isolated automated verification

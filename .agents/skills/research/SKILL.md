@@ -16,6 +16,7 @@ trust model memory alone.
    `STORAGE.md`. Resolve the exact subtopic ID, outcomes, prerequisites,
    related targets, and any existing pack:
    ```bash
+   set -euo pipefail
    python3 scripts/study.py research list --json
    python3 scripts/study.py research show --target <subtopic-id>
    ```
@@ -26,6 +27,7 @@ trust model memory alone.
    authority type, subjects/APIs/topics, implementation/version scope,
    capabilities, access/review dates, licence/attribution notes, and conflicts:
    ```bash
+   set -euo pipefail
    python3 scripts/study.py source list --subject <subject> --fresh
    python3 scripts/study.py source add --id <SOURCE-ID> --authority-type primary_documentation \
      --url <primary-url> --use "..." --caution "..." --subject <subject> \
@@ -56,6 +58,7 @@ trust model memory alone.
 4. **Validate and import as a draft** (new revisions are immutable; fix content
    by importing the next revision):
    ```bash
+   set -euo pipefail
    python3 scripts/study.py research validate --file knowledge_packs/<subtopic-id>.json --json
    python3 scripts/study.py research import --file knowledge_packs/<subtopic-id>.json
    python3 scripts/study.py research validate --target <subtopic-id> --revision <n> --json
@@ -87,6 +90,7 @@ trust model memory alone.
    which propagates corrections to dependent content/evidence.
 7. **Refresh, check, and export.**
    ```bash
+   set -euo pipefail
    python3 scripts/study.py research check --json
    python3 scripts/study.py research render
    python3 scripts/study.py research export --output /tmp/knowledge-packs.json

@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import json
 
+from .mutation import (
+    build_command_postconditions,
+    cli_payload,
+    mutation_envelope,
+)
+
 
 def flatten_comma(values: list[str] | None) -> list[str]:
     items = []
@@ -60,6 +66,7 @@ def register_glossary_parser(sub) -> None:
     add.add_argument("--backfill", action="store_true")
     add.add_argument("--session-id")
     add.add_argument("--timestamp")
+    add.add_argument("--json", action="store_true")
     add.add_argument("--request-id", default=None)
 
     use = actions.add_parser("use", help="mark glossary terms as used in a subtopic")
@@ -67,10 +74,12 @@ def register_glossary_parser(sub) -> None:
     use.add_argument("--terms", action="append", default=[])
     use.add_argument("--term", action="append", default=[])
     use.add_argument("--target", required=True)
+    use.add_argument("--json", action="store_true")
     use.add_argument("--request-id", default=None)
 
     render = actions.add_parser("render", help="generate per-subject glossary HTML pages")
     render.add_argument("--subject")
+    render.add_argument("--json", action="store_true")
 
 
 def _list(study, args) -> int:
@@ -107,21 +116,45 @@ def _add(study, args) -> int:
         timestamp=args.timestamp,
         request_id=args.request_id,
     )
-    print(f"Glossary term added: {entry['term']}")
+    postconditions = build_command_postconditions(study, "glossary add", args, entry)
+    envelope = mutation_envelope(
+        study, entry, command="glossary add", postconditions=postconditions,
+    )
+    if args.json:
+        print_json(cli_payload(entry, envelope))
+    else:
+        print(f"Glossary term added: {entry['term']}")
     return 0
 
 
 def _use(study, args) -> int:
     requested = flatten_comma(args.terms) + flatten_comma(args.term)
     entries = study.glossary_use(args.subject, requested, args.target, request_id=args.request_id)
-    print("Glossary terms used: " + ", ".join(entry["term"] for entry in entries))
+    postconditions = build_command_postconditions(study, "glossary use", args, entries)
+    envelope = mutation_envelope(
+        study, entries, command="glossary use", postconditions=postconditions,
+    )
+    if args.json:
+        print_json(cli_payload(entries, envelope))
+    else:
+        print("Glossary terms used: " + ", ".join(entry["term"] for entry in entries))
     return 0
 
 
 def _render(study, args) -> int:
     paths = study.generate_glossary_pages(args.subject)
-    for path in paths:
-        print(path.relative_to(study.root))
+    relative = [str(path.relative_to(study.root)) for path in paths]
+    result = {"subject": args.subject, "written": relative}
+    postconditions = build_command_postconditions(study, "glossary render", args, result)
+    envelope = mutation_envelope(
+        study, result, command="glossary render", postconditions=postconditions,
+        outcome="rendered",
+    )
+    if args.json:
+        print_json(cli_payload(result, envelope))
+    else:
+        for item in relative:
+            print(item)
     return 0
 
 

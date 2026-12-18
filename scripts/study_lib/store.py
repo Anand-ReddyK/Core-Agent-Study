@@ -2460,6 +2460,10 @@ class StudyStore:
         with self._read_connection() as repo:
             return repo.list_events()
 
+    def get_event(self, event_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_event(event_id)
+
     def get_session_events(self, session_id: str) -> list[dict]:
         with self._read_connection() as repo:
             return repo.get_session_events(session_id)
@@ -2524,9 +2528,17 @@ class StudyStore:
         with self._read_connection() as repo:
             return repo.list_corrections()
 
+    def get_correction(self, correction_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_correction(correction_id)
+
     def list_misconceptions(self, **filters) -> list[dict]:
         with self._read_connection() as repo:
             return repo.list_misconceptions(**filters)
+
+    def get_misconception(self, misconception_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_misconception(misconception_id)
 
     def list_sources(self) -> list[dict]:
         with self._read_connection() as repo:
@@ -2573,6 +2585,24 @@ class StudyStore:
             tx.delete_source(source_id)
             return {"deleted": source_id}
         return self.execute_transaction("delete_source", callback)["result"]
+
+    def get_transaction(self, transaction_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            row = repo.conn.execute(
+                "SELECT * FROM transactions WHERE transaction_id = ?", (transaction_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "transaction_id": row["transaction_id"],
+            "idempotency_key": row["idempotency_key"],
+            "kind": row["kind"],
+            "state_version": row["state_version"],
+            "created_at": row["created_at"],
+            "event_ids": json.loads(row["event_ids"]),
+            "result": _loads(row["result_json"], None),
+            "metadata": _loads(row["metadata"], {}),
+        }
 
     def list_transactions(self, limit: int = 100) -> list[dict]:
         with self._read_connection() as repo:

@@ -90,7 +90,7 @@ Each event is stored once in `events` with its stable `event_id`, timestamp, tar
   2. `content_consistency` — backing events exist, note/artifact files exist, cards exist with matching target/non-empty text, glossary terms exist in their subject with matching introduced target and linked cards, and event `content_id` references reconcile.
   3. `assessment_scope_evidence` — `validate_evidence_state` policy/context/score/Prepared checks pass, assessment targets are in session scope, and evidence ids match progress history.
   4. `preview_exclusions` — deferred and preview-only preflight concepts were not assessed in this learn session (except previously verified concepts from earlier sessions).
-  5. `artifact_test_evidence` — every session artifact carries explicit passing structured test evidence: `schema_version` 1, `status: passed`, non-empty `command`, integer `exit_code` 0, non-empty `tester`, aware ISO `tested_at`, optional `summary`, and optional existing `evidence_path` (#8 interface).
+  5. `artifact_test_evidence` — every session artifact carries explicit passing structured test evidence: `schema_version` 1, `status: passed`, non-empty `command`, integer `exit_code` 0, non-empty `tester`, aware ISO `tested_at`, optional `summary`, and optional existing `evidence_path` (#8 interface). `scripts/verify_lesson.py <artifact-path> --evidence-out <result.json>` is the shared producer: it validates local HTML/CSS/JS dependencies and JavaScript syntax, runs headless Chrome/Chromium (configurable with `--browser`), checks DOM/text/JS assertions plus console/page errors, requires a non-empty DOM result and any requested screenshot/DOM outputs, exits nonzero on any failure, and emits this exact evidence object (without contaminating JSON stdout with browser logs). Attach with `artifact --test-evidence-file <result.json>` or `verify_lesson.py --attach-target <id> --project-root .`; malformed, failed, missing-output, or missing-file evidence still fails verification.
   6. `misconception_remediation` — open misconceptions in session/target scope have remediation text or a review plan inside the near-term window (default 14 days, `policy.verification.misconception_review_days`).
   7. `session_event_state_reconciliation` — session record/pointer, session event membership, content session binding, and assessment event/history evidence reconcile.
 - **Independent reviewer runs (`verification_runs`, `verification_findings`):** `verify-session` without `--reviewer-file` records `pending_review` (or `automated_failed`) and optionally writes a read-only reviewer packet (`--packet`). `verify-session --reviewer-file <result.json>` validates the schema_version 1 contract in `workflows/reviewer-contract.md` (session id, fresh read-only reviewer identity, decision, structured findings with severity/affected artifacts/status/timestamps, resolution required when resolved), stores the run/findings transactionally, approves draft/quarantined content on a clean `approve` with passing checks and zero open blocking findings, and quarantines affected content on reject or open blocking findings. Findings are updated by `finding_id` to preserve original reviewer/timestamp and record resolver/resolution/resolved_at; unresolved open findings persist across re-verification rounds. Review results can also be submitted for a closed session (`--session <id>`), which records/updates findings and quarantines affected content without rewriting the closed session.
@@ -132,7 +132,7 @@ with store.transaction("manual") as tx:
 - `store.execute_transaction(kind, callback, idempotency_key=...)` runs `callback(tx)` and returns a structured result:
   `{"transaction_id", "event_ids", "state_version", "committed_at", "kind", "idempotency_key", "result", "replayed"}`.
 - Reusing an `idempotency_key` returns the stored result with `replayed=True` and performs no new writes. Reusing a key for a different operation kind raises `StoreError`.
-- CLI mutating commands accept `--request-id <key>` for retry-safe execution. `Study.last_commit` exposes the last commit result programmatically.
+- CLI mutating commands accept `--request-id <key>` for retry-safe execution. `Study.last_commit` exposes the last commit result programmatically. Mutating CLI commands emit a consistent structured envelope (JSON mode or default JSON): `schema_version`, `ok`, `outcome` (`committed`/`replayed`/`no_change`/`reused`/`rendered`), `command`, `kind`, `transaction_id`, `idempotency_key`, `replayed`, `committed`, `event_ids`, `state_version`, `committed_at`, `result`, and verified `postconditions`. Dictionary results keep their legacy fields at the top level for compatibility. Every envelope proves the transaction row and all event IDs exist (`verify_commit_postconditions`) plus command-specific postconditions before printing success; failures exit nonzero and emit `{"ok": false, "error": ...}` in JSON mode. Idempotent replay returns the original transaction/event IDs/state version with `replayed: true` and no duplicate records/events. Shell examples that run multiple commands use `set -euo pipefail` or separate commands, and no cleanup step may replace the original failure status.
 - Every logical recorder mutation is one transaction: for example `preflight` writes the versioned preflight record/current pointer and `preflight` event together; `assess` writes progress/history, optional flashcard schedule, event, and session together; `finish` writes progress, session, current-session pointer, and event together; `retime --all` commits all corrections and events together; `glossary add/use` writes terms/provenance, event, and session together.
 - Writers use `BEGIN IMMEDIATE` with a busy timeout, so concurrent commands serialize read-modify-write sections instead of losing updates. WAL permits readers during writes. Export/derived view regeneration uses a local export lock and atomically replaces files from the latest database state.
 
@@ -141,6 +141,7 @@ with store.transaction("manual") as tx:
 Run the explicit migration script:
 
 ```bash
+set -euo pipefail
 python3 scripts/migrate_json_to_sqlite.py --json
 python3 scripts/migrate_json_to_sqlite.py --check
 python3 scripts/migrate_json_to_sqlite.py --recompute-evidence --export-json
@@ -161,6 +162,7 @@ python3 scripts/migrate_json_to_sqlite.py --export-json
 ### Inspect the database
 
 ```bash
+set -euo pipefail
 sqlite3 state/study.db ".tables"
 sqlite3 state/study.db "SELECT transaction_id, kind, state_version, created_at FROM transactions ORDER BY state_version;"
 sqlite3 state/study.db "SELECT COUNT(*) FROM events;"
@@ -173,6 +175,7 @@ Or use `StudyStore(root)`: `get_progress()`, `get_cards()`, `list_sessions()`, `
 Regenerate all compatibility inputs from SQLite (optionally into another directory):
 
 ```bash
+set -euo pipefail
 python3 scripts/migrate_json_to_sqlite.py --export-json
 python3 scripts/migrate_json_to_sqlite.py --export-json --export-output /path/to/export
 ```
@@ -192,4 +195,5 @@ This rewrites `state/progress.json`, `state/flashcards.json`, `state/activity.js
 - An uncommitted process crash leaves no committed rows; SQLite WAL recovery discards uncommitted transactions on the next connection.
 - If the process crashes after a database commit but before compatibility exports/derived views are refreshed, retry the same command with its `--request-id`/`idempotency_key`: the database returns the stored result without duplicate writes and compatibility exports/derived views are refreshed from the database. Running `study.py dashboard` or `--export-json` also regenerates derived views.
 - A failed multi-record mutation rolls back all SQL records/events (including preflight records/events, verification runs/findings/content status changes, and correction propagation) and leaves `state_version` and `transactions` unchanged. A failed normal finish gate leaves the session/progress/events/exports unchanged.
+- Lesson artifact verification uses the shared managed runner `scripts/verify_lesson.py` (callable API `verify_lesson(...)` with injectable browser runner for tests, plus CLI headless Chrome/Chromium) instead of ad hoc verification scripts. Browser launch/cleanup timeouts preserve the original failure status; JSON stdout contains only the structured evidence object; screenshots and DOM/evidence outputs are required and verified non-empty when requested, and paths with spaces are handled with `Path.resolve().as_uri()` and atomic file writes.
 - SQLite provides local-file concurrency on one machine; avoid placing the project on a network filesystem that does not provide reliable byte-range locking.

@@ -115,6 +115,7 @@ class StorageMixin:
 
         if self._active_tx is not None:
             return callback()
+        self.last_commit = None
         dirty: set[str] = set()
         self._dirty_exports = dirty
 

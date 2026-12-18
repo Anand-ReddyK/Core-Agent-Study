@@ -19,6 +19,12 @@ from .evidence import (
 )
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
 from .knowledge_packs import PACK_STATUSES
+from .mutation import (
+    build_command_postconditions,
+    cli_payload,
+    failure_payload,
+    mutation_envelope,
+)
 from .preflight import PREFLIGHT_DEPTHS
 from .sources import (
     AUTHORITY_TYPES,
@@ -33,6 +39,64 @@ from .verification import CONTENT_STATUSES, CONTENT_TYPES
 
 def comma_targets(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+JSON_DEFAULT_COMMANDS = {
+    "start", "pause", "resume", "flashcard", "assess", "gate", "finish",
+    "misconception", "external", "retime",
+}
+JSON_DEFAULT_SUBCOMMANDS = {
+    ("source", "add"), ("source", "update"), ("source", "set-status"),
+    ("source", "show"), ("research", "import"), ("research", "show"),
+    ("research", "restore"), ("content", "set-status"), ("content", "show"),
+    ("glossary", "show"), ("glossary", "search"),
+}
+
+
+def command_label(args) -> str:
+    for attr in ("glossary_action", "source_action", "research_action", "content_action"):
+        action = getattr(args, attr, None)
+        if action:
+            return f"{args.command} {action}"
+    return args.command
+
+
+def wants_error_json(args) -> bool:
+    if getattr(args, "json", False):
+        return True
+    if args.command in JSON_DEFAULT_COMMANDS:
+        return True
+    for attr in ("glossary_action", "source_action", "research_action", "content_action"):
+        action = getattr(args, attr, None)
+        if action and (args.command, action) in JSON_DEFAULT_SUBCOMMANDS:
+            return True
+    return False
+
+
+def emit_mutation(study, result, *, args, command: str | None = None,
+                  outcome: str | None = None, text: str | None = None,
+                  always_json: bool = False, display=None) -> dict:
+    """Build/verify the structured mutation envelope and print the result.
+
+    ``display`` optionally replaces the printed result while the full result is
+    preserved in the envelope (used by commands with a compact human summary).
+    """
+
+    label = command or command_label(args)
+    postconditions = build_command_postconditions(study, label, args, result)
+    envelope = mutation_envelope(
+        study, result, command=label, postconditions=postconditions, outcome=outcome,
+    )
+    payload = cli_payload(result if display is None else display, envelope)
+    if display is not None:
+        payload["result"] = result
+    if always_json or getattr(args, "json", False):
+        print_json(payload)
+    elif text is not None:
+        print(text)
+    else:
+        print_json(payload)
+    return envelope
 
 
 def add_request_id(parser) -> None:
@@ -166,6 +230,7 @@ def register_source_parser(sub) -> None:
     add.add_argument("--status", default="draft", choices=list(SOURCE_STATUSES))
     add.add_argument("--reviewer", default=None)
     add.add_argument("--reason", default=None)
+    add.add_argument("--json", action="store_true")
     add_request_id(add)
 
     update = actions.add_parser("update", help="update metadata/lifecycle fields of a source")
@@ -174,6 +239,7 @@ def register_source_parser(sub) -> None:
     update.add_argument("--status", default=None, choices=list(SOURCE_STATUSES))
     update.add_argument("--reviewer", default=None)
     update.add_argument("--reason", default=None)
+    update.add_argument("--json", action="store_true")
     add_request_id(update)
 
     status = actions.add_parser("set-status", help="explicit source lifecycle/review decision")
@@ -182,6 +248,7 @@ def register_source_parser(sub) -> None:
     status.add_argument("--reviewer", required=True)
     status.add_argument("--reason", required=True)
     status.add_argument("--superseded-by", default=None)
+    status.add_argument("--json", action="store_true")
     add_request_id(status)
 
     check_claim = actions.add_parser("check-claim", help="validate scoped claim support against source capabilities")
@@ -199,11 +266,13 @@ def register_source_parser(sub) -> None:
     export.add_argument("--output", default=None)
 
     render = actions.add_parser("render", help="generate resources.json and resources.md from SQLite")
+    render.add_argument("--json", action="store_true")
     actions.add_parser("check", help="check registry validity and generated view freshness").add_argument("--json", action="store_true")
 
     imp = actions.add_parser("import", help="transactionally import a resources.json document")
     imp.add_argument("--file", required=True)
     imp.add_argument("--merge", action="store_true")
+    imp.add_argument("--json", action="store_true")
     add_request_id(imp)
 
 
@@ -326,7 +395,7 @@ def run_source(study, args) -> int:
                 change_args["reviewed_at"] = iso(now_utc())[:10]
         record = build_source_record(**change_args)
         saved = study.add_source(record, request_id=args.request_id)
-        print_json(saved)
+        emit_mutation(study, saved, args=args, command="source add", always_json=True)
         return 0
     if action == "update":
         changes = _source_changes_from_args(args)
@@ -346,14 +415,14 @@ def run_source(study, args) -> int:
                 raise ValueError(f"unknown source {args.id}")
             changes["licence"] = {**(existing.get("licence") or {}), **changes["licence"]}
         saved = study.update_source(args.id, changes, request_id=args.request_id)
-        print_json(saved)
+        emit_mutation(study, saved, args=args, command="source update", always_json=True)
         return 0
     if action == "set-status":
         saved = study.set_source_status(
             args.id, args.status, args.reviewer, args.reason,
             superseded_by=args.superseded_by, request_id=args.request_id,
         )
-        print_json(saved)
+        emit_mutation(study, saved, args=args, command="source set-status", always_json=True)
         return 0
     if action == "check-claim":
         requirements = {"claim_type": args.claim_type}
@@ -383,8 +452,19 @@ def run_source(study, args) -> int:
             print_json(document)
         return 0
     if action == "render":
-        for path in study.render_sources():
-            print(path.relative_to(study.root))
+        written = study.render_sources()
+        relative = [str(path.relative_to(study.root)) for path in written]
+        result = {"written": relative}
+        postconditions = build_command_postconditions(study, "source render", args, result)
+        envelope = mutation_envelope(
+            study, result, command="source render", postconditions=postconditions,
+            outcome="rendered",
+        )
+        if args.json:
+            print_json(cli_payload(result, envelope))
+        else:
+            for item in relative:
+                print(item)
         return 0
     if action == "check":
         result = study.check_source_views()
@@ -420,7 +500,14 @@ def run_source(study, args) -> int:
         except Exception as error:
             raise ValueError(f"invalid source import JSON: {error}") from error
         imported = study.import_sources(document, merge=args.merge, request_id=args.request_id)
-        print(f"Imported {len(imported.get('sources', []))} source record(s)")
+        postconditions = build_command_postconditions(study, "source import", args, imported)
+        envelope = mutation_envelope(
+            study, imported, command="source import", postconditions=postconditions,
+        )
+        if args.json:
+            print_json(cli_payload(imported, envelope))
+        else:
+            print(f"Imported {len(imported.get('sources', []))} source record(s)")
         return 0
     raise ValueError(f"unknown source action {action}")
 
@@ -450,6 +537,7 @@ def register_research_parser(sub) -> None:
 
     imp = actions.add_parser("import", help="import an authored knowledge pack JSON file as a new draft revision")
     imp.add_argument("--file", required=True)
+    imp.add_argument("--json", action="store_true")
     add_request_id(imp)
 
     review = actions.add_parser("review", help="submit a fresh independent technical review result for a draft revision")
@@ -487,6 +575,7 @@ def register_research_parser(sub) -> None:
     restore = actions.add_parser("restore", help="transactionally import a knowledge_packs/export.json rollback document")
     restore.add_argument("--file", required=True)
     restore.add_argument("--merge", action="store_true")
+    restore.add_argument("--json", action="store_true")
     add_request_id(restore)
 
 
@@ -552,7 +641,7 @@ def run_research(study, args) -> int:
         except Exception as error:
             raise ValueError(f"invalid knowledge pack JSON: {error}") from error
         result = study.import_knowledge_pack(record, request_id=args.request_id)
-        print_json(result)
+        emit_mutation(study, result, args=args, command="research import", always_json=True)
         return 0
     if action == "review":
         path = Path(args.reviewer_file)
@@ -567,36 +656,36 @@ def run_research(study, args) -> int:
         outcome = study.review_knowledge_pack(
             args.target, args.revision, result, request_id=args.request_id,
         )
-        if args.json:
-            print_json(outcome)
-        else:
-            revision = outcome["revision_record"]
-            print(
+        revision = outcome["revision_record"]
+        emit_mutation(
+            study, outcome, args=args, command="research review",
+            text=(
                 f"Knowledge pack {revision['pack_id']} r{revision['revision']}: "
                 f"review {outcome['review']['decision']} -> status {revision['status']}"
-            )
+            ),
+        )
         return 0
     if action == "publish":
         outcome = study.publish_knowledge_pack(
             args.target, args.revision, args.maintainer, args.reason,
             request_id=args.request_id,
         )
-        if args.json:
-            print_json(outcome)
-        else:
-            revision = outcome["revision_record"]
-            print(f"Knowledge pack {revision['pack_id']} r{revision['revision']} published as active")
+        revision = outcome["revision_record"]
+        emit_mutation(
+            study, outcome, args=args, command="research publish",
+            text=f"Knowledge pack {revision['pack_id']} r{revision['revision']} published as active",
+        )
         return 0
     if action == "quarantine":
         outcome = study.quarantine_knowledge_pack(
             args.target, args.reason, revision=args.revision, actor=args.actor,
             request_id=args.request_id,
         )
-        if args.json:
-            print_json(outcome)
-        else:
-            revision = outcome["revision_record"]
-            print(f"Knowledge pack {revision['pack_id']} r{revision['revision']} quarantined")
+        revision = outcome["revision_record"]
+        emit_mutation(
+            study, outcome, args=args, command="research quarantine",
+            text=f"Knowledge pack {revision['pack_id']} r{revision['revision']} quarantined",
+        )
         return 0
     if action == "check":
         result = study.check_knowledge_packs()
@@ -620,11 +709,18 @@ def run_research(study, args) -> int:
         return 0
     if action == "render":
         written = study.render_knowledge_packs()
+        relative = [str(path.relative_to(study.root)) for path in written]
+        result = {"written": relative}
+        postconditions = build_command_postconditions(study, "research render", args, result)
+        envelope = mutation_envelope(
+            study, result, command="research render", postconditions=postconditions,
+            outcome="rendered",
+        )
         if args.json:
-            print_json({"written": [str(path.relative_to(study.root)) for path in written]})
+            print_json(cli_payload(result, envelope))
         else:
-            for path in written:
-                print(path.relative_to(study.root))
+            for item in relative:
+                print(item)
         return 0
     if action == "export":
         document = study.export_knowledge_packs_document()
@@ -650,7 +746,13 @@ def run_research(study, args) -> int:
         result = study.restore_knowledge_packs(
             document, merge=args.merge, request_id=args.request_id,
         )
-        print_json({"inserted": result["inserted"], "count": len(result["document"].get("packs", []))})
+        emit_mutation(
+            study, result, args=args, command="research restore", always_json=True,
+            display={
+                "inserted": result["inserted"],
+                "count": len(result["document"].get("packs", [])),
+            },
+        )
         return 0
     raise ValueError(f"unknown research action {action}")
 
@@ -659,7 +761,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("validate")
-    add_request_id(sub.add_parser("sync"))
+    sync = sub.add_parser("sync")
+    sync.add_argument("--json", action="store_true")
+    add_request_id(sync)
     sub.add_parser("status")
     sub.add_parser("current")
     suggest = sub.add_parser("suggest")
@@ -673,6 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--depth", choices=list(PREFLIGHT_DEPTHS), default=None,
         help="optional learn-session depth; must match a current preflight for every learn target",
     )
+    start.add_argument("--json", action="store_true")
     add_request_id(start)
     readiness = sub.add_parser(
         "readiness", help="read-only start-time readiness check for trusted knowledge and taught scope"
@@ -691,18 +796,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     preflight.add_argument("--json", action="store_true")
     add_request_id(preflight)
-    add_request_id(sub.add_parser("pause"))
-    add_request_id(sub.add_parser("resume"))
+    pause = sub.add_parser("pause")
+    pause.add_argument("--json", action="store_true")
+    add_request_id(pause)
+    resume = sub.add_parser("resume")
+    resume.add_argument("--json", action="store_true")
+    add_request_id(resume)
     note = sub.add_parser("note")
     note.add_argument("--target", required=True)
     note.add_argument("--text", required=True)
     note.add_argument("--source", action="append", default=[], help="approved source ID(s), repeatable or comma-separated")
+    note.add_argument("--json", action="store_true")
     add_request_id(note)
     card = sub.add_parser("flashcard")
     card.add_argument("--target", required=True)
     card.add_argument("--front", required=True)
     card.add_argument("--back", required=True)
     card.add_argument("--source", action="append", default=[], help="approved source ID(s), repeatable or comma-separated")
+    card.add_argument("--json", action="store_true")
     add_request_id(card)
     due = sub.add_parser("due-cards")
     due.add_argument("--all", action="store_true")
@@ -757,6 +868,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--preview", action="store_true",
         help="revise-only unscored preview: marks the assessment diagnostic, bypasses revise taught-ledger scope, and never affects mastery/confidence/scheduling",
     )
+    assess.add_argument("--json", action="store_true")
     add_request_id(assess)
     recompute = sub.add_parser(
         "recompute-evidence", help="map legacy evidence and recalculate mastery/confidence/review metrics"
@@ -772,6 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--milestone", required=True, choices=["interview-ready", "prepared"])
     gate.add_argument("--score", required=True, type=float)
     gate.add_argument("--notes", default="")
+    gate.add_argument("--json", action="store_true")
     add_request_id(gate)
     finish = sub.add_parser("finish")
     finish.add_argument("--summary", required=True)
@@ -782,6 +895,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     finish.add_argument("--override-reason", default=None, help="required reason for a maintainer override")
     finish.add_argument("--maintainer", default=None, help="required maintainer identity/audit marker for override")
+    finish.add_argument("--json", action="store_true")
     add_request_id(finish)
     verify = sub.add_parser(
         "verify-session", aliases=["verify_session"],
@@ -808,6 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
     content_set.add_argument("--status", required=True, choices=list(CONTENT_STATUSES))
     content_set.add_argument("--reviewer", required=True)
     content_set.add_argument("--reason", required=True)
+    content_set.add_argument("--json", action="store_true")
     add_request_id(content_set)
     content_migrate = content_sub.add_parser("migrate-legacy", help="register unregistered legacy content as quarantined")
     content_migrate.add_argument("--json", action="store_true")
@@ -841,6 +956,7 @@ def build_parser() -> argparse.ArgumentParser:
     external.add_argument("--targets", required=True, type=comma_targets)
     external.add_argument("--minutes", type=int, required=True)
     external.add_argument("--note", required=True)
+    external.add_argument("--json", action="store_true")
     add_request_id(external)
     artifact = sub.add_parser("artifact")
     artifact.add_argument("--target", required=True)
@@ -854,20 +970,24 @@ def build_parser() -> argparse.ArgumentParser:
     artifact.add_argument("--tested-at", default=None)
     artifact.add_argument("--tester", default=None)
     artifact.add_argument("--test-evidence-file", default=None)
+    artifact.add_argument("--json", action="store_true")
     add_request_id(artifact)
     event = sub.add_parser("event")
     event.add_argument("--type", required=True)
     event.add_argument("--message", required=True)
     event.add_argument("--targets", type=comma_targets, default=[])
     event.add_argument("--standalone", action="store_true")
+    event.add_argument("--json", action="store_true")
     add_request_id(event)
     retime = sub.add_parser("retime")
     retime.add_argument("--session")
     retime.add_argument("--minutes", type=int)
     retime.add_argument("--reason", default="")
     retime.add_argument("--all", action="store_true")
+    retime.add_argument("--json", action="store_true")
     add_request_id(retime)
-    sub.add_parser("dashboard")
+    dashboard = sub.add_parser("dashboard")
+    dashboard.add_argument("--json", action="store_true")
     register_glossary_parser(sub)
     register_source_parser(sub)
     register_research_parser(sub)
@@ -876,8 +996,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None, root: Path = ROOT) -> int:
     args = build_parser().parse_args(argv)
-    study = Study(root)
     try:
+        study = Study(root)
         if args.command == "validate":
             errors = study.validate()
             if errors:
@@ -885,7 +1005,11 @@ def main(argv=None, root: Path = ROOT) -> int:
             print(f"OK: {len(study.index)} subtopics, prerequisites, sources, and state validated")
         elif args.command == "sync":
             added, archived = study.sync(request_id=args.request_id)
-            print(f"Synchronized: {added} added, {archived} archived")
+            result = {"added": added, "archived": archived}
+            emit_mutation(
+                study, result, args=args, command="sync",
+                text=f"Synchronized: {added} added, {archived} archived",
+            )
         elif args.command == "status":
             print(study.status_text())
         elif args.command == "current":
@@ -914,64 +1038,71 @@ def main(argv=None, root: Path = ROOT) -> int:
                 print(study.readiness_summary(result))
         elif args.command == "preflight":
             record = study.preflight(args.target, args.depth, request_id=args.request_id)
-            if args.json:
-                print_json(record)
-            else:
-                print(study.preflight_summary(record))
+            emit_mutation(
+                study, record, args=args, command="preflight",
+                text=study.preflight_summary(record),
+            )
         elif args.command == "start":
-            print_json(study.start(args.mode, args.targets, request_id=args.request_id, depth=args.depth))
+            session = study.start(args.mode, args.targets, request_id=args.request_id, depth=args.depth)
+            emit_mutation(
+                study, session, args=args, command="start", always_json=True,
+                outcome="reused" if session.get("reused") else None,
+            )
         elif args.command == "pause":
-            print_json(study.pause(request_id=args.request_id))
+            emit_mutation(study, study.pause(request_id=args.request_id), args=args, command="pause", always_json=True)
         elif args.command == "resume":
-            print_json(study.resume(request_id=args.request_id))
+            emit_mutation(study, study.resume(request_id=args.request_id), args=args, command="resume", always_json=True)
         elif args.command == "note":
-            study.note(
+            result = study.note(
                 args.target, args.text, request_id=args.request_id,
                 sources=coerce_sources(args.source),
             )
-            print("Note recorded")
+            emit_mutation(study, result, args=args, command="note", text="Note recorded")
         elif args.command == "flashcard":
-            print_json(study.flashcard(
+            result = study.flashcard(
                 args.target, args.front, args.back, request_id=args.request_id,
                 sources=coerce_sources(args.source),
-            ))
+            )
+            emit_mutation(study, result, args=args, command="flashcard", always_json=True)
         elif args.command == "due-cards":
             print_json(study.due_cards(args.all))
         elif args.command == "assess":
             unseen_scenario = {"unseen": True, "seen": False, "unknown": None}[args.scenario]
-            print_json(study.assess(
+            result = study.assess(
                 args.target, args.score, args.question, args.answer, args.kind, args.hints,
                 args.card, request_id=args.request_id, concept=args.concept,
                 context=args.context, concepts=args.concepts,
                 independence=args.independence, unseen_scenario=unseen_scenario,
                 follow_up=args.follow_up, teaching_session_id=args.teaching_session,
                 teaching_timestamp=args.taught_at, preview=args.preview,
-            ))
+            )
+            emit_mutation(study, result, args=args, command="assess", always_json=True)
         elif args.command == "recompute-evidence":
             report = study.recompute_evidence(
                 request_id=args.request_id, force=args.force, trigger="cli"
             )
-            if args.json:
-                print_json(report)
-            elif report.get("applied"):
-                print(
+            if report.get("applied"):
+                text = (
                     f"Evidence recomputed: {report['evidence_count']} record(s), "
                     f"{report['legacy_mapped_count']} legacy mapped, "
                     f"{report['changed_count']} subtopic metric change(s), run {report['run_id']}"
                 )
             else:
-                print(
+                text = (
                     f"No evidence recompute applied ({report.get('skipped_reason', 'already current')}): "
                     f"{report.get('evidence_count', 0)} record(s)"
                 )
+            emit_mutation(study, report, args=args, command="recompute-evidence", text=text)
         elif args.command == "gate":
-            print_json(study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id))
+            result = study.gate(args.subject, args.milestone, args.score, args.notes, request_id=args.request_id)
+            emit_mutation(study, result, args=args, command="gate", always_json=True)
         elif args.command == "finish":
-            print_json(study.finish(
+            result = study.finish(
                 args.summary, args.interrupted, request_id=args.request_id,
                 override=args.override, override_reason=args.override_reason,
                 maintainer=args.maintainer,
-            ))
+            )
+            emit_mutation(study, result, args=args, command="finish", always_json=True)
         elif args.command in {"verify-session", "verify_session"}:
             result = study.verify_session(
                 reviewer_result=args.reviewer_file, session_id=args.session,
@@ -984,11 +1115,11 @@ def main(argv=None, root: Path = ROOT) -> int:
                 write_json(packet_path, study.build_review_packet(
                     result["session_id"], checks=result.get("automated_checks") or [],
                 ))
-            if args.json:
-                print_json(result)
-            else:
-                print(study.verification_summary(result) if hasattr(study, "verification_summary") else
-                      f"Verification {result['verification_id']}: {result['status']} (verified={result['verified']}, automated_passed={result['automated_passed']})")
+            summary = study.verification_summary(result) if hasattr(study, "verification_summary") else (
+                f"Verification {result['verification_id']}: {result['status']} "
+                f"(verified={result['verified']}, automated_passed={result['automated_passed']})"
+            )
+            emit_mutation(study, result, args=args, command=args.command, text=summary)
         elif args.command == "content":
             if args.content_action == "list":
                 items = study.content_list(
@@ -1012,19 +1143,22 @@ def main(argv=None, root: Path = ROOT) -> int:
             elif args.content_action == "show":
                 print_json(study.content_show(args.id))
             elif args.content_action == "set-status":
-                print_json(study.content_set_status(
+                result = study.content_set_status(
                     args.id, args.status, args.reviewer, args.reason,
                     request_id=args.request_id,
-                ))
+                )
+                emit_mutation(
+                    study, result, args=args, command="content set-status", always_json=True,
+                )
             elif args.content_action == "migrate-legacy":
                 report = study.content_migrate_legacy(request_id=args.request_id)
-                if args.json:
-                    print_json(report)
-                else:
-                    print(
+                emit_mutation(
+                    study, report, args=args, command="content migrate-legacy",
+                    text=(
                         f"Legacy content migration: {report.get('migrated', 0)} item(s) registered as "
                         f"{report.get('status')}"
-                    )
+                    ),
+                )
         elif args.command == "notes":
             notes = study.trusted_notes(args.target)
             if args.json:
@@ -1040,7 +1174,7 @@ def main(argv=None, root: Path = ROOT) -> int:
                 review_within_days=args.review_within_days, resolve=args.resolve,
                 resolution=args.resolution, request_id=args.request_id,
             )
-            print_json(record)
+            emit_mutation(study, record, args=args, command="misconception", always_json=True)
         elif args.command == "correction":
             record = study.correction(
                 args.reason,
@@ -1053,37 +1187,59 @@ def main(argv=None, root: Path = ROOT) -> int:
                 actor=args.actor,
                 request_id=args.request_id,
             )
-            if args.json:
-                print_json(record)
-            else:
-                print(
+            emit_mutation(
+                study, record, args=args, command="correction",
+                text=(
                     f"Correction {record['correction_id']}: {len(record['affected_content'])} content item(s) stale, "
                     f"{len(record['affected_assessments'])} assessment(s) flagged for re-evaluation, "
                     f"{len(record['affected_sessions'])} session(s) linked"
-                )
+                ),
+            )
         elif args.command == "external":
-            print_json(study.external(args.targets, args.minutes, args.note, request_id=args.request_id))
+            result = study.external(args.targets, args.minutes, args.note, request_id=args.request_id)
+            emit_mutation(study, result, args=args, command="external", always_json=True)
         elif args.command == "artifact":
-            study.artifact(
+            result = study.artifact(
                 args.target, args.path, args.standalone, request_id=args.request_id,
                 sources=coerce_sources(args.source),
                 test_evidence=build_test_evidence(root, args),
             )
-            print("Artifact recorded")
+            emit_mutation(study, result, args=args, command="artifact", text="Artifact recorded")
         elif args.command == "event":
-            study.event(args.type, args.message, args.targets, args.standalone, request_id=args.request_id)
-            print("Event recorded")
+            result = study.event(args.type, args.message, args.targets, args.standalone, request_id=args.request_id)
+            emit_mutation(study, result, args=args, command="event", text="Event recorded")
         elif args.command == "retime":
-            print_json(study.retime(args.session, args.minutes, args.reason, args.all, request_id=args.request_id))
+            results = study.retime(args.session, args.minutes, args.reason, args.all, request_id=args.request_id)
+            postconditions = build_command_postconditions(study, "retime", args, results)
+            envelope = mutation_envelope(
+                study, results, command="retime", postconditions=postconditions,
+            )
+            if args.json:
+                print_json(cli_payload(results, envelope))
+            else:
+                print_json(results)
         elif args.command == "dashboard":
-            print(study.generate_dashboard().relative_to(study.root))
+            path = study.generate_dashboard()
+            relative = str(path.relative_to(study.root))
+            result = {"path": relative}
+            postconditions = build_command_postconditions(study, "dashboard", args, result)
+            envelope = mutation_envelope(
+                study, result, command="dashboard", postconditions=postconditions,
+                outcome="rendered",
+            )
+            if args.json:
+                print_json(cli_payload(result, envelope))
+            else:
+                print(relative)
         elif args.command == "glossary":
             run_glossary(study, args)
         elif args.command == "source":
             run_source(study, args)
         elif args.command == "research":
             run_research(study, args)
-    except (ValueError, KeyError, StoreError, sqlite3.Error, json.JSONDecodeError) as error:
+    except Exception as error:
+        if wants_error_json(args):
+            print_json(failure_payload(error, command=command_label(args)))
         print(f"Error: {error}", file=sys.stderr)
         return 2
     return 0
