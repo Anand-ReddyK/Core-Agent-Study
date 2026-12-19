@@ -1132,7 +1132,7 @@ class PacingTestCase(unittest.TestCase):
         for token in (
             "Pacing state (no schema change; schema v7)", "session.pacing",
             "phase_transition", "pacing_extension", "learner_overload",
-            "session_overrun", "prerequisite_repair", "Schema remains **v7**",
+            "session_overrun", "prerequisite_repair", "Schema remains **v8**",
         ):
             self.assertIn(token, storage, token)
         protocol = (PROJECT / "workflows/session-protocol.md").read_text(encoding="utf-8")
@@ -1160,7 +1160,7 @@ class PacingTestCase(unittest.TestCase):
             "max_prerequisite_repair_cycles", "overload",
         ):
             self.assertIn(key, policy["pacing"], key)
-        self.assertEqual(max(version for version, _, _ in SCHEMA_MIGRATIONS), 7)
+        self.assertEqual(max(version for version, _, _ in SCHEMA_MIGRATIONS), 8)
         self.assertEqual(len(list(self.root.glob("state/study.db"))), 1)
         # Preflight builder rejects invalid policy pacing values.
         bad_policy = json.loads(json.dumps(policy))

@@ -57,8 +57,15 @@ LEGAL_TRANSITIONS = {
     "finished": set(),
 }
 
-MATERIAL_EVENT_TYPES = {"note", "flashcard", "artifact", "glossary_add", "assessment"}
-TEACHING_ACTIONS = {"note", "flashcard", "artifact", "glossary_add", "glossary_use", "assess"}
+MATERIAL_EVENT_TYPES = {
+    "note", "flashcard", "artifact", "glossary_add", "glossary_update",
+    "glossary_archive", "assessment",
+}
+TEACHING_ACTIONS = {
+    "note", "flashcard", "artifact", "glossary_add", "glossary_update",
+    "glossary_archive", "glossary_use", "assess",
+}
+GLOSSARY_MUTATION_ACTIONS = {"glossary_add", "glossary_update", "glossary_archive"}
 OVERLOAD_REPAIR_ROLES = {"overload_consolidation", "overload_repair"}
 
 
@@ -906,9 +913,9 @@ def pacing_guard_action(study, session: dict, action: str, *, target: str | None
                 "learner overload is active: resume of instruction is blocked; new material must "
                 "stay in consolidation/wrap-up (only one simplified repair cycle for the overloaded concept)"
             )
-        if action == "glossary_add":
+        if action in GLOSSARY_MUTATION_ACTIONS:
             raise ValueError(
-                "learner overload is active: introducing new glossary material is blocked; "
+                "learner overload is active: introducing or changing glossary material is blocked; "
                 "consolidation/wrap-up or the one allowed overload repair cycle only"
             )
         if action == "assess" and not diagnostic:
@@ -935,9 +942,9 @@ def pacing_guard_action(study, session: dict, action: str, *, target: str | None
         _instruction_guard(status, action)
 
     if phase in {"consolidation", "assessment"}:
-        if action == "glossary_add":
+        if action in GLOSSARY_MUTATION_ACTIONS:
             raise ValueError(
-                "new glossary material after consolidation is blocked; stay in consolidation/assessment "
+                "new or changed glossary material after consolidation is blocked; stay in consolidation/assessment "
                 "wrap-up or return to instruction explicitly with 'pace phase --phase instruction --reason ...' "
                 "(and a learner-approved extension if the checkpoint is reached)"
             )
@@ -974,6 +981,10 @@ def pacing_guard_action(study, session: dict, action: str, *, target: str | None
                     f"({limits['max_new_terms']} term(s)); log a learner-approved depth override or consolidate."
                 )
             counts["new_terms"].append(term_key)
+    elif action in {"glossary_update", "glossary_archive"}:
+        # Editing/archiving terminology is material activity under the same
+        # phase/checkpoint/overload guards, but does not add a new term count.
+        pass
     elif action in {"note", "flashcard"}:
         if int(counts.get("new_claims", 0)) >= int(limits["max_new_claims"]):
             raise ValueError(
@@ -1535,10 +1546,10 @@ def evaluate_pacing_violations(study, session: dict, *, at: datetime | None = No
             meta_engaged = int(float(meta.get("engaged_seconds")))
         if after_consolidation(event_index, stamp) and not diagnostic:
             if resolved_phase in {"consolidation", "assessment", "finished"}:
-                if event_type == "glossary_add":
+                if event_type in GLOSSARY_MUTATION_ACTIONS:
                     add(
                         "material_after_consolidation", "high",
-                        f"new glossary material event {event_id} after consolidation without an instruction extension",
+                        f"new or changed glossary material event {event_id} after consolidation without an instruction extension",
                     )
                 else:
                     explained = bool(
@@ -1622,10 +1633,10 @@ def evaluate_pacing_violations(study, session: dict, *, at: datetime | None = No
                     "overload_material", "high",
                     f"instruction material event {event_type} {event_id} occurred after learner overload stopped new material",
                 )
-            if event_type == "glossary_add":
+            if event_type in GLOSSARY_MUTATION_ACTIONS:
                 add(
                     "overload_material", "high",
-                    f"new glossary material event {event_id} recorded after learner overload stopped new material",
+                    f"new or changed glossary material event {event_id} recorded after learner overload stopped new material",
                 )
             if event_type == "assessment":
                 concepts = list(data.get("concepts") or [])

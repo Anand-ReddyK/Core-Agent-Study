@@ -1715,6 +1715,49 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                 )
     checks["content_items_normalized"] = content_normalized_ok
 
+    # Glossary terminology reconciliation audit rows (schema v8, DB-authoritative).
+    glossary_reconciliations_ok = True
+    glossary_reconciliation_count = 0
+    with store._read_connection() as repo:
+        try:
+            reconciliation_rows = repo.conn.execute(
+                "SELECT * FROM glossary_reconciliations ORDER BY reconciliation_id"
+            ).fetchall()
+        except sqlite3.Error:
+            reconciliation_rows = []
+            glossary_reconciliations_ok = False
+            _append_difference(
+                differences, "glossary_reconciliations", "table", "inconsistent",
+                "glossary_reconciliations table is unavailable or unreadable",
+            )
+        glossary_reconciliation_count = len(reconciliation_rows)
+        for row in reconciliation_rows:
+            try:
+                payload = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("reconciliation_id") != row["reconciliation_id"]
+                or payload.get("created_at") != row["created_at"]
+                or payload.get("trigger") != row["trigger"]
+                or payload.get("actor") != row["actor"]
+                or payload.get("reason") != row["reason"]
+                or int(payload.get("schema_version") or 0) != row["schema_version"]
+                or bool(payload.get("applied")) != bool(row["applied"])
+                or int(payload.get("archived_cards", 0) or 0) != row["archived_cards"]
+                or int(payload.get("created_cards", 0) or 0) != row["created_cards"]
+                or int(payload.get("cleared_links", 0) or 0) != row["cleared_links"]
+                or int(payload.get("updated_terms", 0) or 0) != row["updated_terms"]
+                or int(payload.get("changes_count", 0) or 0) != row["changes_count"]
+            ):
+                glossary_reconciliations_ok = False
+                _append_difference(
+                    differences, "glossary_reconciliations", str(row["reconciliation_id"]),
+                    "inconsistent", "normalized glossary reconciliation row disagrees with payload",
+                )
+    checks["glossary_reconciliations_normalized"] = glossary_reconciliations_ok
+
     # Assessment evidence rows reconciled with progress history/events.
     db_policy = db_docs.get("policy") or {}
     try:
@@ -2075,6 +2118,7 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         _append_difference(differences, "events", "event_id", "duplicate", "duplicate event IDs present")
     checks["schema_integrity"] = (
         not store.integrity_check() and preflights_normalized_ok and content_normalized_ok
+        and glossary_reconciliations_ok
     )
 
     counts = {
@@ -2092,6 +2136,7 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "assessment_evidence": len(db_evidence),
         "assessment_recomputations": len(store.list_assessment_recomputations()),
         "content_items": content_count,
+        "glossary_reconciliations": glossary_reconciliation_count,
         "sources": source_count,
         "knowledge_packs": pack_count,
         "knowledge_pack_revisions": revision_count,
@@ -2139,6 +2184,34 @@ def _record_migration_run(store: StudyStore, report: dict) -> None:
     except sqlite3.Error:
         # Audit logging must never make a successful migration fail.
         return
+
+
+def _reconcile_store_glossary(store: StudyStore, *, trigger: str, reason: str) -> tuple[dict, dict | None]:
+    """Run audited glossary reconciliation transactionally on an open store."""
+
+    class _NoGlossaryChanges(Exception):
+        def __init__(self, report: dict):
+            super().__init__("no glossary reconciliation changes")
+            self.report = report
+
+    from .glossary import reconcile_glossary_repository
+
+    def callback(tx):
+        report = reconcile_glossary_repository(
+            tx, actor="schema_migration", reason=reason, trigger=trigger, persist=True,
+        )
+        if not report.get("applied"):
+            raise _NoGlossaryChanges(report)
+        return report
+
+    try:
+        commit = store.execute_transaction("glossary_reconcile", callback)
+    except _NoGlossaryChanges as noop:
+        return noop.report, None
+    report = dict(commit["result"])
+    report["transaction_id"] = commit["transaction_id"]
+    report["state_version"] = commit["state_version"]
+    return report, commit
 
 
 def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
@@ -2204,6 +2277,40 @@ def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
         for path in sidecars:
             if path.exists():
                 path.unlink()
+        # Schema v8 automatic glossary reconciliation for fresh legacy imports.
+        # The initial parity check above runs before reconciliation so original
+        # legacy inputs remain the comparison source until cutover; when legacy
+        # recognise terms need reconciliation, the audit transaction updates the
+        # authoritative DB and refreshes derived compatibility exports.
+        if target.resolve() == (root / DEFAULT_DB_RELATIVE).resolve():
+            post_store = StudyStore(root)
+            reconciliation, commit = _reconcile_store_glossary(
+                post_store,
+                trigger="initial_migration",
+                reason="automatic glossary terminology reconciliation during initial migration",
+            )
+            if commit is not None:
+                from .exports import export_store
+                export_store(
+                    post_store, root=root, scopes=("cards", "glossaries", "activity"),
+                )
+                report["glossary_reconciliation"] = reconciliation
+                report["state_version"] = commit["state_version"]
+                parity = parity_report(root, store=post_store)
+                report["parity"] = parity
+                differences = list(report.get("differences") or [])
+                seen = {
+                    (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+                    for item in differences
+                }
+                for item in parity.get("differences") or []:
+                    key = (item.get("area"), item.get("id"), item.get("kind"), item.get("detail"))
+                    if key not in seen:
+                        differences.append(item)
+                        seen.add(key)
+                report["differences"] = differences
+                report["difference_count"] = len(differences)
+                _record_migration_run(post_store, report)
         return report
     except Exception:
         for path in [temp, *sidecars]:
@@ -2425,6 +2532,8 @@ def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | No
             "initialized": False,
             "original_json_untouched": True,
         }
+        if getattr(store, "glossary_reconcile_report", None) and store.glossary_reconcile_report.get("applied"):
+            report["glossary_reconciliation"] = store.glossary_reconcile_report
         if exported_files is not None:
             report["exported_files"] = exported_files
         # Include parity-level differences in the reported difference count/details.

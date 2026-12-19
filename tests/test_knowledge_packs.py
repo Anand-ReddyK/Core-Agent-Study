@@ -963,7 +963,7 @@ class KnowledgePackTestCase(unittest.TestCase):
         for suffix in ("-wal", "-shm"):
             Path(str(db_path) + suffix).unlink(missing_ok=True)
         restored = Study(self.root)
-        self.assertEqual(restored.schema_version() if hasattr(restored, "schema_version") else restored.store.schema_version(), 7)
+        self.assertEqual(restored.schema_version() if hasattr(restored, "schema_version") else restored.store.schema_version(), 8)
         self.assertEqual(restored.validate(), [])
         self.assertEqual(restored.export_knowledge_packs_document(), expected_export)
         self.assertTrue(restored.current_pack_binding(TARGET))
@@ -1199,7 +1199,7 @@ class KnowledgePackTestCase(unittest.TestCase):
             self.assertIn(command, agents)
         storage = (PROJECT / "STORAGE.md").read_text(encoding="utf-8")
         for phrase in (
-            "schema v7", "knowledge_packs", "knowledge_pack_revisions",
+            "schema v8", "schema v7", "glossary_reconciliations", "knowledge_packs", "knowledge_pack_revisions",
             "knowledge_pack_reviews", "knowledge_pack_claims", "knowledge_pack_dependencies",
             "knowledge_packs/export.json", "pack_id", "pack_digest",
         ):

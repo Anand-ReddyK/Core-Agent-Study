@@ -39,6 +39,10 @@ class Study(
         self.root = Path(root)
         self._init_storage()
         self._load_config()
+        if getattr(self.store, "glossary_reconcile_applied", False):
+            # Schema-v8 automatic glossary reconciliation ran during migration;
+            # refresh learner-facing derived views from the reconciled canonical DB.
+            self._refresh_derived()
 
     def _load_config(self) -> None:
         curriculum = self.store.get_document("curriculum")

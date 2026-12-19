@@ -306,6 +306,37 @@ class VerificationMixin:
         if item.get("status") != "approved":
             return False
         data = item.get("data") or {}
+        if data.get("archived") is True:
+            return False
+        item_type = item.get("content_type")
+        repo = self._repo()
+        content_id = str(item.get("content_id") or "")
+        if item_type == "flashcard":
+            card_id = data.get("card_id") or (
+                content_id.split(":", 1)[1]
+                if content_id.startswith("card:") else None
+            )
+            if isinstance(card_id, str) and card_id:
+                cards_doc = repo.get_cards() if hasattr(repo, "get_cards") else {}
+                for card in (cards_doc or {}).get("cards", []):
+                    if isinstance(card, dict) and card.get("id") == card_id:
+                        if card.get("archived") is True:
+                            return False
+                        break
+        elif item_type == "glossary_term":
+            subject = data.get("subject")
+            term = data.get("term")
+            if isinstance(subject, str) and isinstance(term, str):
+                from .glossary import canonical_term
+                glossary = (
+                    repo.get_glossary(subject)
+                    if hasattr(repo, "get_glossary") else None
+                )
+                for entry in (glossary or {}).get("terms", []) if isinstance(glossary, dict) else []:
+                    if isinstance(entry, dict) and canonical_term(str(entry.get("term") or "")) == canonical_term(term):
+                        if entry.get("archived") is True:
+                            return False
+                        break
         binding = data.get("knowledge_pack") if isinstance(data.get("knowledge_pack"), dict) else None
         if binding is None and item.get("pack_id"):
             binding = {
@@ -437,6 +468,8 @@ class VerificationMixin:
         for entry in data.get("terms") or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("term"), str):
                 continue
+            if entry.get("archived") is True:
+                continue
             key = entry["term"].strip().casefold()
             item = items.get(f"glossary:{subject_id}:{key}")
             if item is not None and self.is_content_trusted(item):
@@ -490,10 +523,17 @@ class VerificationMixin:
         return results
 
     def _trusted_card_ids(self) -> set[str]:
+        cards_doc = self._repo().get_cards()
+        archived_ids = {
+            card.get("id") for card in (cards_doc.get("cards") or [])
+            if isinstance(card, dict) and card.get("archived") is True
+        }
         return {
             item["content_id"].split(":", 1)[1]
             for item in self._repo().list_content_items(content_type="flashcard")
-            if item["content_id"].startswith("card:") and self.is_content_trusted(item)
+            if item["content_id"].startswith("card:")
+            and self.is_content_trusted(item)
+            and item["content_id"].split(":", 1)[1] not in archived_ids
         }
 
     def _card_status(self, card_id: str) -> tuple[str | None, dict | None]:
@@ -879,8 +919,46 @@ class VerificationMixin:
                     introduced = entry.get("introduced_in") if isinstance(entry.get("introduced_in"), dict) else {}
                     if introduced.get("subtopic") != target:
                         details.append(f"{item_id}: glossary introduced subtopic disagrees with content target")
-                    if entry.get("card_id") and entry.get("card_id") not in cards_by_id:
-                        details.append(f"{item_id}: linked flashcard {entry.get('card_id')!r} is missing")
+                    from .glossary import (
+                        card_metadata_matches,
+                        is_archived_card,
+                        looks_like_terminology_card,
+                        is_terminology_prefixed,
+                        term_requires_terminology_card,
+                    )
+                    linked_id = entry.get("card_id")
+                    if linked_id and linked_id not in cards_by_id:
+                        details.append(f"{item_id}: linked flashcard {linked_id!r} is missing")
+                    elif entry.get("archived") is not True and isinstance(linked_id, str):
+                        linked_card = cards_by_id.get(linked_id)
+                        if isinstance(linked_card, dict):
+                            if is_archived_card(linked_card):
+                                details.append(
+                                    f"{item_id}: linked flashcard {linked_id!r} is archived"
+                                )
+                            elif term_requires_terminology_card(entry):
+                                if not is_terminology_prefixed(linked_card):
+                                    details.append(
+                                        f"{item_id}: linked flashcard {linked_id!r} is wrongly prefixed "
+                                        "or not a terminology card"
+                                    )
+                                elif not card_metadata_matches(
+                                    linked_card, str(subject or ""), entry
+                                ):
+                                    details.append(
+                                        f"{item_id}: linked flashcard {linked_id!r} metadata disagrees "
+                                        "with glossary term"
+                                    )
+                            elif looks_like_terminology_card(linked_card) and (
+                                entry.get("tier") != "recognise"
+                                or entry.get("card_exempt") is True
+                            ):
+                                details.append(
+                                    f"{item_id}: terminology-prefixed or wrongly prefixed card "
+                                    f"{linked_id!r} belongs only to non-exempt recognise-tier terms"
+                                )
+                    elif entry.get("archived") is not True and term_requires_terminology_card(entry):
+                        details.append(f"{item_id}: recognise-tier glossary term has no linked terminology card")
             elif item_type == "artifact":
                 path = item.get("path")
                 if not path or not (self.root / path).is_file():
@@ -892,6 +970,16 @@ class VerificationMixin:
                     f"event {event.get('event_id')}: content item {content_id} is missing"
                 )
         add("content_consistency", "Durable notes, cards, glossary entries, and artifacts are mutually consistent", details)
+
+        # 2b. Canonical glossary/terminology-card consistency.
+        details = []
+        from .glossary import validate_glossary_card_consistency
+        details.extend(validate_glossary_card_consistency(glossaries, cards_doc))
+        add(
+            "terminology_cards",
+            "Recognise-tier terminology cards are complete, unique, correctly prefixed, and reconciled",
+            details,
+        )
 
         # 3. Assessment scope and evidence context policy.
         details = []

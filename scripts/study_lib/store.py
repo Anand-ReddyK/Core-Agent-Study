@@ -617,6 +617,29 @@ SCHEMA_MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_content_items_pack ON content_items(pack_id, pack_revision);
         """,
     ),
+    (
+        8,
+        "glossary terminology-card reconciliation audit records",
+        """
+        CREATE TABLE IF NOT EXISTS glossary_reconciliations (
+            reconciliation_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            applied INTEGER NOT NULL,
+            archived_cards INTEGER NOT NULL,
+            created_cards INTEGER NOT NULL,
+            cleared_links INTEGER NOT NULL,
+            updated_terms INTEGER NOT NULL,
+            changes_count INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_reconciliations_created_at
+            ON glossary_reconciliations(created_at);
+        """,
+    ),
 )
 
 
@@ -724,17 +747,24 @@ def collect_legacy_content(conn: sqlite3.Connection, root: Path, timestamp: str 
         if not card_id:
             continue
         sources = card.get("source_ids") if isinstance(card.get("source_ids"), list) else []
+        card_data = {
+            "card_id": card_id,
+            "front": card.get("front"),
+            "back": card.get("back"),
+            "sources": sources,
+            "created_at": card.get("created_at"),
+            "legacy": True,
+        }
+        for key in (
+            "archived", "archived_at", "archived_reason", "archived_by",
+            "replaced_by", "reconciliation_id", "terminology", "glossary_term",
+            "origin",
+        ):
+            if card.get(key) is not None:
+                card_data[key] = card.get(key)
         add_item(
             f"card:{card_id}", "flashcard", card.get("target") or "",
-            card_sessions.get(card_id), None, sources,
-            {
-                "card_id": card_id,
-                "front": card.get("front"),
-                "back": card.get("back"),
-                "sources": sources,
-                "created_at": card.get("created_at"),
-                "legacy": True,
-            },
+            card_sessions.get(card_id), None, sources, card_data,
         )
 
     for row in conn.execute("SELECT subject_id, data FROM glossaries ORDER BY subject_id").fetchall():
@@ -748,21 +778,29 @@ def collect_legacy_content(conn: sqlite3.Connection, root: Path, timestamp: str 
             term_key = entry["term"].strip().casefold()
             introduced = entry.get("introduced_in") if isinstance(entry.get("introduced_in"), dict) else {}
             sources = entry.get("source_ids") if isinstance(entry.get("source_ids"), list) else []
+            term_data = {
+                "subject": row["subject_id"],
+                "term": entry.get("term"),
+                "term_key": term_key,
+                "tier": entry.get("tier"),
+                "definition": entry.get("definition"),
+                "card_id": entry.get("card_id"),
+                "source_ids": sources,
+                "used_in": entry.get("used_in") or [],
+                "introduced_in": introduced,
+                "legacy": True,
+            }
+            for key in (
+                "archived", "archived_at", "archived_reason",
+                "card_exempt", "card_exempt_reason", "card_history",
+                "aliases", "avoid",
+            ):
+                if entry.get(key) is not None:
+                    term_data[key] = entry.get(key)
             add_item(
                 f"glossary:{row['subject_id']}:{term_key}", "glossary_term",
                 introduced.get("subtopic") or "", introduced.get("session_id"), None, sources,
-                {
-                    "subject": row["subject_id"],
-                    "term": entry.get("term"),
-                    "term_key": term_key,
-                    "tier": entry.get("tier"),
-                    "definition": entry.get("definition"),
-                    "card_id": entry.get("card_id"),
-                    "source_ids": sources,
-                    "used_in": entry.get("used_in") or [],
-                    "introduced_in": introduced,
-                    "legacy": True,
-                },
+                term_data,
             )
 
     covered_note_paths: set[str] = set()
@@ -2231,6 +2269,58 @@ class Repository:
         query += " ORDER BY created_at, misconception_id"
         return [self._misconception_dict(row) for row in self.conn.execute(query, params).fetchall()]
 
+    # -- glossary terminology reconciliation audit -----------------------
+    def _glossary_reconciliation_dict(self, row: sqlite3.Row) -> dict:
+        return json.loads(row["data"])
+
+    def save_glossary_reconciliation(self, record: dict) -> dict:
+        record = json.loads(canonical_json(record))
+        reconciliation_id = record.get("reconciliation_id")
+        if not isinstance(reconciliation_id, str) or not reconciliation_id.strip():
+            raise StoreError("glossary reconciliation is missing reconciliation_id")
+        self.conn.execute(
+            "INSERT INTO glossary_reconciliations(reconciliation_id, created_at, trigger, actor, reason, "
+            "schema_version, applied, archived_cards, created_cards, cleared_links, updated_terms, "
+            "changes_count, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(reconciliation_id) DO UPDATE SET created_at=excluded.created_at, "
+            "trigger=excluded.trigger, actor=excluded.actor, reason=excluded.reason, "
+            "schema_version=excluded.schema_version, applied=excluded.applied, "
+            "archived_cards=excluded.archived_cards, created_cards=excluded.created_cards, "
+            "cleared_links=excluded.cleared_links, updated_terms=excluded.updated_terms, "
+            "changes_count=excluded.changes_count, data=excluded.data",
+            (
+                reconciliation_id, str(record.get("created_at") or ""),
+                str(record.get("trigger") or "cli"), str(record.get("actor") or "maintainer"),
+                str(record.get("reason") or ""), int(record.get("schema_version") or 1),
+                1 if record.get("applied", True) else 0,
+                int(record.get("archived_cards", 0) or 0),
+                int(record.get("created_cards", 0) or 0),
+                int(record.get("cleared_links", 0) or 0),
+                int(record.get("updated_terms", 0) or 0),
+                int(record.get("changes_count", 0) or 0),
+                canonical_json(record),
+            ),
+        )
+        return self.get_glossary_reconciliation(reconciliation_id)
+
+    def get_glossary_reconciliation(self, reconciliation_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data FROM glossary_reconciliations WHERE reconciliation_id = ?",
+            (reconciliation_id,),
+        ).fetchone()
+        return self._glossary_reconciliation_dict(row) if row is not None else None
+
+    def list_glossary_reconciliations(self, limit: int | None = None) -> list[dict]:
+        query = "SELECT data FROM glossary_reconciliations ORDER BY created_at, reconciliation_id"
+        params: tuple = ()
+        if limit is not None:
+            query = (
+                "SELECT data FROM (SELECT created_at, reconciliation_id, data FROM glossary_reconciliations "
+                "ORDER BY created_at DESC, reconciliation_id DESC LIMIT ?) ORDER BY created_at, reconciliation_id"
+            )
+            params = (int(limit),)
+        return [json.loads(row["data"]) for row in self.conn.execute(query, params).fetchall()]
+
 
 class Transaction(Repository):
     """Repository bound to an open immediate transaction."""
@@ -2296,10 +2386,16 @@ class StudyStore:
         self.db_path = Path(db_path) if db_path is not None else self.root / DEFAULT_DB_RELATIVE
         self.busy_timeout_ms = busy_timeout_ms
         self.last_commit: dict | None = None
+        self.applied_migrations: list[int] = []
+        self.glossary_reconcile_applied = False
+        self.glossary_reconcile_report: dict | None = None
         if initialize:
             if not self.db_path.exists():
                 from .migration import bootstrap_database
-                bootstrap_database(self.root, db_path=self.db_path)
+                bootstrap_report = bootstrap_database(self.root, db_path=self.db_path)
+                if bootstrap_report.get("glossary_reconciliation", {}).get("applied"):
+                    self.glossary_reconcile_applied = True
+                    self.glossary_reconcile_report = bootstrap_report["glossary_reconciliation"]
             self.apply_migrations(backfill_sources=backfill_sources)
 
     def _connect(self) -> sqlite3.Connection:
@@ -2345,6 +2441,7 @@ class StudyStore:
         latest_known = max(version for version, _, _ in SCHEMA_MIGRATIONS)
         conn = self._connect()
         applied: list[int] = []
+        reconcile_report: dict | None = None
         try:
             existing = self._existing_migrations(conn)
             if existing and max(existing) > latest_known:
@@ -2383,6 +2480,18 @@ class StudyStore:
                 if version == 7 and backfill_sources:
                     from .knowledge_packs import backfill_knowledge_packs_conn
                     backfill_knowledge_packs_conn(conn, self.root)
+                if version == 8:
+                    # Schema-v8 automatic, idempotent terminology reconciliation:
+                    # legacy recognise terms/cards are repaired inside the same
+                    # migration transaction and audited in glossary_reconciliations.
+                    from .glossary import reconcile_glossary_repository
+                    repository = Repository(conn, self)
+                    reconcile_report = reconcile_glossary_repository(
+                        repository,
+                        actor="schema_migration",
+                        reason="automatic schema v8 glossary terminology reconciliation",
+                        trigger="schema_migration",
+                    )
             now = iso(now_utc())
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('created_at', ?)", (now,))
@@ -2397,6 +2506,14 @@ class StudyStore:
             raise
         finally:
             self._close(conn)
+        self.applied_migrations = list(applied)
+        if reconcile_report and reconcile_report.get("applied"):
+            self.glossary_reconcile_applied = True
+            self.glossary_reconcile_report = reconcile_report
+            root_db = (self.root / DEFAULT_DB_RELATIVE).resolve()
+            if self.db_path.resolve() == root_db:
+                from .exports import export_store
+                export_store(self, root=self.root, scopes=("cards", "glossaries", "activity"))
         return applied
 
     def schema_version(self) -> int:
@@ -2539,6 +2656,14 @@ class StudyStore:
     def get_misconception(self, misconception_id: str) -> dict | None:
         with self._read_connection() as repo:
             return repo.get_misconception(misconception_id)
+
+    def get_glossary_reconciliation(self, reconciliation_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_glossary_reconciliation(reconciliation_id)
+
+    def list_glossary_reconciliations(self, limit: int | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_glossary_reconciliations(limit=limit)
 
     def list_sources(self) -> list[dict]:
         with self._read_connection() as repo:

@@ -464,7 +464,8 @@ class AssessmentMixin:
         trusted = self._trusted_card_ids()
         return sorted((
             card for card in self.cards["cards"]
-            if card.get("id") in trusted
+            if card.get("archived") is not True
+            and card.get("id") in trusted
             and (include_future or parse_time(card["due_at"]) <= threshold)
         ), key=lambda card: card["due_at"])
 

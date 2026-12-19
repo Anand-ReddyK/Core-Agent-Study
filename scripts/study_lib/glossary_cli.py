@@ -63,11 +63,52 @@ def register_glossary_parser(sub) -> None:
     add.add_argument("--alias", action="append", default=[])
     add.add_argument("--avoid", action="append", default=[])
     add.add_argument("--card-id")
+    add.add_argument("--card-exempt", action="store_true",
+                     help="exempt a recognise-tier term from automatic terminology-card generation")
+    add.add_argument("--card-exempt-reason")
     add.add_argument("--backfill", action="store_true")
     add.add_argument("--session-id")
     add.add_argument("--timestamp")
     add.add_argument("--json", action="store_true")
     add.add_argument("--request-id", default=None)
+
+    update = actions.add_parser("update", help="update a glossary term lifecycle in place")
+    update.add_argument("--subject", required=True)
+    update.add_argument("--term", required=True)
+    update.add_argument("--target")
+    update.add_argument("--definition")
+    update.add_argument("--tier")
+    update.add_argument("--alias", action="append", default=None)
+    update.add_argument("--clear-aliases", action="store_true")
+    update.add_argument("--avoid", action="append", default=None)
+    update.add_argument("--clear-avoid", action="store_true")
+    update.add_argument("--source", action="append", default=None)
+    update.add_argument("--card-exempt", dest="card_exempt", action="store_true", default=None)
+    update.add_argument("--no-card-exempt", dest="card_exempt", action="store_false")
+    update.add_argument("--card-exempt-reason")
+    update.add_argument("--json", action="store_true")
+    update.add_argument("--request-id", default=None)
+
+    for archive_action, help_text in (
+        ("archive", "archive a glossary term and retire its generated terminology card"),
+        ("remove", "safe archive/removal alias for glossary archive"),
+    ):
+        archive = actions.add_parser(archive_action, help=help_text)
+        archive.add_argument("--subject", required=True)
+        archive.add_argument("--term", required=True)
+        archive.add_argument("--target")
+        archive.add_argument("--reason", required=True)
+        archive.add_argument("--json", action="store_true")
+        archive.add_argument("--request-id", default=None)
+
+    reconcile = actions.add_parser(
+        "reconcile", help="audit/reconcile legacy glossary terminology cards and links"
+    )
+    reconcile.add_argument("--reason", default="glossary terminology reconciliation")
+    reconcile.add_argument("--actor", default="maintainer")
+    reconcile.add_argument("--dry-run", action="store_true")
+    reconcile.add_argument("--json", action="store_true")
+    reconcile.add_argument("--request-id", default=None)
 
     use = actions.add_parser("use", help="mark glossary terms as used in a subtopic")
     use.add_argument("--subject", required=True)
@@ -114,6 +155,8 @@ def _add(study, args) -> int:
         backfill=args.backfill,
         session_id=args.session_id,
         timestamp=args.timestamp,
+        card_exempt=args.card_exempt,
+        card_exempt_reason=args.card_exempt_reason,
         request_id=args.request_id,
     )
     postconditions = build_command_postconditions(study, "glossary add", args, entry)
@@ -124,6 +167,92 @@ def _add(study, args) -> int:
         print_json(cli_payload(entry, envelope))
     else:
         print(f"Glossary term added: {entry['term']}")
+    return 0
+
+
+def _update(study, args) -> int:
+    entry = study.glossary_update(
+        args.subject,
+        args.term,
+        target=args.target,
+        definition=args.definition,
+        tier=args.tier,
+        aliases=flatten_comma(args.alias) if args.alias is not None else None,
+        clear_aliases=args.clear_aliases,
+        avoid=parse_avoid(args.avoid) if args.avoid is not None else None,
+        clear_avoid=args.clear_avoid,
+        sources=flatten_comma(args.source) if args.source is not None else None,
+        card_exempt=args.card_exempt,
+        card_exempt_reason=args.card_exempt_reason,
+        request_id=args.request_id,
+    )
+    postconditions = build_command_postconditions(study, "glossary update", args, entry)
+    envelope = mutation_envelope(
+        study, entry, command="glossary update", postconditions=postconditions,
+    )
+    if args.json:
+        print_json(cli_payload(entry, envelope))
+    else:
+        print(f"Glossary term updated: {entry['term']}")
+    return 0
+
+
+def _archive(study, args) -> int:
+    command = f"glossary {args.glossary_action}"
+    if args.glossary_action == "remove":
+        entry = study.glossary_remove(
+            args.subject, args.term, args.reason, target=args.target,
+            request_id=args.request_id,
+        )
+    else:
+        entry = study.glossary_archive(
+            args.subject, args.term, args.reason, target=args.target,
+            request_id=args.request_id,
+        )
+    postconditions = build_command_postconditions(study, command, args, entry)
+    envelope = mutation_envelope(
+        study, entry, command=command, postconditions=postconditions,
+    )
+    if args.json:
+        print_json(cli_payload(entry, envelope))
+    else:
+        print(f"Glossary term archived: {entry['term']}")
+    return 0
+
+
+def _reconcile(study, args) -> int:
+    if args.dry_run:
+        report = study.glossary_reconcile(
+            reason=args.reason, actor=args.actor, trigger="dry_run", dry_run=True,
+        )
+        if args.json:
+            print_json(report)
+        else:
+            print(
+                f"Glossary reconciliation dry-run: {report['changes_count']} action(s), "
+                f"{report['archived_cards']} archive(s), {report['created_cards']} create(s)"
+            )
+        return 0
+    report = study.glossary_reconcile(
+        reason=args.reason, actor=args.actor, trigger="cli",
+        request_id=args.request_id,
+    )
+    outcome = "committed" if report.get("applied") else "no_change"
+    postconditions = build_command_postconditions(
+        study, "glossary reconcile", args, report,
+    )
+    envelope = mutation_envelope(
+        study, report, command="glossary reconcile",
+        postconditions=postconditions, outcome=outcome,
+    )
+    if args.json:
+        print_json(cli_payload(report, envelope))
+    else:
+        print(
+            f"Glossary reconciliation {report['reconciliation_id']}: "
+            f"applied={report.get('applied')} archived={report.get('archived_cards', 0)} "
+            f"created={report.get('created_cards', 0)} updated_terms={report.get('updated_terms', 0)}"
+        )
     return 0
 
 
@@ -163,6 +292,10 @@ GLOSSARY_HANDLERS = {
     "show": _show,
     "search": _search,
     "add": _add,
+    "update": _update,
+    "archive": _archive,
+    "remove": _archive,
+    "reconcile": _reconcile,
     "use": _use,
     "render": _render,
 }

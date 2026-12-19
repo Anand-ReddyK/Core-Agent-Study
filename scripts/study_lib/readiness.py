@@ -47,6 +47,9 @@ def normalize_ledger_id(raw: str) -> str:
 def content_trust_label(item: dict, trusted: bool) -> str:
     if trusted:
         return "trusted_teaching"
+    data = item.get("data") or {}
+    if data.get("archived") is True:
+        return "non_teaching_archived"
     status = str(item.get("status") or "unknown")
     if status == "approved":
         return "non_teaching_untrusted_pack_binding"
@@ -59,8 +62,14 @@ def content_teaching_metadata(item: dict, trusted: bool) -> dict:
     """Machine-readable and human-clear teaching/non-teaching markers for content."""
 
     allowed = bool(trusted)
+    data = item.get("data") or {}
     if allowed:
         note = "Teaching material: approved content is trusted for teaching/revision views."
+    elif data.get("archived") is True:
+        note = (
+            "NOT teaching material: archived content is excluded from active/trusted/"
+            "teaching/revision views; its historical review and schedule evidence is preserved."
+        )
     else:
         status = str(item.get("status") or "unknown")
         legacy = " (legacy)" if item.get("legacy") else ""
@@ -144,6 +153,8 @@ class ReadinessMixin:
         items_by_id = {item["content_id"]: item for item in content_items}
         for entry in glossary_doc.get("terms") or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("term"), str):
+                continue
+            if entry.get("archived") is True:
                 continue
             introduced = entry.get("introduced_in") if isinstance(entry.get("introduced_in"), dict) else {}
             used_in = [value for value in (entry.get("used_in") or []) if isinstance(value, str)]

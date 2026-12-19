@@ -167,6 +167,9 @@ class GlossaryTestCase(unittest.TestCase):
     def test_add_card_id_validation(self):
         self.start_learn(TARGET)
         card = self.study.flashcard(TARGET, "Front?", "Back!")
+        # Recognise-tier terms generate their own terminology card; an explicit
+        # manual card link is rejected (use a must-know/incidental term or an
+        # explicit exemption for manual links).
         code, _, err = self.run_cli(
             "glossary", "add", "--subject", "db", "--term", "Base term",
             "--definition", "Definition.", "--tier", "recognise",
@@ -179,6 +182,27 @@ class GlossaryTestCase(unittest.TestCase):
         code, _, err = self.run_cli(
             "glossary", "add", "--subject", "db", "--term", "Base term",
             "--definition", "Definition.", "--tier", "recognise",
+            "--target", TARGET, "--source", "POSTGRES-TUTORIAL",
+            "--card-id", card["id"],
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("generated automatically", err)
+        self.assertFalse((self.root / "glossary/db.json").exists())
+
+        # Missing manual card_id on a must-know term is rejected; an existing
+        # ordinary card can be linked optionally.
+        code, _, err = self.run_cli(
+            "glossary", "add", "--subject", "db", "--term", "Base term",
+            "--definition", "Definition.", "--tier", "must-know",
+            "--target", TARGET, "--source", "POSTGRES-TUTORIAL",
+            "--card-id", "missing-card",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("card_id", err)
+        self.assertFalse((self.root / "glossary/db.json").exists())
+        code, _, err = self.run_cli(
+            "glossary", "add", "--subject", "db", "--term", "Base term",
+            "--definition", "Definition.", "--tier", "must-know",
             "--target", TARGET, "--source", "POSTGRES-TUTORIAL",
             "--card-id", card["id"],
         )

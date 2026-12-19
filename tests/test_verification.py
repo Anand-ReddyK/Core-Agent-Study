@@ -870,7 +870,7 @@ class VerificationTestCase(unittest.TestCase):
         write_json(legacy_root / session_record["path"], session_record)
         history_before = json.loads(json.dumps(entry["history"]))
         report = migrate_root(legacy_root)
-        self.assertEqual(report["schema_version"], 7)
+        self.assertEqual(report["schema_version"], 8)
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"])
         self.assertEqual(report["inserted"]["content_items"], 4)
         store = StudyStore(legacy_root)

@@ -863,7 +863,7 @@ class EvidenceMigrationTests(unittest.TestCase):
         report = migrate_root(self.root)
         self.assertTrue(report["initialized"])
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"][:3])
-        self.assertEqual(report["schema_version"], 7)
+        self.assertEqual(report["schema_version"], 8)
         self.assertEqual(report["state_version"], 1)
         self.assertEqual((self.root / "state/progress.json").read_bytes(), source_progress_bytes)
         self.assertTrue(report["evidence_mapping"]["applied"])

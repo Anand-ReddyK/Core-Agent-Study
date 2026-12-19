@@ -236,16 +236,139 @@ def build_command_postconditions(study, command: str, args, result) -> dict:
         item = study.store.get_content_item(content_id)
         _require(item is not None, f"content item {content_id!r} missing")
         data = study.store.get_glossary(subject) or {}
-        _require(
-            any(entry.get("term") == term for entry in data.get("terms") or [] if isinstance(entry, dict)),
-            f"glossary term {term!r} missing",
-        )
+        entry = next((
+            entry for entry in data.get("terms") or []
+            if isinstance(entry, dict) and entry.get("term") == term
+        ), None)
+        _require(entry is not None, f"glossary term {term!r} missing")
         _require("glossary_add" in _commit_event_types(study), "glossary_add event missing")
         post.update({
             "content_item_exists": True,
             "content_status": item.get("status"),
             "glossary_term_recorded": True,
         })
+        card_id = entry.get("card_id")
+        post["card_id"] = card_id
+        post["terminology_card_exempt"] = entry.get("card_exempt") is True
+        if entry.get("tier") == "recognise" and entry.get("card_exempt") is not True:
+            _require(card_id, "recognise-tier glossary term is missing its generated terminology card")
+            card = next((
+                card for card in study.store.get_cards().get("cards", [])
+                if isinstance(card, dict) and card.get("id") == card_id
+            ), None)
+            _require(card is not None, f"terminology card {card_id!r} missing")
+            from .glossary import TERMINOLOGY_PREFIX, is_terminology_card
+            _require(
+                str(card.get("front") or "").startswith(TERMINOLOGY_PREFIX),
+                "terminology card is missing the required prefix",
+            )
+            _require(is_terminology_card(card), "linked card is not a terminology card")
+            card_item = study.store.get_content_item(f"card:{card_id}")
+            _require(card_item is not None, f"card content item card:{card_id} missing")
+            post["terminology_card_generated"] = True
+            post["terminology_card_prefix"] = TERMINOLOGY_PREFIX
+            post["card_content_item_exists"] = True
+            post["card_content_status"] = card_item.get("status")
+        return post
+
+    if command == "glossary update":
+        subject = getattr(args, "subject", None)
+        term = result.get("term") if isinstance(result, dict) else getattr(args, "term", None)
+        _require(subject and term, "glossary subject/term missing")
+        key = term.strip().casefold()
+        content_id = f"glossary:{subject}:{key}"
+        item = study.store.get_content_item(content_id)
+        _require(item is not None, f"content item {content_id!r} missing")
+        data = study.store.get_glossary(subject) or {}
+        entry = next((
+            entry for entry in data.get("terms") or []
+            if isinstance(entry, dict)
+            and str(entry.get("term", "")).strip().casefold() == key
+        ), None)
+        _require(entry is not None, f"glossary term {term!r} missing")
+        _require("glossary_update" in _commit_event_types(study), "glossary_update event missing")
+        post.update({
+            "content_item_exists": True,
+            "content_status": item.get("status"),
+            "glossary_term_updated": True,
+            "card_id": entry.get("card_id"),
+        })
+        card_id = entry.get("card_id")
+        if card_id:
+            cards = study.store.get_cards().get("cards", [])
+            card = next((c for c in cards if isinstance(c, dict) and c.get("id") == card_id), None)
+            _require(card is not None, f"linked card {card_id!r} missing after update")
+            card_item = study.store.get_content_item(f"card:{card_id}")
+            _require(card_item is not None, f"card content item card:{card_id} missing")
+            post["linked_card_exists"] = True
+            post["linked_card_status"] = card_item.get("status")
+        for archived in (result or {}).get("archived_card_ids") or []:
+            card = next((c for c in study.store.get_cards().get("cards", [])
+                         if isinstance(c, dict) and c.get("id") == archived), None)
+            _require(card is not None and card.get("archived") is True,
+                     f"archived card {archived!r} is not marked archived")
+        return post
+
+    if command in {"glossary archive", "glossary remove"}:
+        subject = getattr(args, "subject", None)
+        term = result.get("term") if isinstance(result, dict) else getattr(args, "term", None)
+        _require(subject and term, "glossary subject/term missing")
+        key = term.strip().casefold()
+        content_id = f"glossary:{subject}:{key}"
+        data = study.store.get_glossary(subject) or {}
+        entry = next((
+            entry for entry in data.get("terms") or []
+            if isinstance(entry, dict)
+            and str(entry.get("term", "")).strip().casefold() == key
+        ), None)
+        _require(entry is not None, f"glossary term {term!r} missing")
+        _require(entry.get("archived") is True, "glossary term was not archived")
+        item = study.store.get_content_item(content_id)
+        _require(item is not None, f"content item {content_id!r} missing")
+        _require((item.get("data") or {}).get("archived") is True,
+                 "glossary term content item is not marked archived")
+        event_types = _commit_event_types(study)
+        _require("glossary_archive" in event_types, "glossary_archive event missing")
+        for archived in (result or {}).get("archived_card_ids") or []:
+            card = next((c for c in study.store.get_cards().get("cards", [])
+                         if isinstance(c, dict) and c.get("id") == archived), None)
+            _require(card is not None and card.get("archived") is True,
+                     f"archived card {archived!r} is not marked archived")
+            card_item = study.store.get_content_item(f"card:{archived}")
+            if card_item is not None:
+                _require((card_item.get("data") or {}).get("archived") is True,
+                         f"archived card content item card:{archived} is not marked archived")
+        post.update({
+            "glossary_term_archived": True,
+            "archived_card_ids": list((result or {}).get("archived_card_ids") or []),
+            "content_item_exists": True,
+            "content_status": item.get("status"),
+        })
+        return post
+
+    if command == "glossary reconcile":
+        _require(isinstance(result, dict), "glossary reconcile result missing")
+        audit_id = result.get("reconciliation_id")
+        _require(bool(audit_id), "glossary reconciliation id missing")
+        if result.get("applied"):
+            stored = study.store.get_glossary_reconciliation(audit_id)
+            _require(stored is not None, f"glossary reconciliation {audit_id!r} missing")
+            _require("glossary_reconcile" in _commit_event_types(study),
+                     "glossary_reconcile event missing")
+            post.update({
+                "reconciliation_recorded": True,
+                "reconciliation_id": audit_id,
+                "archived_cards": int(result.get("archived_cards", 0)),
+                "created_cards": int(result.get("created_cards", 0)),
+                "updated_terms": int(result.get("updated_terms", 0)),
+            })
+        else:
+            _require(
+                "glossary_reconcile" not in _commit_event_types(study),
+                "no-change reconciliation must not record an event",
+            )
+            post["reconciliation_recorded"] = False
+            post["no_changes"] = True
         return post
 
     if command == "glossary use":

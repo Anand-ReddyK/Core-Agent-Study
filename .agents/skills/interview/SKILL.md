@@ -19,7 +19,7 @@ Measure recall, explanation, application, independence, and retention through a 
    ```bash
    python3 scripts/study.py glossary list --subject <subject>
    ```
-   Use `glossary show` or `glossary search` for full entries when needed. Glossary access is **read-only**: do not add or modify glossary entries. Do not penalise or reward whether the learner's answers use glossary terms, aliases, or avoided wording; score only conceptual accuracy, reasoning, and application. Note any terminology gap in the final report for a later `learn`/`revise` action rather than writing it.
+   Use `glossary show` or `glossary search` for full entries when needed (approved non-archived terms only). Glossary access is **read-only**: do not add, update, archive, or reconcile glossary entries or terminology cards. Do not penalise or reward whether the learner's answers use glossary terms, aliases, or avoided wording; score only conceptual accuracy, reasoning, and application. Note any terminology gap in the final report for a later `learn`/`revise` action rather than writing it.
 4. Establish scope from the readiness scope/terminology context, the request, or `coach` suggestion, using its `targets` list when provided. For a mixed interview choose a coherent set of studied subtopics; for a milestone gate verify eligibility with `status` and include all required targets from the recommendation, and ensure every target has readiness/pack coverage before starting.
 5. Start once:
    ```bash
