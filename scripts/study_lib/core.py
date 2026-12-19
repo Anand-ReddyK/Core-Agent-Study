@@ -10,6 +10,7 @@ from .curriculum import CurriculumMixin
 from .dashboard import DashboardMixin
 from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
+from .health import HealthMixin
 from .knowledge_packs import KnowledgePackMixin
 from .pacing import PacingMixin
 from .preflight import PreflightMixin
@@ -34,14 +35,18 @@ class Study(
     DashboardMixin,
     GlossaryMixin,
     GlossaryRenderMixin,
+    HealthMixin,
 ):
     def __init__(self, root: Path = ROOT):
         self.root = Path(root)
         self._init_storage()
         self._load_config()
-        if getattr(self.store, "glossary_reconcile_applied", False):
-            # Schema-v8 automatic glossary reconciliation ran during migration;
-            # refresh learner-facing derived views from the reconciled canonical DB.
+        if getattr(self.store, "glossary_reconcile_applied", False) or 9 in (
+            getattr(self.store, "applied_migrations", []) or []
+        ):
+            # Schema-v8 glossary reconciliation and/or schema-v9 project-health
+            # backfill ran during migration; refresh derived views from the
+            # reconciled canonical DB.
             self._refresh_derived()
 
     def _load_config(self) -> None:

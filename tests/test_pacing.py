@@ -1160,7 +1160,7 @@ class PacingTestCase(unittest.TestCase):
             "max_prerequisite_repair_cycles", "overload",
         ):
             self.assertIn(key, policy["pacing"], key)
-        self.assertEqual(max(version for version, _, _ in SCHEMA_MIGRATIONS), 8)
+        self.assertEqual(max(version for version, _, _ in SCHEMA_MIGRATIONS), 9)
         self.assertEqual(len(list(self.root.glob("state/study.db"))), 1)
         # Preflight builder rejects invalid policy pacing values.
         bad_policy = json.loads(json.dumps(policy))

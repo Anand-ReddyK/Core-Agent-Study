@@ -75,6 +75,8 @@ class CurriculumMixin:
         errors.extend(self.validate_sources())
         errors.extend(self.validate_knowledge_packs())
         errors.extend(validate_policy_pacing(self.policy))
+        if hasattr(self, "validate_health"):
+            errors.extend(self.validate_health())
         return errors
 
     def _import_changed_config(self) -> list[str]:

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>CS Core · Project Health (Maintainer)</title>
+  <style>
+    :root { color-scheme: light dark; --bg:#f7f7f5; --panel:#ffffff; --ink:#1d2420; --muted:#5f6b63; --border:#d9ded8; --high:#a4241c; --high-bg:#fdeceb; --accent:#225c46; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#151916; --panel:#1e2421; --ink:#eef2ee; --muted:#a9b5ad; --border:#354139; --high:#ff8f86; --high-bg:#3b1f1c; --accent:#7fd2ad; } }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+    main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
+    header { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-start; justify-content:space-between; margin-bottom:22px; }
+    h1 { margin:0 0 4px; font-size:28px; }
+    h2 { margin:0 0 10px; font-size:19px; }
+    h3 { margin:0 0 8px; font-size:15px; }
+    p { margin:0 0 10px; }
+    a { color:var(--accent); }
+    .muted { color:var(--muted); }
+    .panel { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin:0 0 18px; }
+    .alert { border:2px solid var(--high); background:var(--high-bg); }
+    .alert h2 { color:var(--high); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px,1fr)); gap:14px; }
+    .kpi { font-size:26px; font-weight:700; }
+    .kpi-label { color:var(--muted); font-size:13px; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+    th { color:var(--muted); font-weight:600; }
+    code { font-size:12.5px; }
+    ul { margin:0; padding-left:20px; }
+    .tag { display:inline-block; padding:1px 7px; border-radius:999px; border:1px solid var(--border); font-size:12px; }
+    .empty { color:var(--muted); font-style:italic; }
+  </style>
+</head>
+<body>
+  <main data-project-health-page>
+    <header>
+      <div>
+        <h1>Project health</h1>
+        <p class="muted">Maintainer-facing operational and agent/tool diagnostics. Never learner weaknesses and never mastery evidence.</p>
+      </div>
+      <div><a href="dashboard.html">← Learner dashboard</a></div>
+    </header>
+    <noscript><p>This generated project-health view needs JavaScript for the full tables. Data: <code>project-health-data.js</code>.</p></noscript>
+    <div id="project-health-root">
+<section class="panel" aria-labelledby="static-high-title"><h2 id="static-high-title">Unresolved high-severity verification findings: 0</h2><p class="muted">No open blocking verification findings.</p></section>
+<section class="panel"><h2>Project-health snapshot</h2><p>Events: 3 · Quarantined content: 293</p><p class="muted">Maintainer-facing operational diagnostics; health events never modify learner mastery, confidence, scheduling, scores, or assessment counts.</p></section>
+    </div>
+  </main>
+  <script src="project-health-data.js"></script>
+  <script src="assets/project-health.js"></script>
+</body>
+</html>

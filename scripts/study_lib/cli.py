@@ -18,6 +18,7 @@ from .evidence import (
     SCENARIO_STATUSES,
 )
 from .glossary_cli import print_json, register_glossary_parser, run_glossary
+from .health import HEALTH_EVENT_TYPE_ORDER
 from .knowledge_packs import PACK_STATUSES
 from .mutation import (
     build_command_postconditions,
@@ -50,11 +51,12 @@ JSON_DEFAULT_SUBCOMMANDS = {
     ("source", "show"), ("research", "import"), ("research", "show"),
     ("research", "restore"), ("content", "set-status"), ("content", "show"),
     ("glossary", "show"), ("glossary", "search"),
+    ("health", "backfill"), ("health", "record"),
 }
 
 
 def command_label(args) -> str:
-    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action"):
+    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action", "health_action"):
         action = getattr(args, attr, None)
         if action:
             return f"{args.command} {action}"
@@ -66,7 +68,7 @@ def wants_error_json(args) -> bool:
         return True
     if args.command in JSON_DEFAULT_COMMANDS:
         return True
-    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action"):
+    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action", "health_action"):
         action = getattr(args, attr, None)
         if action and (args.command, action) in JSON_DEFAULT_SUBCOMMANDS:
             return True
@@ -562,6 +564,93 @@ def register_pace_parser(sub) -> None:
     repair.add_argument("--reason", default="")
     repair.add_argument("--json", action="store_true")
     add_request_id(repair)
+
+
+def register_health_parser(sub) -> None:
+    health = sub.add_parser(
+        "health",
+        help="maintainer-facing project-health summary/JSON, validated health event writer, backfill, and view render",
+    )
+    health.add_argument("--json", action="store_true")
+    actions = health.add_subparsers(dest="health_action")
+    status = actions.add_parser("status", help="read-only project-health summary/JSON")
+    status.add_argument("--json", action="store_true")
+    backfill = actions.add_parser(
+        "backfill", help="idempotently backfill historical canonical project-health events with audit record",
+    )
+    backfill.add_argument("--reason", default="project-health event backfill")
+    backfill.add_argument("--actor", default="maintainer")
+    backfill.add_argument("--json", action="store_true")
+    add_request_id(backfill)
+    record = actions.add_parser(
+        "record", help="record one strictly validated canonical project-health event",
+    )
+    record.add_argument("--type", required=True, choices=list(HEALTH_EVENT_TYPE_ORDER))
+    record.add_argument("--message", required=True)
+    record.add_argument("--targets", type=comma_targets, default=[])
+    record.add_argument(
+        "--data-json", required=True,
+        help="JSON object satisfying the canonical health event schema for --type",
+    )
+    record.add_argument("--standalone", action="store_true")
+    record.add_argument("--json", action="store_true")
+    add_request_id(record)
+    render = actions.add_parser("render", help="regenerate artifacts/project-health.html and data from SQLite")
+    render.add_argument("--json", action="store_true")
+
+
+def run_health(study, args) -> int:
+    action = getattr(args, "health_action", None)
+    if action in {None, "status"}:
+        payload = study.health_payload()
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            print(study.health_summary_text(payload) if hasattr(study, "health_summary_text") else payload)
+        return 0
+    if action == "backfill":
+        result = study.health_backfill(
+            reason=args.reason, actor=args.actor, request_id=args.request_id,
+        )
+        emit_mutation(
+            study, result, args=args, command="health backfill",
+            text=(
+                f"Project-health backfill: {result.get('events_created', 0)} event(s) created"
+                + (f", audit run {result.get('run_id')}" if result.get("run_id") else
+                   " (no changes; already reconciled)")
+            ),
+            outcome="no_change" if not result.get("applied") else None,
+        )
+        return 0
+    if action == "record":
+        try:
+            data = json.loads(args.data_json)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"invalid --data-json: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError("--data-json must be a JSON object")
+        result = study.health_record(
+            args.type, args.message, args.targets, data, args.standalone,
+            request_id=args.request_id,
+        )
+        emit_mutation(
+            study, result, args=args, command="health record", always_json=True,
+        )
+        return 0
+    if action == "render":
+        result = study.health_render()
+        postconditions = build_command_postconditions(study, "health render", args, result)
+        envelope = mutation_envelope(
+            study, result, command="health render", postconditions=postconditions,
+            outcome="rendered",
+        )
+        if getattr(args, "json", False):
+            print_json(cli_payload(result, envelope))
+        else:
+            for item in result["written"]:
+                print(item)
+        return 0
+    raise ValueError(f"unknown health action {action}")
 
 
 def run_pace(study, args) -> int:
@@ -1110,6 +1199,10 @@ def build_parser() -> argparse.ArgumentParser:
     event.add_argument("--message", required=True)
     event.add_argument("--targets", type=comma_targets, default=[])
     event.add_argument("--standalone", action="store_true")
+    event.add_argument(
+        "--data-json", default=None,
+        help="optional JSON object payload (strictly validated for canonical project-health event types)",
+    )
     event.add_argument("--json", action="store_true")
     add_request_id(event)
     retime = sub.add_parser("retime")
@@ -1121,6 +1214,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_request_id(retime)
     dashboard = sub.add_parser("dashboard")
     dashboard.add_argument("--json", action="store_true")
+    register_health_parser(sub)
     register_glossary_parser(sub)
     register_source_parser(sub)
     register_research_parser(sub)
@@ -1345,7 +1439,18 @@ def main(argv=None, root: Path = ROOT) -> int:
             )
             emit_mutation(study, result, args=args, command="artifact", text="Artifact recorded")
         elif args.command == "event":
-            result = study.event(args.type, args.message, args.targets, args.standalone, request_id=args.request_id)
+            event_data = None
+            if args.data_json is not None:
+                try:
+                    event_data = json.loads(args.data_json)
+                except json.JSONDecodeError as error:
+                    raise ValueError(f"invalid --data-json: {error}") from error
+                if not isinstance(event_data, dict):
+                    raise ValueError("--data-json must be a JSON object")
+            result = study.event(
+                args.type, args.message, args.targets, args.standalone,
+                request_id=args.request_id, data=event_data,
+            )
             emit_mutation(study, result, args=args, command="event", text="Event recorded")
         elif args.command == "retime":
             results = study.retime(args.session, args.minutes, args.reason, args.all, request_id=args.request_id)
@@ -1357,6 +1462,8 @@ def main(argv=None, root: Path = ROOT) -> int:
                 print_json(cli_payload(results, envelope))
             else:
                 print_json(results)
+        elif args.command == "health":
+            run_health(study, args)
         elif args.command == "dashboard":
             path = study.generate_dashboard()
             relative = str(path.relative_to(study.root))

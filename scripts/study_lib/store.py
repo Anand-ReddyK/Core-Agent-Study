@@ -640,6 +640,27 @@ SCHEMA_MIGRATIONS = (
             ON glossary_reconciliations(created_at);
         """,
     ),
+    (
+        9,
+        "project-health operational event backfill audit records",
+        """
+        CREATE TABLE IF NOT EXISTS health_backfill_runs (
+            run_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            applied INTEGER NOT NULL,
+            events_created INTEGER NOT NULL,
+            events_existing INTEGER NOT NULL,
+            details_json TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_health_backfill_runs_created_at
+            ON health_backfill_runs(created_at);
+        """,
+    ),
 )
 
 
@@ -1422,6 +1443,13 @@ class Repository:
             "subjects": event.get("subjects") or [],
             "data": event.get("data") or {},
         }
+        from .health import HEALTH_EVENT_TYPES, validate_health_event_schema
+        if values["type"] in HEALTH_EVENT_TYPES:
+            errors = validate_health_event_schema(values)
+            if errors:
+                raise StoreError(
+                    f"invalid project-health event {values['type']!r}: {'; '.join(errors[:5])}"
+                )
         self.conn.execute(
             "INSERT INTO events(event_id, timestamp, type, message, session_id, mode, targets, subjects, data, transaction_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2321,6 +2349,52 @@ class Repository:
             params = (int(limit),)
         return [json.loads(row["data"]) for row in self.conn.execute(query, params).fetchall()]
 
+    # -- project-health backfill audit ----------------------------------
+    def save_health_backfill(self, record: dict) -> dict:
+        run_id = record.get("run_id")
+        if not run_id:
+            raise StoreError("health backfill record is missing run_id")
+        self.conn.execute(
+            "INSERT INTO health_backfill_runs(run_id, created_at, trigger, actor, reason, schema_version, "
+            "applied, events_created, events_existing, details_json, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(run_id) DO UPDATE SET created_at=excluded.created_at, trigger=excluded.trigger, "
+            "actor=excluded.actor, reason=excluded.reason, schema_version=excluded.schema_version, "
+            "applied=excluded.applied, events_created=excluded.events_created, "
+            "events_existing=excluded.events_existing, details_json=excluded.details_json, data=excluded.data",
+            (
+                run_id, str(record.get("created_at") or ""), str(record.get("trigger") or "cli"),
+                str(record.get("actor") or "maintainer"), str(record.get("reason") or ""),
+                int(record.get("schema_version") or 1), 1 if record.get("applied") else 0,
+                int(record.get("events_created", 0) or 0),
+                int(record.get("events_existing", 0) or 0),
+                canonical_json({
+                    "by_type": record.get("by_type") or {},
+                    "skipped_existing": record.get("skipped_existing") or {},
+                    "event_ids": record.get("event_ids") or [],
+                }),
+                canonical_json(record),
+            ),
+        )
+        return self.get_health_backfill(run_id)
+
+    def get_health_backfill(self, run_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT data FROM health_backfill_runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        return json.loads(row["data"]) if row is not None else None
+
+    def list_health_backfills(self, limit: int | None = None) -> list[dict]:
+        query = "SELECT data FROM health_backfill_runs ORDER BY created_at, run_id"
+        params: tuple = ()
+        if limit is not None:
+            query = (
+                "SELECT data FROM (SELECT created_at, run_id, data FROM health_backfill_runs "
+                "ORDER BY created_at DESC, run_id DESC LIMIT ?) ORDER BY created_at, run_id"
+            )
+            params = (int(limit),)
+        return [json.loads(row["data"]) for row in self.conn.execute(query, params).fetchall()]
+
 
 class Transaction(Repository):
     """Repository bound to an open immediate transaction."""
@@ -2491,6 +2565,21 @@ class StudyStore:
                         actor="schema_migration",
                         reason="automatic schema v8 glossary terminology reconciliation",
                         trigger="schema_migration",
+                    )
+                if version == 9:
+                    # Schema-v9 project-health backfill: append missing canonical
+                    # health events for historical corrections/verifications/content
+                    # quarantine/previews/failed artifact checks in this migration
+                    # transaction, with an auditable health_backfill_runs record.
+                    from .health import apply_health_backfill
+                    repository = Repository(conn, self)
+                    apply_health_backfill(
+                        repository,
+                        trigger="schema_migration",
+                        actor="schema_migration",
+                        reason="automatic schema v9 project-health event backfill",
+                        record_audit=True,
+                        audit_even_if_empty=True,
                     )
             now = iso(now_utc())
             conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('state_version', '0')")
@@ -2664,6 +2753,14 @@ class StudyStore:
     def list_glossary_reconciliations(self, limit: int | None = None) -> list[dict]:
         with self._read_connection() as repo:
             return repo.list_glossary_reconciliations(limit=limit)
+
+    def get_health_backfill(self, run_id: str) -> dict | None:
+        with self._read_connection() as repo:
+            return repo.get_health_backfill(run_id)
+
+    def list_health_backfills(self, limit: int | None = None) -> list[dict]:
+        with self._read_connection() as repo:
+            return repo.list_health_backfills(limit=limit)
 
     def list_sources(self) -> list[dict]:
         with self._read_connection() as repo:

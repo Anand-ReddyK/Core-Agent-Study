@@ -44,6 +44,14 @@ from study_lib.migration import (
     migrate_root,
     parity_report,
 )
+from study_lib.health import (
+    HEALTH_DEFAULT_POLICY,
+    HEALTH_EVENT_TYPE_ORDER,
+    HEALTH_EVENT_TYPES,
+    HEALTH_SCHEMA_VERSION,
+    health_policy,
+    validate_policy_health,
+)
 from study_lib.dashboard import DashboardMixin
 from study_lib.glossary import (
     GLOSSARY_TIERS,
@@ -122,6 +130,12 @@ __all__ = [
     "FOLLOW_UP_STATES",
     "GLOSSARY_TIERS",
     "GlossaryMixin",
+    "HEALTH_DEFAULT_POLICY",
+    "HEALTH_EVENT_TYPE_ORDER",
+    "HEALTH_EVENT_TYPES",
+    "HEALTH_SCHEMA_VERSION",
+    "health_policy",
+    "validate_policy_health",
     "INDEPENDENCE_LEVELS",
     "KINDS",
     "KNOWLEDGE_PACK_INTEGRATION_VERSION",

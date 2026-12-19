@@ -572,7 +572,12 @@ class ReadinessTestCase(unittest.TestCase):
         self.assertEqual(event["type"], "assessment")
         self.assertTrue(event["data"]["preview"])
         self.assertEqual(event["data"]["context"], "diagnostic")
-        self.assertEqual(len(self.study.activity()), events_before + 1)
+        scope_events = [
+            item for item in self.study.activity() if item["type"] == "scope_preview"
+        ]
+        self.assertEqual(len(scope_events), 1)
+        self.assertEqual(self.study.activity()[-2]["type"], "scope_preview")
+        self.assertEqual(len(self.study.activity()), events_before + 2)
 
         # CLI preview works and remains diagnostic without mastery/scheduling changes.
         before_cli_preview = metrics()

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .common import atomic_text, blank_progress, iso, now_utc, parse_time
+from .health import HEALTH_EVENT_TYPES
 
 
 class DashboardMixin:
@@ -79,7 +80,13 @@ class DashboardMixin:
                 **{key: value for key, value in entry.items() if key != "history"},
                 "history": entry.get("history", []),
             })
-        activity = self.activity()
+        maintainer_only_activity_types = set(HEALTH_EVENT_TYPES) | {
+            "session_verification", "verification_override",
+        }
+        activity = [
+            event for event in self.activity()
+            if event.get("type") not in maintainer_only_activity_types
+        ]
         limit = self.policy["activity"]["maximum_recent_events_in_dashboard"]
         content_items = self.content_list(include_legacy=True)
         content_counts = {}
@@ -151,6 +158,8 @@ class DashboardMixin:
             payload = self.dashboard_payload()
             atomic_text(path, "window.STUDY_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n")
             self.generate_glossary_pages()
+            if hasattr(self, "generate_project_health"):
+                self.generate_project_health()
             if hasattr(self, "render_sources"):
                 self.render_sources()
             return path

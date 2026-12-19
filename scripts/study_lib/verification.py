@@ -25,6 +25,7 @@ from .evidence import (
     validate_evidence_state,
     validate_record_fields,
 )
+from .health import HEALTH_EVENT_TYPES, health_data
 from .pacing import evaluate_pacing_violations
 from .store import StoreError, canonical_json, data_checksum
 
@@ -49,7 +50,7 @@ DEFAULT_VERIFICATION_POLICY = {
     "review_packet_schema_version": 1,
 }
 
-AUDIT_EVENT_TYPES = {"session_verification", "verification_override"}
+AUDIT_EVENT_TYPES = {"session_verification", "verification_override"} | set(HEALTH_EVENT_TYPES)
 
 
 class _NoChange(Exception):
@@ -399,8 +400,9 @@ class VerificationMixin:
                 item["stale_at"] = now_iso
             saved = tx.save_content_item(item)
             targets = [item["target"]] if item.get("target") in getattr(self, "index", {}) else []
+            content_event_id = uuid.uuid4().hex[:12]
             tx.append_event({
-                "event_id": uuid.uuid4().hex[:12],
+                "event_id": content_event_id,
                 "timestamp": now_iso,
                 "type": "content_status",
                 "message": f"Content {content_id}: {old_status} -> {status}",
@@ -417,6 +419,31 @@ class VerificationMixin:
                     "content_type": item.get("content_type"),
                 },
             })
+            if status == "quarantined":
+                session_id = item.get("session_id")
+                self.log_health_event(
+                    "claim_or_content_rejected",
+                    f"Content rejected/quarantined: {content_id}",
+                    targets,
+                    health_data(
+                        "claim_or_content_rejected",
+                        severity="medium",
+                        status="quarantined",
+                        origin="content_set_status",
+                        dedupe_key=f"claim_or_content_rejected:content_status:{content_event_id}",
+                        links={
+                            "sessions": [session_id] if session_id else [],
+                            "targets": targets,
+                            "content_ids": [content_id],
+                            "event_ids": [content_event_id],
+                        },
+                        reason=reason_text,
+                        content_id=content_id,
+                        content_type=item.get("content_type"),
+                        previous_status=old_status,
+                    ),
+                    timestamp=now_iso,
+                )
             self._mark_dirty("activity")
             if item.get("content_type") in {"flashcard", "artifact"}:
                 self._mark_dirty("cards")
@@ -1672,6 +1699,65 @@ class VerificationMixin:
                     }),
                     "data": event_data,
                 })
+            verification_targets = list(session.get("targets") or [])
+            finding_ids_for_run = [row.get("finding_id") for row in all_findings if row.get("finding_id")]
+            if status in {"automated_failed", "failed", "rejected"}:
+                health_status = "rejected" if status == "rejected" else "failed"
+                severity = "high" if health_status == "rejected" or not automated_passed or open_blocking else "medium"
+                self.log_health_event(
+                    "verification_failure",
+                    f"Verification failure ({status}): {verification_id}",
+                    verification_targets,
+                    health_data(
+                        "verification_failure",
+                        severity=severity,
+                        status=health_status,
+                        origin="verify_session",
+                        dedupe_key=f"verification_failure:{verification_id}",
+                        links={
+                            "sessions": [sid],
+                            "targets": verification_targets,
+                            "verification_ids": [verification_id],
+                            "finding_ids": finding_ids_for_run,
+                            "content_ids": quarantined_ids,
+                        },
+                        verification_id=verification_id,
+                        session_id=sid,
+                        verification_status=status,
+                        reviewer_decision=decision,
+                        failed_checks=[check["id"] for check in checks if not check.get("passed")],
+                        open_findings=open_summary,
+                    ),
+                    timestamp=now_iso,
+                )
+            if decision == "reject" or open_blocking > 0 or quarantined_ids:
+                self.log_health_event(
+                    "claim_or_content_rejected",
+                    f"Claim/content rejected by verification {verification_id}",
+                    verification_targets,
+                    health_data(
+                        "claim_or_content_rejected",
+                        severity="high" if decision == "reject" or open_blocking > 0 else "medium",
+                        status="quarantined" if quarantined_ids else "rejected",
+                        origin="verify_session",
+                        dedupe_key=f"claim_or_content_rejected:verification:{verification_id}",
+                        links={
+                            "sessions": [sid],
+                            "targets": verification_targets,
+                            "verification_ids": [verification_id],
+                            "finding_ids": finding_ids_for_run,
+                            "content_ids": quarantined_ids,
+                        },
+                        reason=(
+                            f"verification decision {decision} with {open_blocking} open blocking finding(s)"
+                            if decision else "quarantined by verification"
+                        ),
+                        verification_id=verification_id,
+                        session_id=sid,
+                        content_ids=quarantined_ids,
+                    ),
+                    timestamp=now_iso,
+                )
             self._mark_dirty("activity")
             self._mark_dirty("cards")
             self._mark_dirty("glossaries")
@@ -1758,6 +1844,33 @@ class VerificationMixin:
                     "open_findings": open_summary,
                     "verified": False,
                 },
+            )
+            override_targets = list(session.get("targets") or [])
+            self.log_health_event(
+                "assessment_override",
+                f"Maintainer override applied: {identity}",
+                override_targets,
+                health_data(
+                    "assessment_override",
+                    severity="high",
+                    status="recorded",
+                    origin="finish_override",
+                    dedupe_key=f"assessment_override:{verification_id}",
+                    links={
+                        "sessions": [session["id"]],
+                        "targets": override_targets,
+                        "verification_ids": [verification_id],
+                        "finding_ids": [row.get("finding_id") for row in open_rows if row.get("finding_id")],
+                    },
+                    maintainer=identity,
+                    reason=reason,
+                    override_intent="maintainer_override",
+                    verification_id=verification_id,
+                    session_id=session["id"],
+                    previous_verification_id=record["previous_verification_id"],
+                    open_findings=open_summary,
+                ),
+                timestamp=now_iso,
             )
             self._mark_dirty("activity")
             return {
@@ -2234,8 +2347,9 @@ class VerificationMixin:
                 },
             }
             tx.save_correction(record)
+            correction_event_id = uuid.uuid4().hex[:12]
             tx.append_event({
-                "event_id": uuid.uuid4().hex[:12],
+                "event_id": correction_event_id,
                 "timestamp": now_iso,
                 "type": "correction",
                 "message": f"Correction recorded: {reason_text}",
@@ -2258,6 +2372,47 @@ class VerificationMixin:
                     "review_schedule": review_schedule,
                 },
             })
+            health_targets = [
+                target for target in record["affected_targets"] if target in self.index
+            ]
+            health_sessions = [
+                session_id for session_id in record["affected_sessions"]
+                if tx.get_session(session_id) is not None
+            ]
+            health_sources = sorted({
+                source_id
+                for content_id in stale_content_ids
+                for source_id in (items_by_id.get(content_id, {}).get("sources") or [])
+                if tx.get_source(source_id) is not None
+            })
+            self.log_health_event(
+                "technical_correction",
+                f"Technical correction recorded: {reason_text[:200]}",
+                health_targets,
+                health_data(
+                    "technical_correction",
+                    severity="medium",
+                    status="recorded",
+                    origin="correction",
+                    dedupe_key=f"technical_correction:{correction_id}",
+                    links={
+                        "sessions": health_sessions,
+                        "targets": health_targets,
+                        "content_ids": stale_content_ids,
+                        "correction_ids": [correction_id],
+                        "pack_ids": [pack_id for pack_id in resolved_pack_ids if tx.get_knowledge_pack(pack_id) is not None],
+                        "source_ids": health_sources,
+                        "event_ids": [correction_event_id],
+                    },
+                    correction_id=correction_id,
+                    reason=reason_text[:500],
+                    actor=actor_text,
+                    stale_content_count=len(affected_content),
+                    affected_assessment_count=len(affected_assessments),
+                    affected_session_count=len(health_sessions),
+                ),
+                timestamp=now_iso,
+            )
             self._mark_dirty("progress")
             self._mark_dirty("activity")
             self._mark_dirty("cards")

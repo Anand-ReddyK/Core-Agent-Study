@@ -90,7 +90,7 @@ def build_command_postconditions(study, command: str, args, result) -> dict:
 
     post: dict = {}
 
-    if command in {"glossary render", "source render", "research render", "dashboard"}:
+    if command in {"glossary render", "source render", "research render", "health render", "dashboard"}:
         paths = result.get("written") if isinstance(result, dict) else None
         if command == "dashboard" and isinstance(result, dict):
             paths = [result.get("path")]
@@ -115,7 +115,7 @@ def build_command_postconditions(study, command: str, args, result) -> dict:
             post["session_status"] = session.get("status")
         return post
 
-    if command in {"note", "artifact", "flashcard", "event"}:
+    if command in {"note", "artifact", "flashcard", "event", "health record"}:
         event_id = result.get("event_id") if isinstance(result, dict) else None
         if command == "flashcard" and isinstance(result, dict):
             card_id = result.get("id")
@@ -531,6 +531,19 @@ def build_command_postconditions(study, command: str, args, result) -> dict:
             )
             post["recomputation_recorded"] = True
             post["run_id"] = result["run_id"]
+        else:
+            post["applied"] = False
+        return post
+
+    if command == "health backfill":
+        if isinstance(result, dict) and result.get("run_id"):
+            _require(
+                study.store.get_health_backfill(result["run_id"]) is not None,
+                "health backfill audit row missing",
+            )
+            post["health_backfill_audit_recorded"] = True
+            post["run_id"] = result["run_id"]
+            post["events_created"] = result.get("events_created", 0)
         else:
             post["applied"] = False
         return post

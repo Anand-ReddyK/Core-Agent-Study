@@ -181,6 +181,14 @@
     "generated_data_path": "artifacts/dashboard-data.js",
     "default_visual_library": "artifacts/library/manifest.json"
   },
+  "health": {
+    "schema_version": 1,
+    "retention": "indefinite",
+    "auto_delete": false,
+    "project_health_path": "artifacts/project-health.html",
+    "generated_data_path": "artifacts/project-health-data.js",
+    "recent_events_limit": 100
+  },
   "verification": {
     "schema_version": 1,
     "require_independent_review": true,

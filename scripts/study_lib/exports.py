@@ -19,6 +19,7 @@ ALL_SCOPES = (
     "policy",
     "sources",
     "knowledge_packs",
+    "health",
 )
 
 
@@ -95,4 +96,10 @@ def export_store(store: StudyStore, *, root: Path | None = None,
         path = root / relative
         write_json(path, document)
         written.append(path)
+    if "health" in selected:
+        from .health import generate_project_health_files
+        with store._read_connection() as repo:
+            written.extend(generate_project_health_files(
+                root, repo, store.get_document("curriculum"), store.get_document("policy"),
+            ))
     return written

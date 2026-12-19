@@ -963,7 +963,7 @@ class KnowledgePackTestCase(unittest.TestCase):
         for suffix in ("-wal", "-shm"):
             Path(str(db_path) + suffix).unlink(missing_ok=True)
         restored = Study(self.root)
-        self.assertEqual(restored.schema_version() if hasattr(restored, "schema_version") else restored.store.schema_version(), 8)
+        self.assertEqual(restored.schema_version() if hasattr(restored, "schema_version") else restored.store.schema_version(), 9)
         self.assertEqual(restored.validate(), [])
         self.assertEqual(restored.export_knowledge_packs_document(), expected_export)
         self.assertTrue(restored.current_pack_binding(TARGET))

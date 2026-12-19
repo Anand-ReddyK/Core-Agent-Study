@@ -34,6 +34,10 @@ You are a fresh, independent, **read-only** technical reviewer. You did not auth
    Do not write directly into `state/study.db` or project files; the recorder stores your result transactionally.
 6. After fixes, review fresh again. Use the same `finding_id` for resolved findings and include `resolution` plus the resolver identity/timestamp through the new reviewer result file.
 
+## Project health
+
+- `study.py health [--json]` and canonical health events (`technical_correction`, `claim_or_content_rejected`, `prerequisite_repair`, `learner_overload`, `scope_preview`, `assessment_override`, `session_overrun`, `tool_failure`, `verification_failure`) are maintainer-facing operational diagnostics, never learner weaknesses or mastery evidence. Health events never modify mastery/confidence/scheduling/scores/progress and retain structured metadata/short summaries only (no raw learner answers/transcripts/secrets) indefinitely. Unresolved high-severity verification findings are prominent in health output and remain blocking for normal finish; agent/tool failures are operational issues, not learner faults. Generated `artifacts/project-health.html`/`project-health-data.js` must not be hand-edited; `validate` checks taxonomy/links/freshness.
+
 ## Completion
 
 A host-independent JSON review result exists with a valid independent reviewer identity, decision, severities, affected artifacts, open/resolved statuses, and timestamps; you made no project edits or state mutations.

@@ -30,6 +30,8 @@ class ProjectStructureTests(unittest.TestCase):
         for relative in (
             "artifacts/dashboard.html", "artifacts/assets/dashboard.css",
             "artifacts/assets/dashboard.js", "artifacts/dashboard-data.js",
+            "artifacts/project-health.html", "artifacts/project-health-data.js",
+            "artifacts/assets/project-health.js",
             "artifacts/vendor/mermaid/mermaid.min.js", "artifacts/vendor/mermaid/LICENSE",
             "artifacts/vendor/highlightjs/highlight.min.js", "artifacts/vendor/highlightjs/LICENSE",
         ):

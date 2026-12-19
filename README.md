@@ -66,6 +66,10 @@ python3 scripts/study.py validate
 python3 scripts/study.py dashboard
 ```
 
+## Project health (maintainer-facing)
+
+Project-health diagnostics are maintained separately from learner progress: `python3 scripts/study.py health [--json]` is a read-only summary, and `artifacts/project-health.html` (generated with `health render`/mutations, data in `artifacts/project-health-data.js`) is linked from the dashboard. It summarizes canonical operational events (`technical_correction`, `claim_or_content_rejected`, `prerequisite_repair`, `learner_overload`, `scope_preview`, `assessment_override`, `session_overrun`, `tool_failure`, `verification_failure`), repeated corrections, quarantined content, unresolved high-severity verification findings, agent/tool reliability, and links to sessions/packs/sources/artifacts. History is retained indefinitely in SQLite with structured metadata/short summaries only; health diagnostics never modify mastery, confidence, scheduling, or scores and are never learner weaknesses. See `STORAGE.md` schema v9.
+
 ## Glossary
 
 Each subject has an authoritative glossary in `state/study.db` (exported to `glossary/<subject>.json`) holding canonical technical terms, 1–2 sentence definitions, tiers (`must-know`, `recognise`, `incidental`), aliases, discouraged substitutes (`avoid`), source IDs, and introduction/use provenance. It records vocabulary exposure only and never changes mastery or scores.

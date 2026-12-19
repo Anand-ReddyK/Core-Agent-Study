@@ -44,6 +44,8 @@ GENERATED_VIEWS = (
     "artifacts/dashboard-data.js",
     "artifacts/flashcards-data.js",
     "artifacts/glossaries",
+    "artifacts/project-health-data.js",
+    "artifacts/project-health.html",
 )
 
 
@@ -1758,6 +1760,52 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
                 )
     checks["glossary_reconciliations_normalized"] = glossary_reconciliations_ok
 
+    # Project-health backfill audit rows (schema v9, DB-authoritative).
+    health_backfill_ok = True
+    health_backfill_count = 0
+    with store._read_connection() as repo:
+        try:
+            health_rows = repo.conn.execute(
+                "SELECT * FROM health_backfill_runs ORDER BY run_id"
+            ).fetchall()
+        except sqlite3.Error:
+            health_rows = []
+            health_backfill_ok = False
+            _append_difference(
+                differences, "health_backfill_runs", "table", "inconsistent",
+                "health_backfill_runs table is unavailable or unreadable",
+            )
+        health_backfill_count = len(health_rows)
+        for row in health_rows:
+            try:
+                payload = json.loads(row["data"])
+                details = json.loads(row["details_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+                details = None
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(details, dict)
+                or payload.get("run_id") != row["run_id"]
+                or payload.get("created_at") != row["created_at"]
+                or payload.get("trigger") != row["trigger"]
+                or payload.get("actor") != row["actor"]
+                or payload.get("reason") != row["reason"]
+                or int(payload.get("schema_version") or 0) != row["schema_version"]
+                or bool(payload.get("applied")) != bool(row["applied"])
+                or int(payload.get("events_created", 0) or 0) != row["events_created"]
+                or int(payload.get("events_existing", 0) or 0) != row["events_existing"]
+                or details.get("by_type") != (payload.get("by_type") or {})
+                or details.get("skipped_existing") != (payload.get("skipped_existing") or {})
+                or details.get("event_ids") != (payload.get("event_ids") or [])
+            ):
+                health_backfill_ok = False
+                _append_difference(
+                    differences, "health_backfill_runs", str(row["run_id"]), "inconsistent",
+                    "normalized health backfill row disagrees with payload",
+                )
+    checks["health_backfill_runs_normalized"] = health_backfill_ok
+
     # Assessment evidence rows reconciled with progress history/events.
     db_policy = db_docs.get("policy") or {}
     try:
@@ -2111,6 +2159,9 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
     if not knowledge_pack_export_ok:
         checks["knowledge_pack_export"] = False
 
+    if not health_backfill_ok:
+        checks["health_backfill_runs_normalized"] = False
+
     # Referential/duplicate event checks.
     unique_events = len(db_event_ids) == len(set(db_event_ids))
     checks["event_ids_unique"] = unique_events
@@ -2118,7 +2169,7 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         _append_difference(differences, "events", "event_id", "duplicate", "duplicate event IDs present")
     checks["schema_integrity"] = (
         not store.integrity_check() and preflights_normalized_ok and content_normalized_ok
-        and glossary_reconciliations_ok
+        and glossary_reconciliations_ok and health_backfill_ok
     )
 
     counts = {
@@ -2137,6 +2188,16 @@ def parity_report(root: Path, store: StudyStore | None = None) -> dict:
         "assessment_recomputations": len(store.list_assessment_recomputations()),
         "content_items": content_count,
         "glossary_reconciliations": glossary_reconciliation_count,
+        "health_backfill_runs": health_backfill_count,
+        "health_events": sum(
+            1 for event in db_events
+            if event.get("type") in {
+                "technical_correction", "claim_or_content_rejected",
+                "prerequisite_repair", "learner_overload", "scope_preview",
+                "assessment_override", "session_overrun", "tool_failure",
+                "verification_failure",
+            }
+        ),
         "sources": source_count,
         "knowledge_packs": pack_count,
         "knowledge_pack_revisions": revision_count,
@@ -2212,6 +2273,16 @@ def _reconcile_store_glossary(store: StudyStore, *, trigger: str, reason: str) -
     report["transaction_id"] = commit["transaction_id"]
     report["state_version"] = commit["state_version"]
     return report, commit
+
+
+def _write_generated_health_view(store: StudyStore, root: Path) -> None:
+    """Regenerate deterministic project-health views from authoritative state."""
+
+    from .health import generate_project_health_files
+    with store._read_connection() as repo:
+        policy_doc = repo.get_document("policy") or {}
+        curriculum_doc = repo.get_document("curriculum")
+        generate_project_health_files(root, repo, curriculum_doc, policy_doc)
 
 
 def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
@@ -2311,6 +2382,9 @@ def bootstrap_database(root: Path, db_path: Path | None = None) -> dict:
                 report["differences"] = differences
                 report["difference_count"] = len(differences)
                 _record_migration_run(post_store, report)
+            # Generate deterministic project-health views from the newly
+            # authoritative database (including rollback/re-migration).
+            _write_generated_health_view(post_store, root)
         return report
     except Exception:
         for path in [temp, *sidecars]:
@@ -2504,6 +2578,7 @@ def migrate_root(root: Path, *, export_json: bool = False, backup_dir: Path | No
             recompute_report = _run_evidence_recompute_transaction(
                 store, policy_document, force=recompute_evidence, trigger="migration"
             )
+        _write_generated_health_view(store, root)
         if export_json:
             from .exports import export_store
             written = export_store(store, root=export_output or root)

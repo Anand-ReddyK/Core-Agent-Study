@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_time
+from .health import health_data
 from .pacing import pacing_guard_action
 from .readiness import normalize_ledger_id
 from .evidence import (
@@ -391,6 +392,30 @@ class AssessmentMixin:
             event_data["preview"] = bool(preview)
             if pacing_meta:
                 event_data["pacing"] = pacing_meta
+            if preview:
+                self.log_health_event(
+                    "scope_preview",
+                    f"Out-of-scope preview diagnostic: {primary_concept or 'unattached_preview'}",
+                    [target],
+                    health_data(
+                        "scope_preview",
+                        severity="low",
+                        status="recorded",
+                        origin="assess_preview",
+                        dedupe_key=f"scope_preview:{event_id}",
+                        links={
+                            "sessions": [session["id"]],
+                            "targets": [target],
+                            "event_ids": [event_id],
+                        },
+                        concept=primary_concept or "unattached_preview",
+                        target=target,
+                        preview=True,
+                        forced_context="diagnostic",
+                        assessment_event_id=event_id,
+                    ),
+                    timestamp=timestamp_iso,
+                )
             self.log_activity(
                 session, "assessment", question.strip(), [target], event_data,
                 event_id=event_id,

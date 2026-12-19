@@ -247,7 +247,7 @@ class SourceMigrationTests(unittest.TestCase):
             conn.commit()
             conn.close()
             store = StudyStore(root)
-            self.assertEqual(store.schema_version(), 8)
+            self.assertEqual(store.schema_version(), 9)
             records = store.list_sources()
             self.assertEqual(len(records), 29)
             self.assertEqual(records[0]["id"], "AMAZON-SDE-TOPICS")

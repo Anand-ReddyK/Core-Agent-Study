@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime
 
 from .common import engaged_seconds, iso, now_utc, parse_time
+from .health import health_data
 
 PACING_SCHEMA_VERSION = 1
 PHASES = ("preflight", "orientation", "instruction", "consolidation", "assessment", "finished")
@@ -1049,24 +1050,32 @@ def maybe_record_overrun(study, session: dict, status: dict | None, *, threshold
         ):
             return None
     timestamp = iso(at or now_utc())
-    data = {
-        "schema_version": PACING_SCHEMA_VERSION,
-        "threshold": threshold,
-        "engaged_seconds": engaged,
-        "limit_seconds": limit_seconds,
-        "over_seconds": over_seconds,
-        "phase": status.get("phase"),
-        "explained": bool(explained),
-        "severity": "high",
-        "source": source,
-        "violation_key": violation_key,
-        "timestamp": timestamp,
-        **(extra or {}),
-    }
+    event_id = uuid.uuid4().hex[:12]
+    run_targets = list(session.get("targets") or [])
+    extra_fields = dict(extra or {})
+    severity = extra_fields.pop("severity", "high")
+    data = health_data(
+        "session_overrun",
+        severity=severity or "high",
+        status="open",
+        origin="pacing",
+        dedupe_key=f"session_overrun:{session['id']}:{violation_key}",
+        links={"sessions": [session["id"]], "targets": run_targets},
+        threshold=threshold,
+        engaged_seconds=engaged,
+        limit_seconds=limit_seconds,
+        over_seconds=over_seconds,
+        phase=status.get("phase"),
+        explained=bool(explained),
+        source=source,
+        violation_key=violation_key,
+        timestamp=timestamp,
+        **extra_fields,
+    )
     event = study.log_activity(
         session, "session_overrun",
         f"Session {threshold.replace('_', ' ')} overrun: {engaged}s engaged > {limit_seconds}s limit (+{over_seconds}s)",
-        session.get("targets") or [], data, timestamp=timestamp,
+        run_targets, data, timestamp=timestamp, event_id=event_id,
     )
     state = session.get("pacing") if isinstance(session.get("pacing"), dict) else None
     if state is not None:
@@ -1948,28 +1957,33 @@ class PacingMixin:
                 overload["stopped_at"] = timestamp
             repair_available = count == 1 and int(overload.get("repair_cycles_used", 0) or 0) < int(overload.get("repair_cycle_limit", 1))
             event_id = uuid.uuid4().hex[:12]
-            data = {
-                "schema_version": PACING_SCHEMA_VERSION,
-                "concept": concept_text,
-                "concepts": list(overload["concepts"]),
-                "target": chosen_target,
-                "reason": reason_text,
-                "phase": state.get("phase"),
-                "prior_phase": prior_phase,
-                "overload_count": count,
-                "overload_active": True,
-                "second_overload": count > 1,
-                "stop_new_material": True,
-                "repair_cycles_used": int(overload.get("repair_cycles_used", 0) or 0),
-                "repair_cycle_limit": int(overload.get("repair_cycle_limit", 1)),
-                "repair_cycle_available": repair_available,
-                "action": (
+            data = health_data(
+                "learner_overload",
+                severity="medium",
+                status="open",
+                origin="pace_overload",
+                dedupe_key=f"learner_overload:{event_id}",
+                links={"sessions": [session["id"]], "targets": [chosen_target]},
+                concept=concept_text,
+                concepts=list(overload["concepts"]),
+                target=chosen_target,
+                reason=reason_text,
+                phase=state.get("phase"),
+                prior_phase=prior_phase,
+                overload_count=count,
+                overload_active=True,
+                second_overload=count > 1,
+                stop_new_material=True,
+                repair_cycles_used=int(overload.get("repair_cycles_used", 0) or 0),
+                repair_cycle_limit=int(overload.get("repair_cycle_limit", 1)),
+                repair_cycle_available=repair_available,
+                action=(
                     "consolidation/wrap-up only (second overload or repair limit reached)"
                     if not repair_available else
                     "one simplified repair/consolidation cycle targeting the overloaded concept only"
                 ),
-                "timestamp": timestamp,
-            }
+                timestamp=timestamp,
+            )
             event = self.log_activity(
                 session, "learner_overload",
                 f"Learner overload reported for {concept_text}: {reason_text}",
@@ -2048,15 +2062,20 @@ class PacingMixin:
                     "repair_cycle_limit": limit,
                 }
                 overload.setdefault("repairs", []).append(record)
-                data = {
-                    "schema_version": PACING_SCHEMA_VERSION,
+                data = health_data(
+                    "prerequisite_repair",
+                    severity="medium",
+                    status="recorded",
+                    origin="pace_repair",
+                    dedupe_key=f"prerequisite_repair:{event_id}",
+                    links={"sessions": [session["id"]], "targets": [chosen_target]},
                     **record,
-                    "kind": "overload",
-                    "overloaded_concepts": overloaded,
-                    "phase": state.get("phase"),
-                    "new_material_allowed": False,
-                    "scope": "overloaded concept only; no new core concepts",
-                }
+                    kind="overload",
+                    overloaded_concepts=overloaded,
+                    phase=state.get("phase"),
+                    new_material_allowed=False,
+                    scope="overloaded concept only; no new core concepts",
+                )
                 self.log_activity(
                     session, "prerequisite_repair",
                     f"Overload repair/consolidation cycle for {chosen}",
@@ -2143,13 +2162,18 @@ class PacingMixin:
                 "remaining_minutes": round(max(0.0, budget_seconds - new_used) / 60.0, 2),
             }
             repair.setdefault("items", []).append(record)
-            data = {
-                "schema_version": PACING_SCHEMA_VERSION,
+            data = health_data(
+                "prerequisite_repair",
+                severity="low",
+                status="recorded",
+                origin="pace_repair",
+                dedupe_key=f"prerequisite_repair:{event_id}",
+                links={"sessions": [session["id"]], "targets": [chosen_target]},
                 **record,
-                "kind": "prerequisite",
-                "phase": state.get("phase"),
-                "time_extension_minutes": time_ext,
-            }
+                kind="prerequisite",
+                phase=state.get("phase"),
+                time_extension_minutes=time_ext,
+            )
             self.log_activity(
                 session, "prerequisite_repair",
                 f"Prerequisite repair for {prereq}: {minutes_val:g}m",

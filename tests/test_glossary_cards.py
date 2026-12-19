@@ -1007,7 +1007,7 @@ class GlossaryCardsTestCase(unittest.TestCase):
         conn.commit()
         conn.close()
         migrated_study = Study(self.root)
-        self.assertEqual(migrated_study.store.schema_version(), 8)
+        self.assertEqual(migrated_study.store.schema_version(), 9)
         self.assertEqual(migrated_study.store.applied_migrations, [8])
         self.assertTrue(migrated_study.store.glossary_reconcile_applied)
         report = migrated_study.store.glossary_reconcile_report
@@ -1073,7 +1073,7 @@ class GlossaryCardsTestCase(unittest.TestCase):
         })
         report = migrate_root(fresh)
         self.assertTrue(report["initialized"])
-        self.assertEqual(report["schema_version"], 8)
+        self.assertEqual(report["schema_version"], 9)
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"][:5])
         self.assertIn("glossary_reconciliation", report)
         self.assertEqual(report["glossary_reconciliation"]["created_cards"], 3)
@@ -1271,7 +1271,7 @@ class GlossaryCardsTestCase(unittest.TestCase):
             Path(str(self.root / "state/study.db") + suffix).unlink(missing_ok=True)
         report = migrate_root(self.root)
         self.assertTrue(report["initialized"])
-        self.assertEqual(report["schema_version"], 8)
+        self.assertEqual(report["schema_version"], 9)
         self.assertTrue(report["parity"]["ok"], report["parity"]["differences"][:5])
         fresh = Study(self.root)
         self.assertEqual(fresh.validate(), [])
@@ -1445,7 +1445,7 @@ class GlossaryCardsTestCase(unittest.TestCase):
         ])
         self.assertEqual(parsed.glossary_action, "reconcile")
         self.assertTrue(parsed.dry_run)
-        self.assertEqual(max(v for v, _, _ in SCHEMA_MIGRATIONS), 8)
+        self.assertEqual(max(v for v, _, _ in SCHEMA_MIGRATIONS), 9)
 
         agents = (PROJECT / "AGENTS.md").read_text(encoding="utf-8")
         for token in (

@@ -145,7 +145,7 @@ class StorageMixin:
         if reload:
             self._reload_snapshot()
         if commit.get("replayed"):
-            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries", "sources", "knowledge_packs"))
+            self._export_views(("progress", "cards", "activity", "current_session", "sessions", "glossaries", "sources", "knowledge_packs", "health"))
         elif dirty:
             self._export_views(dirty)
         if refresh_derived:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .common import MODES, active_seconds, atomic_text, blank_progress, iso, now_utc, parse_time
 from .evidence import initial_review_interval
+from .health import health_data
 from .pacing import (
     build_session_pacing,
     check_instruction_guard,
@@ -589,6 +590,36 @@ class RecorderMixin:
             self._mark_dirty("activity")
             if session:
                 self._mark_dirty("sessions")
+            if isinstance(evidence, dict) and (
+                evidence.get("status") == "failed"
+                or (evidence.get("exit_code") not in (None, 0) and evidence.get("status") != "skipped")
+            ):
+                self.log_health_event(
+                    "tool_failure",
+                    f"Artifact test tool failure for {path}",
+                    [target],
+                    health_data(
+                        "tool_failure",
+                        severity="high",
+                        status="failed",
+                        origin="artifact_test_evidence",
+                        dedupe_key=f"tool_failure:artifact_event:{event_id}",
+                        links={
+                            "sessions": [session["id"]] if session else [],
+                            "targets": [target],
+                            "content_ids": [content_id],
+                            "artifacts": [path],
+                            "event_ids": [event_id],
+                        },
+                        tool=(evidence.get("command") or "artifact_verifier"),
+                        reason=(evidence.get("summary") or "artifact test evidence failed")[:500],
+                        test_status=evidence.get("status"),
+                        exit_code=evidence.get("exit_code"),
+                        command=evidence.get("command"),
+                        artifact_path=path,
+                    ),
+                    timestamp=iso(now_utc()),
+                )
             return {
                 "content_id": content_id,
                 "event_id": event_id,
@@ -603,7 +634,13 @@ class RecorderMixin:
         return self._mutate("artifact", operation, request_id=request_id)
 
     def event(self, event_type: str, message: str, targets: list[str], standalone: bool,
-              request_id: str | None = None) -> dict:
+              request_id: str | None = None, data: dict | None = None) -> dict:
+        if data is not None and not isinstance(data, dict):
+            raise ValueError("event data must be a JSON object")
+        event_type = (event_type or "").strip()
+        if not event_type:
+            raise ValueError("event type must be non-empty")
+
         def operation():
             if targets:
                 self.require_targets(targets)
@@ -612,7 +649,7 @@ class RecorderMixin:
                 raise ValueError("events require an active session")
             if not session and not standalone:
                 raise ValueError("no active session; use --standalone for activity-only events")
-            stored = self.log_activity(session, event_type, message, targets)
+            stored = self.log_activity(session, event_type, message, targets, data)
             return {
                 "event_id": stored["event_id"],
                 "type": stored["type"],
