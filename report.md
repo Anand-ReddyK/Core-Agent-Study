@@ -2,13 +2,13 @@
 
 Date: 2026-12-17
 Repository: `Anand-ReddyK/Core-Agent-Study`
-Scope: six completed architecture issues, from transactional storage through trusted knowledge packs.
+Scope: all eleven architecture issues, from transactional storage through project-health observability (later completed issues summarized below).
 
 ## Executive summary
 
 This work converted the learning system from independently mutated JSON snapshots and model-generated, self-certified lessons into a transactional, evidence-aware, source-grounded learning platform.
 
-Six issues are complete and closed:
+All eleven issues are complete and closed:
 
 | Issue | Commit | Main outcome |
 |---|---|---|
@@ -18,8 +18,13 @@ Six issues are complete and closed:
 | [#5 — Verification and quarantine](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/5) | [`288dec2`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/288dec2) | Independent pre-finish review, trusted-content statuses, finish guard, correction propagation |
 | [#7 — Capability-based sources](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/7) | [`4cda36b`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/4cda36b) | Structured source authority/scope/version/licence/freshness and claim validation |
 | [#2 — Trusted knowledge packs](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/2) | [`40dd89a`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/40dd89a) | Research/review/publish lifecycle, canonical teaching packs, downstream provenance and invalidation |
+| [#11 — Readiness gate on trusted knowledge](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/11) | [`c22d7ba`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/c22d7ba) | Read-only readiness gate for learn/revise/interview, quarantine separation, taught-concept ledger |
+| [#8 — Mutation contract and artifact verification](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/8) | [`1b51618`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/1b51618) | Structured mutation envelopes/postconditions and shared headless-Chrome `verify_lesson.py` evidence runner |
+| [#6 — Pacing state machine](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/6) | [`f355f95`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/f355f95) | Enforceable learn-session phases, budgets, extensions, overload/repair handling, pacing verification |
+| [#9 — Glossary terminology cards](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/9) | [`98a0811`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/98a0811) | Canonical glossary owns terminology cards, lifecycle/update/archive, schema-v8 reconciliation migration |
+| [#10 — Project-health observability](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/10) | [`30458b6`](https://github.com/Anand-ReddyK/Core-Agent-Study/commit/30458b6) | Schema-v9 health event taxonomy/backfill, separate maintainer project-health dashboard, retention/privacy |
 
-Four issues remain open: **#8, #6, #9, and #10**. Resume instructions are in `HANDOFF.md`.
+No implementation issues remain open. Handoff details are in `HANDOFF.md`.
 
 ## Why the program was necessary
 
@@ -231,14 +236,14 @@ Published `db.foundations.purpose` revision 1 with:
 
 ## Current verification baseline
 
-At the stopping point:
+At the final stopping point:
 
-- **135 unit tests pass** in the verified isolated tree.
+- **190 unit tests pass** in the verified isolated tree.
 - `study.py validate` passes for 81 subtopics.
 - `source check` passes for 34 sources.
-- `research check` passes for one trusted active pack and fresh export.
-- `migrate_json_to_sqlite.py --check` reports schema v7, zero differences, and clean read-only parity.
-- Every closed issue's final independent GLM review reported **zero required findings**.
+- `research check` passes for two trusted active packs (current working state) and fresh export.
+- `migrate_json_to_sqlite.py --check` reports schema v9, zero differences, and clean read-only parity.
+- Every closed issue's final independent review reported **zero required findings** (#11/#8 GLM; #6/#9/#10 fresh DeepSeek V4.1 Flash `#high`).
 
 Standard commands:
 

@@ -1,20 +1,15 @@
 # Agent Handoff — Issue Completion Program
 
-Date: 2026-12-17
+Date: 2026-12-17 (updated 2026-12-19)
 Repository: `Anand-ReddyK/Core-Agent-Study`
 Branch/remote: `main` / `origin`
-Stopping point: issue **#2 complete**; the next implementation issue is **#8**.
+Stopping point: **all issues #1–#11 complete and closed**; no remaining implementation issues.
 
 ## 1. Resume here
 
-Remaining order:
+No remaining issue order. All open architecture issues are implemented, verified, committed, pushed, and closed. Latest HEAD is `366f7cd` (Ponytail skill addition; last issue commit `30458b6` for #10).
 
-1. **#8 — Centralize mutation execution and lesson artifact verification**
-2. **#6 — Add an enforceable pacing state machine**
-3. **#9 — Generate glossary material from canonical terminology records**
-4. **#10 — Add project-health events and architecture observability**
-
-Do not start a later issue before the current issue is verified, committed, pushed, and confirmed closed. Read the human change summary in `report.md` and each issue with `gh issue view <N> --comments` before implementation.
+Read `report.md` and `gh issue view <N> --comments` before reopening or extending any area. Preserve the user's existing uncommitted state/session/generated changes and untracked CN knowledge-pack/session files unless the user explicitly authorizes mutating them.
 
 ## 2. Completed work
 
@@ -26,15 +21,21 @@ Do not start a later issue before the current issue is verified, committed, push
 | #5 — Verification, quarantine, corrections | `288dec2` | CLOSED | GLM round 2 PASS, 111 tests + 92 adversarial checks. |
 | #7 — Capability-based source registry | `4cda36b` | CLOSED | GLM PASS, 125 tests; all 29 original sources migrated losslessly. |
 | #2 — Research-built knowledge packs | `40dd89a` | CLOSED | GLM PASS, 135 tests + lifecycle/no-pack/dependency/migration proofs; pilot independently checked against PostgreSQL 19 docs. |
+| #11 — Readiness gate on trusted knowledge | `c22d7ba` | CLOSED | GLM PASS, 142 tests; learn/revise/interview readiness, quarantine separation, taught ledger. |
+| #8 — Mutation contract and lesson artifact verification | `1b51618` | CLOSED | GLM PASS, 153 tests; structured mutation envelopes/postconditions, `scripts/verify_lesson.py`. |
+| #6 — Enforceable pacing state machine | `f355f95` | CLOSED | Fresh DeepSeek V4.1 Flash `#high` PASS (round 4), 169 tests; phases, budgets, extensions, overload/repair, pacing verification. |
+| #9 — Glossary-derived terminology material | `98a0811` | CLOSED | Fresh DeepSeek V4.1 Flash `#high` PASS (round 3), 183 tests; terminology-card lifecycle, schema v8 reconciliation migration. |
+| #10 — Project-health events and dashboard | `30458b6` | CLOSED | Fresh DeepSeek V4.1 Flash `#high` PASS (round 2), 190 tests; schema v9 health taxonomy/backfill, maintainer dashboard, retention/privacy. |
+| Ponytail skills | `366f7cd` | committed | 7 skills under `.agents/skills/` + `.claude/skills/` adapters (MIT). |
 
 Every implementation commit contains `Fixes #N`; each was pushed to `origin/main`, and GitHub closure was confirmed with `gh issue view`.
 
 ## 3. Required delegation workflow
 
-The user requested this exact process for the remaining issues:
+The user requested this exact process for the remaining issues (updated mid-program: for #6/#9/#10 both implementer and fresh verifier used **`opencode-go/deepseek-v4.1-flash`** at `#high` reasoning; #11/#8 used GLM verifier):
 
-1. The orchestrator assigns **one issue** to one implementation agent using **`opencode-go/deepseek-v4.1-flash#max`**.
-2. That implementation agent spawns and manages its own fresh independent verifier using **`opencode-go/glm-5.3-flash#high`**.
+1. The orchestrator assigns **one issue** to one implementation agent using **`opencode-go/deepseek-v4.1-flash`** (reasoning `#medium` or `#high` based on issue complexity; earlier issues used `#max`).
+2. That implementation agent spawns and manages its own fresh independent verifier using **`opencode-go/deepseek-v4.1-flash#high`** for #6/#9/#10 (earlier #11/#8 used `opencode-go/glm-5.3-flash#high`).
 3. The implementer gives the verifier the issue, acceptance criteria, diff, implementation report, and verification-report path.
 4. The verifier works read-only and proves behavior in isolated temporary copies. The implementer does not edit while verification runs.
 5. On FAIL, the implementer reproduces and fixes every required finding, adds regressions, and repeats fresh GLM verification until PASS.
@@ -96,7 +97,7 @@ Do not let implementation agents commit, push, or edit GitHub issues; the orches
 - Source/pack/dependency changes stale packs and propagate corrections to dependent content/evidence.
 - Architecture: `KNOWLEDGE_PACKS.md`; contract: `workflows/knowledge-pack-contract.md`; CLI: `study.py research ...`.
 
-Current schema: **v7**. Current curriculum: **81 subtopics**. Current source registry: **34 sources**. Current trusted packs: **1**.
+Current schema: **v9** (v8 glossary reconciliation, v9 project-health backfill audit). Current curriculum: **81 subtopics**. Current source registry: **34 sources**. Current trusted packs: **2** in the current working state (`db.foundations.purpose` and uncommitted CN `cn.foundations.models`).
 
 ## 5. Required verification commands
 
@@ -111,7 +112,7 @@ python3 scripts/study.py source check
 python3 scripts/study.py research check
 ```
 
-Current baseline: **135 tests passing**. `dashboard` and migration/export commands mutate generated state; verifiers must run them in isolated copies, not against the real working tree. Preserve original history and test failure/rollback paths as well as happy paths.
+Current baseline: **190 tests passing** (plus isolated `sync`, `validate`, `dashboard`, health render, migration parity, `source check`, `research check`). `dashboard`/health render and migration/export commands mutate generated state; run them in isolated copies, not against the real working tree. Preserve original history and test failure/rollback paths as well as happy paths.
 
 ## 6. Remaining-issue integration notes
 
