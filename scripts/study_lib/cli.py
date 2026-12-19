@@ -54,7 +54,7 @@ JSON_DEFAULT_SUBCOMMANDS = {
 
 
 def command_label(args) -> str:
-    for attr in ("glossary_action", "source_action", "research_action", "content_action"):
+    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action"):
         action = getattr(args, attr, None)
         if action:
             return f"{args.command} {action}"
@@ -66,7 +66,7 @@ def wants_error_json(args) -> bool:
         return True
     if args.command in JSON_DEFAULT_COMMANDS:
         return True
-    for attr in ("glossary_action", "source_action", "research_action", "content_action"):
+    for attr in ("glossary_action", "source_action", "research_action", "content_action", "pace_action"):
         action = getattr(args, attr, None)
         if action and (args.command, action) in JSON_DEFAULT_SUBCOMMANDS:
             return True
@@ -510,6 +510,139 @@ def run_source(study, args) -> int:
             print(f"Imported {len(imported.get('sources', []))} source record(s)")
         return 0
     raise ValueError(f"unknown source action {action}")
+
+
+def register_pace_parser(sub) -> None:
+    pace = sub.add_parser(
+        "pace", help="enforceable pacing state machine: phases, extensions, overload, prerequisite repair"
+    )
+    actions = pace.add_subparsers(dest="pace_action", required=True)
+
+    status = actions.add_parser("status", help="show current session phase, budget, extensions, overload, and repair status")
+    status.add_argument("--json", action="store_true")
+
+    phase = actions.add_parser("phase", help="transition the active learn session to a legal phase")
+    phase.add_argument(
+        "--phase", required=True, choices=["orientation", "instruction", "consolidation", "assessment"],
+        help="target phase; use finish to close the session",
+    )
+    phase.add_argument("--reason", default=None)
+    phase.add_argument("--target", default=None)
+    phase.add_argument("--json", action="store_true")
+    add_request_id(phase)
+
+    extend = actions.add_parser("extend", help="record an explicit learner-approved time/depth extension or override")
+    extend.add_argument("--type", dest="override_type", default="time", choices=["time", "depth"])
+    extend.add_argument("--reason", required=True)
+    extend.add_argument(
+        "--learner-approved", action="store_true",
+        help="explicit learner approval (required); never inferred",
+    )
+    extend.add_argument("--approved-by", default="learner")
+    extend.add_argument(
+        "--minutes", type=float, default=None,
+        help=f"time-extension increment in minutes (default/bound: policy pacing.extension_minutes)",
+    )
+    extend.add_argument("--json", action="store_true")
+    add_request_id(extend)
+
+    overload = actions.add_parser("overload", help="report learner overload; stops new material and moves to consolidation")
+    overload.add_argument("--concept", required=True)
+    overload.add_argument("--reason", required=True)
+    overload.add_argument("--target", default=None)
+    overload.add_argument("--json", action="store_true")
+    add_request_id(overload)
+
+    repair = actions.add_parser("repair", help="record a bounded prerequisite or one overload repair/consolidation cycle")
+    repair.add_argument("--kind", default="prerequisite", choices=["prerequisite", "overload"])
+    repair.add_argument("--prerequisite", default=None)
+    repair.add_argument("--concept", default=None)
+    repair.add_argument("--target", default=None)
+    repair.add_argument("--minutes", type=float, default=None)
+    repair.add_argument("--reason", default="")
+    repair.add_argument("--json", action="store_true")
+    add_request_id(repair)
+
+
+def run_pace(study, args) -> int:
+    action = args.pace_action
+    if action == "status":
+        result = study.pacing_status()
+        if args.json:
+            print_json(result)
+            return 0
+        if result.get("legacy"):
+            print(f"Pacing: {result.get('label')} (phase state machine grandfathered)")
+            return 0
+        budget = result.get("budget") or {}
+        overload = result.get("overload") or {}
+        repair = result.get("prerequisite_repair") or {}
+        print(
+            f"Phase: {result.get('phase')} | active {budget.get('engaged_seconds', 0)}s "
+            f"(checkpoint {budget.get('effective_checkpoint_seconds', 0)}s, "
+            f"hard limit {budget.get('effective_hard_limit_seconds', 0)}s, "
+            f"remaining {budget.get('remaining_seconds', 0)}s, overrun {budget.get('overrun_seconds', 0)}s) | "
+            f"extensions {budget.get('extensions_count', 0)}/{budget.get('max_extensions', 0)} | "
+            f"overload {'active' if overload.get('active') else 'none'} | "
+            f"prerequisite repairs {repair.get('cycles', 0)}/{repair.get('effective_max_cycles', repair.get('max_cycles', 0))} "
+            f"({repair.get('used_minutes', 0)}m/{repair.get('effective_budget_minutes', repair.get('budget_minutes', 0))}m)"
+        )
+        return 0
+    if action == "phase":
+        result = study.pace_phase(
+            args.phase, reason=args.reason, target=args.target, request_id=args.request_id,
+        )
+        emit_mutation(
+            study, result, args=args, command="pace phase",
+            text=f"Phase {result['from_phase']} -> {result['to_phase']}: {result['reason']}",
+        )
+        return 0
+    if action == "extend":
+        result = study.pace_extend(
+            override_type=args.override_type, reason=args.reason,
+            learner_approved=bool(args.learner_approved), minutes=args.minutes,
+            approved_by=args.approved_by, request_id=args.request_id,
+        )
+        text = (
+            f"Learner-approved time extension +{result['minutes']:g}m "
+            f"({result['extensions_count']}/{result['max_extensions']})"
+            if result["override_type"] == "time" else
+            f"Learner-approved depth override ({result['extensions_count']}/{result['max_extensions']})"
+        )
+        emit_mutation(study, result, args=args, command="pace extend", text=text)
+        return 0
+    if action == "overload":
+        result = study.pace_overload(
+            concept=args.concept, reason=args.reason, target=args.target,
+            request_id=args.request_id,
+        )
+        emit_mutation(
+            study, result, args=args, command="pace overload",
+            text=(
+                f"Learner overload recorded for {result['concept']}; phase {result['phase']}; "
+                f"repair cycle {'available' if result.get('repair_cycle_available') else 'unavailable'}"
+            ),
+        )
+        return 0
+    if action == "repair":
+        result = study.pace_repair(
+            kind=args.kind, prerequisite=args.prerequisite, concept=args.concept,
+            target=args.target, minutes=args.minutes, reason=args.reason,
+            request_id=args.request_id,
+        )
+        if result.get("repair_type") == "overload":
+            text = (
+                f"Overload repair/consolidation cycle recorded for {result['concept']} "
+                f"({result['repair_cycles_used']}/{result['repair_cycle_limit']})"
+            )
+        else:
+            text = (
+                f"Prerequisite repair {result['minutes']:g}m for {result['prerequisite']} recorded "
+                f"({result['used_minutes']}m/{result['budget_minutes']}m, cycle {result['cycles']}/{result['max_cycles']})"
+            )
+        emit_mutation(study, result, args=args, command="pace repair", text=text)
+        return 0
+    raise ValueError(f"unknown pace action {action}")
 
 
 def register_research_parser(sub) -> None:
@@ -991,6 +1124,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_glossary_parser(sub)
     register_source_parser(sub)
     register_research_parser(sub)
+    register_pace_parser(sub)
     return parser
 
 
@@ -1017,7 +1151,12 @@ def main(argv=None, root: Path = ROOT) -> int:
             if not session:
                 print("No active session")
             else:
-                print_json({key: session[key] for key in ("id", "mode", "status", "targets", "started_at")} | {"last_event": session["events"][-1] if session["events"] else None})
+                payload = {
+                    key: session[key] for key in ("id", "mode", "status", "targets", "started_at")
+                }
+                payload["last_event"] = session["events"][-1] if session["events"] else None
+                payload.update(study.pacing_current_payload(session))
+                print_json(payload)
         elif args.command == "suggest":
             suggestions = study.suggestions(args.available_minutes)
             logged_actions = [{"action": item["action"], "target": item["target"], "priority": item["priority"], "reason": item["reason"]} for item in suggestions]
@@ -1231,6 +1370,8 @@ def main(argv=None, root: Path = ROOT) -> int:
                 print_json(cli_payload(result, envelope))
             else:
                 print(relative)
+        elif args.command == "pace":
+            run_pace(study, args)
         elif args.command == "glossary":
             run_glossary(study, args)
         elif args.command == "source":

@@ -154,6 +154,9 @@
     const currentAssessments = assessmentEvents(range.start, range.end);
     const previousAssessments = assessmentEvents(range.previousStart, range.previousEnd);
     const currentMinutes = totalSeconds(currentStudy) / 60;
+    const overrunSeconds = currentStudy.reduce((sum, event) => sum + Number(event.data?.overrun_seconds || 0), 0);
+    const activeLearningMinutes = Math.max(0, currentMinutes - overrunSeconds / 60);
+    const currentOverrunMinutes = overrunSeconds / 60;
     const previousMinutes = totalSeconds(previousStudy) / 60;
     const currentAverage = currentAssessments.length ? currentAssessments.reduce((sum, event) => sum + Number(event.data.score || 0), 0) / currentAssessments.length : 0;
     const previousAverage = previousAssessments.length ? previousAssessments.reduce((sum, event) => sum + Number(event.data.score || 0), 0) / previousAssessments.length : 0;
@@ -163,9 +166,14 @@
     const due = data.subtopics.filter((item) => item.next_review_at && new Date(item.next_review_at) <= new Date(Date.now() + 86400000)).length;
     const cards = [
       {
-        id: "study-time", label: "Active study", iconName: "clock", value: minutes(currentMinutes), color: "var(--orange)", ratio: currentMinutes / (300 * range.days / 30),
+        id: "study-time", label: "Active learning", iconName: "clock", value: minutes(activeLearningMinutes), color: "var(--orange)", ratio: activeLearningMinutes / (300 * range.days / 30),
         comparison: studyDelta, comparisonLabel: `vs previous ${range.days}d`,
-        info: `Active minutes are engaged time: each gap between recorded events in a session counts as at most ${data.policy?.idle_gap_minutes ?? 10} minutes, and corrected sessions use their corrected value. The tick target is 300 minutes per 30 days, prorated for this ${range.days}-day view. Headline totals include every session type.`,
+        info: `Active learning is engaged time inside the effective session budget: each gap between recorded events counts as at most ${data.policy?.idle_gap_minutes ?? 10} minutes, paused time does not consume budget, and corrected sessions use their corrected value. Time beyond the effective hard limit is separated as overrun time (see the Overrun time card and session banner). The tick target is 300 active-learning minutes per 30 days, prorated for this ${range.days}-day view. Headline totals include every session type; none of this changes mastery.`,
+      },
+      {
+        id: "overrun-time", label: "Overrun time", iconName: "alert", value: minutes(currentOverrunMinutes), color: "var(--red)", ratio: currentOverrunMinutes / (30 * range.days / 30),
+        comparison: { text: overrunSeconds ? "Review" : "None", direction: "neutral", iconName: "clock" }, comparisonLabel: `vs previous ${range.days}d`,
+        info: `Engaged study time beyond the effective hard-limit budget (base ${data.policy?.pacing?.hard_limit_minutes ?? 35}m plus learner-approved time extensions) in the selected period. Paused time and idle gaps over the cap are not counted. Overrun is reported separately from active learning and never changes mastery, confidence, or review scheduling.`,
       },
       {
         id: "assessments", label: "Assessments", iconName: "check", value: String(currentAssessments.length), color: "var(--blue)", ratio: currentAssessments.length / (40 * range.days / 30),
@@ -356,7 +364,7 @@
       button.setAttribute("aria-pressed", String(button.dataset.chartView === view));
     });
     const subtitle = $("chart-subtitle");
-    if (subtitle) subtitle.textContent = view === "subject" ? "Active time by subject" : "Active time by session type";
+    if (subtitle) subtitle.textContent = view === "subject" ? "Active learning time by subject (overrun shown separately)" : "Active learning time by session type (overrun shown separately)";
     renderLegend();
     renderChart();
     hideChartTooltip();
@@ -471,7 +479,7 @@
           cells.push(`<rect class="heatmap-day heatmap-future" x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" aria-hidden="true"/>`);
           continue;
         }
-        const description = `${fullDateLabel(key)}. ${minutes(activeMinutes)} active. Learning ${minutes((record.learn_seconds || 0) / 60)}, revision ${minutes((record.revise_seconds || 0) / 60)}, interviews ${minutes((record.interview_seconds || 0) / 60)}, ${record.assessments || 0} assessments.`;
+        const description = `${fullDateLabel(key)}. ${minutes(activeMinutes)} active. Learning ${minutes((record.learn_seconds || 0) / 60)}, revision ${minutes((record.revise_seconds || 0) / 60)}, interviews ${minutes((record.interview_seconds || 0) / 60)}${record.overrun_seconds ? `, overrun ${minutes(record.overrun_seconds / 60)}` : ""}, ${record.assessments || 0} assessments.`;
         cells.push(`<rect class="heatmap-day heatmap-level-${level}${key === todayKey ? " is-today" : ""}" data-heatmap-index="${index}" x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" tabindex="${key === todayKey ? 0 : -1}" role="button" aria-label="${esc(description)}"/>`);
       }
     }
@@ -513,7 +521,7 @@
   function showHeatmapTooltip(index) {
     const day = heatmapDays[index];
     if (!day || day.future) return;
-    $("heatmap-tooltip").innerHTML = `<strong>${esc(fullDateLabel(day.date))}</strong><div class="tooltip-row"><span>Learning</span><b>${minutes((day.learn_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Revision</span><b>${minutes((day.revise_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Interviews</span><b>${minutes((day.interview_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Total active</span><b>${minutes(day.seconds / 60)}</b></div><div class="tooltip-row"><span>Assessments</span><b>${day.assessments || 0}</b></div><div class="heatmap-status">${day.seconds > 0 ? "Qualifying streak day" : "No active study"}</div>`;
+    $("heatmap-tooltip").innerHTML = `<strong>${esc(fullDateLabel(day.date))}</strong><div class="tooltip-row"><span>Learning</span><b>${minutes((day.learn_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Revision</span><b>${minutes((day.revise_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Interviews</span><b>${minutes((day.interview_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Total active</span><b>${minutes(day.seconds / 60)}</b></div><div class="tooltip-row"><span>Active learning</span><b>${minutes((day.active_learning_seconds ?? day.seconds) / 60)}</b></div><div class="tooltip-row"><span>Overrun</span><b>${minutes((day.overrun_seconds || 0) / 60)}</b></div><div class="tooltip-row"><span>Assessments</span><b>${day.assessments || 0}</b></div><div class="heatmap-status">${day.seconds > 0 ? "Qualifying streak day" : "No active study"}</div>`;
     const wrap = $("heatmap-wrap").getBoundingClientRect();
     const hit = $("activity-heatmap").querySelector(`[data-heatmap-index="${index}"]`).getBoundingClientRect();
     const tooltip = $("heatmap-tooltip");
@@ -814,8 +822,19 @@
   $("table-total").textContent = `${data.subtopics.length} competencies`;
   if (data.current_session) {
     const banner = $("current-session");
+    const current = data.current_session;
+    const pacing = current.pacing || {};
+    const budget = pacing.budget || current.budget || {};
+    let pacingText;
+    if (pacing.legacy || current.legacy_unphased) {
+      pacingText = "pacing legacy/unphased (grandfathered)";
+    } else {
+      const overload = pacing.overload || current.overload || {};
+      const repair = pacing.prerequisite_repair || current.prerequisite_repair || {};
+      pacingText = `phase ${pacing.phase || current.phase} · active learning ${minutes((budget.active_learning_seconds || 0) / 60)} / hard limit ${minutes((budget.effective_hard_limit_seconds || 0) / 60)} · overrun ${minutes((budget.overrun_seconds || 0) / 60)} · extensions ${budget.extensions_count || 0}/${budget.max_extensions || 0}${overload.active ? " · overload consolidation" : ""}${repair.cycles ? ` · prerequisite repairs ${repair.cycles}/${repair.effective_max_cycles ?? repair.max_cycles}` : ""}`;
+    }
     banner.hidden = false;
-    banner.innerHTML = `<strong>Session in progress:</strong> ${esc(data.current_session.id)} <span>Use <code>coach</code> to resume or close it deliberately.</span>`;
+    banner.innerHTML = `<strong>Session in progress:</strong> ${esc(current.id)} <span>${esc(pacingText)}. Use <code>coach</code> to resume or close it deliberately.</span>`;
   }
   document.querySelector("footer").textContent += ` · Generated ${dateLabel(data.generated_at, true)}`;
   renderKpis();

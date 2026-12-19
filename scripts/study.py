@@ -83,6 +83,7 @@ from study_lib.readiness import (
     canonical_term_id,
     normalize_ledger_id,
 )
+from study_lib.pacing import PacingMixin
 from study_lib.store import StudyStore
 from study_lib.sources import (
     AUTHORITY_TYPES,
@@ -130,6 +131,7 @@ __all__ = [
     "Path",
     "PreflightMixin",
     "KnowledgePackMixin",
+    "PacingMixin",
     "KNOWLEDGE_PACK_SCHEMA_VERSION",
     "PACK_STATUSES",
     "REVIEW_FINDING_SEVERITIES",

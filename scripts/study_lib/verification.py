@@ -25,6 +25,7 @@ from .evidence import (
     validate_evidence_state,
     validate_record_fields,
 )
+from .pacing import evaluate_pacing_violations
 from .store import StoreError, canonical_json, data_checksum
 
 VERIFICATION_SCHEMA_VERSION = 1
@@ -1188,6 +1189,23 @@ class VerificationMixin:
             details,
         )
 
+        # 9. Enforceable pacing state, checkpoint/hard-limit overruns, overload,
+        # and prerequisite-repair budgets. Legacy/unphased sessions are grandfathered.
+        details = []
+        pacing_violations = evaluate_pacing_violations(self, session)
+        for violation in pacing_violations:
+            severity = violation.get("severity") or "high"
+            details.append(f"[{severity}] {violation.get('detail')}")
+        add(
+            "pacing_state",
+            "Learning-session phases, checkpoint/hard-limit budgets, overload/repair limits, "
+            "and material-after-consolidation rules are respected (legacy/unphased grandfathered)",
+            details,
+        )
+        if details:
+            checks[-1]["severity"] = "high"
+            checks[-1]["violations"] = pacing_violations
+
         return checks
 
     def _subject_fingerprint(self, session: dict) -> str:
@@ -1357,6 +1375,7 @@ class VerificationMixin:
                 validate_review_result(reviewer_result, sid, self.policy)
                 if reviewer_result is not None else None
             )
+            self._record_pacing_overrun_events(session)
             checks = self._compute_verification_checks(session)
             automated_passed = all(check["passed"] for check in checks)
             verification_id = f"ver-{uuid.uuid4().hex[:12]}"
@@ -1688,10 +1707,24 @@ class VerificationMixin:
                 "cannot finish with unresolved high-severity verification finding(s): " + summary
             )
         if latest.get("status") != "verified" or not latest.get("verified"):
+            failed = [
+                check.get("id") for check in (latest.get("automated_checks") or [])
+                if isinstance(check, dict) and not check.get("passed")
+            ]
+            suffix = f" (failed automated check(s): {', '.join(failed)})" if failed else ""
             raise ValueError(
-                f"latest verification for this session is {latest.get('status')!r}, not verified; "
-                "resolve findings / submit an approving independent reviewer result (verify-session --reviewer-file) "
-                "before normal finish"
+                f"latest verification for this session is {latest.get('status')!r}, not verified{suffix}; "
+                "resolve findings / pacing violations or submit an approving independent reviewer result "
+                "(verify-session --reviewer-file) before normal finish"
+            )
+        pacing_violations = evaluate_pacing_violations(self, session)
+        if pacing_violations:
+            summary = "; ".join(
+                violation.get("detail", "") for violation in pacing_violations[:5]
+            )
+            raise ValueError(
+                "cannot finish with unresolved pacing violations (re-run verify-session after resolving): "
+                + summary
             )
         return {
             "status": "verified",

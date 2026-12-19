@@ -9,6 +9,14 @@ from pathlib import Path
 
 from .common import MODES, active_seconds, atomic_text, blank_progress, iso, now_utc, parse_time
 from .evidence import initial_review_interval
+from .pacing import (
+    build_session_pacing,
+    check_instruction_guard,
+    is_paced_session,
+    pacing_guard_action,
+    maybe_record_overrun,
+    build_pacing_status,
+)
 
 
 class _ReuseExistingSession(Exception):
@@ -44,10 +52,12 @@ class RecorderMixin:
                     raise _ReuseExistingSession(existing)
                 raise ValueError("a session is already active or paused; resume or finish it first")
             preflight_bindings = []
+            preflight_records = {}
             knowledge_pack_bindings = {}
             if mode == "learn":
                 for target in clean_targets:
                     record = self.validate_preflight_for_start(target, depth=depth)
+                    preflight_records[target] = record
                     kp = record.get("knowledge_pack") or {}
                     if not kp.get("trusted") and not self.provisional_instruction_allowed():
                         readiness = self.readiness([target], mode="learn")
@@ -113,6 +123,9 @@ class RecorderMixin:
                 session["depth"] = depth if depth is not None else (
                     next(iter(depths)) if len(depths) == 1 else "mixed"
                 )
+                session["pacing"] = build_session_pacing(
+                    self.policy, preflight_records, clean_targets, timestamp,
+                )
             self.write_session(session)
             self.set_current_session(session)
             self.log_activity(
@@ -120,6 +133,16 @@ class RecorderMixin:
                 {
                     "taught_ledger_scope": session["taught_ledger_scope"],
                     "knowledge_pack_bindings": knowledge_pack_bindings,
+                    **({
+                        "pacing": {
+                            "paced": True,
+                            "phase": session["pacing"]["phase"],
+                            "phase_history": session["pacing"]["phase_history"],
+                            "budget": session["pacing"]["budget"],
+                            "limits": session["pacing"]["limits"],
+                            "planned_teaching_cycles": session["pacing"]["planned_teaching_cycles"],
+                        }
+                    } if mode == "learn" else {}),
                 },
             )
             return session
@@ -148,6 +171,10 @@ class RecorderMixin:
             session = self.current_session()
             if not session or session["status"] != "paused":
                 raise ValueError("no paused session to resume")
+            if is_paced_session(session) and session["pacing"].get("phase") == "instruction":
+                now = now_utc()
+                status = build_pacing_status(self, session, at=now)
+                check_instruction_guard(status, "resume instruction")
             session["segments"].append({"started_at": iso(now_utc()), "ended_at": None})
             session["status"] = "active"
             self.write_session(session)
@@ -166,6 +193,7 @@ class RecorderMixin:
             subject, topic, subtopic = self.index[target]
             source_list = self.resolve_content_sources(target, sources, session)
             pack_binding = self.content_pack_binding(target, session)
+            pacing_meta = pacing_guard_action(self, session, "note", target=target)
             path = self.root / "notes" / subject["id"] / topic["id"] / f"{target}.md"
             if not path.exists():
                 source_text = ", ".join(source_list)
@@ -184,6 +212,7 @@ class RecorderMixin:
                     "sources": source_list,
                     "status": "draft",
                     **({"knowledge_pack": pack_binding} if pack_binding else {}),
+                    **({"pacing": pacing_meta} if pacing_meta else {}),
                 },
                 event_id=event_id,
             )
@@ -238,6 +267,7 @@ class RecorderMixin:
             subject, topic, subtopic = self.index[target]
             source_list = self.resolve_content_sources(target, sources, session)
             pack_binding = self.content_pack_binding(target, session)
+            pacing_meta = pacing_guard_action(self, session, "flashcard", target=target)
             card = {
                 "id": f"card-{uuid.uuid4().hex[:10]}",
                 "target": target,
@@ -261,6 +291,7 @@ class RecorderMixin:
                     "sources": source_list,
                     "status": "draft",
                     **({"knowledge_pack": pack_binding} if pack_binding else {}),
+                    **({"pacing": pacing_meta} if pacing_meta else {}),
                 },
                 event_id=event_id,
             )
@@ -326,6 +357,62 @@ class RecorderMixin:
             session["status"] = "interrupted" if interrupted else "finished"
             session["summary"] = summary.strip()
             session["verification"] = verification
+            # Closing phase transitions are recorded after effective time is
+            # computed (interrupted time ends at the last pre-close event) and
+            # before the session_finish event so events stay in history order.
+            if is_paced_session(session):
+                pre_close_pacing = build_pacing_status(self, session)
+                pre_budget = pre_close_pacing.get("budget") or {}
+                if int(pre_budget.get("overrun_seconds", 0) or 0) > 0:
+                    maybe_record_overrun(
+                        self, session, pre_close_pacing, threshold="hard_limit",
+                        source="finish", key="hard_limit:final",
+                        extra={"finish_status": session["status"], "finish_interrupted": interrupted},
+                    )
+                elif (
+                    session["pacing"].get("phase") == "instruction"
+                    and int(pre_budget.get("engaged_seconds", 0) or 0)
+                    >= int(pre_budget.get("effective_checkpoint_seconds", 0) or 0)
+                ):
+                    maybe_record_overrun(
+                        self, session, pre_close_pacing, threshold="checkpoint",
+                        source="finish", key="checkpoint:final",
+                        extra={"finish_status": session["status"], "finish_interrupted": interrupted},
+                    )
+                self._finish_pacing_transitions(
+                    session, interrupted=interrupted, effective=effective,
+                )
+                final_pacing = build_pacing_status(self, session)
+                session["pacing"]["completed_at"] = effective_iso
+                session["pacing"]["active_learning_seconds"] = final_pacing.get("active_learning_seconds")
+                session["pacing"]["overrun_seconds"] = final_pacing.get("overrun_seconds")
+                pacing_finish_data = {
+                    "active_learning_seconds": final_pacing.get("active_learning_seconds"),
+                    "overrun_seconds": final_pacing.get("overrun_seconds"),
+                    "paused_seconds": final_pacing.get("paused_seconds"),
+                    "idle_seconds": final_pacing.get("idle_seconds"),
+                    "engaged_seconds": final_pacing.get("engaged_seconds"),
+                    "effective_hard_limit_seconds": (final_pacing.get("budget") or {}).get(
+                        "effective_hard_limit_seconds"
+                    ),
+                    "phase": final_pacing.get("phase"),
+                    "phase_history": final_pacing.get("phase_history"),
+                    "pacing_label": final_pacing.get("label"),
+                    "time_breakdown": final_pacing.get("time_breakdown"),
+                }
+            else:
+                final_pacing = build_pacing_status(self, session)
+                pacing_finish_data = {
+                    "active_learning_seconds": session["active_seconds"],
+                    "overrun_seconds": 0,
+                    "paused_seconds": final_pacing.get("paused_seconds", 0),
+                    "idle_seconds": final_pacing.get("idle_seconds", 0),
+                    "engaged_seconds": session["active_seconds"],
+                    "phase": None,
+                    "phase_history": [],
+                    "pacing_label": "legacy/unphased",
+                    "time_breakdown": final_pacing.get("time_breakdown"),
+                }
             if session["mode"] in {"learn", "revise", "external"}:
                 for target in session["targets"]:
                     entry = self.progress["subtopics"].setdefault(target, blank_progress())
@@ -342,6 +429,7 @@ class RecorderMixin:
                 "wall_seconds": session["wall_seconds"],
                 "verification": verification,
                 "verification_override": bool(verification.get("status") == "overridden"),
+                **pacing_finish_data,
             }, timestamp=iso(now_utc()))
             self.set_current_session(None)
             return session
@@ -453,6 +541,7 @@ class RecorderMixin:
             subject, topic, subtopic = self.index[target]
             source_list = self.resolve_content_sources(target, sources, session)
             pack_binding = self.content_pack_binding(target, session)
+            pacing_meta = pacing_guard_action(self, session, "artifact", target=target) if session else None
             evidence = json.loads(json.dumps(test_evidence)) if test_evidence is not None else None
             event_id = uuid.uuid4().hex[:12]
             content_id = f"artifact:{path}"
@@ -466,6 +555,7 @@ class RecorderMixin:
                     "test_evidence": evidence,
                     "status": "draft",
                     **({"knowledge_pack": pack_binding} if pack_binding else {}),
+                    **({"pacing": pacing_meta} if pacing_meta else {}),
                 },
                 event_id=event_id,
             )

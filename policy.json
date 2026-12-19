@@ -123,6 +123,25 @@
       "fallback": "formative"
     }
   },
+  "pacing": {
+    "schema_version": 1,
+    "default_minutes": 30,
+    "checkpoint_minutes": 25,
+    "hard_limit_minutes": 35,
+    "extension_minutes": 20,
+    "max_extensions": 2,
+    "depth_extension_cycles": 1,
+    "max_new_core_concepts": 3,
+    "max_new_claims": 8,
+    "max_new_terms": 6,
+    "prerequisite_repair_budget_minutes": 8,
+    "max_prerequisite_repair_cycles": 1,
+    "max_planned_teaching_cycles": 3,
+    "overload": {
+      "max_repair_cycles": 1,
+      "block_new_instruction": true
+    }
+  },
   "milestones": {
     "gate_pass_scores": {
       "interview-ready": 2,

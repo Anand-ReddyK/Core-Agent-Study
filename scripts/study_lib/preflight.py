@@ -15,6 +15,7 @@ from .common import (
     load_json,
     now_utc,
 )
+from .pacing import build_preflight_pacing, validate_policy_pacing
 from .store import data_checksum
 
 PREFLIGHT_SCHEMA_VERSION = 1
@@ -259,6 +260,7 @@ class PreflightMixin:
         policy_subset = {
             "default_target": self.policy.get("default_target"),
             "session": self.policy.get("session", {}),
+            "pacing": self.policy.get("pacing", {}),
             "mastery": self.policy.get("mastery", {}),
             "milestones": self.policy.get("milestones", {}),
             "evidence": self.policy.get("evidence", {}),
@@ -608,54 +610,15 @@ class PreflightMixin:
             "note": "Previous notes and weak evidence are context, not new mastery evidence.",
         }
 
-    def _preflight_pacing(self) -> dict:
-        session = self.policy.get("session", {})
-        budget = int(session.get("default_minutes", 30))
-        short = int(session.get("short_minutes", 15))
-        long = int(session.get("long_minutes", 45))
-        max_new = int(session.get("max_new_subtopics_per_session", 1))
-        idle_gap = session.get("idle_gap_minutes")
-        orientation = max(1, min(max(1, budget - 3), int(round(budget * 0.1)) or 1))
-        midpoint = max(orientation, min(budget, max(orientation, int(round(budget * 0.5)))))
-        application = max(midpoint, min(budget, max(midpoint, int(round(budget * 0.8)))))
-        wrap = max(application, min(budget, max(application, budget - 2)))
-        checkpoints = [
-            {
-                "at_minute": orientation,
-                "label": "Orientation check",
-                "expectation": "Start with one concrete question/problem to reveal the learner's current model; do not diagnose the whole curriculum.",
-            },
-            {
-                "at_minute": midpoint,
-                "label": "Midpoint check",
-                "expectation": "Ask a short retrieval or prediction check for the core outcome; correct the misconception precisely.",
-            },
-            {
-                "at_minute": application,
-                "label": "End-of-lesson application",
-                "expectation": "Run an outcome-linked explanation and application check using preflight-approved concepts.",
-            },
-            {
-                "at_minute": wrap,
-                "label": "Summary and next step",
-                "expectation": "Save notes/flashcards, record assessments, finish the session, and suggest the next action.",
-            },
-        ]
-        # Keep checkpoints strictly increasing while respecting the configured budget.
-        last = 0
-        for checkpoint in checkpoints:
-            minimum = last + 1 if last else 1
-            checkpoint["at_minute"] = min(max(checkpoint["at_minute"], minimum), max(budget, minimum))
-            last = checkpoint["at_minute"]
-        return {
-            "budget_minutes": budget,
-            "short_minutes": short,
-            "long_minutes": long,
-            "max_new_subtopics_per_session": max_new,
-            "idle_gap_minutes": idle_gap,
-            "checkpoints": checkpoints,
-            "guidance": "Keep learn sessions to ~25-35 active minutes unless the learner explicitly asks for longer; frame survey subtopics as a map and treat previews as non-assessable.",
-        }
+    def _preflight_pacing(self, *, scope: dict | None = None,
+                          glossary: dict | None = None,
+                          prerequisites: dict | None = None) -> dict:
+        errors = validate_policy_pacing(self.policy)
+        if errors:
+            raise ValueError("; ".join(errors))
+        return build_preflight_pacing(
+            self.policy, scope=scope, glossary=glossary, prerequisites=prerequisites,
+        )
 
     def _preflight_visuals(self, context: dict, subject_id: str, target: str, subtopic: dict) -> dict:
         manifest_path = context["manifest_path"]
@@ -1000,7 +963,9 @@ class PreflightMixin:
             sources = self._preflight_sources(context)
             glossary = self._preflight_glossary(target, [item["id"] for item in prerequisites["items"]])
             previous_context = self._preflight_previous_context(target, at)
-            pacing = self._preflight_pacing()
+            pacing = self._preflight_pacing(
+                scope=scope, glossary=glossary, prerequisites=prerequisites,
+            )
             visuals = self._preflight_visuals(context, subject["id"], target, subtopic)
             pack_section = context["knowledge_pack"]
             if pack_section.get("trusted") and isinstance(pack_section.get("pack"), dict):
@@ -1281,10 +1246,15 @@ class PreflightMixin:
             )
         pacing = record["pacing"]
         lines.append(
-            f"Pacing: {pacing['budget_minutes']}m budget (short {pacing['short_minutes']}m, long {pacing['long_minutes']}m); "
-            "checkpoints "
+            f"Pacing: {pacing['budget_minutes']}m budget (short {pacing['short_minutes']}m, long {pacing['long_minutes']}m), "
+            f"checkpoint {pacing.get('checkpoint_minutes')}m, hard limit {pacing.get('hard_limit_minutes')}m, "
+            f"extension +{pacing.get('extension_minutes')}m x{pacing.get('max_extensions')}, "
+            f"planned cycles {pacing.get('planned_teaching_cycles')}, limits "
+            f"{pacing.get('limits')}; checkpoints "
             + ", ".join(f"{item['at_minute']}m {item['label']}" for item in pacing["checkpoints"])
         )
+        if pacing.get("explanation"):
+            lines.append(f"Pacing rules: {pacing['explanation']}")
         visuals = record["visuals"]
         lines.append(
             f"Visuals: {visuals['manifest_path']} available={visuals['available']} suggested="

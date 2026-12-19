@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from .common import iso, now_utc, parse_aware_time, parse_utc_timestamp
+from .pacing import pacing_guard_action
 
 GLOSSARY_TIERS = ("must-know", "recognise", "incidental")
 
@@ -425,6 +426,22 @@ class GlossaryMixin:
                     raise ValueError(f"invalid ISO timestamp {timestamp!r}")
                 timestamp_iso = iso(parsed)
                 historical_session_id = session_id.strip()
+                current = self.current_session()
+                if current and current.get("status") in {"active", "paused"}:
+                    raise ValueError(
+                        "glossary --backfill cannot introduce material while a session is active or paused; "
+                        "use normal 'glossary add' under the active session's pacing guards, or finish the "
+                        "session before historical backfill"
+                    )
+                known_session = (
+                    self._active_tx.get_session(historical_session_id)
+                    if self._active_tx is not None else self.store.get_session(historical_session_id)
+                )
+                if known_session is not None and known_session.get("status") in {"active", "paused"}:
+                    raise ValueError(
+                        "glossary --backfill cannot target an active or paused session; close it before "
+                        "historical backfill or record the term through the active session's pacing guards"
+                    )
             else:
                 if session_id is not None or timestamp is not None:
                     raise ValueError("--session-id and --timestamp are only valid with --backfill")
@@ -474,6 +491,11 @@ class GlossaryMixin:
                 "terms": [*existing.get("terms", []), entry],
             }
             self._validate_candidate(subject_id, candidate)
+            pacing_meta = None
+            if not backfill:
+                pacing_meta = pacing_guard_action(
+                    self, active, "glossary_add", target=target, term=entry["term"],
+                )
             self._write_glossary(subject_id, candidate)
 
             event_id = uuid.uuid4().hex[:12]
@@ -488,6 +510,7 @@ class GlossaryMixin:
                 "content_id": content_id,
                 "status": "draft",
                 **({"knowledge_pack": pack_binding} if pack_binding else {}),
+                **({"pacing": pacing_meta} if pacing_meta else {}),
             }
             if backfill:
                 data["backfill"] = True
@@ -557,6 +580,7 @@ class GlossaryMixin:
                 cleaned.append(raw.strip())
             if not cleaned:
                 raise ValueError("at least one glossary term is required")
+            pacing_meta = pacing_guard_action(self, active, "glossary_use", target=target)
 
             data = self._read_glossary(subject_id)
             statuses = {
@@ -604,7 +628,10 @@ class GlossaryMixin:
             self.log_activity(
                 active, "glossary_use",
                 f"Glossary term(s) used: {', '.join(displays)}",
-                [target], {"subject": subject_id, "terms": displays, "target": target},
+                [target], {
+                    "subject": subject_id, "terms": displays, "target": target,
+                    **({"pacing": pacing_meta} if pacing_meta else {}),
+                },
             )
             return matched
 

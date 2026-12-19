@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from .common import ACTION_SKILL, blank_progress, days_old, iso, now_utc, parse_time
+from .pacing import pacing_guard_action
 from .readiness import normalize_ledger_id
 from .evidence import (
     EVIDENCE_CONTEXTS,
@@ -348,6 +349,11 @@ class AssessmentMixin:
                     f"Prepared evidence at score {float(score):g} requires independent application, "
                     f"unseen scenario, and follow-up handling (missing: {missing})"
                 )
+            pacing_meta = pacing_guard_action(
+                self, session, "assess", target=target,
+                concepts=resolved_concepts, context=record.get("context"),
+                preview=preview, at=timestamp,
+            )
             previous_count = int(entry.get("assessments", 0) or 0)
             previous_assessed = entry.get("last_assessed_at")
             history = list(entry.get("history") or [])
@@ -383,6 +389,8 @@ class AssessmentMixin:
             event_data["previous_assessed_at"] = previous_assessed if previous_count else None
             event_data["hints"] = hints
             event_data["preview"] = bool(preview)
+            if pacing_meta:
+                event_data["pacing"] = pacing_meta
             self.log_activity(
                 session, "assessment", question.strip(), [target], event_data,
                 event_id=event_id,

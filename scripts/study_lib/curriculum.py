@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .common import blank_progress, iso, load_json, now_utc
+from .pacing import validate_policy_pacing
 from .store import data_checksum
 
 
@@ -73,6 +74,7 @@ class CurriculumMixin:
         errors.extend(self.validate_verification())
         errors.extend(self.validate_sources())
         errors.extend(self.validate_knowledge_packs())
+        errors.extend(validate_policy_pacing(self.policy))
         return errors
 
     def _import_changed_config(self) -> list[str]:

@@ -25,6 +25,7 @@ Measure recall, explanation, application, independence, and retention through a 
    ```bash
    python3 scripts/study.py start --mode interview --targets <id1,id2>
    ```
+   Interview sessions remain locally paced and are reported as legacy/unphased by the pacing state machine (enforced for new learn sessions only); `current` exposes that status and verification/finish remain compatible. If the learner becomes overloaded during an interview, stop adding new scope and consolidate/wrap up the current assessment line instead of compounding.
 6. Ask **one question at a time**. Adapt to each answer and include an appropriate mixture of:
    - broad walkthroughs and specific conceptual checks;
    - examples, comparisons, edge cases, and “why/what-if” follow-ups;

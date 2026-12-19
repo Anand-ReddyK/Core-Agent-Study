@@ -339,6 +339,58 @@ def build_command_postconditions(study, command: str, args, result) -> dict:
         post["affected_assessments"] = len(result.get("affected_assessments") or [])
         return post
 
+    if command in {"pace phase", "pace extend", "pace overload", "pace repair"}:
+        session_id = result.get("session_id") if isinstance(result, dict) else None
+        session = study.store.get_session(session_id) if session_id else None
+        _require(session is not None, f"session {session_id!r} missing after pacing commit")
+        pacing = session.get("pacing") or {}
+        event_types = _commit_event_types(study)
+        if command == "pace phase":
+            _require(pacing.get("phase") == result.get("phase"), "session phase does not match result")
+            _require("phase_transition" in event_types, "phase_transition event missing")
+            post["phase_transition_recorded"] = True
+            post["phase"] = pacing.get("phase")
+            post["phase_history_length"] = len(pacing.get("phase_history") or [])
+            post["event_recorded"] = True
+        elif command == "pace extend":
+            _require("pacing_extension" in event_types, "pacing_extension event missing")
+            _require(
+                int((pacing.get("budget") or {}).get("extensions_count", 0)) == int(result.get("extensions_count", -1)),
+                "extension count does not match result",
+            )
+            post["pacing_extension_recorded"] = True
+            post["extensions_count"] = result.get("extensions_count")
+            post["event_recorded"] = True
+        elif command == "pace overload":
+            _require("learner_overload" in event_types, "learner_overload event missing")
+            _require(bool((pacing.get("overload") or {}).get("active")), "overload is not active")
+            _require(pacing.get("phase") == "consolidation", "overload did not move phase to consolidation")
+            post["learner_overload_recorded"] = True
+            post["overload_phase"] = pacing.get("phase")
+            post["event_recorded"] = True
+        elif command == "pace repair":
+            _require("prerequisite_repair" in event_types, "prerequisite_repair event missing")
+            if result.get("repair_type") == "overload":
+                overload = pacing.get("overload") or {}
+                _require(
+                    int(overload.get("repair_cycles_used", 0)) == int(result.get("repair_cycles_used", -1)),
+                    "overload repair cycles do not match result",
+                )
+                post["overload_repair_recorded"] = True
+            else:
+                repair = pacing.get("prerequisite_repair") or {}
+                _require(
+                    int(repair.get("cycles", 0)) == int(result.get("cycles", -1)),
+                    "prerequisite repair cycles do not match result",
+                )
+                _require(
+                    float(repair.get("used_seconds", 0) or 0) >= float(result.get("used_seconds", 0) or 0) - 1e-6,
+                    "prerequisite repair used seconds do not match result",
+                )
+                post["prerequisite_repair_recorded"] = True
+            post["event_recorded"] = True
+        return post
+
     if command in {"verify-session", "verify_session"}:
         verification_id = result.get("verification_id") if isinstance(result, dict) else None
         stored = study.store.get_verification_run(verification_id) if verification_id else None

@@ -438,8 +438,15 @@ class PreflightTestCase(unittest.TestCase):
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed source ids lesson")
 
-        # Policy pacing change.
-        rewrite_json("policy.json", lambda data: data["session"].__setitem__("default_minutes", 40))
+        # Policy pacing change (pacing thresholds are owned by policy.pacing).
+        rewrite_json(
+            "policy.json",
+            lambda data: data["pacing"].update({
+                "default_minutes": 40,
+                "checkpoint_minutes": 30,
+                "hard_limit_minutes": 45,
+            }),
+        )
         with quiet():
             self.study.sync()
         with self.assertRaises(ValueError) as error:
@@ -447,6 +454,8 @@ class PreflightTestCase(unittest.TestCase):
         self.assertIn("policy", str(error.exception))
         refreshed = self.study.preflight(TARGET)
         self.assertEqual(refreshed["pacing"]["budget_minutes"], 40)
+        self.assertEqual(refreshed["pacing"]["checkpoint_minutes"], 30)
+        self.assertEqual(refreshed["pacing"]["hard_limit_minutes"], 45)
         self.study.start("learn", [TARGET])
         finish_verified(self.study, "refreshed policy lesson")
 

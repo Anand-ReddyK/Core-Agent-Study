@@ -17,24 +17,42 @@ class DashboardMixin:
             if timestamp is None:
                 continue
             event_type = event.get("type")
+            data = event.get("data") or {}
             seconds = 0
+            overrun = 0
+            paused = 0
+            idle = 0
             if event_type == "session_finish":
-                seconds = int(event.get("data", {}).get("active_seconds") or 0)
-                seconds = corrections.get(event.get("session_id"), seconds)
+                raw_seconds = int(data.get("active_seconds") or 0)
+                seconds = int(corrections.get(event.get("session_id"), raw_seconds))
+                effective_hard = data.get("effective_hard_limit_seconds")
+                if isinstance(effective_hard, (int, float)):
+                    overrun = max(0, seconds - int(effective_hard))
+                else:
+                    overrun = int(data.get("overrun_seconds") or 0)
+                paused = int(data.get("paused_seconds") or 0)
+                idle = int(data.get("idle_seconds") or 0)
             elif event_type == "external_study":
-                seconds = int(event.get("data", {}).get("minutes") or 0) * 60
-                seconds = corrections.get(event.get("session_id"), seconds)
-            is_assessment = event_type == "assessment" and (event.get("data") or {}).get("context") != "diagnostic"
+                seconds = int(data.get("minutes") or 0) * 60
+                seconds = int(corrections.get(event.get("session_id"), seconds))
+            active_learning = max(0, seconds - overrun)
+            is_assessment = event_type == "assessment" and data.get("context") != "diagnostic"
             if seconds <= 0 and not is_assessment:
                 continue
             day = timestamp.astimezone().date().isoformat()
             entry = daily.setdefault(day, {
                 "date": day, "learn_seconds": 0, "revise_seconds": 0,
                 "interview_seconds": 0, "assessments": 0,
+                "active_learning_seconds": 0, "overrun_seconds": 0,
+                "paused_seconds": 0, "idle_seconds": 0,
             })
             if seconds > 0:
                 mode = event.get("mode") if event.get("mode") in {"learn", "revise", "interview"} else "learn"
                 entry[f"{mode}_seconds"] += seconds
+                entry["active_learning_seconds"] += active_learning
+                entry["overrun_seconds"] += overrun
+                entry["paused_seconds"] += paused
+                entry["idle_seconds"] += idle
             if is_assessment:
                 entry["assessments"] += 1
         return [daily[day] for day in sorted(daily)]
@@ -74,14 +92,52 @@ class DashboardMixin:
             item["path"] for item in self.trusted_artifacts()
             if str(item.get("path", "")).startswith("artifacts/lessons/")
         )
+        daily = self.dashboard_daily_activity()
+        time_summary = {
+            "active_learning_seconds": sum(int(item.get("active_learning_seconds", 0) or 0) for item in daily),
+            "overrun_seconds": sum(int(item.get("overrun_seconds", 0) or 0) for item in daily),
+            "paused_seconds": sum(int(item.get("paused_seconds", 0) or 0) for item in daily),
+            "idle_seconds": sum(int(item.get("idle_seconds", 0) or 0) for item in daily),
+            "active_seconds": sum(
+                int(item.get("learn_seconds", 0) or 0)
+                + int(item.get("revise_seconds", 0) or 0)
+                + int(item.get("interview_seconds", 0) or 0)
+                for item in daily
+            ),
+        }
+        current_payload = self.current_session_pointer().get("active")
+        if current_payload:
+            session = self.current_session()
+            if session:
+                pacing_status = self.pacing_status(session)
+                current_payload = {
+                    **current_payload,
+                    "mode": session.get("mode"),
+                    "status": session.get("status"),
+                    "targets": session.get("targets") or [],
+                    "started_at": session.get("started_at"),
+                    "phase": pacing_status.get("phase"),
+                    "phase_history": pacing_status.get("phase_history") or [],
+                    "budget": pacing_status.get("budget"),
+                    "extensions": pacing_status.get("extensions") or [],
+                    "overload": pacing_status.get("overload"),
+                    "prerequisite_repair": pacing_status.get("prerequisite_repair"),
+                    "legacy_unphased": bool(pacing_status.get("legacy")),
+                    "pacing_label": pacing_status.get("label"),
+                    "pacing": pacing_status,
+                }
         return {
             "generated_at": iso(now_utc()), "target": self.policy["default_target"],
             "subjects": subjects, "subtopics": topics, "suggestions": self.suggestions(),
-            "anomalies": self.anomalies(), "activity": activity[-limit:], "daily_activity": self.dashboard_daily_activity(),
+            "anomalies": self.anomalies(), "activity": activity[-limit:], "daily_activity": daily,
+            "time_summary": time_summary,
             "time_corrections": self.time_corrections(),
-            "policy": {"idle_gap_minutes": self.policy.get("session", {}).get("idle_gap_minutes")},
+            "policy": {
+                "idle_gap_minutes": self.policy.get("session", {}).get("idle_gap_minutes"),
+                "pacing": self.policy.get("pacing", {}),
+            },
             "artifacts": lessons, "source_links": self.source_links(),
-            "current_session": self.current_session_pointer().get("active"),
+            "current_session": current_payload,
             "content_status_counts": content_counts,
             "open_findings": open_findings,
         }
@@ -122,5 +178,23 @@ class DashboardMixin:
                 f"Prepared={'pass' if summary['prepared_passed'] else 'not passed'}"
             )
         current = self.current_session()
-        lines.append(f"Active session: {current['id']} ({current['status']})" if current else "Active session: none")
+        if current:
+            session_line = f"Active session: {current['id']} ({current['status']})"
+            pacing = self.pacing_status(current)
+            if pacing.get("legacy"):
+                session_line += " · pacing: legacy/unphased"
+            else:
+                budget = pacing.get("budget") or {}
+                session_line += (
+                    f" · phase: {pacing.get('phase')} · engaged {budget.get('engaged_seconds', 0)}s"
+                    f"/{budget.get('effective_hard_limit_seconds', 0)}s"
+                    f" · overrun {budget.get('overrun_seconds', 0)}s"
+                    f" · extensions {budget.get('extensions_count', 0)}/{budget.get('max_extensions', 0)}"
+                )
+                overload = pacing.get("overload") or {}
+                if overload.get("active"):
+                    session_line += " · overload: consolidation"
+            lines.append(session_line)
+        else:
+            lines.append("Active session: none")
         return "\n".join(lines)

@@ -11,6 +11,7 @@ from .dashboard import DashboardMixin
 from .glossary import GlossaryMixin
 from .glossary_render import GlossaryRenderMixin
 from .knowledge_packs import KnowledgePackMixin
+from .pacing import PacingMixin
 from .preflight import PreflightMixin
 from .readiness import ReadinessMixin
 from .recorder import RecorderMixin
@@ -22,6 +23,7 @@ from .verification import VerificationMixin
 class Study(
     ReadinessMixin,
     KnowledgePackMixin,
+    PacingMixin,
     SourceMixin,
     StorageMixin,
     VerificationMixin,
