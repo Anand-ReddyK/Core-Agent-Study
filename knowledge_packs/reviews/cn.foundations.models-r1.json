@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "pack_id": "cn.foundations.models",
+  "revision": 1,
+  "content_digest": "b08922d2a25d1d2396175b15fb1733ccd017d0cc55f5c4ac8c4dc7590b33e554",
+  "reviewer": {
+    "identity": "independent-reviewer:delegate-subagent-cn-models-r1",
+    "kind": "fresh_read_only_agent",
+    "fresh_context": true
+  },
+  "started_at": "2026-12-18T18:40:00Z",
+  "completed_at": "2026-12-18T18:52:00Z",
+  "reviewed_at": "2026-12-18T18:52:00Z",
+  "decision": "approve",
+  "summary": "Independent fresh read-only review of knowledge pack cn.foundations.models r1 against source registry record CNP3 (active, fresh, technical_semantics/coverage) and the four cited CNP3 third-edition pages fetched live (referencemodels, transport, http, lan). Digest matches b08922d2a25d1d2396175b15fb1733ccd017d0cc55f5c4ac8c4dc7590b33e554; research validate passes with no errors; pack outcomes and prerequisites match curriculum verbatim. All 14 claims, explanations, concepts, misconceptions, and assessment prompts are supported by the fetched text: CNP3's five-layer simplified-OSI model and layer responsibilities/data units, OSI seven-layer expansion of Session/Presentation/Application, RFC 1122 four-layer TCP/IP model (Application, Transport, Internet, Link), model mapping, port addressing vs host addressing, cross-layer encapsulation/service stack, and Ethernet/802.11/HTTP examples. All section anchors exist in fetched HTML. Licence notes correctly reflect the third-edition preface (CC BY) and chapter source headers (CC BY for referencemodels/http/lan, CC BY-SA for transport); excerpts[] is empty and explanations are original. No open high/medium findings; approved.",
+  "checks": [
+    {
+      "id": "technical_truth",
+      "passed": true,
+      "notes": "Fetched all four cited CNP3 pages and verified every claim, explanation, concept, misconception, and assessment expected point. Confirmed exact source support for: five-layer model described as simplified OSI; Physical bits/unreliable service; Datalink frames directly connected hosts; Network packets via routers; Transport flow identification with TCP reliable connection-oriented bytestream and UDP unreliable connectionless; Application ADU/SDU; data-unit terminology list; encapsulation nesting (transport.html Connectionless transport paragraph plus referencemodels Network/Datalink primitives); transport improves network service for applications; RFC 1122 four layers with Internet equivalent to Network and Link combining Physical+Datalink; OSI X.200 seven layers with Session/Presentation/Application roles (including recovering from abrupt transport release); port numbers as additional transport-layer addressing; Ethernet/802.11 datalink technologies; HTTP above bytestream service. No unsupported extrapolation, implementation-specific defaults, performance/exclusivity claims, or unsupported quantitative statements."
+    },
+    {
+      "id": "locators",
+      "passed": true,
+      "notes": "Every claim has at least one CNP3 locator using a registered CNP3 URL, valid section title, existing anchor, and accurate paragraph description. Verified anchors in fetched HTML: #the-reference-models, #the-five-layers-reference-model, #the-physical-layer, #the-datalink-layer, #the-network-layer, #the-transport-layer, #the-application-layer, #the-tcp-ip-reference-model, #the-osi-reference-model, #connectionless-transport, #datalink-layer-technologies, #the-hypertext-transfer-protocol. Verified quoted opening phrases ('To exchange data, the transport protocol encapsulates...', 'Compared to the connectionless network layer service...') appear at the cited sections. Section heading '802.11 wireless networks' confirmed on lan.html despite its anchor being #wireless-networks (claim does not assert that anchor)."
+    },
+    {
+      "id": "scope_version",
+      "passed": true,
+      "notes": "Registry CNP3 is active, fresh, authoritative_textbook with capabilities technical_semantics and coverage, topics including networking principles and protocols, general implementation scope, stable third edition preferred over fourth-edition draft. Pack cites only CNP3 with claim_type technical_semantics in declared subject/topic scope; automated claim-support validation passes. Version_scope correctly identifies third edition (fetched index title confirms third edition) and explicitly excludes implementation-specific defaults, performance, and proprietary internals. No conflicting sources cited; conflict_resolutions appropriately empty."
+    },
+    {
+      "id": "licence_excerpts",
+      "passed": true,
+      "notes": "excerpts[] is empty; all explanations/claims are original project-written prose. Verified licence assertions against CNP3 preface and CNP3/ebook source headers: third-edition book released under CC BY (preface links CC BY 3.0), referencemodels.rst/protocols/http.rst/protocols/lan.rst carry CC BY 3.0 notices, principles/transport.rst carries CC BY-SA 3.0 notice. Pack licence_notes accurately notes CC BY/CC BY-SA and attribution preservation. Short quoted opening phrases used only inside locator descriptions are attributed by source_id/url/section and do not constitute standalone stored excerpts."
+    },
+    {
+      "id": "outcomes_claims",
+      "passed": true,
+      "notes": "Pack outcomes match curriculum.json cn.foundations.models verbatim: interview_ready 'Name layers, responsibilities, and example protocols while distinguishing teaching and implementation models.'; prepared 'Map an unfamiliar failure or protocol operation to the relevant layer and explain cross-layer interactions.'; prerequisites [] matches. Core concepts cover both outcomes (five-layer stack, OSI vs TCP/IP mapping, prepared failure/cross-layer reasoning). Assessment prompts cover every outcome with expected points grounded in pack claims: OSI/TCP/IP/CNP3 mapping and examples; multiple-model distinction; prepared failure mapping (i-v) and cross-layer encapsulation. Expected points correctly avoid inventing Session/Presentation data units not given by CNP3; prompt 1's request for data units on all seven OSI layers is answered by expected points with units only where the cited model names them. No expected point exceeds supported claims."
+    },
+    {
+      "id": "misconceptions",
+      "passed": true,
+      "notes": "All five misconceptions state the wrong model and a precise correction grounded in CNP3: OSI vs TCP/IP relatedness (not speculative); port refusal as Transport not Session (ports are transport addressing; Session handles dialogue/session connections; TCP/IP has no separate Session layer); network address identifying host not application (ports add application addressing); frame vs packet vs segment distinctions with encapsulation; TCP/IP four layers rather than seven. No overclaims or contradictions with claims/explanations."
+    }
+  ],
+  "findings": []
+}

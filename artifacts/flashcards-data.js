@@ -1,6 +1,6 @@
 window.FLASHCARDS_DATA = {
  "schema_version": 1,
- "generated_at": "2026-12-17T11:34:29Z",
+ "generated_at": "2026-12-18T19:07:36Z",
  "title": "CS Core Fresher Interview Curriculum",
  "subjects": [
   {
@@ -995,12 +995,12 @@ window.FLASHCARDS_DATA = {
    "lapses": 0
   },
   "cn.foundations.models": {
-   "mastery": 0.8219,
-   "confidence": 0.0,
-   "last_score": 2.5,
-   "last_assessed_at": "2026-12-11T11:35:40Z",
+   "mastery": 1.1789,
+   "confidence": 0.0581,
+   "last_score": 2.0,
+   "last_assessed_at": "2026-12-18T18:39:59Z",
    "recall_streak": 0,
-   "lapses": 1
+   "lapses": 4
   },
   "cn.foundations.devices": {
    "mastery": 0.0,

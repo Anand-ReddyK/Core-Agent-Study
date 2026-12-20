@@ -2,6 +2,778 @@
   "schema_version": 1,
   "packs": [
     {
+      "pack_id": "cn.foundations.models",
+      "target": "cn.foundations.models",
+      "title": "OSI and TCP/IP models (CNP3 third edition research pack)",
+      "active_revision": 1,
+      "latest_revision": 1,
+      "status": "active",
+      "created_at": "2026-12-18T18:49:25Z",
+      "updated_at": "2026-12-18T18:52:39Z",
+      "published_by": "maintainer:anand",
+      "publish_reason": "Independent fresh read-only review approved CNP3-grounded pack r1; maintainer authorized publication to unblock trusted revise/learn for cn.foundations.models.",
+      "revisions": [
+        {
+          "schema_version": 1,
+          "pack_id": "cn.foundations.models",
+          "target": "cn.foundations.models",
+          "title": "OSI and TCP/IP models (CNP3 third edition research pack)",
+          "author": "agent:study-research",
+          "version_scope": "General networking reference-model semantics from Computer Networking: Principles, Protocols and Practice, third edition (CNP3 reference-models, transport, HTTP, and datalink-technology chapters, accessed 2026-12-18). Covers conceptual layer models and protocol examples; it does not assert implementation-specific defaults, performance behavior, or proprietary stack internals. Re-verify if CNP3 source scope changes or before valid_until.",
+          "valid_until": "2027-12-18",
+          "licence_notes": "Project-written reviewed explanations and structured claims are original. CNP3 is an open textbook by Olivier Bonaventure under CC BY; chapter source files carry CC BY or CC BY-SA notices. No verbatim excerpts are stored; locators point to the cited sections. Preserve the applicable CC BY/CC BY-SA attribution when reusing source material.",
+          "sources": [
+            "CNP3"
+          ],
+          "outcomes": {
+            "interview_ready": "Name layers, responsibilities, and example protocols while distinguishing teaching and implementation models.",
+            "prepared": "Map an unfamiliar failure or protocol operation to the relevant layer and explain cross-layer interactions."
+          },
+          "prerequisites": [],
+          "related_targets": [],
+          "dependencies": [],
+          "claims": [
+            {
+              "claim_id": "C-FIVE-LAYER-MODEL",
+              "statement": "CNP3 uses a five-layer reference model—Physical, Datalink, Network, Transport, and Application—and describes it as a simplified version of the OSI reference model.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The reference models",
+                  "anchor": "#the-reference-models",
+                  "paragraph": "Opening paragraph: network researchers proposed reference models to describe network protocols and services; OSI was probably the most influential, and the book's reference model is a simplified version of the OSI reference model."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The five layers reference model",
+                  "anchor": "#the-five-layers-reference-model",
+                  "paragraph": "Opening sentence and figure: the reference model is divided into five layers—Physical, Datalink, Network, Transport, and Application."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-PHYSICAL-LAYER",
+              "statement": "The Physical layer transfers an electrical or optical signal between directly connected devices over a physical medium; its unit of information is the bit, and its service is usually unreliable because it may change a bit's value or deliver more or fewer bits than sent.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Physical layer",
+                  "anchor": "#the-physical-layer",
+                  "paragraph": "Opening paragraphs: two communicating devices are linked through a physical medium carrying an electrical or optical signal; the Physical layer exchanges bits and is usually unreliable because it may change a bit value (e.g., due to electromagnetic interference), deliver more bits, or deliver fewer bits than the sender sent."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-DATALINK-LAYER",
+              "statement": "The Datalink layer builds on the physical layer and lets hosts directly connected through the physical layer exchange information; the unit exchanged is a frame, a finite sequence of bits, and some Datalink layers provide reliable delivery while others do not.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Datalink layer",
+                  "anchor": "#the-datalink-layer",
+                  "paragraph": "Opening paragraph: the Datalink layer builds on the service provided by the underlying physical layer and allows two hosts directly connected through the physical layer to exchange information; the unit exchanged is a frame, a finite sequence of bits; some datalink layers are connection-oriented or connectionless and some provide reliable delivery while others do not guarantee it."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-NETWORK-LAYER",
+              "statement": "The Network layer lets hosts not attached to the same physical medium exchange information: network entities exchange packets, which are transported inside one or more frames and usually pass through intermediate routers from origin to destination.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Network layer",
+                  "anchor": "#the-network-layer",
+                  "paragraph": "Opening paragraph: the network layer is built above the datalink layer and lets hosts not attached to the same physical medium exchange information; network layer entities exchange packets, a packet is a finite sequence of bytes transported inside one or more frames and usually passes through several intermediate routers from origin to destination."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-TRANSPORT-LAYER",
+              "statement": "The Transport layer identifies and distinguishes communication flows between two hosts and exchanges segments; TCP provides a reliable connection-oriented byte-stream transport service, and UDP provides an unreliable connectionless transport service.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Transport layer",
+                  "anchor": "#the-transport-layer",
+                  "paragraph": "Opening paragraphs: the network layer enables hosts to reach each other, but different communication flows between the same hosts need to be distinguished; identifying a communication flow between two hosts is the task of the transport layer, whose entities exchange segments; TCP provides a reliable connection-oriented bytestream service and UDP an unreliable connection-less service."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-APPLICATION-LAYER",
+              "statement": "The Application layer includes the mechanisms and data structures necessary for applications and exchanges Application Data Units (ADUs) or generic Service Data Units (SDUs).",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Application layer",
+                  "anchor": "#the-application-layer",
+                  "paragraph": "Opening paragraph: the Application layer includes all mechanisms and data structures necessary for applications; Application Data Unit (ADU) or generic Service Data Unit (SDU) denotes the data exchanged between two application-layer entities."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-DATA-UNIT-NAMES",
+              "statement": "The model names the information exchanged at each layer: physical layer entities exchange bits, datalink entities frames, network entities packets, transport entities segments, and application entities SDUs/ADUs.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Application layer",
+                  "anchor": "#the-application-layer",
+                  "paragraph": "Bulleted terminology list after the Application layer figure: physical layer entities exchange bits; datalink layer entities exchange frames; network layer entities exchange packets; transport layer entities exchange segments; application layer entities exchange SDUs."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-CROSS-LAYER-ENCAPSULATION",
+              "statement": "Cross-layer encapsulation nests data units: a transport protocol encapsulates the application SDU inside a segment, the network layer encapsulates the segment inside a packet, the packet is encapsulated inside a frame at the datalink layer, and the frame is carried as bits over the physical medium.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "protocols"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "prepared",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/transport.html",
+                  "section": "Connectionless transport",
+                  "anchor": "#connectionless-transport",
+                  "paragraph": "Paragraph beginning 'To exchange data, the transport protocol encapsulates the SDU produced by its user inside a segment': the transport segment is encapsulated by the network layer into a packet with a network header, and the packet is then encapsulated into a frame for datalink transmission."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Network layer",
+                  "anchor": "#the-network-layer",
+                  "paragraph": "Opening paragraph: a packet is a finite sequence of bytes transported by the datalink layer inside one or more frames."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Datalink layer",
+                  "anchor": "#the-datalink-layer",
+                  "paragraph": "Paragraph on primitives: when the datalink layer transmits a frame it issues Data.request primitives to the underlying physical layer for the bits in the frame, and the physical layer converts the bits into an electromagnetic or optical signal over the medium."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-LAYER-SERVICE-STACK",
+              "statement": "The layers form a service stack: the Datalink layer builds on the Physical layer, the Network layer is built above the Datalink layer, and the Transport layer improves the network-layer service to make it usable by applications.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "prepared",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Datalink layer",
+                  "anchor": "#the-datalink-layer",
+                  "paragraph": "Opening sentence: the Datalink layer builds on the service provided by the underlying physical layer."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The Network layer",
+                  "anchor": "#the-network-layer",
+                  "paragraph": "Opening sentences: the network layer is built above the datalink layer to exchange information between hosts that are not attached to the same physical medium."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/transport.html",
+                  "section": "The transport layer",
+                  "anchor": "#the-transport-layer",
+                  "paragraph": "Opening paragraphs: the network layer ensures hop-by-hop packet delivery and provides a service to the upper layer; in practice the transport layer improves the service provided by the network layer to make it usable by applications."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-TCPIP-MODEL",
+              "statement": "RFC 1122, which defines requirements for Internet hosts, describes four TCP/IP layers—Application, Transport, Internet (equivalent to the network layer of the reference model), and Link (combining physical and datalink functions); CNP3 notes that the TCP/IP community documented architecture goals after deployment and that this model is close to the book's five-layer model.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The TCP/IP reference model",
+                  "anchor": "#the-tcp-ip-reference-model",
+                  "paragraph": "Section text: the TCP/IP community did not define a detailed reference model and documented architecture goals after deployment; RFC 1122 mentions four layers—Application, Transport, Internet (equivalent to the reference model's network layer), and Link (combining the physical and datalink functions of the five-layer model); the model is very close to the book's five layers."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-OSI-MODEL",
+              "statement": "The OSI reference model defined in X.200 divides networking into seven layers: four lower layers similar to the five-layer model, plus Session (organizes/synchronizes dialogue, manages presentation-layer data exchange, and hides transport-connection failures through session connections), Presentation (provides a common representation of transferred data, with ASN.1 as an example), and Application (mechanisms not fitting Session or Presentation).",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The OSI reference model",
+                  "anchor": "#the-osi-reference-model",
+                  "paragraph": "Section text: compared with the five-layer reference model, OSI (defined in X.200) has seven layers; the four lower layers are similar, while the application portion is divided into Session, Presentation, and Application. Session organizes/synchronizes dialogue and manages data exchange of presentation entities, hides possible failures of transport-level connections, and provides session-connection establishment, in-order data exchange, and orderly release. Presentation handles different data representations by providing a common representation (ASN.1 was designed for it). Application contains mechanisms that fit neither Presentation nor Session and was divided into generic service elements."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-MODEL-MAPPING",
+              "statement": "Comparing the models: the OSI lower four layers align with the five-layer reference model's lower four; OSI Session, Presentation, and Application correspond to the single Application layer of the five-layer model and TCP/IP; TCP/IP's four layers are Application, Transport, Internet (equivalent to Network), and Link (combining Physical and Datalink functions).",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "networking principles"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The TCP/IP reference model",
+                  "anchor": "#the-tcp-ip-reference-model",
+                  "paragraph": "Section text: RFC 1122's four TCP/IP layers are Application, Transport, Internet (equivalent to the network layer), and Link (combining physical and datalink functions of the five-layer reference model)."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The OSI reference model",
+                  "anchor": "#the-osi-reference-model",
+                  "paragraph": "Section text: OSI has seven layers with four lower layers similar to the five-layer model; OSI refines the application portion into Session, Presentation, and Application."
+                },
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                  "section": "The five layers reference model",
+                  "anchor": "#the-five-layers-reference-model",
+                  "paragraph": "Opening sentence and figure: the five-layer reference model has Application at the top, above Transport, Network, Datalink, and Physical."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-PORT-NUMBERS",
+              "statement": "A network-layer address identifies a host but is not sufficient to distinguish applications running on that host; Transport-layer port numbers provide the additional addressing used to contact a server process.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "protocols"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/principles/transport.html",
+                  "section": "Connectionless transport",
+                  "anchor": "#connectionless-transport",
+                  "paragraph": "Paragraph beginning 'Compared to the connectionless network layer service': when a client wants to contact a particular application on a server, an additional addressing mechanism is required; the network layer address identifies a host but does not differentiate applications running on that host, while port numbers provide that additional addressing, and a server application registers the port number clients use to contact the server process."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-EXAMPLE-DATALINK",
+              "statement": "CNP3's Datalink layer technologies chapter reviews several datalink-layer technologies, including Ethernet and 802.11 wireless networks.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "protocols"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/protocols/lan.html",
+                  "section": "Datalink layer technologies",
+                  "anchor": "#datalink-layer-technologies",
+                  "paragraph": "Opening paragraph: the chapter reviews the key characteristics of several datalink layer technologies; its section headings include Ethernet and 802.11 wireless networks."
+                }
+              ]
+            },
+            {
+              "claim_id": "C-EXAMPLE-HTTP",
+              "statement": "HTTP is an application protocol that runs above the bytestream transport service: clients send requests and servers return responses.",
+              "claim_type": "technical_semantics",
+              "scope": {
+                "subject": "cn",
+                "topic": "protocols"
+              },
+              "source_ids": [
+                "CNP3"
+              ],
+              "outcome": "interview_ready",
+              "locators": [
+                {
+                  "source_id": "CNP3",
+                  "url": "https://beta.computer-networking.info/syllabus/default/protocols/http.html",
+                  "section": "The HyperText Transfer Protocol",
+                  "anchor": "#the-hypertext-transfer-protocol",
+                  "paragraph": "Paragraph describing HTTP: HTTP is a text-based protocol; the client sends a request and the server returns a response; HTTP runs above the bytestream service. The preceding URI discussion notes that schemes such as http identify the application-layer protocol used to retrieve a document."
+                }
+              ]
+            }
+          ],
+          "explanations": [
+            {
+              "explanation_id": "exp:models-and-mapping",
+              "title": "OSI, the five-layer reference model, and TCP/IP",
+              "layer": "core",
+              "text": "Reference models give networking a vocabulary for responsibilities and failures. CNP3 uses a five-layer reference model—Physical, Datalink, Network, Transport, and Application—and explicitly describes it as a simplified version of the seven-layer OSI reference model. OSI keeps the lower four layers similar and refines the application portion into Session (organizing and synchronizing dialogues, managing session connections, and hiding transport-connection failures), Presentation (providing a common representation of data, such as ASN.1), and Application (remaining application mechanisms). In contrast, RFC 1122 describes four TCP/IP layers: Application, Transport, Internet (equivalent to the network layer), and Link (combining the physical and datalink functions). Thus OSI's Session, Presentation, and Application functions map to the single Application layer of the five-layer and TCP/IP models; OSI Transport maps to Transport; OSI Network maps to TCP/IP Internet; and OSI Data Link plus Physical map to TCP/IP Link, or remain separate in the five-layer reference model.",
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-OSI-MODEL",
+                "C-TCPIP-MODEL",
+                "C-MODEL-MAPPING",
+                "C-APPLICATION-LAYER"
+              ],
+              "outcomes": [
+                "interview_ready",
+                "prepared"
+              ]
+            },
+            {
+              "explanation_id": "exp:layer-responsibilities",
+              "title": "Layer responsibilities, data units, and examples",
+              "layer": "core",
+              "text": "Each layer solves a different communication problem. The Physical layer carries bits as an electrical or optical signal over a medium; its bit service is usually unreliable (it may change bits or deliver more or fewer bits). The Datalink layer builds on that service to exchange frames between directly connected hosts; Ethernet and 802.11 wireless networks are examples of datalink-layer technologies. The Network layer lets hosts on different networks exchange packets, which are carried inside frames and routed through intermediate routers. The Transport layer identifies communication flows between hosts and exchanges segments; TCP provides a reliable connection-oriented byte-stream service while UDP provides an unreliable connectionless service, and port numbers distinguish applications running on a host. The Application layer contains the mechanisms and data structures applications need, exchanging SDUs/ADUs; HTTP is an example application protocol that runs above the bytestream transport service. The layer data units—bits, frames, packets, segments, and SDUs/ADUs—are vocabularies for the same nested communication stack, not interchangeable names.",
+              "claim_ids": [
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-APPLICATION-LAYER",
+                "C-DATA-UNIT-NAMES",
+                "C-PORT-NUMBERS",
+                "C-EXAMPLE-DATALINK",
+                "C-EXAMPLE-HTTP"
+              ],
+              "outcomes": [
+                "interview_ready",
+                "prepared"
+              ]
+            },
+            {
+              "explanation_id": "exp:failure-mapping-and-cross-layer",
+              "title": "Mapping failures and cross-layer interactions",
+              "layer": "supporting",
+              "text": "To map a symptom to a layer, ask what service failed. A medium or signal problem that changes bits is Physical; a problem exchanging information with a directly connected host is Datalink; failure to reach a host on another network through routers is Network; failure to distinguish or reach a particular application/process on a reachable host is Transport, where port numbers supplement the host-identifying network address; failure to organize or recover an application dialogue can be attributed to OSI Session; a disagreement about data representation can be attributed to OSI Presentation; and application-specific semantics belong to Application. The layers are not independent in practice: the Datalink layer builds on Physical bits, Network packets travel inside Datalink frames, Transport segments travel inside Network packets, and the Transport layer improves the network service for applications. Encapsulation therefore nests an application SDU inside a segment, segment inside a packet, packet inside a frame, and frame inside physical bits. In TCP/IP, OSI Session, Presentation, and Application concerns are grouped into the single Application layer.",
+              "claim_ids": [
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-OSI-MODEL",
+                "C-PORT-NUMBERS",
+                "C-CROSS-LAYER-ENCAPSULATION",
+                "C-LAYER-SERVICE-STACK",
+                "C-MODEL-MAPPING"
+              ],
+              "outcomes": [
+                "prepared"
+              ]
+            }
+          ],
+          "core_concepts": [
+            {
+              "concept_id": "pack:models:five-layer-stack",
+              "title": "Five-layer reference model and layer responsibilities",
+              "statement": "The five-layer reference model is Physical (bits over a medium), Datalink (frames between directly connected hosts), Network (packets routed across networks), Transport (segments and communication flows between hosts, with TCP/UDP), and Application (application mechanisms exchanging SDUs/ADUs); each layer builds on the service below.",
+              "layer": "core",
+              "outcome": "interview_ready",
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-APPLICATION-LAYER",
+                "C-DATA-UNIT-NAMES",
+                "C-LAYER-SERVICE-STACK"
+              ]
+            },
+            {
+              "concept_id": "pack:models:osi-vs-tcpip",
+              "title": "OSI seven layers versus TCP/IP four layers",
+              "statement": "OSI is a seven-layer reference model whose application portion splits into Session, Presentation, and Application; RFC 1122's TCP/IP model has four layers—Application, Transport, Internet (equivalent to Network), and Link (combining Physical and Datalink); CNP3's five-layer model is a simplified OSI teaching/reference model close to TCP/IP.",
+              "layer": "core",
+              "outcome": "interview_ready",
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-OSI-MODEL",
+                "C-TCPIP-MODEL",
+                "C-MODEL-MAPPING"
+              ]
+            },
+            {
+              "concept_id": "pack:models:prepared-failure-cross-layer",
+              "title": "Prepared: failure mapping and cross-layer reasoning",
+              "statement": "Map an unfamiliar failure symptom to the layer whose service failed, distinguish host addressing from process/application addressing, and explain the nested cross-layer encapsulation and dependencies among application SDUs, transport segments, network packets, datalink frames, and physical bits.",
+              "layer": "supporting",
+              "outcome": "prepared",
+              "claim_ids": [
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-APPLICATION-LAYER",
+                "C-OSI-MODEL",
+                "C-PORT-NUMBERS",
+                "C-CROSS-LAYER-ENCAPSULATION",
+                "C-LAYER-SERVICE-STACK",
+                "C-MODEL-MAPPING"
+              ]
+            }
+          ],
+          "deferred_concepts": [
+            {
+              "concept_id": "pack:models:deferred-protocol-internals",
+              "title": "Protocol internals and algorithm details",
+              "statement": "Detailed TCP/UDP state machines, header formats, routing algorithms, error-detection codes, and specific protocol performance trade-offs.",
+              "reason": "These belong to later protocol-specific subtopics; the OSI/TCP/IP models target only needs layer responsibilities, data-unit vocabulary, model mapping, and failure/cross-layer reasoning at the Safe Target.",
+              "claim_ids": [
+                "C-TRANSPORT-LAYER",
+                "C-CROSS-LAYER-ENCAPSULATION"
+              ]
+            }
+          ],
+          "misconceptions": [
+            {
+              "misconception_id": "mis:osi-speculative",
+              "misconception": "OSI is a speculative model unrelated to the models actually used, while TCP/IP is the only real reference model.",
+              "correction": "OSI is an influential seven-layer reference model and the basis for ISO standardization; CNP3's five-layer model is explicitly a simplified version of OSI, and RFC 1122's four-layer TCP/IP model is close to that five-layer model, with its Link layer combining the physical and datalink functions. The models are related ways of organizing the same networking responsibilities.",
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-OSI-MODEL",
+                "C-TCPIP-MODEL",
+                "C-MODEL-MAPPING"
+              ],
+              "source_ids": [
+                "CNP3"
+              ]
+            },
+            {
+              "misconception_id": "mis:port-failure-session",
+              "misconception": "A connection refused because no process is listening on a port is a Session-layer failure, because the Session layer manages application connections.",
+              "correction": "Port numbers are Transport-layer addressing: a network-layer address identifies a host, while port numbers distinguish applications/processes on that host and identify communication flows between hosts. The OSI Session layer organizes and synchronizes dialogues, manages session connections, and hides transport-connection failures; it does not own port addressing, and TCP/IP has no separate Session layer. A refusal to connect to a port is a Transport-layer failure.",
+              "claim_ids": [
+                "C-PORT-NUMBERS",
+                "C-TRANSPORT-LAYER",
+                "C-OSI-MODEL"
+              ],
+              "source_ids": [
+                "CNP3"
+              ]
+            },
+            {
+              "misconception_id": "mis:network-address-identifies-app",
+              "misconception": "The network-layer address alone identifies which application or process on a host should receive data.",
+              "correction": "The network-layer address identifies a host, not an individual application on that host. Transport-layer port numbers provide additional addressing for applications, and a server application registers a port number that clients use to contact the server process.",
+              "claim_ids": [
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-PORT-NUMBERS"
+              ],
+              "source_ids": [
+                "CNP3"
+              ]
+            },
+            {
+              "misconception_id": "mis:frame-is-packet",
+              "misconception": "Frame and packet are interchangeable names for the same data unit.",
+              "correction": "The models use distinct names for different units: datalink-layer entities exchange frames between directly connected hosts, network-layer entities exchange packets (which are transported inside one or more frames), and transport-layer entities exchange segments (which travel inside packets). Encapsulation nests an application SDU inside a segment, a segment inside a packet, a packet inside a frame, and a frame as bits on the physical medium.",
+              "claim_ids": [
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-DATA-UNIT-NAMES",
+                "C-CROSS-LAYER-ENCAPSULATION"
+              ],
+              "source_ids": [
+                "CNP3"
+              ]
+            },
+            {
+              "misconception_id": "mis:tcpip-has-seven-layers",
+              "misconception": "TCP/IP has seven layers with separate Session and Presentation layers like OSI.",
+              "correction": "RFC 1122 describes the TCP/IP model with four layers—Application, Transport, Internet, and Link. TCP/IP groups the OSI Session, Presentation, and Application concerns into its single Application layer; TCP/IP's Link layer combines functions that the five-layer reference model splits into Datalink and Physical.",
+              "claim_ids": [
+                "C-TCPIP-MODEL",
+                "C-OSI-MODEL",
+                "C-MODEL-MAPPING"
+              ],
+              "source_ids": [
+                "CNP3"
+              ]
+            }
+          ],
+          "assessment_prompts": [
+            {
+              "prompt_id": "prompt:interview-layers-and-mapping",
+              "outcome": "interview_ready",
+              "prompt": "Name the seven OSI layers bottom-up. For each layer, give its main responsibility and the data unit exchanged at that layer, then map the layers onto the four-layer TCP/IP model from RFC 1122 and explain how CNP3's five-layer reference model relates to both models. Include example protocols or technologies where relevant.",
+              "expected_points": [
+                "OSI bottom-up: Physical, Datalink, Network, Transport, Session, Presentation, Application.",
+                "Physical carries bits over a medium (usually unreliable bit service); Datalink exchanges frames between directly connected hosts; Network exchanges packets routed across networks; Transport identifies communication flows between hosts and exchanges segments; Session organizes/synchronizes dialogue and manages session connections; Presentation provides a common data representation; Application contains application mechanisms and exchanges SDUs/ADUs.",
+                "TCP/IP four layers: Application, Transport, Internet (equivalent to Network), Link (combines Physical and Datalink functions); OSI Session, Presentation, and Application group into the single Application layer.",
+                "CNP3's five-layer model (Physical, Datalink, Network, Transport, Application) is a simplified OSI reference model and is close to the four-layer TCP/IP model.",
+                "Examples: TCP (reliable connection-oriented byte stream) and UDP (unreliable connectionless) at Transport; HTTP as an application protocol above the bytestream service; Ethernet and 802.11 wireless networks as datalink technologies."
+              ],
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-APPLICATION-LAYER",
+                "C-DATA-UNIT-NAMES",
+                "C-TCPIP-MODEL",
+                "C-OSI-MODEL",
+                "C-MODEL-MAPPING",
+                "C-EXAMPLE-DATALINK",
+                "C-EXAMPLE-HTTP"
+              ]
+            },
+            {
+              "prompt_id": "prompt:interview-model-distinction",
+              "outcome": "interview_ready",
+              "prompt": "Explain to someone who knows no networking why there are multiple models: OSI, CNP3's five-layer reference model, and TCP/IP. State what each is, how they map, and give one example of why the layer vocabulary is useful for debugging.",
+              "expected_points": [
+                "OSI is an influential seven-layer reference model; CNP3 uses a simplified five-layer model; TCP/IP is described by RFC 1122 with four layers (Application, Transport, Internet, Link).",
+                "OSI lower four layers are similar to the five-layer model; OSI splits the application portion into Session, Presentation, and Application.",
+                "TCP/IP Internet corresponds to Network; TCP/IP Link combines Physical and Datalink; TCP/IP Application groups Session, Presentation, and Application.",
+                "Layer vocabulary lets you attribute a symptom to the failed service (for example, bit corruption/signal to Physical, host-to-host routing to Network, application/process addressing to Transport)."
+              ],
+              "claim_ids": [
+                "C-FIVE-LAYER-MODEL",
+                "C-OSI-MODEL",
+                "C-TCPIP-MODEL",
+                "C-MODEL-MAPPING",
+                "C-PHYSICAL-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER"
+              ]
+            },
+            {
+              "prompt_id": "prompt:prepared-failure-and-cross-layer",
+              "outcome": "prepared",
+              "prompt": "A request travels from a client to a server through two routers. Explain the encapsulation as it passes down the stack, then map each symptom to the responsible layer and justify it: (i) a wireless signal flips bits on a link; (ii) a router has no path to the destination network; (iii) the server host is reachable but no process is listening on the requested port; (iv) the two hosts disagree on the data representation of a text field; (v) a dialogue must recover after the underlying transport connection is abruptly released. Finally explain one cross-layer dependency and how the four-layer TCP/IP model groups these OSI layers.",
+              "expected_points": [
+                "Encapsulation: application SDU/ADU becomes a transport segment; network layer encapsulates the segment in a packet; datalink layer encapsulates the packet in a frame; physical layer carries frame bits as an electromagnetic or optical signal.",
+                "(i) Physical layer: may change/deliver wrong number of bits (e.g., electromagnetic interference).",
+                "(ii) Network layer: packets are routed across networks through intermediate routers; unreachability/no path is a network-layer routing problem.",
+                "(iii) Transport layer: the network-layer address identifies the host, while transport port numbers distinguish applications/processes on that host; a port refusal is not a Session-layer failure.",
+                "(iv) Presentation layer (OSI): provides a common representation of transferred data; in TCP/IP this is part of the Application layer.",
+                "(v) Session layer (OSI): organizes/synchronizes dialogue and manages session connections that hide transport-level failures; in TCP/IP this is part of the Application layer.",
+                "Cross-layer dependency: Datalink builds on Physical bit service; Network packets travel inside Datalink frames; Transport segments travel inside Network packets; Transport improves the network-layer service for applications. TCP/IP four layers: Application (OSI 5-7), Transport (OSI 4), Internet (OSI 3), Link (OSI 1-2)."
+              ],
+              "claim_ids": [
+                "C-PHYSICAL-LAYER",
+                "C-DATALINK-LAYER",
+                "C-NETWORK-LAYER",
+                "C-TRANSPORT-LAYER",
+                "C-APPLICATION-LAYER",
+                "C-OSI-MODEL",
+                "C-PORT-NUMBERS",
+                "C-CROSS-LAYER-ENCAPSULATION",
+                "C-LAYER-SERVICE-STACK",
+                "C-MODEL-MAPPING",
+                "C-DATA-UNIT-NAMES"
+              ]
+            }
+          ],
+          "visuals": [
+            {
+              "pattern": "side-by-side-layer-comparison",
+              "reason": "Show OSI seven layers next to CNP3's five-layer reference model and RFC 1122's four-layer TCP/IP model so Session/Presentation/Application collapse and Physical plus Datalink grouping are visible."
+            },
+            {
+              "pattern": "nested-encapsulation-stack",
+              "reason": "Show SDU/ADU -> segment -> packet -> frame -> bits nesting and layer boundaries to support failure mapping and cross-layer reasoning."
+            }
+          ],
+          "excerpts": [],
+          "conflict_resolutions": [],
+          "revision": 1,
+          "revision_id": "kpr-cn.foundations.models-r1",
+          "status": "active",
+          "curriculum_fingerprint": "dc3b3c54587537439c08142dc615369c1732444ae9b0d2f4267389ded46f17bc",
+          "source_checksums": {
+            "CNP3": "5dc9dc50f0b09d292acaa17aa7ab1a2b5f78cef0fe23d17795c7ccd7b3de6225"
+          },
+          "content_digest": "b08922d2a25d1d2396175b15fb1733ccd017d0cc55f5c4ac8c4dc7590b33e554",
+          "digest": "757825b94e2f375f47367ec5dbde17b89e469849d7eaf2c554e3b876a439cc37",
+          "created_at": "2026-12-18T18:49:25Z",
+          "reviewed_at": "2026-12-18T18:52:00Z",
+          "published_at": "2026-12-18T18:52:39Z",
+          "superseded_at": null,
+          "status_reason": null,
+          "stale_at": null,
+          "stale_reason": null,
+          "stale_by_correction": null,
+          "review_id": "kprev-c4986cec5805",
+          "review_decision": "approve",
+          "published_by": "maintainer:anand",
+          "publish_reason": "Independent fresh read-only review approved CNP3-grounded pack r1; maintainer authorized publication to unblock trusted revise/learn for cn.foundations.models."
+        }
+      ],
+      "reviews": [
+        {
+          "schema_version": 1,
+          "pack_id": "cn.foundations.models",
+          "revision": 1,
+          "content_digest": "b08922d2a25d1d2396175b15fb1733ccd017d0cc55f5c4ac8c4dc7590b33e554",
+          "reviewer": {
+            "identity": "independent-reviewer:delegate-subagent-cn-models-r1",
+            "kind": "fresh_read_only_agent",
+            "fresh_context": true
+          },
+          "reviewer_identity": "independent-reviewer:delegate-subagent-cn-models-r1",
+          "reviewer_kind": "fresh_read_only_agent",
+          "fresh_context": true,
+          "decision": "approve",
+          "reviewed_at": "2026-12-18T18:52:00Z",
+          "started_at": "2026-12-18T18:40:00Z",
+          "completed_at": "2026-12-18T18:52:00Z",
+          "summary": "Independent fresh read-only review of knowledge pack cn.foundations.models r1 against source registry record CNP3 (active, fresh, technical_semantics/coverage) and the four cited CNP3 third-edition pages fetched live (referencemodels, transport, http, lan). Digest matches b08922d2a25d1d2396175b15fb1733ccd017d0cc55f5c4ac8c4dc7590b33e554; research validate passes with no errors; pack outcomes and prerequisites match curriculum verbatim. All 14 claims, explanations, concepts, misconceptions, and assessment prompts are supported by the fetched text: CNP3's five-layer simplified-OSI model and layer responsibilities/data units, OSI seven-layer expansion of Session/Presentation/Application, RFC 1122 four-layer TCP/IP model (Application, Transport, Internet, Link), model mapping, port addressing vs host addressing, cross-layer encapsulation/service stack, and Ethernet/802.11/HTTP examples. All section anchors exist in fetched HTML. Licence notes correctly reflect the third-edition preface (CC BY) and chapter source headers (CC BY for referencemodels/http/lan, CC BY-SA for transport); excerpts[] is empty and explanations are original. No open high/medium findings; approved.",
+          "checks": [
+            {
+              "id": "technical_truth",
+              "passed": true,
+              "notes": "Fetched all four cited CNP3 pages and verified every claim, explanation, concept, misconception, and assessment expected point. Confirmed exact source support for: five-layer model described as simplified OSI; Physical bits/unreliable service; Datalink frames directly connected hosts; Network packets via routers; Transport flow identification with TCP reliable connection-oriented bytestream and UDP unreliable connectionless; Application ADU/SDU; data-unit terminology list; encapsulation nesting (transport.html Connectionless transport paragraph plus referencemodels Network/Datalink primitives); transport improves network service for applications; RFC 1122 four layers with Internet equivalent to Network and Link combining Physical+Datalink; OSI X.200 seven layers with Session/Presentation/Application roles (including recovering from abrupt transport release); port numbers as additional transport-layer addressing; Ethernet/802.11 datalink technologies; HTTP above bytestream service. No unsupported extrapolation, implementation-specific defaults, performance/exclusivity claims, or unsupported quantitative statements."
+            },
+            {
+              "id": "locators",
+              "passed": true,
+              "notes": "Every claim has at least one CNP3 locator using a registered CNP3 URL, valid section title, existing anchor, and accurate paragraph description. Verified anchors in fetched HTML: #the-reference-models, #the-five-layers-reference-model, #the-physical-layer, #the-datalink-layer, #the-network-layer, #the-transport-layer, #the-application-layer, #the-tcp-ip-reference-model, #the-osi-reference-model, #connectionless-transport, #datalink-layer-technologies, #the-hypertext-transfer-protocol. Verified quoted opening phrases ('To exchange data, the transport protocol encapsulates...', 'Compared to the connectionless network layer service...') appear at the cited sections. Section heading '802.11 wireless networks' confirmed on lan.html despite its anchor being #wireless-networks (claim does not assert that anchor)."
+            },
+            {
+              "id": "scope_version",
+              "passed": true,
+              "notes": "Registry CNP3 is active, fresh, authoritative_textbook with capabilities technical_semantics and coverage, topics including networking principles and protocols, general implementation scope, stable third edition preferred over fourth-edition draft. Pack cites only CNP3 with claim_type technical_semantics in declared subject/topic scope; automated claim-support validation passes. Version_scope correctly identifies third edition (fetched index title confirms third edition) and explicitly excludes implementation-specific defaults, performance, and proprietary internals. No conflicting sources cited; conflict_resolutions appropriately empty."
+            },
+            {
+              "id": "licence_excerpts",
+              "passed": true,
+              "notes": "excerpts[] is empty; all explanations/claims are original project-written prose. Verified licence assertions against CNP3 preface and CNP3/ebook source headers: third-edition book released under CC BY (preface links CC BY 3.0), referencemodels.rst/protocols/http.rst/protocols/lan.rst carry CC BY 3.0 notices, principles/transport.rst carries CC BY-SA 3.0 notice. Pack licence_notes accurately notes CC BY/CC BY-SA and attribution preservation. Short quoted opening phrases used only inside locator descriptions are attributed by source_id/url/section and do not constitute standalone stored excerpts."
+            },
+            {
+              "id": "outcomes_claims",
+              "passed": true,
+              "notes": "Pack outcomes match curriculum.json cn.foundations.models verbatim: interview_ready 'Name layers, responsibilities, and example protocols while distinguishing teaching and implementation models.'; prepared 'Map an unfamiliar failure or protocol operation to the relevant layer and explain cross-layer interactions.'; prerequisites [] matches. Core concepts cover both outcomes (five-layer stack, OSI vs TCP/IP mapping, prepared failure/cross-layer reasoning). Assessment prompts cover every outcome with expected points grounded in pack claims: OSI/TCP/IP/CNP3 mapping and examples; multiple-model distinction; prepared failure mapping (i-v) and cross-layer encapsulation. Expected points correctly avoid inventing Session/Presentation data units not given by CNP3; prompt 1's request for data units on all seven OSI layers is answered by expected points with units only where the cited model names them. No expected point exceeds supported claims."
+            },
+            {
+              "id": "misconceptions",
+              "passed": true,
+              "notes": "All five misconceptions state the wrong model and a precise correction grounded in CNP3: OSI vs TCP/IP relatedness (not speculative); port refusal as Transport not Session (ports are transport addressing; Session handles dialogue/session connections; TCP/IP has no separate Session layer); network address identifying host not application (ports add application addressing); frame vs packet vs segment distinctions with encapsulation; TCP/IP four layers rather than seven. No overclaims or contradictions with claims/explanations."
+            }
+          ],
+          "findings": [],
+          "review_id": "kprev-c4986cec5805",
+          "created_at": "2026-12-18T18:52:29Z"
+        }
+      ]
+    },
+    {
       "pack_id": "db.foundations.purpose",
       "target": "db.foundations.purpose",
       "title": "DBMS purpose and advantages (PostgreSQL 19 research pack)",

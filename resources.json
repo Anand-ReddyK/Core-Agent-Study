@@ -1064,7 +1064,11 @@
       "evidence_quality": "reference",
       "urls": [
         "https://www.computer-networking.info/",
-        "https://4ed.computer-networking.info/syllabus/default/index.html"
+        "https://4ed.computer-networking.info/syllabus/default/index.html",
+        "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+        "https://beta.computer-networking.info/syllabus/default/principles/transport.html",
+        "https://beta.computer-networking.info/syllabus/default/protocols/http.html",
+        "https://beta.computer-networking.info/syllabus/default/protocols/lan.html"
       ],
       "use": "Networking principles, protocols, exercises, HTTP, DNS, TLS, TCP, UDP, IP, routing, Ethernet, and Wi-Fi.",
       "caution": "The fourth edition is marked as a draft; use the stable third edition for settled explanations and preserve attribution.",

@@ -1627,25 +1627,25 @@
       "archived": false
     },
     "cn.foundations.models": {
-      "mastery": 0.8219,
-      "confidence": 0.0,
+      "mastery": 1.1789,
+      "confidence": 0.0581,
       "study_sessions": 1,
-      "assessments": 4,
+      "assessments": 9,
       "last_studied_at": "2026-12-11T11:35:53Z",
-      "last_assessed_at": "2026-12-11T11:35:40Z",
-      "last_score": 2.5,
-      "next_review_at": "2026-12-12T11:35:53Z",
+      "last_assessed_at": "2026-12-18T18:39:59Z",
+      "last_score": 2.0,
+      "next_review_at": "2026-12-21T18:18:58Z",
       "recall_streak": 0,
-      "lapses": 1,
+      "lapses": 4,
       "total_hints": 0,
       "dimensions": {
         "application": {
-          "count": 2,
-          "score": 1.6
+          "count": 4,
+          "score": 1.549
         },
         "recall": {
-          "count": 2,
-          "score": 2.5
+          "count": 5,
+          "score": 2.203
         }
       },
       "history": [
@@ -1676,28 +1676,168 @@
           "score": 2.5,
           "kind": "recall",
           "hints": 0
+        },
+        {
+          "session_id": "20261218-181245-6dab62",
+          "timestamp": "2026-12-18T18:18:58Z",
+          "score": 1.5,
+          "kind": "application",
+          "hints": 0,
+          "context": "retention",
+          "independence": "independent",
+          "unseen_scenario": false,
+          "follow_up": "not_assessed",
+          "teaching_session_id": "20261211-085832-fa9a11",
+          "teaching_timestamp": "2026-12-11T08:58:32Z",
+          "teaching_source": "explicit",
+          "session_mode": "revise",
+          "delayed": true,
+          "retention_credit": true,
+          "evidence_id": "evi-44ae430a2a90",
+          "concept": "outcome:cn.foundations.models:interview_ready",
+          "concepts": [
+            "outcome:cn.foundations.models:interview_ready"
+          ],
+          "answer_summary": "IP: network layer correct; wrongly said IP unchanged across interface switch. Port: did not know layer, reasoned network change does not change the port. Physical: correctly said signal/medium is Physical layer and changes. Frame: did not know what a frame is or its layer.",
+          "raw_event_id": "evt-d1b6de7f1575",
+          "legacy_mapped": false,
+          "knowledge_pack": null,
+          "prepared_eligible": false
+        },
+        {
+          "session_id": "20261218-181245-6dab62",
+          "timestamp": "2026-12-18T18:28:32Z",
+          "score": 1.5,
+          "kind": "recall",
+          "hints": 0,
+          "context": "formative",
+          "independence": "independent",
+          "unseen_scenario": false,
+          "follow_up": "not_assessed",
+          "teaching_session_id": "20261211-085832-fa9a11",
+          "teaching_timestamp": "2026-12-11T08:58:32Z",
+          "teaching_source": "explicit",
+          "session_mode": "revise",
+          "delayed": true,
+          "retention_credit": false,
+          "evidence_id": "evi-c2174e115d50",
+          "concept": "outcome:cn.foundations.models:interview_ready",
+          "concepts": [
+            "outcome:cn.foundations.models:interview_ready"
+          ],
+          "answer_summary": "Named Physical, Data Link, Network, then skipped Transport and placed Session above Network; named Presentation and Application. Rough responsibilities only (Physical bits, Data Link vague/connects layers, Network IP, Session unknown, Presentation encoding/compression, Application top). Did not map to TCP/IP or identify reference/implementation models.",
+          "raw_event_id": "evt-c7ac38ab5710",
+          "legacy_mapped": false,
+          "knowledge_pack": null,
+          "prepared_eligible": false
+        },
+        {
+          "session_id": "20261218-181245-6dab62",
+          "timestamp": "2026-12-18T18:35:53Z",
+          "score": 2.5,
+          "kind": "recall",
+          "hints": 0,
+          "context": "formative",
+          "independence": "independent",
+          "unseen_scenario": false,
+          "follow_up": "not_assessed",
+          "teaching_session_id": "20261211-085832-fa9a11",
+          "teaching_timestamp": "2026-12-11T08:58:32Z",
+          "teaching_source": "explicit",
+          "session_mode": "revise",
+          "delayed": true,
+          "retention_credit": false,
+          "evidence_id": "evi-c4993c277f1c",
+          "concept": "outcome:cn.foundations.models:interview_ready",
+          "concepts": [
+            "outcome:cn.foundations.models:interview_ready"
+          ],
+          "answer_summary": "Mapped OSI Application/Presentation/Session (5-7) into TCP/IP Application; OSI Transport into TCP/IP Transport; OSI Network into its own TCP/IP layer; OSI Data Link and Physical combine into Link in the 4-layer model or are separate layers in the 5-layer variant. Mapping accurate. Vocabulary slip: called OSI the 'speculative' model instead of the reference model; described TCP/IP as the real-world implementation model the Internet runs.",
+          "raw_event_id": "evt-5f51e35d36c9",
+          "legacy_mapped": false,
+          "knowledge_pack": null,
+          "prepared_eligible": false
+        },
+        {
+          "session_id": "20261218-181245-6dab62",
+          "timestamp": "2026-12-18T18:38:20Z",
+          "score": 1.5,
+          "kind": "application",
+          "hints": 0,
+          "context": "formative",
+          "independence": "independent",
+          "unseen_scenario": false,
+          "follow_up": "not_assessed",
+          "teaching_session_id": "20261211-085832-fa9a11",
+          "teaching_timestamp": "2026-12-11T08:58:32Z",
+          "teaching_source": "explicit",
+          "session_mode": "revise",
+          "delayed": true,
+          "retention_credit": false,
+          "evidence_id": "evi-5916bfd725b7",
+          "concept": "outcome:cn.foundations.models:interview_ready",
+          "concepts": [
+            "outcome:cn.foundations.models:interview_ready"
+          ],
+          "answer_summary": "Eliminated Physical/Data Link/Network because the server is reachable; concluded the failure must be Session layer (managing application connections/dialogs) rather than Transport; correctly stated the responsible layer identifies the process, not the machine.",
+          "raw_event_id": "evt-fda38d3c9b87",
+          "legacy_mapped": false,
+          "knowledge_pack": null,
+          "prepared_eligible": false
+        },
+        {
+          "session_id": "20261218-181245-6dab62",
+          "timestamp": "2026-12-18T18:39:59Z",
+          "score": 2.0,
+          "kind": "recall",
+          "hints": 0,
+          "context": "immediate_correction",
+          "independence": "independent",
+          "unseen_scenario": false,
+          "follow_up": "not_assessed",
+          "teaching_session_id": "20261211-085832-fa9a11",
+          "teaching_timestamp": "2026-12-11T08:58:32Z",
+          "teaching_source": "explicit",
+          "session_mode": "revise",
+          "delayed": true,
+          "retention_credit": false,
+          "evidence_id": "evi-e0a0f7cfa20d",
+          "concept": "outcome:cn.foundations.models:interview_ready",
+          "concepts": [
+            "outcome:cn.foundations.models:interview_ready"
+          ],
+          "answer_summary": "Answered Transport layer and said it identifies the process, not the machine; however wrote/confused 'IP address' as what it owns instead of port numbers.",
+          "raw_event_id": "evt-61e5111ec0d6",
+          "legacy_mapped": false,
+          "knowledge_pack": null,
+          "prepared_eligible": false
         }
       ],
       "archived": false,
       "prepared_evidence": 0,
-      "retention_reviews": 0,
-      "independent_sessions": 0,
-      "independent_days": 0,
-      "last_retention_at": null,
+      "retention_reviews": 1,
+      "independent_sessions": 1,
+      "independent_days": 1,
+      "last_retention_at": "2026-12-18T18:18:58Z",
       "evidence_summary": {
         "contexts": {
-          "formative": 4
+          "formative": 7,
+          "immediate_correction": 1,
+          "retention": 1
         },
         "legacy_mapped": 4,
-        "last_context": "formative",
+        "last_context": "immediate_correction",
+        "stale_count": 0,
         "confidence_basis": {
-          "sessions": 0,
-          "days": 0,
-          "mean_quality": 0.0,
+          "sessions": 1,
+          "days": 1,
+          "mean_quality": 0.375,
           "session_scale": 2.0,
           "day_scale": 2.0
         }
-      }
+      },
+      "stale_evidence_count": 0,
+      "flagged_for_reevaluation": false
     },
     "cn.foundations.devices": {
       "mastery": 0.0,
@@ -2030,5 +2170,5 @@
       }
     }
   },
-  "updated_at": "2026-12-17T11:34:29Z"
+  "updated_at": "2026-12-18T18:39:59Z"
 }

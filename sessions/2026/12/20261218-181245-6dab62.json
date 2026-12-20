@@ -1,0 +1,402 @@
+{
+  "schema_version": 1,
+  "id": "20261218-181245-6dab62",
+  "path": "sessions/2026/12/20261218-181245-6dab62.json",
+  "mode": "revise",
+  "owner": "revise",
+  "targets": [
+    "cn.foundations.models"
+  ],
+  "status": "active",
+  "started_at": "2026-12-18T18:12:45Z",
+  "ended_at": null,
+  "closed_at": null,
+  "active_seconds": null,
+  "segments": [
+    {
+      "started_at": "2026-12-18T18:12:45Z",
+      "ended_at": null
+    }
+  ],
+  "events": [
+    {
+      "event_id": "3783176d7177",
+      "timestamp": "2026-12-18T18:12:45Z",
+      "type": "session_start",
+      "message": "revise session started",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {}
+    },
+    {
+      "event_id": "evt-d1b6de7f1575",
+      "timestamp": "2026-12-18T18:18:58Z",
+      "type": "assessment",
+      "message": "Laptop switches from Wi-Fi to Ethernet mid-download: which layer owns the IP address and does it change, which layer owns the port, which owns the signal on the medium and does it change, and which owns the frame and does it change?",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "session_id": "20261218-181245-6dab62",
+        "timestamp": "2026-12-18T18:18:58Z",
+        "score": 1.5,
+        "kind": "application",
+        "hints": 0,
+        "context": "retention",
+        "independence": "independent",
+        "unseen_scenario": false,
+        "follow_up": "not_assessed",
+        "teaching_session_id": "20261211-085832-fa9a11",
+        "teaching_timestamp": "2026-12-11T08:58:32Z",
+        "teaching_source": "explicit",
+        "session_mode": "revise",
+        "delayed": true,
+        "retention_credit": true,
+        "evidence_id": "evi-44ae430a2a90",
+        "concept": "outcome:cn.foundations.models:interview_ready",
+        "concepts": [
+          "outcome:cn.foundations.models:interview_ready"
+        ],
+        "answer_summary": "IP: network layer correct; wrongly said IP unchanged across interface switch. Port: did not know layer, reasoned network change does not change the port. Physical: correctly said signal/medium is Physical layer and changes. Frame: did not know what a frame is or its layer.",
+        "knowledge_pack": null,
+        "prepared_eligible": false,
+        "previous_assessed_at": "2026-12-11T11:35:40Z"
+      }
+    },
+    {
+      "event_id": "evt-c7ac38ab5710",
+      "timestamp": "2026-12-18T18:28:32Z",
+      "type": "assessment",
+      "message": "Name the 7 OSI layers bottom-up, map them to the 4-layer TCP/IP model noting the 5-layer difference, and identify which model is the reference model versus the implementation model the Internet runs.",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "session_id": "20261218-181245-6dab62",
+        "timestamp": "2026-12-18T18:28:32Z",
+        "score": 1.5,
+        "kind": "recall",
+        "hints": 0,
+        "context": "formative",
+        "independence": "independent",
+        "unseen_scenario": false,
+        "follow_up": "not_assessed",
+        "teaching_session_id": "20261211-085832-fa9a11",
+        "teaching_timestamp": "2026-12-11T08:58:32Z",
+        "teaching_source": "explicit",
+        "session_mode": "revise",
+        "delayed": true,
+        "retention_credit": false,
+        "evidence_id": "evi-c2174e115d50",
+        "concept": "outcome:cn.foundations.models:interview_ready",
+        "concepts": [
+          "outcome:cn.foundations.models:interview_ready"
+        ],
+        "answer_summary": "Named Physical, Data Link, Network, then skipped Transport and placed Session above Network; named Presentation and Application. Rough responsibilities only (Physical bits, Data Link vague/connects layers, Network IP, Session unknown, Presentation encoding/compression, Application top). Did not map to TCP/IP or identify reference/implementation models.",
+        "knowledge_pack": null,
+        "prepared_eligible": false,
+        "previous_assessed_at": "2026-12-18T18:18:58Z"
+      }
+    },
+    {
+      "event_id": "evt-5f51e35d36c9",
+      "timestamp": "2026-12-18T18:35:53Z",
+      "type": "assessment",
+      "message": "Map the seven OSI layers onto the 4-layer TCP/IP model, noting how the 5-layer variant differs.",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "session_id": "20261218-181245-6dab62",
+        "timestamp": "2026-12-18T18:35:53Z",
+        "score": 2.5,
+        "kind": "recall",
+        "hints": 0,
+        "context": "formative",
+        "independence": "independent",
+        "unseen_scenario": false,
+        "follow_up": "not_assessed",
+        "teaching_session_id": "20261211-085832-fa9a11",
+        "teaching_timestamp": "2026-12-11T08:58:32Z",
+        "teaching_source": "explicit",
+        "session_mode": "revise",
+        "delayed": true,
+        "retention_credit": false,
+        "evidence_id": "evi-c4993c277f1c",
+        "concept": "outcome:cn.foundations.models:interview_ready",
+        "concepts": [
+          "outcome:cn.foundations.models:interview_ready"
+        ],
+        "answer_summary": "Mapped OSI Application/Presentation/Session (5-7) into TCP/IP Application; OSI Transport into TCP/IP Transport; OSI Network into its own TCP/IP layer; OSI Data Link and Physical combine into Link in the 4-layer model or are separate layers in the 5-layer variant. Mapping accurate. Vocabulary slip: called OSI the 'speculative' model instead of the reference model; described TCP/IP as the real-world implementation model the Internet runs.",
+        "knowledge_pack": null,
+        "prepared_eligible": false,
+        "previous_assessed_at": "2026-12-18T18:28:32Z"
+      }
+    },
+    {
+      "event_id": "evt-fda38d3c9b87",
+      "timestamp": "2026-12-18T18:38:20Z",
+      "type": "assessment",
+      "message": "A server is reachable, but the connection is refused because nothing is listening on port 443. Which OSI layer owns that failure, and does that layer identify the machine or the process?",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "session_id": "20261218-181245-6dab62",
+        "timestamp": "2026-12-18T18:38:20Z",
+        "score": 1.5,
+        "kind": "application",
+        "hints": 0,
+        "context": "formative",
+        "independence": "independent",
+        "unseen_scenario": false,
+        "follow_up": "not_assessed",
+        "teaching_session_id": "20261211-085832-fa9a11",
+        "teaching_timestamp": "2026-12-11T08:58:32Z",
+        "teaching_source": "explicit",
+        "session_mode": "revise",
+        "delayed": true,
+        "retention_credit": false,
+        "evidence_id": "evi-5916bfd725b7",
+        "concept": "outcome:cn.foundations.models:interview_ready",
+        "concepts": [
+          "outcome:cn.foundations.models:interview_ready"
+        ],
+        "answer_summary": "Eliminated Physical/Data Link/Network because the server is reachable; concluded the failure must be Session layer (managing application connections/dialogs) rather than Transport; correctly stated the responsible layer identifies the process, not the machine.",
+        "knowledge_pack": null,
+        "prepared_eligible": false,
+        "previous_assessed_at": "2026-12-18T18:35:53Z"
+      }
+    },
+    {
+      "event_id": "evt-61e5111ec0d6",
+      "timestamp": "2026-12-18T18:39:59Z",
+      "type": "assessment",
+      "message": "Which OSI layer owns port numbers, and what does that layer identify — a machine or a process?",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "session_id": "20261218-181245-6dab62",
+        "timestamp": "2026-12-18T18:39:59Z",
+        "score": 2.0,
+        "kind": "recall",
+        "hints": 0,
+        "context": "immediate_correction",
+        "independence": "independent",
+        "unseen_scenario": false,
+        "follow_up": "not_assessed",
+        "teaching_session_id": "20261211-085832-fa9a11",
+        "teaching_timestamp": "2026-12-11T08:58:32Z",
+        "teaching_source": "explicit",
+        "session_mode": "revise",
+        "delayed": true,
+        "retention_credit": false,
+        "evidence_id": "evi-e0a0f7cfa20d",
+        "concept": "outcome:cn.foundations.models:interview_ready",
+        "concepts": [
+          "outcome:cn.foundations.models:interview_ready"
+        ],
+        "answer_summary": "Answered Transport layer and said it identifies the process, not the machine; however wrote/confused 'IP address' as what it owns instead of port numbers.",
+        "knowledge_pack": null,
+        "prepared_eligible": false,
+        "previous_assessed_at": "2026-12-18T18:38:20Z"
+      }
+    },
+    {
+      "event_id": "0acdbc57eb34",
+      "timestamp": "2026-12-18T18:40:13Z",
+      "type": "session_verification",
+      "message": "Session verification automated_failed (ver-dc23d32d9bec)",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "verification_id": "ver-dc23d32d9bec",
+        "session_id": "20261218-181245-6dab62",
+        "status": "automated_failed",
+        "verified": false,
+        "automated_passed": false,
+        "reviewer_identity": null,
+        "reviewer_decision": null,
+        "open_findings": {
+          "high": 0,
+          "medium": 0,
+          "low": 0,
+          "info": 0
+        },
+        "failed_checks": [
+          "knowledge_pack_grounding"
+        ],
+        "content_approved": [],
+        "content_quarantined": [],
+        "subject_fingerprint": "0bfa810b8d0c331b58ebf6c4c5b4957c6871b1ea987d4b3d7a9292d46293dcda"
+      }
+    },
+    {
+      "event_id": "776080fb3162",
+      "timestamp": "2026-12-18T18:40:36Z",
+      "type": "misconception",
+      "message": "Open misconception recorded: Switching a laptop's active interface from Wi-Fi to Ethernet leaves its IP address unchanged.",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "misconception_id": "mis-025ce4c684",
+        "remediation": "Revisit the per-interface IP address definition (CNP3) and practice media-switch scenarios: the interface IP changes; an existing TCP connection bound to the old address breaks.",
+        "review_within_days": 3,
+        "review_due_at": "2026-12-21T18:40:36Z"
+      }
+    },
+    {
+      "event_id": "d0f58a46c080",
+      "timestamp": "2026-12-18T18:40:36Z",
+      "type": "misconception",
+      "message": "Open misconception recorded: A connection refused because nothing is listening on port 443 is a Session-layer failure, because the server is reachable.",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "misconception_id": "mis-e94e669303",
+        "remediation": "Revisit OSI layer boundaries: Transport owns port numbers and identifies the process; Session manages dialogs. Reachability only shows the Network layer works; a refused connection is a Transport-layer failure.",
+        "review_within_days": 3,
+        "review_due_at": "2026-12-21T18:40:36Z"
+      }
+    },
+    {
+      "event_id": "99f84b3dfa77",
+      "timestamp": "2026-12-18T18:40:45Z",
+      "type": "session_verification",
+      "message": "Session verification automated_failed (ver-a27e0293a820)",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "verification_id": "ver-a27e0293a820",
+        "session_id": "20261218-181245-6dab62",
+        "status": "automated_failed",
+        "verified": false,
+        "automated_passed": false,
+        "reviewer_identity": null,
+        "reviewer_decision": null,
+        "open_findings": {
+          "high": 0,
+          "medium": 0,
+          "low": 0,
+          "info": 0
+        },
+        "failed_checks": [
+          "knowledge_pack_grounding"
+        ],
+        "content_approved": [],
+        "content_quarantined": [],
+        "subject_fingerprint": "734db053ce544236c743e41ee92bb490706f0cda06f37b11cc0971c2c39cd89d"
+      }
+    },
+    {
+      "event_id": "ce421167ba17",
+      "timestamp": "2026-12-18T18:52:56Z",
+      "type": "session_verification",
+      "message": "Session verification automated_failed (ver-8342c60fcffa)",
+      "session_id": "20261218-181245-6dab62",
+      "mode": "revise",
+      "targets": [
+        "cn.foundations.models"
+      ],
+      "subjects": [
+        "cn"
+      ],
+      "data": {
+        "verification_id": "ver-8342c60fcffa",
+        "session_id": "20261218-181245-6dab62",
+        "status": "automated_failed",
+        "verified": false,
+        "automated_passed": false,
+        "reviewer_identity": null,
+        "reviewer_decision": null,
+        "open_findings": {
+          "high": 0,
+          "medium": 0,
+          "low": 0,
+          "info": 0
+        },
+        "failed_checks": [
+          "knowledge_pack_grounding"
+        ],
+        "content_approved": [],
+        "content_quarantined": [],
+        "subject_fingerprint": "734db053ce544236c743e41ee92bb490706f0cda06f37b11cc0971c2c39cd89d"
+      }
+    }
+  ],
+  "summary": null,
+  "knowledge_packs": {
+    "cn.foundations.models": null
+  },
+  "verification": {
+    "verification_id": "ver-8342c60fcffa",
+    "status": "automated_failed",
+    "verified": false,
+    "automated_passed": false,
+    "reviewer_identity": null,
+    "reviewer_decision": null,
+    "open_findings": {
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "recorded_at": "2026-12-18T18:52:56Z"
+  }
+}

@@ -386,7 +386,7 @@ Accessed dates are recorded per source below.
 - **Caution:** The complete book goes beyond the default interview target; link chapters rather than copying them, as the authors request.
 
 ### [CNP3]
-- **URL:** https://www.computer-networking.info/ and https://4ed.computer-networking.info/syllabus/default/index.html
+- **URL:** https://www.computer-networking.info/ and https://4ed.computer-networking.info/syllabus/default/index.html and https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html and https://beta.computer-networking.info/syllabus/default/principles/transport.html and https://beta.computer-networking.info/syllabus/default/protocols/http.html and https://beta.computer-networking.info/syllabus/default/protocols/lan.html
 - **Type:** Open textbook (CC BY)
 - **Authority type:** authoritative_textbook
 - **Evidence quality:** reference
