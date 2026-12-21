@@ -38,11 +38,12 @@ export function FlashcardsTab({
 }: FlashcardsTabProps) {
   const isCrossSubject = !subject
   const [view, setView] = useState<'review' | 'manage'>('review')
+  const [subjectFilter, setSubjectFilter] = useState('')
   const [subtopicFilter, setSubtopicFilter] = useState(initialSubtopicFilter ?? '')
   const [dueOnlyFilter, setDueOnlyFilter] = useState(false)
   const [revealed, setRevealed] = useState(false)
   const [reviewing, setReviewing] = useState(false)
-  const [skippedIds, setSkippedIds] = useState<Set<string>>(new Set())
+  const [reviewedIds, setReviewedIds] = useState<Set<string>>(new Set())
   const [lastDelta, setLastDelta] = useState<SchedulingDelta | null>(null)
   const [lastReviewedFront, setLastReviewedFront] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -64,7 +65,7 @@ export function FlashcardsTab({
   }, [initialSubtopicFilter])
 
   useEffect(() => {
-    setSkippedIds(new Set())
+    setReviewedIds(new Set())
     setRevealed(false)
     setLastDelta(null)
     setLastReviewedFront(null)
@@ -84,18 +85,19 @@ export function FlashcardsTab({
   )
 
   const dueCards = useMemo(
-    () => cards.filter((c) => isCardDue(c.due_at) && !skippedIds.has(c.id)),
-    [cards, skippedIds],
+    () => cards.filter((c) => isCardDue(c.due_at) && !reviewedIds.has(c.id)),
+    [cards, reviewedIds],
   )
   const currentCard = dueCards[0] ?? null
 
   const filteredManageCards = useMemo(() => {
     return cards.filter((c) => {
+      if (isCrossSubject && subjectFilter && c.subject_id !== subjectFilter) return false
       if (subtopicFilter && c.subtopic_id !== subtopicFilter) return false
       if (dueOnlyFilter && !isCardDue(c.due_at)) return false
       return true
     })
-  }, [cards, subtopicFilter, dueOnlyFilter])
+  }, [cards, isCrossSubject, subjectFilter, subtopicFilter, dueOnlyFilter])
 
   const handleReview = async (score: number) => {
     if (!currentCard) return
@@ -107,7 +109,7 @@ export function FlashcardsTab({
       setLastDelta(result.delta)
       setLastReviewedFront(reviewedFront)
       setRevealed(false)
-      setSkippedIds((prev) => {
+      setReviewedIds((prev) => {
         const next = new Set(prev)
         next.add(currentCard.id)
         return next
@@ -222,8 +224,9 @@ export function FlashcardsTab({
           </div>
           <button
             type="button"
+            disabled={isCrossSubject && subjects.length === 0}
             onClick={openCreateForm}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             New Card
@@ -423,6 +426,24 @@ export function FlashcardsTab({
       ) : (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
+            {isCrossSubject && (
+              <label className="inline-flex items-center gap-2">
+                <span className="font-medium text-slate-600">Subject</span>
+                <select
+                  aria-label="Filter by Subject"
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  <option value="">All subjects</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {!isCrossSubject && (
               <label className="inline-flex items-center gap-2">
                 <span className="font-medium text-slate-600">Subtopic</span>

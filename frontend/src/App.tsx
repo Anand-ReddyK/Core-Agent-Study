@@ -38,8 +38,8 @@ export default function App() {
   const [sessionBusy, setSessionBusy] = useState(false)
   const loadTokenRef = useRef(0)
 
-  // Cross-subject due flashcards deck
-  const [allDueCards, setAllDueCards] = useState<FlashcardResponse[]>([])
+  // Cross-subject flashcards deck (loaded with non-due cards so Manage view is complete)
+  const [allCards, setAllCards] = useState<FlashcardResponse[]>([])
 
   useEffect(() => {
     const onHashChange = () => setRoute(parseHash(window.location.hash))
@@ -73,10 +73,10 @@ export default function App() {
     }
   }, [])
 
-  const loadAllDueCards = useCallback(async (signal?: AbortSignal) => {
+  const loadAllCards = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await api.flashcards.list({ due_only: true }, signal)
-      setAllDueCards(data)
+      const data = await api.flashcards.list({}, signal)
+      setAllCards(data)
     } catch (err) {
       if (signal?.aborted) return
       setGlobalError(getErrorMessage(err))
@@ -152,9 +152,9 @@ export default function App() {
   useEffect(() => {
     if (route.view !== 'flashcards') return
     const controller = new AbortController()
-    void loadAllDueCards(controller.signal)
+    void loadAllCards(controller.signal)
     return () => controller.abort()
-  }, [route.view, loadAllDueCards])
+  }, [route.view, loadAllCards])
 
   const activeSubject = activeSubjectId
     ? subjects.find((s) => s.id === activeSubjectId) ?? null
@@ -245,9 +245,9 @@ export default function App() {
       {route.view === 'flashcards' && (
         <FlashcardsTab
           subjects={subjects}
-          cards={allDueCards}
+          cards={allCards}
           onRefresh={async () => {
-            await Promise.all([loadAllDueCards(), loadSubjects()])
+            await Promise.all([loadAllCards(), loadSubjects()])
           }}
         />
       )}
@@ -255,6 +255,7 @@ export default function App() {
       {route.view === 'subject' &&
         (activeSubject ? (
           <SubjectWorkspace
+            key={activeSubject.id}
             subject={activeSubject}
             tab={route.tab}
             initialSubtopicId={route.subtopicId}

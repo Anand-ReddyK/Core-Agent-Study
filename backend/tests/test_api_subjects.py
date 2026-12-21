@@ -95,6 +95,10 @@ def test_subjects_crud_and_summary_stats(temp_db_paths: dict[str, Path]) -> None
         assert fetched.status_code == 200
         assert fetched.json()["title"] == "Python Mastery"
 
+        # Patch rejects explicit null for non-nullable fields
+        assert client.patch("/api/subjects/python-prep", json={"title": None}).status_code == 422
+        assert client.patch("/api/subjects/python-prep", json={"goal": None}).status_code == 422
+
         # Delete
         deleted = client.delete("/api/subjects/python-prep")
         assert deleted.status_code == 204
@@ -161,12 +165,12 @@ def test_subject_import_atomic_success_and_rollback(temp_db_paths: dict[str, Pat
                 {
                     "id": "rust-lab.mem",
                     "title": "Memory",
-                    "order_index": 1,
+                    "order_index": 0,
                     "subtopics": [
                         {
                             "id": "rust-lab.mem.own",
                             "title": "Ownership",
-                            "order_index": 1,
+                            "order_index": 0,
                             "tier": "core",
                             "source_ids": ["RUST-BOOK"],
                         },
@@ -187,6 +191,7 @@ def test_subject_import_atomic_success_and_rollback(temp_db_paths: dict[str, Pat
                     "subtopic_id": "rust-lab.mem.own",
                     "front": "How many owners can a value have?",
                     "back": "Exactly one owner at a time.",
+                    "interval_days": 0,
                     "due_at": "2020-01-01T00:00:00Z",
                 }
             ],
@@ -218,6 +223,27 @@ def test_subject_import_atomic_success_and_rollback(temp_db_paths: dict[str, Pat
         assert stats["subtopic_count"] == 2
         assert stats["notes_count"] == 1
         assert stats["due_flashcard_count"] == 1
+
+        # Explicit order_index: 0 and interval_days: 0 were preserved
+        tree = client.get("/api/subjects/rust-lab/curriculum").json()
+        assert tree["topics"][0]["order_index"] == 0
+        assert tree["topics"][0]["subtopics"][0]["order_index"] == 0
+        assert "safe_practical" not in tree["topics"][0]["subtopics"][0]
+        assert client.get("/api/flashcards?subject_id=rust-lab").json()[0]["interval_days"] == 0
+
+        # Reject javascript: URL on import
+        bad_url_import = {
+            "subject": {"id": "bad-url-sub", "title": "Bad URL"},
+            "sources": [
+                {
+                    "id": "XSS",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "url": "javascript:alert(1)",
+                }
+            ],
+        }
+        assert client.post("/api/subjects/import", json=bad_url_import).status_code == 422
 
         # Verify deleting subject cleans up orphan source
         assert client.delete("/api/subjects/rust-lab").status_code == 204
@@ -254,3 +280,8 @@ def test_rest_endpoints_serve_migrated_legacy_data(temp_db_paths: dict[str, Path
         assert len(client.get("/api/subjects/db/glossary").json()["terms"]) == 32
         assert len(client.get("/api/subjects/db/sources").json()) == 14
         assert len(client.get("/api/sessions").json()) == 13
+        closed_sessions = client.get("/api/sessions?status=closed").json()
+        active_sessions = client.get("/api/sessions?status=active").json()
+        assert len(closed_sessions) == 12
+        assert len(active_sessions) == 1
+        assert client.post(f"/api/sessions/{closed_sessions[0]['id']}/close").status_code == 409

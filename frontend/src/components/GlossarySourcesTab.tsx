@@ -4,7 +4,6 @@ import { BookText, Edit3, ExternalLink, Link2, Plus, Search, Trash2, Unlink } fr
 import { api, getErrorMessage } from '../api/client'
 import type {
   AuthorityType,
-  CurriculumTreeResponse,
   EvidenceQuality,
   FlashcardResponse,
   GlossaryResponse,
@@ -15,6 +14,7 @@ import type {
   SubjectResponse,
 } from '../api/types'
 import {
+  isSafeHttpUrl,
   qualityBadgeClass,
   splitCommaList,
   statusBadgeClass,
@@ -55,7 +55,6 @@ interface GlossarySourcesTabProps {
   subject: SubjectResponse
   glossary: GlossaryResponse | null
   sources: SourceResponse[]
-  curriculum: CurriculumTreeResponse | null
   cards: FlashcardResponse[]
   onRefresh: () => Promise<void>
 }
@@ -64,7 +63,6 @@ export function GlossarySourcesTab({
   subject,
   glossary,
   sources,
-  curriculum,
   cards,
   onRefresh,
 }: GlossarySourcesTabProps) {
@@ -97,15 +95,7 @@ export function GlossarySourcesTab({
   const [sourceQuality, setSourceQuality] = useState<EvidenceQuality>('primary')
   const [sourceStatus, setSourceStatus] = useState<SourceStatus>('active')
   const [sourceTopics, setSourceTopics] = useState('')
-
-  const allSubtopics = useMemo(
-    () => (curriculum?.topics ?? []).flatMap((t) => t.subtopics),
-    [curriculum],
-  )
-  const validSubtopicIds = useMemo(
-    () => new Set(allSubtopics.map((s) => s.id)),
-    [allSubtopics],
-  )
+  const [confirmUpdateShared, setConfirmUpdateShared] = useState(false)
 
   const filteredTerms = useMemo(() => {
     const terms = glossary?.terms ?? []
@@ -165,9 +155,7 @@ export function GlossarySourcesTab({
   const handleSaveTerm = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!termName.trim() || !termDef.trim()) return
-    const usedInList = splitCommaList(termUsedIn).filter((id) =>
-      validSubtopicIds.size === 0 ? true : validSubtopicIds.has(id),
-    )
+    const usedInList = splitCommaList(termUsedIn)
     const payload = {
       term: termName.trim(),
       definition: termDef.trim(),
@@ -219,6 +207,7 @@ export function GlossarySourcesTab({
     setSourceQuality('primary')
     setSourceStatus('active')
     setSourceTopics('')
+    setConfirmUpdateShared(false)
     setShowSourceForm(true)
     setError(null)
   }
@@ -233,9 +222,15 @@ export function GlossarySourcesTab({
     setSourceQuality((src.evidence_quality as EvidenceQuality) || 'reference')
     setSourceStatus((src.status as SourceStatus) || 'active')
     setSourceTopics(src.topics.join(', '))
+    setConfirmUpdateShared(false)
     setShowSourceForm(true)
     setError(null)
   }
+
+  const editingSource = editingSourceId
+    ? sources.find((s) => s.id === editingSourceId) ?? null
+    : null
+  const editingIsShared = Boolean(editingSource && editingSource.subject_ids.length > 1)
 
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -244,14 +239,19 @@ export function GlossarySourcesTab({
     setError(null)
     try {
       if (editingSourceId) {
-        await api.sources.update(subject.id, editingSourceId, {
-          title: sourceTitle.trim(),
-          url: sourceUrl.trim() || null,
-          authority_type: sourceAuthority,
-          evidence_quality: sourceQuality,
-          status: sourceStatus,
-          topics: splitCommaList(sourceTopics),
-        })
+        await api.sources.update(
+          subject.id,
+          editingSourceId,
+          {
+            title: sourceTitle.trim(),
+            url: sourceUrl.trim() || null,
+            authority_type: sourceAuthority,
+            evidence_quality: sourceQuality,
+            status: sourceStatus,
+            topics: splitCommaList(sourceTopics),
+          },
+          editingIsShared && confirmUpdateShared,
+        )
       } else if (attachMode) {
         await api.sources.createOrAttach(subject.id, {
           id: sourceId.trim(),
@@ -586,6 +586,24 @@ export function GlossarySourcesTab({
                   ? 'Attach Existing Source'
                   : 'Add New Source'}
             </h3>
+            {editingIsShared && editingSource && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1.5">
+                <p>
+                  This source is shared across {editingSource.subject_ids.length} subjects (
+                  <span className="font-mono">{editingSource.subject_ids.join(', ')}</span>).
+                  Saving changes will update it for all linked subjects.
+                </p>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={confirmUpdateShared}
+                    onChange={(e) => setConfirmUpdateShared(e.target.checked)}
+                    className="rounded border-amber-400 text-indigo-600"
+                  />
+                  Update shared source across all linked subjects
+                </label>
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               {!editingSourceId && (
                 <label className="block text-xs">
@@ -734,17 +752,20 @@ export function GlossarySourcesTab({
                       )}
                     </div>
                     <p className="text-xs text-slate-500">{src.authority_type}</p>
-                    {src.url && (
-                      <a
-                        href={src.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline"
-                      >
-                        {src.url}
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+                    {src.url &&
+                      (isSafeHttpUrl(src.url) ? (
+                        <a
+                          href={src.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline"
+                        >
+                          {src.url}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-slate-500">{src.url}</span>
+                      ))}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">

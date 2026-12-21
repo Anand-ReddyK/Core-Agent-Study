@@ -203,7 +203,6 @@ export function SubjectWorkspace({
             subject={subject}
             glossary={glossary}
             sources={sources}
-            curriculum={curriculum}
             cards={flashcards}
             onRefresh={onRefreshWorkspace}
           />
@@ -222,6 +221,9 @@ export function SubjectWorkspace({
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         subject={subject}
+        availableSubtopicIds={(curriculum?.topics ?? []).flatMap((t) =>
+          t.subtopics.map((s) => s.id),
+        )}
         onUpdated={onSubjectUpdated}
         onDeleted={onSubjectDeleted}
       />

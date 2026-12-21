@@ -13,11 +13,19 @@ const VALID_TABS = new Set<WorkspaceTab>([
   'sessions',
 ])
 
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
 export function parseHash(hash: string): AppRoute {
   const raw = hash.replace(/^#/, '') || '/'
   const [pathPart, queryPart] = raw.split('?')
   const clean = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
-  const segments = clean.split('/').filter(Boolean).map((s) => decodeURIComponent(s))
+  const segments = clean.split('/').filter(Boolean).map(safeDecode)
 
   if (segments.length === 0) {
     return { view: 'home' }

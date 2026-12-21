@@ -109,6 +109,16 @@ def test_flashcards_crud_isolation_and_srs_review(temp_db_paths: dict[str, Path]
         # Out-of-range score rejected
         assert client.post("/api/flashcards/card-a1/review", json={"score": 5}).status_code == 422
 
+        # Explicit null in PATCH rejected with 422
+        assert client.patch("/api/flashcards/card-a1", json={"front": None}).status_code == 422
+
+        # Reviewing an archived card returns 409; include_archived=true returns it
+        assert client.patch("/api/flashcards/card-a1", json={"archived": True}).status_code == 200
+        assert client.post("/api/flashcards/card-a1/review", json={"score": 3}).status_code == 409
+        assert client.get("/api/flashcards?subject_id=sub-a").json() == []
+        assert [c["id"] for c in client.get("/api/flashcards?subject_id=sub-a&include_archived=true").json()] == ["card-a1"]
+        assert client.patch("/api/flashcards/card-a1", json={"archived": False}).status_code == 200
+
         # Attach glossary term to card-a1, then delete card-a1 and confirm term survives unlinked
         term = client.post(
             "/api/subjects/sub-a/glossary/terms",
@@ -171,24 +181,65 @@ def test_glossary_sources_and_multi_subject_unlink(temp_db_paths: dict[str, Path
             },
         ).status_code == 201
 
+        # Reject unsafe URL schemes on create and update
+        assert client.post(
+            "/api/subjects/sub-a/sources",
+            json={
+                "id": "BAD-URL",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "url": "javascript:alert(1)",
+            },
+        ).status_code == 422
+        assert client.patch(
+            "/api/subjects/sub-a/sources/ONLY-A",
+            json={"url": "data:text/html,hi"},
+        ).status_code == 422
+
+        # Explicit null in PATCH rejected with 422
+        assert client.patch("/api/subjects/sub-a/sources/ONLY-A", json={"title": None}).status_code == 422
+
         # Cross-subject patch/delete on unlinked source rejected
         assert client.patch("/api/subjects/sub-b/sources/ONLY-A", json={"title": "Nope"}).status_code == 404
         assert client.delete("/api/subjects/sub-b/sources/ONLY-A").status_code == 404
 
-        # Patch shared source via sub-a updates child lists
-        patched_src = client.patch(
+        # Patch shared source without ?update_shared=true returns 409
+        assert client.patch(
             "/api/subjects/sub-a/sources/SHARED-BOOK",
+            json={"title": "Should Fail"},
+        ).status_code == 409
+
+        # Patch shared source with ?update_shared=true updates child lists
+        patched_src = client.patch(
+            "/api/subjects/sub-a/sources/SHARED-BOOK?update_shared=true",
             json={"title": "Shared Book 2nd Ed", "topics": ["basics", "advanced"]},
         )
         assert patched_src.status_code == 200
         assert patched_src.json()["topics"] == ["basics", "advanced"]
 
-        # Unlink SHARED-BOOK from sub-a: row must remain for sub-b!
+        # Link SHARED-BOOK into glossary terms on both sub-a and sub-b
+        ta = client.post(
+            "/api/subjects/sub-a/glossary/terms",
+            json={"term": "SharedRefA", "definition": "Term in A", "source_ids": ["SHARED-BOOK"]},
+        )
+        tb = client.post(
+            "/api/subjects/sub-b/glossary/terms",
+            json={"term": "SharedRefB", "definition": "Term in B", "source_ids": ["SHARED-BOOK"]},
+        )
+        assert ta.status_code == 201 and tb.status_code == 201
+
+        # Unlink SHARED-BOOK from sub-a: glossary_sources in sub-a cleaned up, sub-b preserved!
         assert client.delete("/api/subjects/sub-a/sources/SHARED-BOOK").status_code == 204
         assert [s["id"] for s in client.get("/api/subjects/sub-a/sources").json()] == ["ONLY-A"]
+        sub_a_term = next(t for t in client.get("/api/subjects/sub-a/glossary").json()["terms"] if t["term"] == "SharedRefA")
+        assert sub_a_term["source_ids"] == []
         sub_b_sources = client.get("/api/subjects/sub-b/sources").json()
         assert [s["id"] for s in sub_b_sources] == ["SHARED-BOOK"]
         assert sub_b_sources[0]["subject_ids"] == ["sub-b"]
+        sub_b_term = next(t for t in client.get("/api/subjects/sub-b/glossary").json()["terms"] if t["term"] == "SharedRefB")
+        assert sub_b_term["source_ids"] == ["SHARED-BOOK"]
+        assert client.delete(f"/api/subjects/sub-a/glossary/terms/{ta.json()['id']}").status_code == 204
+        assert client.delete(f"/api/subjects/sub-b/glossary/terms/{tb.json()['id']}").status_code == 204
 
         # Unlink last link from sub-b: orphan source row is deleted so re-creating without attach_existing succeeds!
         assert client.delete("/api/subjects/sub-b/sources/SHARED-BOOK").status_code == 204
@@ -250,6 +301,10 @@ def test_glossary_sources_and_multi_subject_unlink(temp_db_paths: dict[str, Path
         assert client.patch(f"/api/subjects/sub-b/glossary/terms/{tid}", json={"definition": "x"}).status_code == 404
         assert client.delete(f"/api/subjects/sub-b/glossary/terms/{tid}").status_code == 404
 
+        # Explicit null in PATCH rejected with 422 (not misleading 409)
+        assert client.patch(f"/api/subjects/sub-a/glossary/terms/{tid}", json={"term": None}).status_code == 422
+        assert client.patch(f"/api/subjects/sub-a/glossary/terms/{tid}", json={"definition": None}).status_code == 422
+
         # Patch & delete valid
         t1_upd = client.patch(
             f"/api/subjects/sub-a/glossary/terms/{tid}",
@@ -298,6 +353,9 @@ def test_session_lifecycle_transitions(temp_db_paths: dict[str, Path]) -> None:
         resumed = client.post(f"/api/sessions/{sid}/resume")
         assert resumed.status_code == 200
         assert resumed.json()["status"] == "active"
+
+        # Explicit null in PATCH rejected with 422
+        assert client.patch(f"/api/sessions/{sid}", json={"mode": None}).status_code == 422
 
         # Patch summary/targets/mode
         patched = client.patch(

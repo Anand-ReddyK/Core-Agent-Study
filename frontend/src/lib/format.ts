@@ -134,3 +134,8 @@ export function splitCommaList(value: string): string[] {
     .map((item) => item.trim())
     .filter(Boolean)
 }
+
+export function isSafeHttpUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  return /^https?:\/\//i.test(url.trim())
+}

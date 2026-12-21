@@ -131,12 +131,19 @@ def test_migration_preserves_safe_target_milestones_and_spot_check_fidelity(migr
             assert goal["urgency"]
             assert goal["coaching_profile"]
             assert cadence["target_session_minutes"] == 30
+            assert cadence["frequency"] == "4x/week"
+            assert cadence["preferred_days"] == []
 
             by_id = {m["id"]: m for m in milestones}
             assert {"interview-ready", "safe-target", "prepared"}.issubset(by_id.keys())
-            assert by_id["interview-ready"]["default_threshold"] == 2
-            assert by_id["prepared"]["default_threshold"] == 3
+            assert by_id["interview-ready"]["label"] == "Interview Ready"
+            assert by_id["interview-ready"]["default_level"] == 2
+            assert by_id["prepared"]["default_level"] == 3
             assert by_id["prepared"]["requires_prepared_evidence"] == 1
+            assert by_id["interview-ready"]["tier_thresholds"] == {"core": 2}
+            assert "name" not in by_id["interview-ready"]
+            assert "default_threshold" not in by_id["interview-ready"]
+            assert "tiers" not in by_id["interview-ready"]
             assert by_id["interview-ready"]["description"]
             assert by_id["prepared"]["description"]
 
@@ -231,6 +238,16 @@ def test_migration_preserves_safe_target_milestones_and_spot_check_fidelity(migr
         policy_keys = {r[0] for r in con.execute("SELECT key FROM policy_config").fetchall()}
         assert {"session", "mastery", "review", "evidence", "milestones"}.issubset(policy_keys)
 
+        # Migrated 'finished' sessions mapped to canonical 'closed' with legacy_status preserved.
+        status_counts = dict(
+            con.execute("SELECT status, COUNT(*) FROM sessions GROUP BY status").fetchall()
+        )
+        assert status_counts == {"active": 1, "closed": 12}
+        closed_data = json.loads(
+            con.execute("SELECT data_json FROM sessions WHERE status = 'closed' LIMIT 1").fetchone()[0]
+        )
+        assert closed_data["legacy_status"] == "finished"
+
 
 def test_migration_is_idempotent_and_strictly_read_only(migrated_env) -> None:
     legacy_db, notes_dir, target_db, before_real_hash = migrated_env
@@ -276,3 +293,61 @@ def test_migration_cli_entrypoint(migrated_env) -> None:
     payload = json.loads(result.stdout)
     assert payload["parity"]["ok"] is True
     assert payload["migration"]["target_counts"] == EXPECTED_COUNTS
+
+
+def test_migration_rejects_prerequisite_cycle(migrated_env) -> None:
+    legacy_db, notes_dir, target_db, _ = migrated_env
+    with closing(sqlite3.connect(legacy_db)) as con:
+        rows = con.execute(
+            "SELECT subtopic_id, data FROM curriculum_subtopics WHERE subject_id = 'db' LIMIT 2"
+        ).fetchall()
+        a_id, b_id = rows[0][0], rows[1][0]
+        a_data = json.loads(rows[0][1])
+        b_data = json.loads(rows[1][1])
+        a_data["prerequisites"] = [b_id]
+        b_data["prerequisites"] = [a_id]
+        con.execute(
+            "UPDATE curriculum_subtopics SET data = ? WHERE subtopic_id = ?",
+            (json.dumps(a_data), a_id),
+        )
+        con.execute(
+            "UPDATE curriculum_subtopics SET data = ? WHERE subtopic_id = ?",
+            (json.dumps(b_data), b_id),
+        )
+        con.commit()
+
+    with pytest.raises(ValueError, match="cycle"):
+        migrate_legacy_data(legacy_db, notes_dir, target_db)
+
+
+def test_verify_parity_honors_custom_safe_practical_level_and_catches_mismatches(migrated_env) -> None:
+    legacy_db, notes_dir, target_db, _ = migrated_env
+    with closing(sqlite3.connect(legacy_db)) as con:
+        policy = json.loads(
+            con.execute("SELECT data FROM documents WHERE name = 'policy'").fetchone()[0]
+        )
+        policy.setdefault("milestones", {})["safe_practical_level"] = 4
+        con.execute(
+            "UPDATE documents SET data = ? WHERE name = 'policy'",
+            (json.dumps(policy),),
+        )
+        con.commit()
+
+    migrate_legacy_data(legacy_db, notes_dir, target_db)
+    parity = verify_parity(legacy_db, target_db, notes_dir)
+    assert parity["ok"] is True, f"Expected parity OK with level 4, got {parity['mismatches']}"
+
+    # Corrupt a session status and a glossary definition and verify parity catches both.
+    with closing(connect_db(target_db)) as con:
+        con.execute(
+            "UPDATE sessions SET status = 'finished' WHERE id = (SELECT id FROM sessions WHERE status = 'closed' LIMIT 1)"
+        )
+        con.execute(
+            "UPDATE glossary_terms SET definition = 'CORRUPTED' WHERE id = (SELECT MIN(id) FROM glossary_terms)"
+        )
+        con.commit()
+
+    bad_parity = verify_parity(legacy_db, target_db, notes_dir)
+    assert bad_parity["ok"] is False
+    assert any("session:" in m and ".status" in m for m in bad_parity["mismatches"])
+    assert any("glossary_terms:" in m and ".definition" in m for m in bad_parity["mismatches"])

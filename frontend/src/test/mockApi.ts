@@ -133,7 +133,6 @@ export function createSeedState(): MockState {
     description: 'Shortest path in unweighted graphs.',
     order_index: 0,
     tier: 'core',
-    safe_practical: true,
     outcomes: {},
     source_ids: ['clrs-book'],
     prerequisites: [],
@@ -156,7 +155,6 @@ export function createSeedState(): MockState {
     description: 'Non-negative weighted shortest paths.',
     order_index: 1,
     tier: 'prepared',
-    safe_practical: false,
     outcomes: {},
     source_ids: ['clrs-book'],
     prerequisites: ['algo-bfs'],
@@ -179,7 +177,6 @@ export function createSeedState(): MockState {
     description: 'Pairing corner and edge simultaneously.',
     order_index: 0,
     tier: 'core',
-    safe_practical: false,
     outcomes: {},
     source_ids: [],
     prerequisites: [],
@@ -701,7 +698,6 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         description?: string
         order_index?: number
         tier?: string
-        safe_practical?: boolean
       }
       const tree = state.curriculum[payload.subject_id]
       const topic = tree?.topics.find((t) => t.id === payload.topic_id)
@@ -714,7 +710,6 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         description: payload.description ?? '',
         order_index: payload.order_index ?? topic.subtopics.length,
         tier: payload.tier ?? 'core',
-        safe_practical: Boolean(payload.safe_practical),
         outcomes: {},
         source_ids: [],
         prerequisites: [],
@@ -934,6 +929,17 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         introduced_subtopic_id?: string | null
         card_id?: string | null
       }
+      const validSubs = new Set(
+        (state.curriculum[subjectId]?.topics ?? []).flatMap((t) => t.subtopics.map((s) => s.id)),
+      )
+      for (const sid of payload.used_in ?? []) {
+        if (!validSubs.has(sid)) {
+          return jsonResponse(
+            { detail: `Subtopic '${sid}' not found in subject '${subjectId}'` },
+            400,
+          )
+        }
+      }
       const glossary = (state.glossaries[subjectId] ??= {
         subject_id: subjectId,
         schema_version: 1,
@@ -1017,6 +1023,13 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       const idx = list.findIndex((s) => s.id === sourceId)
       if (idx === -1) return jsonResponse({ detail: 'Source not found' }, 404)
       if (method === 'PATCH') {
+        const updateShared = parsedUrl.searchParams.get('update_shared') === 'true'
+        if (list[idx].subject_ids.length > 1 && !updateShared) {
+          return jsonResponse(
+            { detail: `Source '${sourceId}' is shared; pass ?update_shared=true` },
+            409,
+          )
+        }
         list[idx] = { ...list[idx], ...(body as Partial<SourceResponse>), updated_at: now }
         return jsonResponse(list[idx])
       }

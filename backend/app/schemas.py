@@ -1,8 +1,9 @@
 """Pydantic request and response contracts for the Workbench REST API."""
 
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
@@ -25,48 +26,57 @@ EvidenceQuality = Literal["primary", "company-guidance", "anecdote", "aggregator
 SourceStatus = Literal["draft", "active", "quarantined", "deprecated", "superseded"]
 
 
-class SubjectGoal(BaseModel):
-    model_config = ConfigDict(extra="allow")
+def _validate_http_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    parsed = urlparse(stripped)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("URL must use http or https scheme with a valid host")
+    return stripped
 
+
+def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...]) -> BaseModel:
+    for field_name in non_nullable_fields:
+        if field_name in model.model_fields_set and getattr(model, field_name) is None:
+            raise ValueError(f"Field '{field_name}' cannot be null")
+    return model
+
+
+class SubjectGoal(BaseModel):
     purpose: str = ""
     urgency: str = "medium"
     target_depth: str = "practical"
     target_date: str | None = None
     coaching_profile: str = ""
+    legacy_default_target: str | None = None
 
 
 class StudyCadence(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     frequency: str = "weekly"
     target_session_minutes: int = Field(default=30, ge=5, le=240)
     days_between_nudges: int = Field(default=7, ge=1, le=90)
     preferred_days: list[str] = Field(default_factory=list)
+    sessions_per_week: int | None = Field(default=None, ge=1, le=28)
+    short_session_minutes: int | None = Field(default=None, ge=5, le=240)
+    long_session_minutes: int | None = Field(default=None, ge=5, le=360)
 
 
 class MasteryMilestoneDef(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=120)
     description: str = ""
     default_level: float = Field(default=2.0, ge=1.0, le=4.0)
     tier_thresholds: dict[str, float] = Field(default_factory=dict)
     subtopic_thresholds: dict[str, float] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_legacy_milestone_keys(cls, data: object) -> object:
-        if not isinstance(data, dict):
-            return data
-        normalized = dict(data)
-        if "label" not in normalized and "name" in normalized:
-            normalized["label"] = normalized["name"]
-        if "default_level" not in normalized and "default_threshold" in normalized:
-            normalized["default_level"] = normalized["default_threshold"]
-        if "tier_thresholds" not in normalized and "tiers" in normalized:
-            normalized["tier_thresholds"] = normalized["tiers"]
-        return normalized
+    order: int | None = None
+    is_default: bool | None = None
+    opt_in: bool | None = None
+    gate_pass_score: float | None = Field(default=None, ge=0.0, le=4.0)
+    min_spacing_days: int | None = Field(default=None, ge=0)
+    requires_prepared_evidence: int | None = Field(default=None, ge=0)
 
 
 class SubjectStats(BaseModel):
@@ -96,6 +106,12 @@ class SubjectUpdate(BaseModel):
     goal: SubjectGoal | None = None
     cadence: StudyCadence | None = None
     milestones: list[MasteryMilestoneDef] | None = None
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "SubjectUpdate":
+        return _reject_explicit_nulls(
+            self, ("title", "description", "order_index", "goal", "cadence", "milestones")
+        )
 
 
 class SubjectResponse(BaseModel):
@@ -133,14 +149,18 @@ class ImportSourceItem(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
 
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
+
 
 class ImportSubtopicItem(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     title: str = Field(min_length=1, max_length=200)
     description: str = ""
-    order_index: int = 0
+    order_index: int | None = None
     tier: SubtopicTier = "core"
-    safe_practical: bool = False
     outcomes: dict[str, str] = Field(default_factory=dict)
     source_ids: list[str] = Field(default_factory=list)
     prerequisites: list[str] = Field(default_factory=list)
@@ -150,7 +170,7 @@ class ImportTopicItem(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     title: str = Field(min_length=1, max_length=200)
     description: str = ""
-    order_index: int = 0
+    order_index: int | None = None
     subtopics: list[ImportSubtopicItem] = Field(default_factory=list)
 
 
@@ -159,7 +179,7 @@ class ImportFlashcardItem(BaseModel):
     subtopic_id: str | None = None
     front: str = Field(min_length=1)
     back: str = Field(min_length=1)
-    interval_days: int = Field(default=1, ge=1)
+    interval_days: int = Field(default=0, ge=0)
     streak: int = Field(default=0, ge=0)
     due_at: str | None = None
 
@@ -207,6 +227,10 @@ class TopicUpdate(BaseModel):
     description: str | None = None
     order_index: int | None = None
 
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "TopicUpdate":
+        return _reject_explicit_nulls(self, ("title", "description", "order_index"))
+
 
 class SubtopicCreate(BaseModel):
     id: str = Field(min_length=1, max_length=128)
@@ -216,7 +240,6 @@ class SubtopicCreate(BaseModel):
     description: str = ""
     order_index: int = 0
     tier: SubtopicTier = "core"
-    safe_practical: bool = False
     outcomes: dict[str, str] = Field(default_factory=dict)
     source_ids: list[str] = Field(default_factory=list)
 
@@ -227,10 +250,16 @@ class SubtopicUpdate(BaseModel):
     description: str | None = None
     order_index: int | None = None
     tier: SubtopicTier | None = None
-    safe_practical: bool | None = None
     outcomes: dict[str, str] | None = None
     source_ids: list[str] | None = None
     archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "SubtopicUpdate":
+        return _reject_explicit_nulls(
+            self,
+            ("topic_id", "title", "description", "order_index", "tier", "outcomes", "source_ids", "archived"),
+        )
 
 
 class PrerequisitesUpdate(BaseModel):
@@ -245,7 +274,6 @@ class SubtopicNode(BaseModel):
     description: str
     order_index: int
     tier: str
-    safe_practical: bool
     outcomes: dict[str, str]
     source_ids: list[str]
     prerequisites: list[str]
@@ -308,6 +336,10 @@ class FlashcardUpdate(BaseModel):
     front: str | None = Field(default=None, min_length=1)
     back: str | None = Field(default=None, min_length=1)
     archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "FlashcardUpdate":
+        return _reject_explicit_nulls(self, ("front", "back", "archived"))
 
 
 class FlashcardResponse(BaseModel):
@@ -373,6 +405,23 @@ class GlossaryTermUpdate(BaseModel):
     card_id: str | None = None
     archived: bool | None = None
 
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "GlossaryTermUpdate":
+        return _reject_explicit_nulls(
+            self,
+            (
+                "term",
+                "term_key",
+                "definition",
+                "tier",
+                "aliases",
+                "avoid",
+                "source_ids",
+                "used_in",
+                "archived",
+            ),
+        )
+
 
 class GlossaryTermResponse(BaseModel):
     id: int
@@ -419,6 +468,11 @@ class SourceCreate(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
 
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
+
 
 class SourceUpdate(BaseModel):
     authority_type: AuthorityType | None = None
@@ -435,6 +489,27 @@ class SourceUpdate(BaseModel):
     apis: list[str] | None = None
     capabilities: list[str] | None = None
     topics: list[str] | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "SourceUpdate":
+        return _reject_explicit_nulls(
+            self,
+            (
+                "authority_type",
+                "evidence_quality",
+                "status",
+                "title",
+                "legacy",
+                "apis",
+                "capabilities",
+                "topics",
+            ),
+        )
 
 
 class SourceResponse(BaseModel):
@@ -473,6 +548,10 @@ class SessionUpdate(BaseModel):
     mode: str | None = Field(default=None, min_length=1, max_length=64)
     targets: list[str] | None = None
     summary: str | None = None
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "SessionUpdate":
+        return _reject_explicit_nulls(self, ("mode", "targets"))
 
 
 class SessionResponse(BaseModel):

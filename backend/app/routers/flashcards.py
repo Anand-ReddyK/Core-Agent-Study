@@ -58,10 +58,11 @@ def list_flashcards(
     subject_id: str | None = Query(default=None),
     subtopic_id: str | None = Query(default=None),
     due_only: bool = Query(default=False),
+    include_archived: bool = Query(default=False),
     db_path: Path = Depends(get_db_path),
 ) -> list[FlashcardResponse]:
     now_iso = utc_now_iso()
-    clauses: list[str] = ["archived = 0"]
+    clauses: list[str] = [] if include_archived else ["archived = 0"]
     params: list[object] = []
     if subject_id is not None:
         clauses.append("subject_id = ?")
@@ -72,12 +73,12 @@ def list_flashcards(
     if due_only:
         clauses.append("(due_at IS NULL OR due_at <= ?)")
         params.append(now_iso)
-    where_sql = " AND ".join(clauses)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with closing(connect_db(db_path)) as con:
         rows = con.execute(
             f"""
             SELECT * FROM flashcards
-            WHERE {where_sql}
+            {where_sql}
             ORDER BY CASE WHEN due_at IS NULL THEN 0 ELSE 1 END, due_at ASC, created_at ASC, id ASC
             """,
             params,
@@ -184,6 +185,11 @@ def review_flashcard(
             row = con.execute("SELECT * FROM flashcards WHERE id = ?", (card_id,)).fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Flashcard '{card_id}' not found")
+            if bool(row["archived"]):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot review archived flashcard '{card_id}'",
+                )
             prev_streak = int(row["streak"])
             prev_interval = int(row["interval_days"])
             prev_due = row["due_at"]

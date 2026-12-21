@@ -13,6 +13,7 @@ from app.routers.common import (
     ensure_subtopic_in_subject,
     get_db_path,
     replace_list_rows,
+    validate_subject_sources,
 )
 from app.schemas import (
     AvoidTerm,
@@ -48,48 +49,57 @@ def _validate_term_refs(
         ensure_subtopic_in_subject(con, subject_id, introduced_subtopic_id)
     for sub_id in used_in or ():
         ensure_subtopic_in_subject(con, subject_id, sub_id)
-    for src_id in source_ids or ():
-        linked = con.execute(
-            "SELECT 1 FROM source_subjects WHERE source_id = ? AND subject_id = ?",
-            (src_id, subject_id),
-        ).fetchone()
-        if linked is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Source '{src_id}' is not linked to subject '{subject_id}'",
-            )
+    validate_subject_sources(con, subject_id, source_ids)
 
 
-def _row_to_term(con: sqlite3.Connection, row: sqlite3.Row) -> GlossaryTermResponse:
+def _fetch_term_children(
+    con: sqlite3.Connection,
+    term_ids: list[int],
+) -> tuple[
+    dict[int, list[str]],
+    dict[int, list[AvoidTerm]],
+    dict[int, list[str]],
+    dict[int, list[str]],
+]:
+    aliases: dict[int, list[str]] = {}
+    avoid: dict[int, list[AvoidTerm]] = {}
+    source_ids: dict[int, list[str]] = {}
+    used_in: dict[int, list[str]] = {}
+    if not term_ids:
+        return aliases, avoid, source_ids, used_in
+
+    placeholders = ",".join("?" for _ in term_ids)
+    for r in con.execute(
+        f"SELECT term_id, alias FROM glossary_aliases WHERE term_id IN ({placeholders}) ORDER BY term_id ASC, position ASC",
+        term_ids,
+    ).fetchall():
+        aliases.setdefault(int(r["term_id"]), []).append(r["alias"])
+    for r in con.execute(
+        f"SELECT term_id, term, why FROM glossary_avoid WHERE term_id IN ({placeholders}) ORDER BY term_id ASC, position ASC",
+        term_ids,
+    ).fetchall():
+        avoid.setdefault(int(r["term_id"]), []).append(AvoidTerm(term=r["term"], why=r["why"]))
+    for r in con.execute(
+        f"SELECT term_id, source_id FROM glossary_sources WHERE term_id IN ({placeholders}) ORDER BY term_id ASC, position ASC",
+        term_ids,
+    ).fetchall():
+        source_ids.setdefault(int(r["term_id"]), []).append(r["source_id"])
+    for r in con.execute(
+        f"SELECT term_id, subtopic_id FROM glossary_used_in WHERE term_id IN ({placeholders}) ORDER BY term_id ASC, position ASC",
+        term_ids,
+    ).fetchall():
+        used_in.setdefault(int(r["term_id"]), []).append(r["subtopic_id"])
+    return aliases, avoid, source_ids, used_in
+
+
+def _build_term_response(
+    row: sqlite3.Row,
+    aliases: dict[int, list[str]],
+    avoid: dict[int, list[AvoidTerm]],
+    source_ids: dict[int, list[str]],
+    used_in: dict[int, list[str]],
+) -> GlossaryTermResponse:
     tid = int(row["id"])
-    aliases = [
-        r["alias"]
-        for r in con.execute(
-            "SELECT alias FROM glossary_aliases WHERE term_id = ? ORDER BY position ASC",
-            (tid,),
-        ).fetchall()
-    ]
-    avoid = [
-        AvoidTerm(term=r["term"], why=r["why"])
-        for r in con.execute(
-            "SELECT term, why FROM glossary_avoid WHERE term_id = ? ORDER BY position ASC",
-            (tid,),
-        ).fetchall()
-    ]
-    source_ids = [
-        r["source_id"]
-        for r in con.execute(
-            "SELECT source_id FROM glossary_sources WHERE term_id = ? ORDER BY position ASC",
-            (tid,),
-        ).fetchall()
-    ]
-    used_in = [
-        r["subtopic_id"]
-        for r in con.execute(
-            "SELECT subtopic_id FROM glossary_used_in WHERE term_id = ? ORDER BY position ASC",
-            (tid,),
-        ).fetchall()
-    ]
     return GlossaryTermResponse(
         id=tid,
         subject_id=row["subject_id"],
@@ -100,13 +110,18 @@ def _row_to_term(con: sqlite3.Connection, row: sqlite3.Row) -> GlossaryTermRespo
         card_id=row["card_id"],
         introduced_subtopic_id=row["introduced_subtopic_id"],
         archived=bool(row["archived"]),
-        aliases=aliases,
-        avoid=avoid,
-        source_ids=source_ids,
-        used_in=used_in,
+        aliases=aliases.get(tid, []),
+        avoid=avoid.get(tid, []),
+        source_ids=source_ids.get(tid, []),
+        used_in=used_in.get(tid, []),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _row_to_term(con: sqlite3.Connection, row: sqlite3.Row) -> GlossaryTermResponse:
+    aliases, avoid, source_ids, used_in = _fetch_term_children(con, [int(row["id"])])
+    return _build_term_response(row, aliases, avoid, source_ids, used_in)
 
 
 @router.get("", response_model=GlossaryResponse)
@@ -121,11 +136,14 @@ def get_glossary(subject_id: str, db_path: Path = Depends(get_db_path)) -> Gloss
             "SELECT * FROM glossary_terms WHERE subject_id = ? ORDER BY position ASC, id ASC",
             (subject_id,),
         ).fetchall()
+        aliases, avoid, source_ids, used_in = _fetch_term_children(
+            con, [int(r["id"]) for r in rows]
+        )
         return GlossaryResponse(
             subject_id=subject_id,
             schema_version=int(meta["schema_version"]) if meta else 1,
             updated_at=meta["updated_at"] if meta else None,
-            terms=[_row_to_term(con, row) for row in rows],
+            terms=[_build_term_response(row, aliases, avoid, source_ids, used_in) for row in rows],
         )
 
 
@@ -251,9 +269,7 @@ def update_term(
                         updates.get("tier", row["tier"]),
                         card_id,
                         intro_id,
-                        int(bool(updates["archived"]))
-                        if "archived" in updates and updates["archived"] is not None
-                        else row["archived"],
+                        int(bool(updates["archived"])) if "archived" in updates else row["archived"],
                         now_iso,
                         term_id,
                         subject_id,

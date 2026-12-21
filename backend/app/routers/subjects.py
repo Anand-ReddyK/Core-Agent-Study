@@ -33,61 +33,110 @@ from app.schemas import (
 router = APIRouter(prefix="/api/subjects", tags=["subjects"])
 
 
-def _compute_stats(con: sqlite3.Connection, subject_id: str, now_iso: str) -> SubjectStats:
-    topic_count = con.execute(
-        "SELECT COUNT(*) FROM topics WHERE subject_id = ?", (subject_id,)
-    ).fetchone()[0]
-    subtopic_count = con.execute(
-        "SELECT COUNT(*) FROM subtopics WHERE subject_id = ?", (subject_id,)
-    ).fetchone()[0]
-    notes_count = con.execute(
-        "SELECT COUNT(*) FROM notes WHERE subject_id = ?", (subject_id,)
-    ).fetchone()[0]
-    due_flashcard_count = con.execute(
-        """
-        SELECT COUNT(*) FROM flashcards
-        WHERE subject_id = ? AND archived = 0 AND (due_at IS NULL OR due_at <= ?)
-        """,
-        (subject_id, now_iso),
-    ).fetchone()[0]
-    avg_row = con.execute(
-        """
-        SELECT AVG(mastery) FROM progress_subtopics
-        WHERE subject_id = ? AND archived = 0
-        """,
-        (subject_id,),
-    ).fetchone()[0]
-    active_session = con.execute(
-        "SELECT 1 FROM sessions WHERE subject_id = ? AND status = 'active' LIMIT 1",
-        (subject_id,),
-    ).fetchone()
-    latest_candidates = [
-        con.execute(
-            "SELECT MAX(updated_at) FROM sessions WHERE subject_id = ?", (subject_id,)
-        ).fetchone()[0],
-        con.execute(
-            "SELECT MAX(updated_at) FROM notes WHERE subject_id = ?", (subject_id,)
-        ).fetchone()[0],
-        con.execute(
-            "SELECT MAX(last_reviewed_at) FROM flashcards WHERE subject_id = ?", (subject_id,)
-        ).fetchone()[0],
-        con.execute(
-            "SELECT MAX(timestamp) FROM assessment_evidence WHERE subject_id = ?", (subject_id,)
-        ).fetchone()[0],
-    ]
-    non_null = [ts for ts in latest_candidates if ts]
-    return SubjectStats(
-        topic_count=int(topic_count),
-        subtopic_count=int(subtopic_count),
-        notes_count=int(notes_count),
-        due_flashcard_count=int(due_flashcard_count),
-        average_mastery=round(float(avg_row), 4) if avg_row is not None else 0.0,
-        has_active_session=active_session is not None,
-        latest_activity_at=max(non_null) if non_null else None,
+def _compute_stats_map(
+    con: sqlite3.Connection,
+    now_iso: str,
+    subject_id: str | None = None,
+) -> dict[str, SubjectStats]:
+    where = "WHERE subject_id = ?" if subject_id is not None else ""
+    where_and = "WHERE subject_id = ? AND" if subject_id is not None else "WHERE"
+    params: tuple[object, ...] = (subject_id,) if subject_id is not None else ()
+
+    topic_counts = {
+        r["subject_id"]: int(r["cnt"])
+        for r in con.execute(
+            f"SELECT subject_id, COUNT(*) AS cnt FROM topics {where} GROUP BY subject_id",
+            params,
+        ).fetchall()
+    }
+    subtopic_counts = {
+        r["subject_id"]: int(r["cnt"])
+        for r in con.execute(
+            f"SELECT subject_id, COUNT(*) AS cnt FROM subtopics {where} GROUP BY subject_id",
+            params,
+        ).fetchall()
+    }
+    notes_counts = {
+        r["subject_id"]: int(r["cnt"])
+        for r in con.execute(
+            f"SELECT subject_id, COUNT(*) AS cnt FROM notes {where} GROUP BY subject_id",
+            params,
+        ).fetchall()
+    }
+    due_counts = {
+        r["subject_id"]: int(r["cnt"])
+        for r in con.execute(
+            f"""
+            SELECT subject_id, COUNT(*) AS cnt FROM flashcards
+            {where_and} archived = 0 AND (due_at IS NULL OR due_at <= ?)
+            GROUP BY subject_id
+            """,
+            (*params, now_iso),
+        ).fetchall()
+    }
+    avg_mastery = {
+        r["subject_id"]: round(float(r["avg_m"]), 4)
+        for r in con.execute(
+            f"""
+            SELECT subject_id, AVG(mastery) AS avg_m FROM progress_subtopics
+            {where_and} archived = 0
+            GROUP BY subject_id
+            """,
+            params,
+        ).fetchall()
+        if r["avg_m"] is not None
+    }
+    active_subjects = {
+        r["subject_id"]
+        for r in con.execute(
+            f"SELECT DISTINCT subject_id FROM sessions {where_and} status = 'active'",
+            params,
+        ).fetchall()
+    }
+
+    latest_by_subject: dict[str, str] = {}
+    for table, col in (
+        ("sessions", "updated_at"),
+        ("notes", "updated_at"),
+        ("flashcards", "last_reviewed_at"),
+        ("assessment_evidence", "timestamp"),
+    ):
+        for r in con.execute(
+            f"SELECT subject_id, MAX({col}) AS max_ts FROM {table} {where} GROUP BY subject_id",
+            params,
+        ).fetchall():
+            ts = r["max_ts"]
+            if ts:
+                sid = r["subject_id"]
+                if sid not in latest_by_subject or ts > latest_by_subject[sid]:
+                    latest_by_subject[sid] = ts
+
+    all_ids = (
+        {subject_id}
+        if subject_id is not None
+        else set(topic_counts)
+        | set(subtopic_counts)
+        | set(notes_counts)
+        | set(due_counts)
+        | set(avg_mastery)
+        | set(active_subjects)
+        | set(latest_by_subject)
     )
+    return {
+        sid: SubjectStats(
+            topic_count=topic_counts.get(sid, 0),
+            subtopic_count=subtopic_counts.get(sid, 0),
+            notes_count=notes_counts.get(sid, 0),
+            due_flashcard_count=due_counts.get(sid, 0),
+            average_mastery=avg_mastery.get(sid, 0.0),
+            has_active_session=sid in active_subjects,
+            latest_activity_at=latest_by_subject.get(sid),
+        )
+        for sid in all_ids
+    }
 
 
-def _row_to_subject(con: sqlite3.Connection, row: sqlite3.Row, now_iso: str) -> SubjectResponse:
+def _build_subject_response(row: sqlite3.Row, stats: SubjectStats) -> SubjectResponse:
     raw_goal = load_json(row["goal_json"], {})
     raw_cadence = load_json(row["cadence_json"], {})
     raw_milestones = load_json(row["milestones_json"], [])
@@ -102,10 +151,15 @@ def _row_to_subject(con: sqlite3.Connection, row: sqlite3.Row, now_iso: str) -> 
             MasteryMilestoneDef.model_validate(item)
             for item in (raw_milestones if isinstance(raw_milestones, list) else [])
         ],
-        stats=_compute_stats(con, row["id"], now_iso),
+        stats=stats,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _row_to_subject(con: sqlite3.Connection, row: sqlite3.Row, now_iso: str) -> SubjectResponse:
+    stats = _compute_stats_map(con, now_iso, subject_id=row["id"]).get(row["id"], SubjectStats())
+    return _build_subject_response(row, stats)
 
 
 @router.get("", response_model=list[SubjectResponse])
@@ -115,7 +169,11 @@ def list_subjects(db_path: Path = Depends(get_db_path)) -> list[SubjectResponse]
         rows = con.execute(
             "SELECT * FROM subjects ORDER BY order_index ASC, title ASC, id ASC"
         ).fetchall()
-        return [_row_to_subject(con, row, now_iso) for row in rows]
+        stats_map = _compute_stats_map(con, now_iso)
+        return [
+            _build_subject_response(row, stats_map.get(row["id"], SubjectStats()))
+            for row in rows
+        ]
 
 
 @router.post("", response_model=SubjectResponse, status_code=status.HTTP_201_CREATED)
@@ -258,7 +316,7 @@ def import_subject(
                             subject_id,
                             topic.title,
                             topic.description,
-                            topic.order_index if topic.order_index else t_idx,
+                            topic.order_index if topic.order_index is not None else t_idx,
                             now_iso,
                             now_iso,
                         ),
@@ -278,9 +336,9 @@ def import_subject(
                             """
                             INSERT INTO subtopics (
                                 id, subject_id, topic_id, title, description, order_index,
-                                tier, safe_practical, outcomes_json, source_ids_json,
+                                tier, outcomes_json, source_ids_json,
                                 created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 subtopic.id,
@@ -288,9 +346,8 @@ def import_subject(
                                 topic.id,
                                 subtopic.title,
                                 subtopic.description,
-                                subtopic.order_index if subtopic.order_index else s_idx,
+                                subtopic.order_index if subtopic.order_index is not None else s_idx,
                                 subtopic.tier,
-                                int(subtopic.safe_practical),
                                 dump_json(subtopic.outcomes),
                                 dump_json(subtopic.source_ids),
                                 now_iso,

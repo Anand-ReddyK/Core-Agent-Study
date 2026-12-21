@@ -64,6 +64,30 @@ def cleanup_orphan_sources(con: sqlite3.Connection) -> None:
     )
 
 
+def validate_subject_sources(
+    con: sqlite3.Connection,
+    subject_id: str,
+    source_ids: list[str] | None,
+) -> None:
+    if not source_ids:
+        return
+    unique_ids = dedupe_preserve_order(source_ids)
+    placeholders = ",".join("?" for _ in unique_ids)
+    linked = {
+        r["source_id"]
+        for r in con.execute(
+            f"SELECT source_id FROM source_subjects WHERE subject_id = ? AND source_id IN ({placeholders})",
+            [subject_id, *unique_ids],
+        ).fetchall()
+    }
+    for src_id in unique_ids:
+        if src_id not in linked:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Source '{src_id}' is not linked to subject '{subject_id}'",
+            )
+
+
 def dedupe_preserve_order(items: list[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []

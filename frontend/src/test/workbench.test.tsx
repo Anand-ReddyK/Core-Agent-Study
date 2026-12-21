@@ -31,7 +31,7 @@ describe('Core Study Workbench UI', () => {
     await user.type(within(dialog).getByLabelText(/subject title/i), 'Rust Systems')
     await user.clear(within(dialog).getByLabelText(/subject id/i))
     await user.type(within(dialog).getByLabelText(/subject id/i), 'rust-systems')
-    await user.type(within(dialog).getByLabelText(/description/i), 'Ownership, lifetimes, and async.')
+    await user.type(within(dialog).getByLabelText(/^description$/i), 'Ownership, lifetimes, and async.')
     await user.type(within(dialog).getByLabelText(/goal purpose/i), 'Ship safe systems services')
 
     const milestoneLabel = within(dialog).getByLabelText(/milestone label/i)
@@ -267,5 +267,142 @@ describe('Core Study Workbench UI', () => {
     expect(
       server.calls.some((c) => c.method === 'POST' && c.url === '/api/sessions/sess-algo-1/close'),
     ).toBe(true)
+  })
+
+  it('resets workspace tab state (open forms, filters) when switching Subjects', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+    await screen.findByText('Graph Traversal')
+
+    // Open Add Topic form on Algorithms Lab
+    await user.click(screen.getByRole('button', { name: /add topic/i }))
+    expect(screen.getByText('New Topic')).toBeInTheDocument()
+
+    // Switch to Speedcubing via header Subject Switcher
+    await user.click(screen.getByRole('button', { name: /switch subject/i }))
+    await user.click(await screen.findByRole('menuitem', { name: /speedcubing/i }))
+
+    expect(await screen.findByText('Intuitive F2L')).toBeInTheDocument()
+    expect(screen.queryByText('New Topic')).not.toBeInTheDocument()
+  })
+
+  it('preserves extra goal/cadence metadata, edits milestone description & subtopic overrides, and validates blank milestone fields', async () => {
+    const server = installMockFetch()
+    server.state.subjects[0].goal.legacy_default_target = 'safe'
+    server.state.subjects[0].cadence.sessions_per_week = 4
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+    await screen.findByText('Graph Traversal')
+
+    await user.click(screen.getByRole('button', { name: /settings/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    // Blank milestone label should show validation error instead of silently dropping
+    const labelInput = within(dialog).getByLabelText(/milestone label/i)
+    const originalLabel = (labelInput as HTMLInputElement).value
+    await user.clear(labelInput)
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/requires both/i)
+
+    // Restore label, edit outcome description, and add a subtopic override
+    await user.type(labelInput, originalLabel)
+    const descInput = within(dialog).getByLabelText(/outcome description/i)
+    await user.clear(descInput)
+    await user.type(descInput, 'Updated outcome criteria')
+    await user.type(
+      within(dialog).getByLabelText(/new override subtopic id for milestone 1/i),
+      'algo-bfs',
+    )
+    await user.click(within(dialog).getByRole('button', { name: /^add$/i }))
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    expect(await within(dialog).findByText('Subject settings saved.')).toBeInTheDocument()
+    const patchCall = server.calls.find(
+      (c) => c.method === 'PATCH' && c.url === '/api/subjects/algorithms-lab',
+    )
+    expect(patchCall?.body).toMatchObject({
+      goal: { legacy_default_target: 'safe' },
+      cadence: { sessions_per_week: 4 },
+      milestones: [
+        expect.objectContaining({
+          label: originalLabel,
+          description: 'Updated outcome criteria',
+          subtopic_thresholds: { 'algo-bfs': 2.5 },
+        }),
+      ],
+    })
+  })
+
+  it('handles malformed hash URLs safely without crashing', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    window.location.hash = '#/subjects/100%'
+
+    render(<App />)
+    expect(await screen.findByText(/Subject “100%” was not found\./)).toBeInTheDocument()
+  })
+
+  it('renders javascript: source URLs as plain text and passes invalid glossary used_in to API', async () => {
+    const server = installMockFetch()
+    server.state.sources['algorithms-lab'].push({
+      id: 'xss-src',
+      authority_type: 'reference',
+      evidence_quality: 'reference',
+      status: 'active',
+      title: 'Suspicious Source',
+      url: 'javascript:alert(1)',
+      accessed_at: null,
+      reviewed_at: null,
+      review_by: null,
+      implementation: null,
+      license_name: null,
+      legacy: false,
+      apis: [],
+      capabilities: [],
+      topics: [],
+      subject_ids: ['algorithms-lab'],
+      created_at: '2026-12-21T12:00:00Z',
+      updated_at: '2026-12-21T12:00:00Z',
+    })
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/glossary'
+
+    render(<App />)
+    await screen.findByText('Edge Relaxation')
+
+    // Invalid used_in subtopic ID should reach API and display 400 error banner
+    await user.click(screen.getByRole('button', { name: /add term/i }))
+    await user.type(screen.getByLabelText(/^term \*/i), 'Bad Ref Term')
+    await user.type(screen.getByLabelText(/definition \*/i), 'Testing backend validation')
+    await user.type(screen.getByLabelText(/used in subtopics/i), 'nonexistent-subtopic')
+    await user.click(screen.getByRole('button', { name: /save term/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/nonexistent-subtopic/i)
+
+    // Switch to Sources sub-tab and verify javascript: URL is NOT an anchor tag
+    await user.click(screen.getByRole('tab', { name: /^sources \(/i }))
+    const xssRow = await screen.findByTestId('source-row-xss-src')
+    expect(within(xssRow).getByText('javascript:alert(1)')).toBeInTheDocument()
+    expect(within(xssRow).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('disables New Card on cross-subject Flashcards deck when no Subjects exist', async () => {
+    const server = installMockFetch()
+    server.state.subjects = []
+    server.state.flashcards = []
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    window.location.hash = '#/flashcards'
+
+    render(<App />)
+    const newCardBtn = await screen.findByRole('button', { name: /new card/i })
+    expect(newCardBtn).toBeDisabled()
   })
 })

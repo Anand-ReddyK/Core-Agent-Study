@@ -14,6 +14,7 @@ from app.routers.common import (
     ensure_subject_exists,
     get_db_path,
     load_json,
+    validate_subject_sources,
 )
 from app.schemas import (
     CurriculumTreeResponse,
@@ -40,29 +41,24 @@ def _milestone_thresholds_for_subtopic(
             continue
         mid = str(milestone["id"])
         sub_map = milestone.get("subtopic_thresholds") or {}
-        tier_map = milestone.get("tier_thresholds") or milestone.get("tiers") or {}
+        tier_map = milestone.get("tier_thresholds") or {}
         if subtopic_id in sub_map:
             thresholds[mid] = float(sub_map[subtopic_id])
         elif tier in tier_map:
             thresholds[mid] = float(tier_map[tier])
         elif milestone.get("default_level") is not None:
             thresholds[mid] = float(milestone["default_level"])
-        elif milestone.get("default_threshold") is not None:
-            thresholds[mid] = float(milestone["default_threshold"])
     return thresholds
 
 
 def _build_subtopic_node(
-    con: sqlite3.Connection,
     row: sqlite3.Row,
+    prog: sqlite3.Row | None,
     milestones: list[dict],
     prereqs: list[str],
     has_note: bool,
     flashcard_count: int,
 ) -> SubtopicNode:
-    prog = con.execute(
-        "SELECT * FROM progress_subtopics WHERE subtopic_id = ?", (row["id"],)
-    ).fetchone()
     return SubtopicNode(
         id=row["id"],
         subject_id=row["subject_id"],
@@ -71,7 +67,6 @@ def _build_subtopic_node(
         description=row["description"],
         order_index=row["order_index"],
         tier=row["tier"],
-        safe_practical=bool(row["safe_practical"]),
         outcomes=load_json(row["outcomes_json"], {}),
         source_ids=load_json(row["source_ids_json"], []),
         prerequisites=prereqs,
@@ -89,12 +84,87 @@ def _build_subtopic_node(
     )
 
 
+def _load_subtopic_nodes_for_subject(
+    con: sqlite3.Connection,
+    subject_id: str,
+    milestones: list[dict],
+    *,
+    topic_id: str | None = None,
+) -> list[SubtopicNode]:
+    if topic_id is not None:
+        subtopic_rows = con.execute(
+            "SELECT * FROM subtopics WHERE subject_id = ? AND topic_id = ? ORDER BY order_index ASC, title ASC, id ASC",
+            (subject_id, topic_id),
+        ).fetchall()
+    else:
+        subtopic_rows = con.execute(
+            "SELECT * FROM subtopics WHERE subject_id = ? ORDER BY order_index ASC, title ASC, id ASC",
+            (subject_id,),
+        ).fetchall()
+
+    if not subtopic_rows:
+        return []
+
+    prog_map = {
+        r["subtopic_id"]: r
+        for r in con.execute(
+            "SELECT * FROM progress_subtopics WHERE subject_id = ?", (subject_id,)
+        ).fetchall()
+    }
+    prereq_map: dict[str, list[str]] = {}
+    for pr in con.execute(
+        """
+        SELECT p.subtopic_id, p.prerequisite_id
+        FROM subtopic_prerequisites p
+        JOIN subtopics s ON s.id = p.subtopic_id
+        WHERE s.subject_id = ?
+        ORDER BY p.subtopic_id ASC, p.position ASC, p.prerequisite_id ASC
+        """,
+        (subject_id,),
+    ).fetchall():
+        prereq_map.setdefault(pr["subtopic_id"], []).append(pr["prerequisite_id"])
+
+    note_subtopics = {
+        r["subtopic_id"]
+        for r in con.execute(
+            "SELECT subtopic_id FROM notes WHERE subject_id = ?", (subject_id,)
+        ).fetchall()
+    }
+    fc_counts = {
+        r["subtopic_id"]: int(r["cnt"])
+        for r in con.execute(
+            """
+            SELECT subtopic_id, COUNT(*) AS cnt
+            FROM flashcards
+            WHERE subject_id = ? AND subtopic_id IS NOT NULL AND archived = 0
+            GROUP BY subtopic_id
+            """,
+            (subject_id,),
+        ).fetchall()
+    }
+
+    return [
+        _build_subtopic_node(
+            row,
+            prog_map.get(row["id"]),
+            milestones,
+            prereq_map.get(row["id"], []),
+            row["id"] in note_subtopics,
+            fc_counts.get(row["id"], 0),
+        )
+        for row in subtopic_rows
+    ]
+
+
 def _fetch_subtopic_node(con: sqlite3.Connection, subtopic_id: str) -> SubtopicNode:
     row = con.execute("SELECT * FROM subtopics WHERE id = ?", (subtopic_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Subtopic '{subtopic_id}' not found")
     subject_row = ensure_subject_exists(con, row["subject_id"])
     milestones = load_json(subject_row["milestones_json"], [])
+    prog = con.execute(
+        "SELECT * FROM progress_subtopics WHERE subtopic_id = ?", (subtopic_id,)
+    ).fetchone()
     prereqs = [
         r["prerequisite_id"]
         for r in con.execute(
@@ -118,7 +188,7 @@ def _fetch_subtopic_node(con: sqlite3.Connection, subtopic_id: str) -> SubtopicN
             (row["subject_id"], subtopic_id),
         ).fetchone()[0]
     )
-    return _build_subtopic_node(con, row, milestones, prereqs, has_note, fc_count)
+    return _build_subtopic_node(row, prog, milestones, prereqs, has_note, fc_count)
 
 
 @router.get("/api/subjects/{subject_id}/curriculum", response_model=CurriculumTreeResponse)
@@ -134,55 +204,9 @@ def get_curriculum_tree(
             "SELECT * FROM topics WHERE subject_id = ? ORDER BY order_index ASC, title ASC, id ASC",
             (subject_id,),
         ).fetchall()
-        subtopic_rows = con.execute(
-            "SELECT * FROM subtopics WHERE subject_id = ? ORDER BY order_index ASC, title ASC, id ASC",
-            (subject_id,),
-        ).fetchall()
-
-        prereq_map: dict[str, list[str]] = {}
-        for pr in con.execute(
-            """
-            SELECT p.subtopic_id, p.prerequisite_id
-            FROM subtopic_prerequisites p
-            JOIN subtopics s ON s.id = p.subtopic_id
-            WHERE s.subject_id = ?
-            ORDER BY p.subtopic_id ASC, p.position ASC, p.prerequisite_id ASC
-            """,
-            (subject_id,),
-        ).fetchall():
-            prereq_map.setdefault(pr["subtopic_id"], []).append(pr["prerequisite_id"])
-
-        note_subtopics = {
-            r["subtopic_id"]
-            for r in con.execute(
-                "SELECT subtopic_id FROM notes WHERE subject_id = ?", (subject_id,)
-            ).fetchall()
-        }
-        fc_counts = {
-            r["subtopic_id"]: int(r["cnt"])
-            for r in con.execute(
-                """
-                SELECT subtopic_id, COUNT(*) AS cnt
-                FROM flashcards
-                WHERE subject_id = ? AND subtopic_id IS NOT NULL AND archived = 0
-                GROUP BY subtopic_id
-                """,
-                (subject_id,),
-            ).fetchall()
-        }
-
         subs_by_topic: dict[str, list[SubtopicNode]] = {}
-        for row in subtopic_rows:
-            sid = row["id"]
-            node = _build_subtopic_node(
-                con,
-                row,
-                milestones,
-                prereq_map.get(sid, []),
-                sid in note_subtopics,
-                fc_counts.get(sid, 0),
-            )
-            subs_by_topic.setdefault(row["topic_id"], []).append(node)
+        for node in _load_subtopic_nodes_for_subject(con, subject_id, milestones):
+            subs_by_topic.setdefault(node.topic_id, []).append(node)
 
         topics = [
             TopicNode(
@@ -259,11 +283,11 @@ def update_topic(
                 """,
                 (title, description, order_index, now_iso, topic_id),
             )
-            sub_rows = con.execute(
-                "SELECT id FROM subtopics WHERE topic_id = ? ORDER BY order_index ASC, title ASC, id ASC",
-                (topic_id,),
-            ).fetchall()
-            sub_nodes = [_fetch_subtopic_node(con, sr["id"]) for sr in sub_rows]
+            subject_row = ensure_subject_exists(con, row["subject_id"])
+            milestones = load_json(subject_row["milestones_json"], [])
+            sub_nodes = _load_subtopic_nodes_for_subject(
+                con, row["subject_id"], milestones, topic_id=topic_id
+            )
             return TopicNode(
                 id=topic_id,
                 subject_id=row["subject_id"],
@@ -299,13 +323,14 @@ def create_subtopic(payload: SubtopicCreate, db_path: Path = Depends(get_db_path
                         status_code=400,
                         detail=f"Topic '{payload.topic_id}' does not belong to subject '{payload.subject_id}'",
                     )
+                validate_subject_sources(con, payload.subject_id, payload.source_ids)
                 con.execute(
                     """
                     INSERT INTO subtopics (
                         id, subject_id, topic_id, title, description, order_index,
-                        tier, safe_practical, outcomes_json, source_ids_json,
+                        tier, outcomes_json, source_ids_json,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         payload.id,
@@ -315,7 +340,6 @@ def create_subtopic(payload: SubtopicCreate, db_path: Path = Depends(get_db_path
                         payload.description,
                         payload.order_index,
                         payload.tier,
-                        int(payload.safe_practical),
                         dump_json(payload.outcomes),
                         dump_json(payload.source_ids),
                         now_iso,
@@ -360,12 +384,14 @@ def update_subtopic(
                         status_code=400,
                         detail=f"Topic '{topic_id}' does not belong to subject '{row['subject_id']}'",
                     )
+            if "source_ids" in updates:
+                validate_subject_sources(con, row["subject_id"], updates["source_ids"])
 
             con.execute(
                 """
                 UPDATE subtopics
                 SET topic_id = ?, title = ?, description = ?, order_index = ?,
-                    tier = ?, safe_practical = ?, outcomes_json = ?, source_ids_json = ?,
+                    tier = ?, outcomes_json = ?, source_ids_json = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -375,14 +401,13 @@ def update_subtopic(
                     updates.get("description", row["description"]),
                     updates.get("order_index", row["order_index"]),
                     updates.get("tier", row["tier"]),
-                    int(updates["safe_practical"]) if "safe_practical" in updates else row["safe_practical"],
                     dump_json(updates["outcomes"]) if "outcomes" in updates else row["outcomes_json"],
                     dump_json(updates["source_ids"]) if "source_ids" in updates else row["source_ids_json"],
                     now_iso,
                     subtopic_id,
                 ),
             )
-            if "archived" in updates and updates["archived"] is not None:
+            if "archived" in updates:
                 con.execute(
                     """
                     INSERT INTO progress_subtopics (subtopic_id, subject_id, archived, updated_at)

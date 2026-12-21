@@ -21,6 +21,7 @@ import {
   formatMasteryPercent,
   masteryBarClass,
   slugify,
+  splitCommaList,
   tierBadgeClass,
 } from '../lib/format'
 import { FeedbackBanner } from './ui/FeedbackBanner'
@@ -68,6 +69,10 @@ export function CurriculumTab({
   const [editSubTitle, setEditSubTitle] = useState('')
   const [editSubTier, setEditSubTier] = useState<SubtopicTier>('core')
   const [editSubDesc, setEditSubDesc] = useState('')
+  const [editSubOrderIndex, setEditSubOrderIndex] = useState(0)
+  const [editSubSourceIds, setEditSubSourceIds] = useState('')
+  const [editSubArchived, setEditSubArchived] = useState(false)
+  const [editSubThresholds, setEditSubThresholds] = useState<Record<string, string>>({})
 
   // Prerequisite editor
   const [editingPrereqsSubId, setEditingPrereqsSubId] = useState<string | null>(null)
@@ -194,6 +199,18 @@ export function CurriculumTab({
     setEditSubTitle(sub.title)
     setEditSubDesc(sub.description)
     setEditSubTier((sub.tier as SubtopicTier) || 'core')
+    setEditSubOrderIndex(sub.order_index)
+    setEditSubSourceIds(sub.source_ids.join(', '))
+    setEditSubArchived(sub.archived)
+    const initialOverrides: Record<string, string> = {}
+    for (const m of subject.milestones) {
+      if (sub.id in m.subtopic_thresholds) {
+        initialOverrides[m.id] = String(m.subtopic_thresholds[sub.id])
+      } else {
+        initialOverrides[m.id] = ''
+      }
+    }
+    setEditSubThresholds(initialOverrides)
   }
 
   const handleUpdateSubtopic = async (e: React.FormEvent, subId: string) => {
@@ -205,7 +222,34 @@ export function CurriculumTab({
         title: editSubTitle.trim(),
         description: editSubDesc.trim(),
         tier: editSubTier,
+        order_index: Number(editSubOrderIndex) || 0,
+        source_ids: splitCommaList(editSubSourceIds),
+        archived: editSubArchived,
       })
+
+      let milestonesChanged = false
+      const nextMilestones = subject.milestones.map((m) => {
+        const raw = (editSubThresholds[m.id] ?? '').trim()
+        const hadPrev = subId in m.subtopic_thresholds
+        const prevVal = m.subtopic_thresholds[subId]
+        const nextThresholds = { ...m.subtopic_thresholds }
+        if (!raw) {
+          if (hadPrev) {
+            delete nextThresholds[subId]
+            milestonesChanged = true
+          }
+        } else {
+          const parsed = Number(raw)
+          if (!Number.isNaN(parsed) && parsed !== prevVal) {
+            nextThresholds[subId] = parsed
+            milestonesChanged = true
+          }
+        }
+        return { ...m, subtopic_thresholds: nextThresholds }
+      })
+      if (milestonesChanged) {
+        await api.subjects.update(subject.id, { milestones: nextMilestones })
+      }
       setEditingSubId(null)
       await onRefresh()
     } catch (err) {
@@ -527,6 +571,64 @@ export function CurriculumTab({
                                     className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
                                   />
                                 </label>
+                                <label className="block text-xs">
+                                  <span className="font-medium text-slate-700">Order Index</span>
+                                  <input
+                                    type="number"
+                                    value={editSubOrderIndex}
+                                    onChange={(e) => setEditSubOrderIndex(Number(e.target.value))}
+                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                                  />
+                                </label>
+                                <label className="block text-xs sm:col-span-2">
+                                  <span className="font-medium text-slate-700">
+                                    Source IDs (comma-separated)
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={editSubSourceIds}
+                                    onChange={(e) => setEditSubSourceIds(e.target.value)}
+                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                                  />
+                                </label>
+                                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 sm:col-span-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={editSubArchived}
+                                    onChange={(e) => setEditSubArchived(e.target.checked)}
+                                    className="rounded border-slate-300 text-indigo-600"
+                                  />
+                                  Archived
+                                </label>
+                                {subject.milestones.length > 0 && (
+                                  <div className="sm:col-span-3 space-y-1.5 border-t border-indigo-100 pt-2">
+                                    <span className="block text-[11px] font-medium text-slate-600">
+                                      Milestone Target Overrides (1–4, blank = use tier/default)
+                                    </span>
+                                    <div className="grid gap-2 sm:grid-cols-3">
+                                      {subject.milestones.map((m) => (
+                                        <label key={m.id} className="block text-[11px]">
+                                          <span className="text-slate-600">{m.label}</span>
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={4}
+                                            step={0.1}
+                                            placeholder={`default ${m.tier_thresholds[editSubTier] ?? m.default_level}`}
+                                            value={editSubThresholds[m.id] ?? ''}
+                                            onChange={(e) =>
+                                              setEditSubThresholds((prev) => ({
+                                                ...prev,
+                                                [m.id]: e.target.value,
+                                              }))
+                                            }
+                                            className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                          />
+                                        </label>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                               <div className="flex justify-end gap-2">
                                 <button

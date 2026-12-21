@@ -132,6 +132,36 @@ def test_curriculum_crud_and_dag_isolation(temp_db_paths: dict[str, Path]) -> No
         )
         assert archived.status_code == 200
         assert archived.json()["archived"] is True
+        assert "safe_practical" not in archived.json()
+
+        # Explicit null in PATCH rejected with 422
+        assert client.patch("/api/curriculum/topics/sub-a.t1", json={"title": None}).status_code == 422
+        assert client.patch("/api/curriculum/subtopics/sub-a.t1.s3", json={"title": None}).status_code == 422
+
+        # Cross-subject or missing source_ids rejected with 400 on create/update
+        assert client.post(
+            "/api/subjects/sub-b/sources",
+            json={
+                "id": "ONLY-B",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "title": "Only B",
+            },
+        ).status_code == 201
+        assert client.post(
+            "/api/curriculum/subtopics",
+            json={
+                "id": "sub-a.t1.badsrc",
+                "subject_id": "sub-a",
+                "topic_id": "sub-a.t1",
+                "title": "Bad Src",
+                "source_ids": ["ONLY-B"],
+            },
+        ).status_code == 400
+        assert client.patch(
+            "/api/curriculum/subtopics/sub-a.t1.s1",
+            json={"source_ids": ["ONLY-B"]},
+        ).status_code == 400
 
         # Delete subtopic and topic
         assert client.delete("/api/curriculum/subtopics/sub-a.t1.s3").status_code == 204

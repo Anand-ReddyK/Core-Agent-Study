@@ -214,13 +214,19 @@ export const api = {
 
   flashcards: {
     list(
-      params: { subject_id?: string; subtopic_id?: string; due_only?: boolean } = {},
+      params: {
+        subject_id?: string
+        subtopic_id?: string
+        due_only?: boolean
+        include_archived?: boolean
+      } = {},
       signal?: AbortSignal,
     ): Promise<FlashcardResponse[]> {
       const search = new URLSearchParams()
       if (params.subject_id) search.set('subject_id', params.subject_id)
       if (params.subtopic_id) search.set('subtopic_id', params.subtopic_id)
       if (params.due_only) search.set('due_only', 'true')
+      if (params.include_archived) search.set('include_archived', 'true')
       const qs = search.toString()
       return request<FlashcardResponse[]>(`/api/flashcards${qs ? `?${qs}` : ''}`, { signal })
     },
@@ -293,9 +299,11 @@ export const api = {
       subjectId: string,
       sourceId: string,
       payload: SourceUpdate,
+      updateShared = false,
     ): Promise<SourceResponse> {
+      const qs = updateShared ? '?update_shared=true' : ''
       return request<SourceResponse>(
-        `/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}`,
+        `/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}${qs}`,
         {
           method: 'PATCH',
           body: JSON.stringify(payload),

@@ -47,6 +47,7 @@ export interface SubjectGoal {
   target_depth: string
   target_date: string | null
   coaching_profile: string
+  legacy_default_target?: string | null
 }
 
 export interface StudyCadence {
@@ -54,6 +55,9 @@ export interface StudyCadence {
   target_session_minutes: number
   days_between_nudges: number
   preferred_days: string[]
+  sessions_per_week?: number | null
+  short_session_minutes?: number | null
+  long_session_minutes?: number | null
 }
 
 export interface MasteryMilestoneDef {
@@ -63,6 +67,12 @@ export interface MasteryMilestoneDef {
   default_level: number
   tier_thresholds: Record<string, number>
   subtopic_thresholds: Record<string, number>
+  order?: number | null
+  is_default?: boolean | null
+  opt_in?: boolean | null
+  gate_pass_score?: number | null
+  min_spacing_days?: number | null
+  requires_prepared_evidence?: number | null
 }
 
 export interface SubjectStats {
@@ -125,7 +135,6 @@ export interface SubjectImportRequest {
       description?: string
       order_index?: number
       tier?: SubtopicTier
-      safe_practical?: boolean
       outcomes?: Record<string, string>
       source_ids?: string[]
       prerequisites?: string[]
@@ -198,7 +207,6 @@ export interface SubtopicCreate {
   description?: string
   order_index?: number
   tier?: SubtopicTier
-  safe_practical?: boolean
   outcomes?: Record<string, string>
   source_ids?: string[]
 }
@@ -209,7 +217,6 @@ export interface SubtopicUpdate {
   description?: string
   order_index?: number
   tier?: SubtopicTier
-  safe_practical?: boolean
   outcomes?: Record<string, string>
   source_ids?: string[]
   archived?: boolean
@@ -223,7 +230,6 @@ export interface SubtopicNode {
   description: string
   order_index: number
   tier: string
-  safe_practical: boolean
   outcomes: Record<string, string>
   source_ids: string[]
   prerequisites: string[]
