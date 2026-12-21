@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, getErrorMessage } from './api/client'
+import type {
+  CurriculumTreeResponse,
+  FlashcardResponse,
+  GlossaryResponse,
+  HealthResponse,
+  NoteResponse,
+  SessionResponse,
+  SourceResponse,
+  SubjectResponse,
+} from './api/types'
+import { AppShell } from './components/AppShell'
+import { FlashcardsTab } from './components/FlashcardsTab'
+import { HomeHub } from './components/HomeHub'
+import { SubjectCreatorModal } from './components/SubjectCreatorModal'
+import { SubjectWorkspace } from './components/SubjectWorkspace'
+import { FeedbackBanner } from './components/ui/FeedbackBanner'
+import { navigate, parseHash, type AppRoute } from './lib/router'
+
+export default function App() {
+  const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
+  const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [healthError, setHealthError] = useState<string | null>(null)
+  const [subjects, setSubjects] = useState<SubjectResponse[]>([])
+  const [subjectsLoading, setSubjectsLoading] = useState(true)
+  const [globalError, setGlobalError] = useState<string | null>(null)
+  const [creatorOpen, setCreatorOpen] = useState(false)
+
+  // Strictly isolated active-subject workspace data
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [curriculum, setCurriculum] = useState<CurriculumTreeResponse | null>(null)
+  const [notes, setNotes] = useState<NoteResponse[]>([])
+  const [subjectCards, setSubjectCards] = useState<FlashcardResponse[]>([])
+  const [glossary, setGlossary] = useState<GlossaryResponse | null>(null)
+  const [sources, setSources] = useState<SourceResponse[]>([])
+  const [sessions, setSessions] = useState<SessionResponse[]>([])
+  const [sessionBusy, setSessionBusy] = useState(false)
+  const loadTokenRef = useRef(0)
+
+  // Cross-subject flashcards deck (loaded with non-due cards so Manage view is complete)
+  const [allCards, setAllCards] = useState<FlashcardResponse[]>([])
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(parseHash(window.location.hash))
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  const loadHealth = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await api.health(signal)
+      setHealth(data)
+      setHealthError(null)
+    } catch (err) {
+      if (signal?.aborted) return
+      setHealth(null)
+      setHealthError(getErrorMessage(err))
+    }
+  }, [])
+
+  const loadSubjects = useCallback(async (signal?: AbortSignal) => {
+    setSubjectsLoading(true)
+    try {
+      const data = await api.subjects.list(signal)
+      setSubjects(data)
+      setGlobalError(null)
+    } catch (err) {
+      if (signal?.aborted) return
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      if (!signal?.aborted) setSubjectsLoading(false)
+    }
+  }, [])
+
+  const loadAllCards = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await api.flashcards.list({}, signal)
+      setAllCards(data)
+    } catch (err) {
+      if (signal?.aborted) return
+      setGlobalError(getErrorMessage(err))
+    }
+  }, [])
+
+  const loadWorkspace = useCallback(
+    async (subjectId: string, signal?: AbortSignal, clearFirst = false) => {
+      const token = ++loadTokenRef.current
+      if (clearFirst) {
+        setCurriculum(null)
+        setNotes([])
+        setSubjectCards([])
+        setGlossary(null)
+        setSources([])
+        setSessions([])
+      }
+      setWorkspaceLoading(true)
+      try {
+        const [tree, noteList, cardList, gloss, srcList, sessList] = await Promise.all([
+          api.curriculum.getTree(subjectId, signal),
+          api.notes.list(subjectId, signal),
+          api.flashcards.list({ subject_id: subjectId }, signal),
+          api.glossary.get(subjectId, signal),
+          api.sources.list(subjectId, signal),
+          api.sessions.list({ subject_id: subjectId }, signal),
+        ])
+        if (signal?.aborted || loadTokenRef.current !== token) return
+        setCurriculum(tree)
+        setNotes(noteList)
+        setSubjectCards(cardList)
+        setGlossary(gloss)
+        setSources(srcList)
+        setSessions(sessList)
+        setGlobalError(null)
+      } catch (err) {
+        if (signal?.aborted || loadTokenRef.current !== token) return
+        setGlobalError(getErrorMessage(err))
+      } finally {
+        if (!signal?.aborted && loadTokenRef.current === token) {
+          setWorkspaceLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadHealth(controller.signal)
+    void loadSubjects(controller.signal)
+    return () => controller.abort()
+  }, [loadHealth, loadSubjects])
+
+  const activeSubjectId = route.view === 'subject' ? route.subjectId : null
+
+  useEffect(() => {
+    if (!activeSubjectId) {
+      loadTokenRef.current += 1
+      setCurriculum(null)
+      setNotes([])
+      setSubjectCards([])
+      setGlossary(null)
+      setSources([])
+      setSessions([])
+      return
+    }
+    const controller = new AbortController()
+    void loadWorkspace(activeSubjectId, controller.signal, true)
+    return () => controller.abort()
+  }, [activeSubjectId, loadWorkspace])
+
+  useEffect(() => {
+    if (route.view !== 'flashcards') return
+    const controller = new AbortController()
+    void loadAllCards(controller.signal)
+    return () => controller.abort()
+  }, [route.view, loadAllCards])
+
+  const activeSubject = activeSubjectId
+    ? subjects.find((s) => s.id === activeSubjectId) ?? null
+    : null
+  const activeSession =
+    sessions.find((s) => s.status === 'active' || s.status === 'paused') ?? null
+  const totalDueFlashcards = subjects.reduce(
+    (sum, s) => sum + s.stats.due_flashcard_count,
+    0,
+  )
+
+  const refreshWorkspaceAndSubjects = async () => {
+    if (activeSubjectId) {
+      await Promise.all([loadWorkspace(activeSubjectId), loadSubjects()])
+    } else {
+      await loadSubjects()
+    }
+  }
+
+  const handleStartQuickSession = async () => {
+    if (!activeSubjectId) return
+    setSessionBusy(true)
+    try {
+      await api.sessions.create({
+        subject_id: activeSubjectId,
+        mode: 'study',
+        targets: [],
+      })
+      await refreshWorkspaceAndSubjects()
+    } catch (err) {
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
+  const handleSessionAction = async (
+    sessionId: string,
+    action: 'pause' | 'resume' | 'close',
+  ) => {
+    setSessionBusy(true)
+    try {
+      if (action === 'pause') await api.sessions.pause(sessionId)
+      else if (action === 'resume') await api.sessions.resume(sessionId)
+      else await api.sessions.close(sessionId)
+      await refreshWorkspaceAndSubjects()
+    } catch (err) {
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
+  return (
+    <AppShell
+      route={route}
+      subjects={subjects}
+      activeSubject={activeSubject}
+      activeSession={activeSession}
+      totalDueFlashcards={totalDueFlashcards}
+      health={health}
+      healthError={healthError}
+      sessionBusy={sessionBusy}
+      onStartQuickSession={() => void handleStartQuickSession()}
+      onPauseSession={(id) => void handleSessionAction(id, 'pause')}
+      onResumeSession={(id) => void handleSessionAction(id, 'resume')}
+      onCloseSession={(id) => void handleSessionAction(id, 'close')}
+    >
+      {globalError && (
+        <div className="mb-4">
+          <FeedbackBanner
+            tone="error"
+            message={globalError}
+            onDismiss={() => setGlobalError(null)}
+          />
+        </div>
+      )}
+
+      {route.view === 'home' && (
+        <HomeHub
+          subjects={subjects}
+          loading={subjectsLoading}
+          totalDueFlashcards={totalDueFlashcards}
+          onOpenCreator={() => setCreatorOpen(true)}
+        />
+      )}
+
+      {route.view === 'flashcards' && (
+        <FlashcardsTab
+          subjects={subjects}
+          cards={allCards}
+          onRefresh={async () => {
+            await Promise.all([loadAllCards(), loadSubjects()])
+          }}
+        />
+      )}
+
+      {route.view === 'subject' &&
+        (activeSubject ? (
+          <SubjectWorkspace
+            key={activeSubject.id}
+            subject={activeSubject}
+            tab={route.tab}
+            initialSubtopicId={route.subtopicId}
+            curriculum={curriculum}
+            notes={notes}
+            flashcards={subjectCards}
+            glossary={glossary}
+            sources={sources}
+            sessions={sessions}
+            loading={workspaceLoading}
+            onRefreshWorkspace={refreshWorkspaceAndSubjects}
+            onSubjectUpdated={(updated) =>
+              setSubjects((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
+            onSubjectDeleted={(deletedId) => {
+              setSubjects((prev) => prev.filter((s) => s.id !== deletedId))
+              navigate({ view: 'home' })
+            }}
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            {subjectsLoading
+              ? 'Loading Subject workspace…'
+              : `Subject “${route.subjectId}” was not found.`}
+          </div>
+        ))}
+
+      <SubjectCreatorModal
+        open={creatorOpen}
+        onOpenChange={setCreatorOpen}
+        onCreated={(created) => {
+          setSubjects((prev) => [...prev, created])
+          navigate({ view: 'home' })
+        }}
+      />
+    </AppShell>
+  )
+}

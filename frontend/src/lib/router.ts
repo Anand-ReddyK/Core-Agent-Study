@@ -1,0 +1,61 @@
+export type WorkspaceTab = 'curriculum' | 'notes' | 'flashcards' | 'glossary' | 'sessions'
+
+export type AppRoute =
+  | { view: 'home' }
+  | { view: 'flashcards' }
+  | { view: 'subject'; subjectId: string; tab: WorkspaceTab; subtopicId?: string }
+
+const VALID_TABS = new Set<WorkspaceTab>([
+  'curriculum',
+  'notes',
+  'flashcards',
+  'glossary',
+  'sessions',
+])
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+export function parseHash(hash: string): AppRoute {
+  const raw = hash.replace(/^#/, '') || '/'
+  const [pathPart, queryPart] = raw.split('?')
+  const clean = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
+  const segments = clean.split('/').filter(Boolean).map(safeDecode)
+
+  if (segments.length === 0) {
+    return { view: 'home' }
+  }
+  if (segments[0] === 'flashcards') {
+    return { view: 'flashcards' }
+  }
+  if (segments[0] === 'subjects' && segments[1]) {
+    const tabCandidate = (segments[2] || 'curriculum') as WorkspaceTab
+    const tab: WorkspaceTab = VALID_TABS.has(tabCandidate) ? tabCandidate : 'curriculum'
+    const params = new URLSearchParams(queryPart || '')
+    const subtopicId = params.get('subtopic') || undefined
+    return { view: 'subject', subjectId: segments[1], tab, subtopicId }
+  }
+  return { view: 'home' }
+}
+
+export function buildHash(route: AppRoute): string {
+  if (route.view === 'home') return '#/'
+  if (route.view === 'flashcards') return '#/flashcards'
+  const base = `#/subjects/${encodeURIComponent(route.subjectId)}/${route.tab}`
+  if (route.subtopicId) {
+    return `${base}?subtopic=${encodeURIComponent(route.subtopicId)}`
+  }
+  return base
+}
+
+export function navigate(route: AppRoute): void {
+  const next = buildHash(route)
+  if (window.location.hash !== next) {
+    window.location.hash = next
+  }
+}

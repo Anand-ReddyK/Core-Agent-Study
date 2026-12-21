@@ -1,0 +1,342 @@
+import { useState } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
+import { Tabs } from '@base-ui/react/tabs'
+import { Upload, X } from 'lucide-react'
+import { api, getErrorMessage } from '../api/client'
+import type {
+  MasteryMilestoneDef,
+  StudyCadence,
+  SubjectGoal,
+  SubjectImportRequest,
+  SubjectResponse,
+} from '../api/types'
+import { slugify } from '../lib/format'
+import {
+  emptyMilestone,
+  SubjectConfigFields,
+  validateAndCleanMilestones,
+} from './SubjectConfigFields'
+import { FeedbackBanner } from './ui/FeedbackBanner'
+
+interface SubjectCreatorModalProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onCreated: (subject: SubjectResponse) => void
+}
+
+const DEFAULT_GOAL: SubjectGoal = {
+  purpose: '',
+  urgency: 'medium',
+  target_depth: 'practical',
+  target_date: null,
+  coaching_profile: '',
+}
+
+const DEFAULT_CADENCE: StudyCadence = {
+  frequency: 'weekly',
+  target_session_minutes: 30,
+  days_between_nudges: 7,
+  preferred_days: [],
+}
+
+export function SubjectCreatorModal({
+  open,
+  onOpenChange,
+  onCreated,
+}: SubjectCreatorModalProps) {
+  const [tab, setTab] = useState<'manual' | 'import'>('manual')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const [id, setId] = useState('')
+  const [idTouched, setIdTouched] = useState(false)
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [goal, setGoal] = useState<SubjectGoal>({ ...DEFAULT_GOAL })
+  const [cadence, setCadence] = useState<StudyCadence>({ ...DEFAULT_CADENCE })
+  const [milestones, setMilestones] = useState<MasteryMilestoneDef[]>([emptyMilestone(0)])
+  const [jsonText, setJsonText] = useState('')
+
+  const resetForm = () => {
+    setError(null)
+    setId('')
+    setIdTouched(false)
+    setTitle('')
+    setDescription('')
+    setGoal({ ...DEFAULT_GOAL })
+    setCadence({ ...DEFAULT_CADENCE })
+    setMilestones([emptyMilestone(0)])
+    setJsonText('')
+    setTab('manual')
+  }
+
+  const handleTitleChange = (val: string) => {
+    setTitle(val)
+    if (!idTouched) {
+      setId(slugify(val))
+    }
+  }
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    const trimmedId = id.trim()
+    const trimmedTitle = title.trim()
+    if (!trimmedId || !trimmedTitle) {
+      setError('Both Subject ID (slug) and Subject Title are required.')
+      return
+    }
+    const { cleaned, error: milestoneError } = validateAndCleanMilestones(milestones)
+    if (milestoneError || !cleaned) {
+      setError(milestoneError ?? 'Invalid milestones.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const created = await api.subjects.create({
+        id: trimmedId,
+        title: trimmedTitle,
+        description: description.trim(),
+        goal: {
+          ...goal,
+          purpose: goal.purpose.trim(),
+          target_depth: goal.target_depth.trim() || 'practical',
+          coaching_profile: goal.coaching_profile.trim(),
+        },
+        cadence: {
+          ...cadence,
+          frequency: cadence.frequency.trim() || 'weekly',
+          target_session_minutes: Number(cadence.target_session_minutes) || 30,
+          days_between_nudges: Number(cadence.days_between_nudges) || 7,
+        },
+        milestones: cleaned,
+      })
+      onCreated(created)
+      resetForm()
+      onOpenChange(false)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      setJsonText(await file.text())
+      setError(null)
+    } catch {
+      setError('Could not read the selected JSON file.')
+    }
+  }
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    let parsed: SubjectImportRequest
+    try {
+      parsed = JSON.parse(jsonText) as SubjectImportRequest
+    } catch {
+      setError('Invalid JSON syntax. Please check your payload and try again.')
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || !parsed.subject) {
+      setError('JSON payload must include a top-level "subject" object.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const created = await api.subjects.importJson(parsed)
+      onCreated(created)
+      resetForm()
+      onOpenChange(false)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setError(null)
+        onOpenChange(next)
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px]" />
+        <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
+          <Dialog.Popup className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl outline-none">
+            <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+              <div>
+                <Dialog.Title className="text-lg font-semibold text-slate-900">
+                  Create New Subject
+                </Dialog.Title>
+                <Dialog.Description className="mt-0.5 text-sm text-slate-500">
+                  Start an isolated workspace with its own Subject Goal, Study Cadence, and Mastery Milestones.
+                </Dialog.Description>
+              </div>
+              <Dialog.Close
+                aria-label="Close modal"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+
+            <Tabs.Root
+              value={tab}
+              onValueChange={(v) => {
+                setTab(v as 'manual' | 'import')
+                setError(null)
+              }}
+              className="px-5 pt-4 pb-5"
+            >
+              <Tabs.List className="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                <Tabs.Tab
+                  value="manual"
+                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-slate-900 data-[active]:shadow-xs"
+                >
+                  Manual Form
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="import"
+                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-slate-900 data-[active]:shadow-xs"
+                >
+                  JSON Import
+                </Tabs.Tab>
+              </Tabs.List>
+
+              {error && (
+                <div className="mb-4">
+                  <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
+                </div>
+              )}
+
+              <Tabs.Panel value="manual">
+                <form onSubmit={(e) => void handleManualSubmit(e)} className="space-y-5">
+                  <div className="max-h-[60vh] space-y-5 overflow-y-auto pr-1">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block text-sm">
+                        <span className="font-medium text-slate-700">Subject Title *</span>
+                        <input
+                          required
+                          type="text"
+                          value={title}
+                          onChange={(e) => handleTitleChange(e.target.value)}
+                          placeholder="e.g., Rust Systems"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-sm">
+                        <span className="font-medium text-slate-700">Subject ID (slug) *</span>
+                        <input
+                          required
+                          type="text"
+                          pattern="^[a-z0-9][a-z0-9_-]{0,63}$"
+                          value={id}
+                          onChange={(e) => {
+                            setIdTouched(true)
+                            setId(e.target.value)
+                          }}
+                          placeholder="e.g., rust-systems"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-sm sm:col-span-2">
+                        <span className="font-medium text-slate-700">Description</span>
+                        <input
+                          type="text"
+                          value={description}
+                          onChange={(e) => setDescription(e.target.value)}
+                          placeholder="What does this Subject cover?"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    <SubjectConfigFields
+                      goal={goal}
+                      onGoalChange={setGoal}
+                      cadence={cadence}
+                      onCadenceChange={setCadence}
+                      milestones={milestones}
+                      onMilestonesChange={setMilestones}
+                      requireAtLeastOneMilestone
+                      idPrefix="creator"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                    <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                      Cancel
+                    </Dialog.Close>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {submitting ? 'Creating…' : 'Create Subject'}
+                    </button>
+                  </div>
+                </form>
+              </Tabs.Panel>
+
+              <Tabs.Panel value="import">
+                <form onSubmit={(e) => void handleImportSubmit(e)} className="space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-slate-600">
+                      Paste or upload a JSON bundle matching{' '}
+                      <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">
+                        POST /api/subjects/import
+                      </code>
+                      .
+                    </p>
+                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload .json
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleFileUpload(e)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <textarea
+                    required
+                    rows={12}
+                    value={jsonText}
+                    onChange={(e) => setJsonText(e.target.value)}
+                    placeholder={`{\n  "subject": {\n    "id": "python-prep",\n    "title": "Python Prep",\n    "goal": { "purpose": "Fluent idioms", "urgency": "medium" }\n  },\n  "topics": []\n}`}
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                  />
+
+                  <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                    <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                      Cancel
+                    </Dialog.Close>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {submitting ? 'Importing…' : 'Import Subject'}
+                    </button>
+                  </div>
+                </form>
+              </Tabs.Panel>
+            </Tabs.Root>
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}

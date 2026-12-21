@@ -1,0 +1,232 @@
+import { useState } from 'react'
+import { Tabs } from '@base-ui/react/tabs'
+import {
+  Activity,
+  BookMarked,
+  BookText,
+  Clock,
+  FileText,
+  Layers,
+  Settings,
+  Target,
+} from 'lucide-react'
+import type {
+  CurriculumTreeResponse,
+  FlashcardResponse,
+  GlossaryResponse,
+  NoteResponse,
+  SessionResponse,
+  SourceResponse,
+  SubjectResponse,
+} from '../api/types'
+import { urgencyBadgeClass } from '../lib/format'
+import { navigate, type WorkspaceTab } from '../lib/router'
+import { CurriculumTab } from './CurriculumTab'
+import { FlashcardsTab } from './FlashcardsTab'
+import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { NotesTab } from './NotesTab'
+import { SessionsTab } from './SessionsTab'
+import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
+
+interface SubjectWorkspaceProps {
+  subject: SubjectResponse
+  tab: WorkspaceTab
+  initialSubtopicId?: string
+  curriculum: CurriculumTreeResponse | null
+  notes: NoteResponse[]
+  flashcards: FlashcardResponse[]
+  glossary: GlossaryResponse | null
+  sources: SourceResponse[]
+  sessions: SessionResponse[]
+  loading: boolean
+  onRefreshWorkspace: () => Promise<void>
+  onSubjectUpdated: (subject: SubjectResponse) => void
+  onSubjectDeleted: (subjectId: string) => void
+}
+
+export function SubjectWorkspace({
+  subject,
+  tab,
+  initialSubtopicId,
+  curriculum,
+  notes,
+  flashcards,
+  glossary,
+  sources,
+  sessions,
+  loading,
+  onRefreshWorkspace,
+  onSubjectUpdated,
+  onSubjectDeleted,
+}: SubjectWorkspaceProps) {
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  const handleTabChange = (nextTab: WorkspaceTab) => {
+    navigate({ view: 'subject', subjectId: subject.id, tab: nextTab })
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Subject Header */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+                {subject.title}
+              </h1>
+              <span className="font-mono text-xs text-slate-400">{subject.id}</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${urgencyBadgeClass(
+                  subject.goal.urgency,
+                )}`}
+              >
+                {subject.goal.urgency} urgency
+              </span>
+            </div>
+            {subject.description && (
+              <p className="text-sm text-slate-600">{subject.description}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-slate-500">
+              {subject.goal.purpose && (
+                <span className="inline-flex items-center gap-1">
+                  <Target className="h-3.5 w-3.5 text-slate-400" />
+                  {subject.goal.purpose}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                {subject.cadence.frequency} · {subject.cadence.target_session_minutes} min
+              </span>
+              {subject.milestones.length > 0 && (
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  Milestones:
+                  {subject.milestones.map((m) => (
+                    <span
+                      key={m.id}
+                      className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700"
+                    >
+                      {m.label}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Settings className="h-4 w-4 text-slate-500" />
+            Settings
+          </button>
+        </div>
+      </section>
+
+      {/* Workspace Tabs */}
+      <Tabs.Root
+        value={tab}
+        onValueChange={(v) => handleTabChange(v as WorkspaceTab)}
+        className="space-y-4"
+      >
+        <Tabs.List className="flex flex-wrap gap-1 border-b border-slate-200 pb-px">
+          {[
+            { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
+            { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
+            { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
+            { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'sessions', label: `Sessions (${sessions.length})`, icon: Activity },
+          ].map((item) => {
+            const Icon = item.icon
+            return (
+              <Tabs.Tab
+                key={item.value}
+                value={item.value}
+                className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3.5 py-2.5 text-sm font-medium text-slate-500 transition hover:text-slate-800 data-[active]:border-indigo-600 data-[active]:text-indigo-700"
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </Tabs.Tab>
+            )
+          })}
+        </Tabs.List>
+
+        <Tabs.Panel value="curriculum">
+          <CurriculumTab
+            subject={subject}
+            curriculum={curriculum}
+            loading={loading}
+            onRefresh={onRefreshWorkspace}
+            onOpenNote={(subtopicId) =>
+              navigate({
+                view: 'subject',
+                subjectId: subject.id,
+                tab: 'notes',
+                subtopicId,
+              })
+            }
+            onOpenCards={(subtopicId) =>
+              navigate({
+                view: 'subject',
+                subjectId: subject.id,
+                tab: 'flashcards',
+                subtopicId,
+              })
+            }
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="notes">
+          <NotesTab
+            subject={subject}
+            curriculum={curriculum}
+            notes={notes}
+            initialSubtopicId={tab === 'notes' ? initialSubtopicId : undefined}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="flashcards">
+          <FlashcardsTab
+            subject={subject}
+            curriculum={curriculum}
+            cards={flashcards}
+            initialSubtopicFilter={tab === 'flashcards' ? initialSubtopicId : undefined}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="glossary">
+          <GlossarySourcesTab
+            subject={subject}
+            glossary={glossary}
+            sources={sources}
+            cards={flashcards}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="sessions">
+          <SessionsTab
+            subject={subject}
+            sessions={sessions}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+      </Tabs.Root>
+
+      <SubjectSettingsDrawer
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        subject={subject}
+        availableSubtopicIds={(curriculum?.topics ?? []).flatMap((t) =>
+          t.subtopics.map((s) => s.id),
+        )}
+        onUpdated={onSubjectUpdated}
+        onDeleted={onSubjectDeleted}
+      />
+    </div>
+  )
+}

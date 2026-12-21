@@ -1,0 +1,368 @@
+import type {
+  CurriculumTreeResponse,
+  FlashcardCreate,
+  FlashcardResponse,
+  FlashcardReviewResponse,
+  FlashcardUpdate,
+  GlossaryResponse,
+  GlossaryTermCreate,
+  GlossaryTermResponse,
+  GlossaryTermUpdate,
+  HealthResponse,
+  NoteResponse,
+  NoteUpsert,
+  SessionCreate,
+  SessionResponse,
+  SessionStatus,
+  SessionUpdate,
+  SourceCreate,
+  SourceResponse,
+  SourceUpdate,
+  SubjectCreate,
+  SubjectImportRequest,
+  SubjectResponse,
+  SubjectUpdate,
+  SubtopicCreate,
+  SubtopicNode,
+  SubtopicUpdate,
+  TopicCreate,
+  TopicNode,
+  TopicUpdate,
+} from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly detail: string
+
+  constructor(status: number, detail: string) {
+    super(detail)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+function extractErrorDetail(body: unknown, fallbackStatus: number): string {
+  if (body && typeof body === 'object' && 'detail' in body) {
+    const raw = (body as { detail: unknown }).detail
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw
+    }
+    if (Array.isArray(raw)) {
+      const msgs = raw
+        .map((item) => {
+          if (typeof item === 'string') return item
+          if (item && typeof item === 'object' && 'msg' in item) {
+            const loc =
+              'loc' in item && Array.isArray((item as { loc?: unknown[] }).loc)
+                ? (item as { loc: unknown[] }).loc.slice(1).join('.')
+                : ''
+            const msg = String((item as { msg: unknown }).msg)
+            return loc ? `${loc}: ${msg}` : msg
+          }
+          return null
+        })
+        .filter((s): s is string => Boolean(s))
+      if (msgs.length > 0) return msgs.join('; ')
+    }
+  }
+  return `Request failed with HTTP ${fallbackStatus}`
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const response = await fetch(path, {
+    ...init,
+    headers,
+  })
+
+  if (!response.ok) {
+    let body: unknown = null
+    try {
+      const text = await response.text()
+      if (text) {
+        body = JSON.parse(text) as unknown
+      }
+    } catch {
+      body = null
+    }
+    throw new ApiError(response.status, extractErrorDetail(body, response.status))
+  }
+
+  if (response.status === 204) {
+    return undefined as T
+  }
+
+  return (await response.json()) as T
+}
+
+function enc(segment: string | number): string {
+  return encodeURIComponent(String(segment))
+}
+
+export const api = {
+  health(signal?: AbortSignal): Promise<HealthResponse> {
+    return request<HealthResponse>('/api/health', { signal })
+  },
+
+  subjects: {
+    list(signal?: AbortSignal): Promise<SubjectResponse[]> {
+      return request<SubjectResponse[]>('/api/subjects', { signal })
+    },
+    get(subjectId: string, signal?: AbortSignal): Promise<SubjectResponse> {
+      return request<SubjectResponse>(`/api/subjects/${enc(subjectId)}`, { signal })
+    },
+    create(payload: SubjectCreate): Promise<SubjectResponse> {
+      return request<SubjectResponse>('/api/subjects', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    importJson(payload: SubjectImportRequest): Promise<SubjectResponse> {
+      return request<SubjectResponse>('/api/subjects/import', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(subjectId: string, payload: SubjectUpdate): Promise<SubjectResponse> {
+      return request<SubjectResponse>(`/api/subjects/${enc(subjectId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    delete(subjectId: string): Promise<void> {
+      return request<void>(`/api/subjects/${enc(subjectId)}`, {
+        method: 'DELETE',
+      })
+    },
+  },
+
+  curriculum: {
+    getTree(subjectId: string, signal?: AbortSignal): Promise<CurriculumTreeResponse> {
+      return request<CurriculumTreeResponse>(`/api/subjects/${enc(subjectId)}/curriculum`, {
+        signal,
+      })
+    },
+    createTopic(payload: TopicCreate): Promise<TopicNode> {
+      return request<TopicNode>('/api/curriculum/topics', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    updateTopic(topicId: string, payload: TopicUpdate): Promise<TopicNode> {
+      return request<TopicNode>(`/api/curriculum/topics/${enc(topicId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    deleteTopic(topicId: string): Promise<void> {
+      return request<void>(`/api/curriculum/topics/${enc(topicId)}`, {
+        method: 'DELETE',
+      })
+    },
+    createSubtopic(payload: SubtopicCreate): Promise<SubtopicNode> {
+      return request<SubtopicNode>('/api/curriculum/subtopics', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    updateSubtopic(subtopicId: string, payload: SubtopicUpdate): Promise<SubtopicNode> {
+      return request<SubtopicNode>(`/api/curriculum/subtopics/${enc(subtopicId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    deleteSubtopic(subtopicId: string): Promise<void> {
+      return request<void>(`/api/curriculum/subtopics/${enc(subtopicId)}`, {
+        method: 'DELETE',
+      })
+    },
+    setPrerequisites(subtopicId: string, prerequisiteIds: string[]): Promise<SubtopicNode> {
+      return request<SubtopicNode>(`/api/curriculum/subtopics/${enc(subtopicId)}/prerequisites`, {
+        method: 'PUT',
+        body: JSON.stringify({ prerequisite_ids: prerequisiteIds }),
+      })
+    },
+  },
+
+  notes: {
+    list(subjectId: string, signal?: AbortSignal): Promise<NoteResponse[]> {
+      return request<NoteResponse[]>(`/api/subjects/${enc(subjectId)}/notes`, { signal })
+    },
+    get(subjectId: string, subtopicId: string, signal?: AbortSignal): Promise<NoteResponse> {
+      return request<NoteResponse>(
+        `/api/subjects/${enc(subjectId)}/notes/${enc(subtopicId)}`,
+        { signal },
+      )
+    },
+    upsert(subjectId: string, subtopicId: string, payload: NoteUpsert): Promise<NoteResponse> {
+      return request<NoteResponse>(`/api/subjects/${enc(subjectId)}/notes/${enc(subtopicId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+    delete(subjectId: string, subtopicId: string): Promise<void> {
+      return request<void>(`/api/subjects/${enc(subjectId)}/notes/${enc(subtopicId)}`, {
+        method: 'DELETE',
+      })
+    },
+  },
+
+  flashcards: {
+    list(
+      params: {
+        subject_id?: string
+        subtopic_id?: string
+        due_only?: boolean
+        include_archived?: boolean
+      } = {},
+      signal?: AbortSignal,
+    ): Promise<FlashcardResponse[]> {
+      const search = new URLSearchParams()
+      if (params.subject_id) search.set('subject_id', params.subject_id)
+      if (params.subtopic_id) search.set('subtopic_id', params.subtopic_id)
+      if (params.due_only) search.set('due_only', 'true')
+      if (params.include_archived) search.set('include_archived', 'true')
+      const qs = search.toString()
+      return request<FlashcardResponse[]>(`/api/flashcards${qs ? `?${qs}` : ''}`, { signal })
+    },
+    create(payload: FlashcardCreate): Promise<FlashcardResponse> {
+      return request<FlashcardResponse>('/api/flashcards', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(cardId: string, payload: FlashcardUpdate): Promise<FlashcardResponse> {
+      return request<FlashcardResponse>(`/api/flashcards/${enc(cardId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    delete(cardId: string): Promise<void> {
+      return request<void>(`/api/flashcards/${enc(cardId)}`, {
+        method: 'DELETE',
+      })
+    },
+    review(cardId: string, score: number): Promise<FlashcardReviewResponse> {
+      return request<FlashcardReviewResponse>(`/api/flashcards/${enc(cardId)}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ score }),
+      })
+    },
+  },
+
+  glossary: {
+    get(subjectId: string, signal?: AbortSignal): Promise<GlossaryResponse> {
+      return request<GlossaryResponse>(`/api/subjects/${enc(subjectId)}/glossary`, { signal })
+    },
+    createTerm(subjectId: string, payload: GlossaryTermCreate): Promise<GlossaryTermResponse> {
+      return request<GlossaryTermResponse>(`/api/subjects/${enc(subjectId)}/glossary/terms`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    updateTerm(
+      subjectId: string,
+      termId: number,
+      payload: GlossaryTermUpdate,
+    ): Promise<GlossaryTermResponse> {
+      return request<GlossaryTermResponse>(
+        `/api/subjects/${enc(subjectId)}/glossary/terms/${enc(termId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    deleteTerm(subjectId: string, termId: number): Promise<void> {
+      return request<void>(`/api/subjects/${enc(subjectId)}/glossary/terms/${enc(termId)}`, {
+        method: 'DELETE',
+      })
+    },
+  },
+
+  sources: {
+    list(subjectId: string, signal?: AbortSignal): Promise<SourceResponse[]> {
+      return request<SourceResponse[]>(`/api/subjects/${enc(subjectId)}/sources`, { signal })
+    },
+    createOrAttach(subjectId: string, payload: SourceCreate): Promise<SourceResponse> {
+      return request<SourceResponse>(`/api/subjects/${enc(subjectId)}/sources`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(
+      subjectId: string,
+      sourceId: string,
+      payload: SourceUpdate,
+      updateShared = false,
+    ): Promise<SourceResponse> {
+      const qs = updateShared ? '?update_shared=true' : ''
+      return request<SourceResponse>(
+        `/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}${qs}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    unlinkOrDelete(subjectId: string, sourceId: string): Promise<void> {
+      return request<void>(`/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}`, {
+        method: 'DELETE',
+      })
+    },
+  },
+
+  sessions: {
+    list(
+      params: { subject_id?: string; status?: SessionStatus } = {},
+      signal?: AbortSignal,
+    ): Promise<SessionResponse[]> {
+      const search = new URLSearchParams()
+      if (params.subject_id) search.set('subject_id', params.subject_id)
+      if (params.status) search.set('status', params.status)
+      const qs = search.toString()
+      return request<SessionResponse[]>(`/api/sessions${qs ? `?${qs}` : ''}`, { signal })
+    },
+    get(sessionId: string, signal?: AbortSignal): Promise<SessionResponse> {
+      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}`, { signal })
+    },
+    create(payload: SessionCreate): Promise<SessionResponse> {
+      return request<SessionResponse>('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(sessionId: string, payload: SessionUpdate): Promise<SessionResponse> {
+      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    pause(sessionId: string): Promise<SessionResponse> {
+      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/pause`, {
+        method: 'POST',
+      })
+    },
+    resume(sessionId: string): Promise<SessionResponse> {
+      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/resume`, {
+        method: 'POST',
+      })
+    },
+    close(sessionId: string): Promise<SessionResponse> {
+      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/close`, {
+        method: 'POST',
+      })
+    },
+  },
+}
+
+export function getErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.detail
+  if (err instanceof Error) return err.message
+  return 'Unexpected error occurred'
+}

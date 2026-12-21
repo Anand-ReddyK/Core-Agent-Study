@@ -1,0 +1,79 @@
+"""FastAPI application entrypoint for the Core Study Workbench."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+
+from app.checkpointer import open_checkpointer
+from app.config import Settings, get_settings
+from app.db import db_health, init_db
+from app.routers import (
+    curriculum,
+    flashcards,
+    glossaries,
+    notes,
+    sessions,
+    sources,
+    subjects,
+)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        init_db(cfg.workbench_db_path)
+        app.state.settings = cfg
+        async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
+            app.state.checkpointer = checkpointer
+            yield
+
+    app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
+
+    @app.get("/api/health")
+    async def health() -> dict[str, object]:
+        db_status = db_health(cfg.workbench_db_path)
+        checkpointer_ready = getattr(app.state, "checkpointer", None) is not None
+        status = "ok" if db_status["ready"] and checkpointer_ready else "degraded"
+        return {
+            "status": status,
+            "db": db_status,
+            "checkpointer": {"ready": checkpointer_ready},
+        }
+
+    app.include_router(subjects.router)
+    app.include_router(curriculum.router)
+    app.include_router(notes.router)
+    app.include_router(flashcards.router)
+    app.include_router(glossaries.router)
+    app.include_router(sources.router)
+    app.include_router(sessions.router)
+    _mount_spa_if_present(app, cfg.frontend_dist_dir)
+    return app
+
+
+def _mount_spa_if_present(app: FastAPI, dist_dir: Path) -> None:
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return
+
+    resolved_dist = dist_dir.resolve()
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+
+        if full_path:
+            candidate = (resolved_dist / full_path).resolve()
+            if candidate.is_relative_to(resolved_dist) and candidate.is_file():
+                return FileResponse(candidate)
+
+        return FileResponse(index_file)
+
+
+app = create_app()

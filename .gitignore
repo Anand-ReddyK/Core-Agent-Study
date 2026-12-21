@@ -7,3 +7,13 @@ __pycache__/
 state/.study-export.lock
 state/study.db-wal
 state/study.db-shm
+
+# Workbench monorepo (runtime data, virtualenvs, builds)
+backend/.venv/
+backend/data/
+*.egg-info/
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+*.db-wal
+*.db-shm
