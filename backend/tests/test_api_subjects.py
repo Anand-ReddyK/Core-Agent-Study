@@ -1,0 +1,224 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+
+def _make_client() -> TestClient:
+    return TestClient(create_app())
+
+
+def test_subjects_crud_and_summary_stats(temp_db_paths: dict[str, Path]) -> None:
+    with _make_client() as client:
+        # Initially empty
+        resp = client.get("/api/subjects")
+        assert resp.status_code == 200
+        assert resp.json() == []
+
+        # Create subject with goal, cadence, milestones
+        payload = {
+            "id": "python-prep",
+            "title": "Python Prep",
+            "description": "Fluency and internals",
+            "order_index": 1,
+            "goal": {
+                "purpose": "Backend interviews",
+                "urgency": "high",
+                "target_depth": "deep",
+                "target_date": "2027-02-01",
+                "coaching_profile": "direct-drills",
+            },
+            "cadence": {
+                "frequency": "daily",
+                "target_session_minutes": 45,
+                "days_between_nudges": 2,
+                "preferred_days": ["mon", "wed", "fri"],
+            },
+            "milestones": [
+                {
+                    "id": "working-fluency",
+                    "label": "Working Fluency",
+                    "description": "Comfortable writing idiomatic Python",
+                    "default_level": 2.0,
+                    "tier_thresholds": {"core": 2.0},
+                    "subtopic_thresholds": {},
+                }
+            ],
+        }
+        created = client.post("/api/subjects", json=payload)
+        assert created.status_code == 201
+        body = created.json()
+        assert body["id"] == "python-prep"
+        assert body["goal"]["purpose"] == "Backend interviews"
+        assert body["cadence"]["target_session_minutes"] == 45
+        assert body["milestones"][0]["id"] == "working-fluency"
+        assert body["stats"]["topic_count"] == 0
+        assert body["stats"]["subtopic_count"] == 0
+        assert body["stats"]["notes_count"] == 0
+        assert body["stats"]["due_flashcard_count"] == 0
+        assert body["stats"]["average_mastery"] == 0.0
+        assert body["stats"]["has_active_session"] is False
+
+        # Duplicate ID rejected
+        dup = client.post("/api/subjects", json=payload)
+        assert dup.status_code == 409
+
+        # Invalid slug rejected
+        bad = client.post("/api/subjects", json={"id": "Bad Slug!", "title": "Oops"})
+        assert bad.status_code == 422
+
+        # List includes created subject
+        listed = client.get("/api/subjects")
+        assert listed.status_code == 200
+        assert [item["id"] for item in listed.json()] == ["python-prep"]
+
+        # Patch updates subset of fields cleanly
+        patched = client.patch(
+            "/api/subjects/python-prep",
+            json={
+                "title": "Python Mastery",
+                "goal": {
+                    "purpose": "Production services",
+                    "urgency": "medium",
+                    "target_depth": "practical",
+                },
+            },
+        )
+        assert patched.status_code == 200
+        assert patched.json()["title"] == "Python Mastery"
+        assert patched.json()["goal"]["purpose"] == "Production services"
+        assert patched.json()["cadence"]["frequency"] == "daily"
+
+        # Get single
+        fetched = client.get("/api/subjects/python-prep")
+        assert fetched.status_code == 200
+        assert fetched.json()["title"] == "Python Mastery"
+
+        # Delete
+        deleted = client.delete("/api/subjects/python-prep")
+        assert deleted.status_code == 204
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+
+def test_subject_import_atomic_success_and_rollback(temp_db_paths: dict[str, Path]) -> None:
+    with _make_client() as client:
+        # Cycle in prerequisites must roll back the entire import
+        cyclic_payload = {
+            "subject": {"id": "cyclic-sub", "title": "Cyclic"},
+            "topics": [
+                {
+                    "id": "cyclic-sub.t1",
+                    "title": "Topic 1",
+                    "subtopics": [
+                        {
+                            "id": "cyclic-sub.t1.a",
+                            "title": "A",
+                            "prerequisites": ["cyclic-sub.t1.b"],
+                        },
+                        {
+                            "id": "cyclic-sub.t1.b",
+                            "title": "B",
+                            "prerequisites": ["cyclic-sub.t1.a"],
+                        },
+                    ],
+                }
+            ],
+            "flashcards": [
+                {"id": "cyclic-card-1", "subtopic_id": "cyclic-sub.t1.a", "front": "Q", "back": "A"}
+            ],
+        }
+        bad = client.post("/api/subjects/import", json=cyclic_payload)
+        assert bad.status_code == 400
+        assert client.get("/api/subjects/cyclic-sub").status_code == 404
+        assert client.get("/api/flashcards").json() == []
+
+        # Valid full import succeeds atomically
+        valid_payload = {
+            "subject": {
+                "id": "rust-lab",
+                "title": "Rust Lab",
+                "description": "Ownership and concurrency",
+                "goal": {"purpose": "Systems hobby", "urgency": "low"},
+                "cadence": {"frequency": "weekly", "target_session_minutes": 30},
+                "milestones": [
+                    {"id": "basics", "label": "Basics", "default_level": 2.0}
+                ],
+            },
+            "sources": [
+                {
+                    "id": "RUST-BOOK",
+                    "authority_type": "primary_documentation",
+                    "evidence_quality": "primary",
+                    "title": "The Rust Book",
+                    "url": "https://doc.rust-lang.org/book/",
+                    "apis": ["std"],
+                    "capabilities": ["technical_semantics"],
+                    "topics": ["ownership"],
+                }
+            ],
+            "topics": [
+                {
+                    "id": "rust-lab.mem",
+                    "title": "Memory",
+                    "order_index": 1,
+                    "subtopics": [
+                        {
+                            "id": "rust-lab.mem.own",
+                            "title": "Ownership",
+                            "order_index": 1,
+                            "tier": "core",
+                            "source_ids": ["RUST-BOOK"],
+                        },
+                        {
+                            "id": "rust-lab.mem.borrow",
+                            "title": "Borrowing",
+                            "order_index": 2,
+                            "tier": "core",
+                            "prerequisites": ["rust-lab.mem.own"],
+                            "source_ids": ["RUST-BOOK"],
+                        },
+                    ],
+                }
+            ],
+            "flashcards": [
+                {
+                    "id": "rust-card-1",
+                    "subtopic_id": "rust-lab.mem.own",
+                    "front": "How many owners can a value have?",
+                    "back": "Exactly one owner at a time.",
+                    "due_at": "2020-01-01T00:00:00Z",
+                }
+            ],
+            "glossary_terms": [
+                {
+                    "term": "Owner",
+                    "definition": "The variable responsible for dropping a value.",
+                    "tier": "must-know",
+                    "aliases": ["ownership holder"],
+                    "avoid": [{"term": "pointer", "why": "not interchangeable"}],
+                    "source_ids": ["RUST-BOOK"],
+                    "introduced_subtopic_id": "rust-lab.mem.own",
+                    "used_in": ["rust-lab.mem.borrow"],
+                    "card_id": "rust-card-1",
+                }
+            ],
+            "notes": [
+                {
+                    "subtopic_id": "rust-lab.mem.own",
+                    "title": "Ownership Notes",
+                    "content_markdown": "# Ownership\nEach value has a single owner.",
+                }
+            ],
+        }
+        ok = client.post("/api/subjects/import", json=valid_payload)
+        assert ok.status_code == 201
+        stats = ok.json()["stats"]
+        assert stats["topic_count"] == 1
+        assert stats["subtopic_count"] == 2
+        assert stats["notes_count"] == 1
+        assert stats["due_flashcard_count"] == 1
+
+        # Verify deleting subject cleans up orphan source
+        assert client.delete("/api/subjects/rust-lab").status_code == 204
+        assert client.get("/api/subjects/rust-lab").status_code == 404

@@ -10,6 +10,15 @@ from fastapi.responses import FileResponse
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import db_health, init_db
+from app.routers import (
+    curriculum,
+    flashcards,
+    glossaries,
+    notes,
+    sessions,
+    sources,
+    subjects,
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -36,6 +45,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "checkpointer": {"ready": checkpointer_ready},
         }
 
+    app.include_router(subjects.router)
+    app.include_router(curriculum.router)
+    app.include_router(notes.router)
+    app.include_router(flashcards.router)
+    app.include_router(glossaries.router)
+    app.include_router(sources.router)
+    app.include_router(sessions.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
 
