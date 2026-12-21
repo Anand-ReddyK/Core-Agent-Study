@@ -1,0 +1,136 @@
+export function slugify(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+}
+
+export function formatRelativeDate(iso: string | null | undefined): string {
+  if (!iso) return 'No activity yet'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const diffMs = Date.now() - date.getTime()
+  const absMins = Math.round(Math.abs(diffMs) / 60_000)
+  const isFuture = diffMs < 0
+
+  if (absMins < 1) return 'Just now'
+  if (absMins < 60) return isFuture ? `In ${absMins}m` : `${absMins}m ago`
+  const absHours = Math.round(absMins / 60)
+  if (absHours < 24) return isFuture ? `In ${absHours}h` : `${absHours}h ago`
+  const absDays = Math.round(absHours / 24)
+  if (absDays < 30) return isFuture ? `In ${absDays}d` : `${absDays}d ago`
+
+  return date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+  })
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+export function urgencyBadgeClass(urgency: string): string {
+  switch (urgency.toLowerCase()) {
+    case 'critical':
+    case 'urgent':
+    case 'high':
+      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+    case 'medium':
+    case 'normal':
+      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+    case 'low':
+    case 'relaxed':
+    case 'hobby':
+      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+    default:
+      return 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200'
+  }
+}
+
+export function tierBadgeClass(tier: string): string {
+  switch (tier) {
+    case 'core':
+    case 'must-know':
+      return 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200'
+    case 'prepared':
+    case 'recognise':
+      return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200'
+    case 'expert':
+      return 'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200'
+    default:
+      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+  }
+}
+
+export function statusBadgeClass(status: string): string {
+  switch (status) {
+    case 'active':
+      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+    case 'paused':
+    case 'draft':
+      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+    case 'closed':
+    case 'deprecated':
+    case 'superseded':
+      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+    case 'quarantined':
+      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+    default:
+      return 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200'
+  }
+}
+
+export function qualityBadgeClass(quality: string): string {
+  switch (quality) {
+    case 'primary':
+      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+    case 'company-guidance':
+      return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200'
+    case 'reference':
+      return 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200'
+    case 'aggregator':
+      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+    case 'anecdote':
+      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+    default:
+      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+  }
+}
+
+export function masteryBarClass(value: number): string {
+  if (value >= 3.0) return 'bg-emerald-500'
+  if (value >= 2.0) return 'bg-indigo-500'
+  if (value >= 1.0) return 'bg-amber-500'
+  return 'bg-slate-300'
+}
+
+export function formatMasteryPercent(mastery: number): number {
+  const clamped = Math.max(0, Math.min(4, mastery))
+  return Math.round((clamped / 4) * 100)
+}
+
+export function isCardDue(dueAt: string | null): boolean {
+  if (!dueAt) return true
+  const t = new Date(dueAt).getTime()
+  if (Number.isNaN(t)) return true
+  return t <= Date.now()
+}
+
+export function splitCommaList(value: string): string[] {
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}

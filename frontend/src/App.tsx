@@ -1,122 +1,297 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Button } from '@base-ui/react/button'
-import { Activity, Database, RefreshCw, ShieldCheck } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-
-interface HealthResponse {
-  status: string
-  db: {
-    ready: boolean
-    foreign_keys: boolean
-    journal_mode: string
-    schema_version: number
-  }
-  checkpointer: {
-    ready: boolean
-  }
-}
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, getErrorMessage } from './api/client'
+import type {
+  CurriculumTreeResponse,
+  FlashcardResponse,
+  GlossaryResponse,
+  HealthResponse,
+  NoteResponse,
+  SessionResponse,
+  SourceResponse,
+  SubjectResponse,
+} from './api/types'
+import { AppShell } from './components/AppShell'
+import { FlashcardsTab } from './components/FlashcardsTab'
+import { HomeHub } from './components/HomeHub'
+import { SubjectCreatorModal } from './components/SubjectCreatorModal'
+import { SubjectWorkspace } from './components/SubjectWorkspace'
+import { FeedbackBanner } from './components/ui/FeedbackBanner'
+import { navigate, parseHash, type AppRoute } from './lib/router'
 
 export default function App() {
+  const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
   const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [healthError, setHealthError] = useState<string | null>(null)
+  const [subjects, setSubjects] = useState<SubjectResponse[]>([])
+  const [subjectsLoading, setSubjectsLoading] = useState(true)
+  const [globalError, setGlobalError] = useState<string | null>(null)
+  const [creatorOpen, setCreatorOpen] = useState(false)
 
-  const checkHealth = useCallback(async () => {
-    setLoading(true)
-    setError(null)
+  // Strictly isolated active-subject workspace data
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [curriculum, setCurriculum] = useState<CurriculumTreeResponse | null>(null)
+  const [notes, setNotes] = useState<NoteResponse[]>([])
+  const [subjectCards, setSubjectCards] = useState<FlashcardResponse[]>([])
+  const [glossary, setGlossary] = useState<GlossaryResponse | null>(null)
+  const [sources, setSources] = useState<SourceResponse[]>([])
+  const [sessions, setSessions] = useState<SessionResponse[]>([])
+  const [sessionBusy, setSessionBusy] = useState(false)
+  const loadTokenRef = useRef(0)
+
+  // Cross-subject due flashcards deck
+  const [allDueCards, setAllDueCards] = useState<FlashcardResponse[]>([])
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(parseHash(window.location.hash))
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  const loadHealth = useCallback(async (signal?: AbortSignal) => {
     try {
-      const response = await fetch('/api/health')
-      if (!response.ok) {
-        throw new Error(`Health check failed with HTTP ${response.status}`)
-      }
-      const data: HealthResponse = await response.json()
+      const data = await api.health(signal)
       setHealth(data)
+      setHealthError(null)
     } catch (err) {
+      if (signal?.aborted) return
       setHealth(null)
-      setError(err instanceof Error ? err.message : 'Unable to reach backend API')
-    } finally {
-      setLoading(false)
+      setHealthError(getErrorMessage(err))
     }
   }, [])
 
-  useEffect(() => {
-    void checkHealth()
-  }, [checkHealth])
+  const loadSubjects = useCallback(async (signal?: AbortSignal) => {
+    setSubjectsLoading(true)
+    try {
+      const data = await api.subjects.list(signal)
+      setSubjects(data)
+      setGlobalError(null)
+    } catch (err) {
+      if (signal?.aborted) return
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      if (!signal?.aborted) setSubjectsLoading(false)
+    }
+  }, [])
 
-  const isHealthy = health?.status === 'ok'
+  const loadAllDueCards = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await api.flashcards.list({ due_only: true }, signal)
+      setAllDueCards(data)
+    } catch (err) {
+      if (signal?.aborted) return
+      setGlobalError(getErrorMessage(err))
+    }
+  }, [])
+
+  const loadWorkspace = useCallback(
+    async (subjectId: string, signal?: AbortSignal, clearFirst = false) => {
+      const token = ++loadTokenRef.current
+      if (clearFirst) {
+        setCurriculum(null)
+        setNotes([])
+        setSubjectCards([])
+        setGlossary(null)
+        setSources([])
+        setSessions([])
+      }
+      setWorkspaceLoading(true)
+      try {
+        const [tree, noteList, cardList, gloss, srcList, sessList] = await Promise.all([
+          api.curriculum.getTree(subjectId, signal),
+          api.notes.list(subjectId, signal),
+          api.flashcards.list({ subject_id: subjectId }, signal),
+          api.glossary.get(subjectId, signal),
+          api.sources.list(subjectId, signal),
+          api.sessions.list({ subject_id: subjectId }, signal),
+        ])
+        if (signal?.aborted || loadTokenRef.current !== token) return
+        setCurriculum(tree)
+        setNotes(noteList)
+        setSubjectCards(cardList)
+        setGlossary(gloss)
+        setSources(srcList)
+        setSessions(sessList)
+        setGlobalError(null)
+      } catch (err) {
+        if (signal?.aborted || loadTokenRef.current !== token) return
+        setGlobalError(getErrorMessage(err))
+      } finally {
+        if (!signal?.aborted && loadTokenRef.current === token) {
+          setWorkspaceLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadHealth(controller.signal)
+    void loadSubjects(controller.signal)
+    return () => controller.abort()
+  }, [loadHealth, loadSubjects])
+
+  const activeSubjectId = route.view === 'subject' ? route.subjectId : null
+
+  useEffect(() => {
+    if (!activeSubjectId) {
+      loadTokenRef.current += 1
+      setCurriculum(null)
+      setNotes([])
+      setSubjectCards([])
+      setGlossary(null)
+      setSources([])
+      setSessions([])
+      return
+    }
+    const controller = new AbortController()
+    void loadWorkspace(activeSubjectId, controller.signal, true)
+    return () => controller.abort()
+  }, [activeSubjectId, loadWorkspace])
+
+  useEffect(() => {
+    if (route.view !== 'flashcards') return
+    const controller = new AbortController()
+    void loadAllDueCards(controller.signal)
+    return () => controller.abort()
+  }, [route.view, loadAllDueCards])
+
+  const activeSubject = activeSubjectId
+    ? subjects.find((s) => s.id === activeSubjectId) ?? null
+    : null
+  const activeSession =
+    sessions.find((s) => s.status === 'active' || s.status === 'paused') ?? null
+  const totalDueFlashcards = subjects.reduce(
+    (sum, s) => sum + s.stats.due_flashcard_count,
+    0,
+  )
+
+  const refreshWorkspaceAndSubjects = async () => {
+    if (activeSubjectId) {
+      await Promise.all([loadWorkspace(activeSubjectId), loadSubjects()])
+    } else {
+      await loadSubjects()
+    }
+  }
+
+  const handleStartQuickSession = async () => {
+    if (!activeSubjectId) return
+    setSessionBusy(true)
+    try {
+      await api.sessions.create({
+        subject_id: activeSubjectId,
+        mode: 'study',
+        targets: [],
+      })
+      await refreshWorkspaceAndSubjects()
+    } catch (err) {
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
+  const handleSessionAction = async (
+    sessionId: string,
+    action: 'pause' | 'resume' | 'close',
+  ) => {
+    setSessionBusy(true)
+    try {
+      if (action === 'pause') await api.sessions.pause(sessionId)
+      else if (action === 'resume') await api.sessions.resume(sessionId)
+      else await api.sessions.close(sessionId)
+      await refreshWorkspaceAndSubjects()
+    } catch (err) {
+      setGlobalError(getErrorMessage(err))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
-      <section className="w-full max-w-xl rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-2xl">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-indigo-500/15 p-2.5 text-indigo-400">
-              <Activity className="h-6 w-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight">Core Study Workbench</h1>
-              <p className="text-sm text-slate-400">Local-first multi-Subject study runtime</p>
-            </div>
+    <AppShell
+      route={route}
+      subjects={subjects}
+      activeSubject={activeSubject}
+      activeSession={activeSession}
+      totalDueFlashcards={totalDueFlashcards}
+      health={health}
+      healthError={healthError}
+      sessionBusy={sessionBusy}
+      onStartQuickSession={() => void handleStartQuickSession()}
+      onPauseSession={(id) => void handleSessionAction(id, 'pause')}
+      onResumeSession={(id) => void handleSessionAction(id, 'resume')}
+      onCloseSession={(id) => void handleSessionAction(id, 'close')}
+    >
+      {globalError && (
+        <div className="mb-4">
+          <FeedbackBanner
+            tone="error"
+            message={globalError}
+            onDismiss={() => setGlobalError(null)}
+          />
+        </div>
+      )}
+
+      {route.view === 'home' && (
+        <HomeHub
+          subjects={subjects}
+          loading={subjectsLoading}
+          totalDueFlashcards={totalDueFlashcards}
+          onOpenCreator={() => setCreatorOpen(true)}
+        />
+      )}
+
+      {route.view === 'flashcards' && (
+        <FlashcardsTab
+          subjects={subjects}
+          cards={allDueCards}
+          onRefresh={async () => {
+            await Promise.all([loadAllDueCards(), loadSubjects()])
+          }}
+        />
+      )}
+
+      {route.view === 'subject' &&
+        (activeSubject ? (
+          <SubjectWorkspace
+            subject={activeSubject}
+            tab={route.tab}
+            initialSubtopicId={route.subtopicId}
+            curriculum={curriculum}
+            notes={notes}
+            flashcards={subjectCards}
+            glossary={glossary}
+            sources={sources}
+            sessions={sessions}
+            loading={workspaceLoading}
+            onRefreshWorkspace={refreshWorkspaceAndSubjects}
+            onSubjectUpdated={(updated) =>
+              setSubjects((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
+            onSubjectDeleted={(deletedId) => {
+              setSubjects((prev) => prev.filter((s) => s.id !== deletedId))
+              navigate({ view: 'home' })
+            }}
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            {subjectsLoading
+              ? 'Loading Subject workspace…'
+              : `Subject “${route.subjectId}” was not found.`}
           </div>
+        ))}
 
-          <Button
-            onClick={() => void checkHealth()}
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-        </div>
-
-        <div className="mt-6 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-          {loading && !health && !error && (
-            <p className="text-sm text-slate-400">Checking backend health…</p>
-          )}
-
-          {error && (
-            <div className="text-sm text-rose-400">
-              <ReactMarkdown>{`**Backend unreachable:** ${error}`}</ReactMarkdown>
-            </div>
-          )}
-
-          {health && (
-            <div className="space-y-3 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">API Status</span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                    isHealthy
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-amber-500/15 text-amber-300'
-                  }`}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  {health.status}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-slate-400">
-                  <Database className="h-4 w-4" />
-                  SQLite Store
-                </span>
-                <span className="font-mono text-xs text-slate-200">
-                  schema v{health.db.schema_version} · {health.db.journal_mode} · fk=
-                  {health.db.foreign_keys ? 'on' : 'off'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">LangGraph Checkpointer</span>
-                <span className="font-mono text-xs text-slate-200">
-                  {health.checkpointer.ready ? 'ready' : 'unavailable'}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-    </main>
+      <SubjectCreatorModal
+        open={creatorOpen}
+        onOpenChange={setCreatorOpen}
+        onCreated={(created) => {
+          setSubjects((prev) => [...prev, created])
+          navigate({ view: 'home' })
+        }}
+      />
+    </AppShell>
   )
 }
