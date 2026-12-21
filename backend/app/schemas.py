@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
@@ -26,6 +26,8 @@ SourceStatus = Literal["draft", "active", "quarantined", "deprecated", "supersed
 
 
 class SubjectGoal(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     purpose: str = ""
     urgency: str = "medium"
     target_depth: str = "practical"
@@ -34,6 +36,8 @@ class SubjectGoal(BaseModel):
 
 
 class StudyCadence(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     frequency: str = "weekly"
     target_session_minutes: int = Field(default=30, ge=5, le=240)
     days_between_nudges: int = Field(default=7, ge=1, le=90)
@@ -41,12 +45,28 @@ class StudyCadence(BaseModel):
 
 
 class MasteryMilestoneDef(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     id: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=120)
     description: str = ""
     default_level: float = Field(default=2.0, ge=1.0, le=4.0)
     tier_thresholds: dict[str, float] = Field(default_factory=dict)
     subtopic_thresholds: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_milestone_keys(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        if "label" not in normalized and "name" in normalized:
+            normalized["label"] = normalized["name"]
+        if "default_level" not in normalized and "default_threshold" in normalized:
+            normalized["default_level"] = normalized["default_threshold"]
+        if "tier_thresholds" not in normalized and "tiers" in normalized:
+            normalized["tier_thresholds"] = normalized["tiers"]
+        return normalized
 
 
 class SubjectStats(BaseModel):

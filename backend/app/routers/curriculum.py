@@ -40,13 +40,15 @@ def _milestone_thresholds_for_subtopic(
             continue
         mid = str(milestone["id"])
         sub_map = milestone.get("subtopic_thresholds") or {}
-        tier_map = milestone.get("tier_thresholds") or {}
+        tier_map = milestone.get("tier_thresholds") or milestone.get("tiers") or {}
         if subtopic_id in sub_map:
             thresholds[mid] = float(sub_map[subtopic_id])
         elif tier in tier_map:
             thresholds[mid] = float(tier_map[tier])
         elif milestone.get("default_level") is not None:
             thresholds[mid] = float(milestone["default_level"])
+        elif milestone.get("default_threshold") is not None:
+            thresholds[mid] = float(milestone["default_threshold"])
     return thresholds
 
 
