@@ -680,6 +680,11 @@ export const api = {
     getHistory(signal?: AbortSignal): Promise<CoachHistoryResponse> {
       return request<CoachHistoryResponse>('/api/coach/history', { signal })
     },
+    reset(): Promise<CoachHistoryResponse> {
+      return request<CoachHistoryResponse>('/api/coach/reset', {
+        method: 'POST',
+      })
+    },
   },
 }
 

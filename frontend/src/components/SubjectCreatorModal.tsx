@@ -21,8 +21,9 @@ import type {
   SubjectResponse,
 } from '../api/types'
 import { slugify } from '../lib/format'
+import { AgentWorkTrace } from './AgentWorkTrace'
 import { CurriculumOnboardingReviewCard } from './CurriculumOnboardingReviewCard'
-import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
+import { upsertStageEvent } from './LiveProgressCard'
 import { SearchErrorBanner } from './SearchErrorBanner'
 import {
   emptyMilestone,
@@ -648,7 +649,7 @@ export function SubjectCreatorModal({
 
               <Tabs.Panel value="ai" className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
                 {aiStreaming && (
-                  <LiveProgressCard
+                  <AgentWorkTrace
                     active
                     stages={aiStages}
                     currentStage={aiCurrentStage}

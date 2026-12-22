@@ -661,3 +661,67 @@ def test_coach_stream_rejects_concurrent_run_with_409(temp_db_paths) -> None:
         finally:
             app.state.coach_run_active = False
 
+
+def test_coach_reset_clears_chat_history_without_clearing_board(temp_db_paths) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    _seed_urgent_and_hobby_subjects(db_path)
+
+    fake_model = _FakeCoachModel(
+        proposed_priority=[
+            {
+                "id": "pri-reset-1",
+                "subject_id": "databases",
+                "subject_title": "Databases",
+                "action": "revise",
+                "title": "Keep MVCC warm",
+                "reason": "Interview soon",
+                "urgency": "high",
+            }
+        ],
+        proposed_note="Kept across chat reset.",
+        reply_text="Let's focus on **Databases** today.",
+    )
+    app = create_app(_make_settings(temp_db_paths))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+
+        # Start turn -> hits interrupt
+        with client.stream("POST", "/api/coach/stream", json={"message": "Quick check-in"}) as resp:
+            assert resp.status_code == 200
+            _ = resp.read().decode("utf-8")
+
+        # Approve update -> emits accepted event + assistant reply
+        with client.stream(
+            "POST",
+            "/api/coach/resume",
+            json={"value": {"decision": "approve"}},
+        ) as resp:
+            assert resp.status_code == 200
+            _ = resp.read().decode("utf-8")
+
+        hist_before = client.get("/api/coach/history").json()
+        roles = [m["role"] for m in hist_before["messages"]]
+        assert "user" in roles
+        assert "event" in roles
+        assert "assistant" in roles
+        event_msg = next(m for m in hist_before["messages"] if m["role"] == "event")
+        assert event_msg["event_kind"] == "accepted"
+        assert "Accepted board update" in event_msg["content"]
+        ai_msg = next(m for m in hist_before["messages"] if m["role"] == "assistant")
+        assert ai_msg["tool_calls"]
+
+        # Reset clears chat & history while keeping the active board intact
+        reset_resp = client.post("/api/coach/reset")
+        assert reset_resp.status_code == 200
+        assert reset_resp.json()["messages"] == []
+
+        hist_after = client.get("/api/coach/history").json()
+        assert hist_after["messages"] == []
+        assert hist_after["has_pending_interrupt"] is False
+
+        board_after = client.get("/api/coach/board").json()["board"]
+        assert board_after["coach_note"] == "Kept across chat reset."
+
+
+

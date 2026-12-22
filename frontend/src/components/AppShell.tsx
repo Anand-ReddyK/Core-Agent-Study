@@ -58,7 +58,7 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
           {/* Left: Brand / Home / Subject Switcher */}
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
@@ -258,7 +258,7 @@ export function AppShell({
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">{children}</main>
     </div>
   )
 }

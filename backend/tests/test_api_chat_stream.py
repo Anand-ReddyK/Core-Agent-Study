@@ -271,7 +271,9 @@ def test_chat_stream_emits_ordered_sse_and_persists_turns(
         assert final_data["turn"]["role"] == "assistant"
         assert final_data["turn"]["content"] == "Virtual memory"
         assert final_data["turn"]["thinking"] == "Recall paging.Check TLB"
-        assert done_data == {
+        assert isinstance(done_data.get("duration_ms"), int)
+        assert done_data["duration_ms"] >= 0
+        assert {k: v for k, v in done_data.items() if k != "duration_ms"} == {
             "session_id": session_id,
             "thread_id": session_id,
             "interrupted": False,
@@ -685,7 +687,10 @@ async def test_stream_abort_cancelled_error_persists_clean_partial_turn(
         assert row["role"] == "assistant"
         assert row["content"] == "Partial answer "
         assert json.loads(row["tool_calls_json"]) == []
-        assert json.loads(row["metadata_json"]) == {"aborted": True}
+        meta = json.loads(row["metadata_json"])
+        assert meta["aborted"] is True
+        assert isinstance(meta.get("duration_ms"), int)
+        assert meta["duration_ms"] >= 0
 
 
 def test_chat_validation_and_runtime_errors_never_leak_secrets(

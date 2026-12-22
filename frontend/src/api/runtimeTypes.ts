@@ -321,6 +321,7 @@ export interface OnboardingDoneEventData {
   interrupted: boolean
   aborted: boolean
   created_subject_id: string | null
+  duration_ms?: number
 }
 
 export type OnboardingStreamEvent =
@@ -572,6 +573,7 @@ export interface ChatDoneEventData {
   thread_id: string
   interrupted: boolean
   aborted: boolean
+  duration_ms?: number
 }
 
 export interface ChatErrorEventData {
@@ -708,8 +710,12 @@ export interface CoachBoardUpdateRequest {
 
 export interface CoachHistoryMessage {
   id: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'event'
   content: string
+  thinking?: string | null
+  tool_calls?: ToolCallSummary[]
+  duration_ms?: number | null
+  event_kind?: 'accepted' | 'declined' | 'info'
 }
 
 export interface CoachHistoryResponse {
@@ -777,7 +783,15 @@ export type CoachStreamEvent =
   | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
   | { type: 'interrupt'; data: PendingInterrupt }
   | { type: 'final'; data: CoachFinalEventData }
-  | { type: 'done'; data: { thread_id: string; interrupted: boolean; aborted: boolean } }
+  | {
+      type: 'done'
+      data: {
+        thread_id: string
+        interrupted: boolean
+        aborted: boolean
+        duration_ms?: number
+      }
+    }
   | { type: 'error'; data: ChatErrorEventData }
 
 export interface TeachingAnchorOut {

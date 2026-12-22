@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import date, datetime
 import json
 from pathlib import Path
+import time
 from typing import Any
 import uuid
 
@@ -505,6 +506,7 @@ async def stream_graph_events(
                 content_parts.append(clean_text)
                 frames.append(format_sse("token", {"text": clean_text, **frame_scope}))
         return frames
+    stream_started_mono = time.monotonic()
 
     def _flush_sanitizer() -> list[str]:
         frames: list[str] = []
@@ -528,7 +530,9 @@ async def stream_graph_events(
         return current_stage or (stages[-1] if stages else None)
 
     def _build_metadata(**extra: Any) -> dict[str, Any]:
-        meta: dict[str, Any] = {}
+        meta: dict[str, Any] = {
+            "duration_ms": max(0, int((time.monotonic() - stream_started_mono) * 1000)),
+        }
         if artifacts:
             meta["artifacts"] = artifacts
         if stages:
@@ -598,6 +602,7 @@ async def stream_graph_events(
             elif kind == "on_chat_model_end":
                 if run_id not in streamed_run_ids:
                     output = data.get("output")
+            "duration_ms": max(0, int((time.monotonic() - stream_started_mono) * 1000)),
                     text_raw, think_raw = extract_chunk_deltas(output)
                     for frame in _emit_normalized_deltas(text_raw, think_raw):
                         yield frame

@@ -552,12 +552,14 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
     expect(screen.getByText('Queue Trace')).toBeInTheDocument()
     expect(screen.getByText('openai · gpt-4o-mini')).toBeInTheDocument()
 
-    // Expand collapsible thinking panel
-    await user.click(screen.getByRole('button', { name: /thinking/i }))
+    // Expand collapsed Worked summary, then thinking & tool-call one-liners
+    const trace = await screen.findByTestId('agent-steps-history')
+    await user.click(within(trace).getByText(/Worked/i))
+    await user.click(within(trace).getByText(/Thinking/i))
     expect(await screen.findByText('Recall queue invariant first.')).toBeInTheDocument()
 
-    // Expand collapsible tool-call card
-    await user.click(screen.getByRole('button', { name: /lookup_note/i }))
+    // Expand collapsible tool-call row
+    await user.click(within(trace).getByText(/lookup_note/i))
     expect(await screen.findByText(/Found BFS Summary note/)).toBeInTheDocument()
 
     // Reload (remount) -> persisted turns load from GET /api/sessions/{id}/turns
@@ -902,9 +904,11 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
 
     render(<App />)
     expect(await screen.findByText('Reloaded partial')).toBeInTheDocument()
-    const toolBtn = screen.getByRole('button', { name: /slow_lookup/i })
-    expect(toolBtn).toHaveTextContent('aborted')
-    expect(toolBtn).not.toHaveTextContent(/\bok\b/)
+    const trace = screen.getByTestId('agent-steps-history')
+    await user.click(within(trace).getByText(/Worked/i))
+    const toolRow = within(trace).getByTestId('tool-line-slow_lookup')
+    expect(toolRow).toHaveTextContent('aborted')
+    expect(toolRow).not.toHaveTextContent(/\bok\b/)
 
     const composer = screen.getByLabelText(/chat message/i)
     await user.type(composer, 'Trigger mid-stream error{Enter}')

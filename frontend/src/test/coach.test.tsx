@@ -155,6 +155,16 @@ function installCoachFetch() {
       return wrapResponse(structuredClone(history))
     }
 
+    if (path === '/api/coach/reset' && method === 'POST') {
+      history = {
+        thread_id: 'coach-board',
+        messages: [],
+        has_pending_interrupt: false,
+        pending_interrupt: null,
+      }
+      return wrapResponse(structuredClone(history))
+    }
+
     if (path === '/api/coach/stream' && method === 'POST') {
       history.messages.push({ id: 'u1', role: 'user', content: body.message })
       const proposed = {
@@ -210,12 +220,12 @@ function installCoachFetch() {
       }
       const reply = val.decision === 'reject'
         ? 'No problem — I kept your previous Recommendation Board.'
-        : 'Updated your active Recommendation Board!'
+        : 'Updated your active **Recommendation Board**!'
       history.messages.push({ id: 'a1', role: 'assistant', content: reply })
       return sseResponse([
         { event: 'token', data: { text: reply, thread_id: 'coach-board' } },
         { event: 'final', data: { thread_id: 'coach-board', ...makePayload() } },
-        { event: 'done', data: { thread_id: 'coach-board', interrupted: false, aborted: false } },
+        { event: 'done', data: { thread_id: 'coach-board', interrupted: false, aborted: false, duration_ms: 2100 } },
       ])
     }
 
@@ -264,47 +274,57 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     expect(coachCalls.some((c) => c.method === 'PUT' && c.url === '/api/coach/board')).toBe(true)
   })
 
-  it('streams coach constraint chat, shows approval card, and commits board on approve', async () => {
+  it('streams coach constraint chat, shows approval card, renders markdown, logs centered decision event, and resets fresh', async () => {
     const user = userEvent.setup()
-    installCoachFetch()
+    const { coachCalls } = installCoachFetch()
 
     render(<App />)
 
     await screen.findByTestId('lane-priority')
-
-    // Open Coach Chat panel
-    await user.click(screen.getByRole('button', { name: /ask coach/i }))
-    const input = await screen.findByPlaceholderText(/tell the coach about deadlines/i)
+    // Coach Chat sits open on the right by default
+    const chatPane = await screen.findByTestId('coach-chat-pane')
+    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
     await user.type(input, 'Keep today super light')
-    await user.click(screen.getByRole('button', { name: /send/i }))
+    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
 
     // Interrupt review card appears with proposed board
     const card = await screen.findByTestId('board-update-card')
     expect(within(card).getByText('Light 10m card review')).toBeInTheDocument()
     expect(within(card).getByText(/adjusted for a lighter session/i)).toBeInTheDocument()
 
-    // Approve commits updated board in place
+    // Approve commits updated board in place and adds centered accepted event + markdown reply
     await user.click(within(card).getByRole('button', { name: /approve changes/i }))
 
     const priorityLane = screen.getByTestId('lane-priority')
     await waitFor(() => {
       expect(within(priorityLane).getByText('Light 10m card review')).toBeInTheDocument()
     })
-    expect(screen.getByText(/updated your active recommendation board/i)).toBeInTheDocument()
+    expect(within(chatPane).getByTestId('board-decision-event')).toHaveTextContent(
+      /Accepted board update · 1 priority, 0 nudge/i,
+    )
+    expect(within(chatPane).getByText('Recommendation Board', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.queryByTestId('board-update-card')).not.toBeInTheDocument()
+
+    // Fresh reset clears the previous coach conversation via POST /api/coach/reset
+    await user.click(within(chatPane).getByRole('button', { name: /new coach chat/i }))
+    await waitFor(() => {
+      expect(coachCalls.some((c) => c.method === 'POST' && c.url === '/api/coach/reset')).toBe(true)
+      expect(within(chatPane).queryByTestId('board-decision-event')).not.toBeInTheDocument()
+    })
+    expect(within(priorityLane).getByText('Light 10m card review')).toBeInTheDocument()
   })
 
-  it('dismissing a proposed board update preserves the previous board', async () => {
+  it('dismissing a proposed board update preserves the previous board and logs centered declined event', async () => {
     const user = userEvent.setup()
     installCoachFetch()
 
     render(<App />)
 
     await screen.findByTestId('lane-priority')
-    await user.click(screen.getByRole('button', { name: /ask coach/i }))
-    const input = await screen.findByPlaceholderText(/tell the coach about deadlines/i)
+    const chatPane = await screen.findByTestId('coach-chat-pane')
+    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
     await user.type(input, 'Drop everything')
-    await user.click(screen.getByRole('button', { name: /send/i }))
+    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
 
     const card = await screen.findByTestId('board-update-card')
     await user.click(within(card).getByRole('button', { name: /dismiss/i }))
@@ -312,6 +332,9 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('board-update-card')).not.toBeInTheDocument()
     })
+    expect(within(chatPane).getByTestId('board-decision-event')).toHaveTextContent(
+      /Declined board update/i,
+    )
     const priorityLane = screen.getByTestId('lane-priority')
     expect(within(priorityLane).getByText('Strengthen Dijkstra Shortest Path')).toBeInTheDocument()
     expect(within(priorityLane).queryByText('Light 10m card review')).not.toBeInTheDocument()
@@ -336,10 +359,10 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     render(<App />)
 
     await screen.findByTestId('lane-priority')
-    await user.click(screen.getByRole('button', { name: /ask coach/i }))
-    const input = await screen.findByPlaceholderText(/tell the coach about deadlines/i)
+    const chatPane = await screen.findByTestId('coach-chat-pane')
+    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
     await user.type(input, 'Keep today light')
-    await user.click(screen.getByRole('button', { name: /send/i }))
+    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
 
     const card = await screen.findByTestId('board-update-card')
     await user.click(within(card).getByRole('button', { name: /approve changes/i }))

@@ -8,6 +8,7 @@ cross-subject coaching stays clean without altering `sessions.subject_id NOT NUL
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,11 @@ from app.routers.common import (
 )
 from app.runtime._llm_json import extract_text_content
 from app.runtime.coach_graph import COACH_THREAD_ID, build_coach_graph
-from app.runtime.streaming import extract_pending_interrupt, stream_graph_events
+from app.runtime.streaming import (
+    extract_chunk_deltas,
+    extract_pending_interrupt,
+    stream_graph_events,
+)
 
 router = APIRouter(prefix="/api/coach", tags=["coach"])
 
@@ -160,6 +165,31 @@ async def refresh_board(
     return {"board": board, "signals": signals}
 
 
+def _parse_tool_output(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:
+            return raw
+    return raw
+
+
+def _format_board_decision_event(output: Any) -> tuple[str, str] | None:
+    if not isinstance(output, dict):
+        return None
+    status = str(output.get("status") or "").lower()
+    if status == "rejected" or output.get("committed") is False:
+        return ("declined", "Declined board update")
+    if status == "updated" or output.get("committed") is True:
+        board = output.get("board") if isinstance(output.get("board"), dict) else {}
+        p_count = len(board.get("priority_items") or [])
+        n_count = len(board.get("nudge_items") or [])
+        return ("accepted", f"Accepted board update · {p_count} priority, {n_count} nudge")
+    return None
+
+
 @router.get("/history")
 async def get_coach_history(
     request: Request,
@@ -172,30 +202,116 @@ async def get_coach_history(
     pending = extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID)
 
     messages_out: list[dict[str, Any]] = []
+    pending_thinking_parts: list[str] = []
+    pending_tools: list[dict[str, Any]] = []
+    pending_tools_by_id: dict[str, dict[str, Any]] = {}
+
     for idx, msg in enumerate(values.get("messages") or []):
         msg_type = str(getattr(msg, "type", "") or "").lower()
+        msg_id = str(getattr(msg, "id", None) or f"coach-msg-{idx}")
         if msg_type == "human":
-            role = "user"
-        elif msg_type == "ai":
-            role = "assistant"
-        else:
+            pending_thinking_parts.clear()
+            pending_tools = []
+            pending_tools_by_id = {}
+            text = extract_text_content(msg).strip()
+            if text:
+                messages_out.append({"id": msg_id, "role": "user", "content": text})
             continue
-        text = extract_text_content(msg).strip()
-        if not text:
+
+        if msg_type == "tool":
+            tool_call_id = str(getattr(msg, "tool_call_id", "") or "")
+            tool_name = str(getattr(msg, "name", "") or "tool")
+            parsed_out = _parse_tool_output(getattr(msg, "content", None))
+            tool_status = "error" if str(getattr(msg, "status", "") or "") == "error" else "ok"
+            if tool_call_id and tool_call_id in pending_tools_by_id:
+                pending_tools_by_id[tool_call_id]["output"] = parsed_out
+                pending_tools_by_id[tool_call_id]["status"] = tool_status
+            else:
+                entry = {
+                    "call_id": tool_call_id or f"coach-tool-{idx}",
+                    "name": tool_name,
+                    "input": None,
+                    "output": parsed_out,
+                    "status": tool_status,
+                }
+                pending_tools.append(entry)
+                if tool_call_id:
+                    pending_tools_by_id[tool_call_id] = entry
+            if tool_name == "update_recommendation_board":
+                event_info = _format_board_decision_event(parsed_out)
+                if event_info:
+                    event_kind, event_label = event_info
+                    messages_out.append(
+                        {
+                            "id": f"{msg_id}-decision",
+                            "role": "event",
+                            "content": event_label,
+                            "event_kind": event_kind,
+                        }
+                    )
             continue
-        messages_out.append(
-            {
-                "id": str(getattr(msg, "id", None) or f"coach-msg-{idx}"),
-                "role": role,
-                "content": text,
-            }
-        )
+
+        if msg_type == "ai":
+            _, think_text = extract_chunk_deltas(msg)
+            if think_text.strip():
+                pending_thinking_parts.append(think_text.strip())
+            raw_calls = getattr(msg, "tool_calls", None) or []
+            for c_idx, tc in enumerate(raw_calls):
+                if not isinstance(tc, dict):
+                    continue
+                call_id = str(tc.get("id") or f"coach-call-{idx}-{c_idx}")
+                if call_id not in pending_tools_by_id:
+                    entry = {
+                        "call_id": call_id,
+                        "name": str(tc.get("name") or "tool"),
+                        "input": tc.get("args"),
+                        "output": None,
+                        "status": "ok",
+                    }
+                    pending_tools.append(entry)
+                    pending_tools_by_id[call_id] = entry
+
+            text = extract_text_content(msg).strip()
+            if text:
+                out_msg: dict[str, Any] = {
+                    "id": msg_id,
+                    "role": "assistant",
+                    "content": text,
+                }
+                if pending_thinking_parts:
+                    out_msg["thinking"] = "\n\n".join(pending_thinking_parts)
+                if pending_tools:
+                    out_msg["tool_calls"] = list(pending_tools)
+                messages_out.append(out_msg)
+                pending_thinking_parts.clear()
+                pending_tools = []
+                pending_tools_by_id = {}
 
     return {
         "thread_id": COACH_THREAD_ID,
         "messages": messages_out,
         "has_pending_interrupt": pending is not None,
         "pending_interrupt": pending,
+    }
+
+
+@router.post("/reset")
+async def reset_coach_chat(
+    request: Request,
+) -> dict[str, Any]:
+    _acquire_coach_lock(request)
+    try:
+        checkpointer = getattr(request.app.state, "checkpointer", None)
+        if checkpointer is None:
+            raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
+        await checkpointer.adelete_thread(COACH_THREAD_ID)
+    finally:
+        request.app.state.coach_run_active = False
+    return {
+        "thread_id": COACH_THREAD_ID,
+        "messages": [],
+        "has_pending_interrupt": False,
+        "pending_interrupt": None,
     }
 
 
