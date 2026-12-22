@@ -3,6 +3,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -17,8 +18,10 @@ from app.routers.common import (
     ensure_subject_exists,
     get_db_path,
     load_json,
+    make_model_resolver,
 )
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
 from app.schemas import (
     ActiveRunOut,
@@ -389,12 +392,31 @@ def resume_session(session_id: str, db_path: Path = Depends(get_db_path)) -> Ses
     return _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
 
 
-@router.post("/{session_id}/close", response_model=SessionResponse)
-def close_session(session_id: str, db_path: Path = Depends(get_db_path)) -> SessionResponse:
-    return _transition(
+class SessionCloseResponse(SessionResponse):
+    session_summary: dict[str, Any] | None = None
+
+
+@router.post("/{session_id}/close", response_model=SessionCloseResponse)
+async def close_session(
+    session_id: str,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> SessionCloseResponse:
+    closed = _transition(
         db_path,
         session_id,
         allowed_from={"active", "paused"},
         target_status="closed",
         close=True,
     )
+    summary = await generate_and_save_session_summary(
+        db_path,
+        session_id,
+        model_resolver=make_model_resolver(request, db_path),
+    )
+    if summary is not None:
+        with closing(connect_db(db_path)) as con:
+            row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is not None:
+                closed = _row_to_session(row)
+    return SessionCloseResponse(**closed.model_dump(), session_summary=summary)
