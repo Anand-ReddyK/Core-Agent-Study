@@ -117,7 +117,8 @@ async def test_fetch_url_markdown_handles_plain_text_truncation_and_errors() -> 
         await fetch_url_markdown("https://docs.example.test/not-found", http_transport=transport)
     assert not_found.value.code == "network_error"
     assert not_found.value.status_code == 404
-    assert not_found.value.to_dict()["settings_url"] == "#/settings/search"
+    assert not_found.value.provider == "fetch"
+    assert not_found.value.to_dict()["settings_url"] is None
 
     with pytest.raises(AcquisitionError) as conn_err:
         await fetch_url_markdown("https://docs.example.test/down", http_transport=transport)

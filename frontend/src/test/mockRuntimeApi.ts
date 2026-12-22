@@ -1,4 +1,5 @@
 import type {
+  ActiveRunInfo,
   ApiErrorDetail,
   DiscoveryStatus,
   ProviderKind,
@@ -50,12 +51,20 @@ export interface RuntimeMockState {
     string,
     { interrupt_id: string | null; payload: unknown; thread_id: string } | null
   >
+  activeRunBySession?: Record<string, ActiveRunInfo | null>
+  stalledAtBySession?: Record<string, string[]>
+  onRunStream?: (
+    sessionId: string,
+    signal: AbortSignal | undefined,
+    runtime: RuntimeMockController,
+  ) => Response | Promise<Response>
   onChatStream?: (
     body: {
       session_id: string
       message: string
       provider_id?: string | null
       model_id?: string | null
+      resume_checkpoint?: boolean
     },
     signal: AbortSignal | undefined,
     runtime: RuntimeMockController,
@@ -326,7 +335,10 @@ export function installRuntimeMockFetch(
       searchSettings: runtimeInitial.searchSettings,
       turnsBySession: runtimeInitial.turnsBySession,
       pendingInterruptBySession: runtimeInitial.pendingInterruptBySession,
+      activeRunBySession: runtimeInitial.activeRunBySession ?? {},
+      stalledAtBySession: runtimeInitial.stalledAtBySession ?? {},
     }),
+    onRunStream: runtimeInitial.onRunStream,
     onChatStream: runtimeInitial.onChatStream,
     onChatResume: runtimeInitial.onChatResume,
   }
@@ -731,7 +743,41 @@ export function installRuntimeMockFetch(
         }
       }
 
-      // --- Session PATCH (provider_id / model_id) & turns ---
+      // --- Session PATCH (provider_id / model_id), stop, run stream & turns ---
+      const sessionStopMatch = path.match(/^\/api\/sessions\/([^/]+)\/stop$/)
+      if (sessionStopMatch && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionStopMatch[1])
+        const session = base.state.sessions.find((s) => s.id === sessionId)
+        if (!session) {
+          return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
+        }
+        const hadActive = Boolean(runtime.activeRunBySession?.[sessionId])
+        if (runtime.activeRunBySession) {
+          runtime.activeRunBySession[sessionId] = null
+        }
+        session.status = 'paused'
+        session.is_running = false
+        session.active_stage = null
+        session.updated_at = now
+        return jsonResponse({
+          session_id: sessionId,
+          stopped: true,
+          session_status: 'paused',
+          run_status: hadActive ? 'stopped' : null,
+        })
+      }
+
+      const sessionRunStreamMatch = path.match(/^\/api\/sessions\/([^/]+)\/run\/stream$/)
+      if (sessionRunStreamMatch && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionRunStreamMatch[1])
+        if (runtime.onRunStream) {
+          return runtime.onRunStream(sessionId, init?.signal ?? undefined, controller)
+        }
+        return apiErrorResponse(404, 'NO_ACTIVE_RUN', `No active run for session '${sessionId}'`)
+      }
+
       const sessionTurnsMatch = path.match(/^\/api\/sessions\/([^/]+)\/turns$/)
       if (sessionTurnsMatch && method === 'GET') {
         base.calls.push({ method, url: fullUrl, body })
@@ -741,12 +787,17 @@ export function installRuntimeMockFetch(
           return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
         }
         const pending = runtime.pendingInterruptBySession[sessionId] ?? null
+        const activeRun = runtime.activeRunBySession?.[sessionId] ?? null
+        const stalledAt = runtime.stalledAtBySession?.[sessionId] ?? []
         const resp: SessionTurnsResponse = {
           session_id: sessionId,
           thread_id: session.thread_id ?? sessionId,
           turns: runtime.turnsBySession[sessionId] ?? [],
           has_pending_interrupt: Boolean(pending),
           pending_interrupt: pending,
+          session_status: session.status,
+          active_run: activeRun,
+          stalled_at: stalledAt,
         }
         return jsonResponse(resp)
       }

@@ -10,6 +10,7 @@ import type {
   OnboardingSubjectDraft,
   OnboardingTopicDraft,
   SearchErrorPayload,
+  StageEvent,
 } from '../api/runtimeTypes'
 import { resumeOnboarding, streamOnboarding } from '../api/sse'
 import type {
@@ -21,6 +22,7 @@ import type {
 } from '../api/types'
 import { slugify } from '../lib/format'
 import { CurriculumOnboardingReviewCard } from './CurriculumOnboardingReviewCard'
+import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
 import { SearchErrorBanner } from './SearchErrorBanner'
 import {
   emptyMilestone,
@@ -101,6 +103,9 @@ export function SubjectCreatorModal({
   const [aiReview, setAiReview] = useState<CurriculumOnboardingReviewPayload | null>(null)
   const [aiSearchErrors, setAiSearchErrors] = useState<SearchErrorPayload[]>([])
   const [aiStatusNote, setAiStatusNote] = useState<string | null>(null)
+  const [aiStages, setAiStages] = useState<StageEvent[]>([])
+  const [aiCurrentStage, setAiCurrentStage] = useState<StageEvent | null>(null)
+  const [aiStartedAt, setAiStartedAt] = useState<string | null>(null)
   const aiAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -130,6 +135,9 @@ export function SubjectCreatorModal({
     setAiReview(null)
     setAiSearchErrors([])
     setAiStatusNote(null)
+    setAiStages([])
+    setAiCurrentStage(null)
+    setAiStartedAt(null)
   }
 
   const resetForm = () => {
@@ -151,6 +159,11 @@ export function SubjectCreatorModal({
     event: Parameters<Parameters<typeof streamOnboarding>[1]['onEvent']>[0],
     onCreatedSubjectId: (subjectId: string) => void,
   ) => {
+    if (event.type === 'stage') {
+      setAiStages((prev) => upsertStageEvent(prev, event.data))
+      setAiCurrentStage(event.data)
+      return
+    }
     if (event.type === 'interrupt') {
       setAiThreadId(event.data.thread_id)
       setAiInterruptId(event.data.interrupt_id)
@@ -206,6 +219,9 @@ export function SubjectCreatorModal({
     setAiQuestions(null)
     setAiReview(null)
     setAiSearchErrors([])
+    setAiStages([])
+    setAiCurrentStage(null)
+    setAiStartedAt(new Date().toISOString())
     setAiStreaming(true)
     const controller = new AbortController()
     aiAbortRef.current = controller
@@ -255,6 +271,9 @@ export function SubjectCreatorModal({
     setError(null)
     setErrorCode(null)
     setAiStatusNote(null)
+    setAiStages([])
+    setAiCurrentStage(null)
+    setAiStartedAt(new Date().toISOString())
     setAiStreaming(true)
     const controller = new AbortController()
     aiAbortRef.current = controller
@@ -628,6 +647,15 @@ export function SubjectCreatorModal({
               </Tabs.Panel>
 
               <Tabs.Panel value="ai" className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+                {aiStreaming && (
+                  <LiveProgressCard
+                    active
+                    stages={aiStages}
+                    currentStage={aiCurrentStage}
+                    startedAt={aiStartedAt}
+                  />
+                )}
+
                 {aiSearchErrors.length > 0 && !aiReview && (
                   <SearchErrorBanner
                     errors={aiSearchErrors}

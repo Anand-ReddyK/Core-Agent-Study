@@ -16,6 +16,7 @@ interface SessionsTabProps {
   researchContextBySession?: Record<string, ResearchBatchContext>
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
+  onRefreshSessions?: () => Promise<void> | void
   onLaunchResearchBatch?: (ctx: ResearchBatchContext) => Promise<void> | void
   onRefresh: () => Promise<void>
 }
@@ -28,6 +29,7 @@ export function SessionsTab({
   researchContextBySession = {},
   onOpenSettings,
   onSessionUpdated,
+  onRefreshSessions,
   onLaunchResearchBatch,
   onRefresh,
 }: SessionsTabProps) {
@@ -46,7 +48,7 @@ export function SessionsTab({
 
   const selectedSession =
     sessions.find((s) => s.id === selectedSessionId) ??
-    sessions.find((s) => s.status === 'active' || s.status === 'paused') ??
+    sessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
     sessions[0] ??
     null
 
@@ -187,13 +189,26 @@ export function SessionsTab({
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium capitalize ${statusBadgeClass(
-                        session.status,
-                      )}`}
-                    >
-                      {session.status}
-                    </span>
+                    {session.is_running ? (
+                      <span
+                        data-testid={`session-status-${session.id}`}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200"
+                      >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+                        {session.active_stage
+                          ? `Running · ${session.active_stage}`
+                          : 'Running'}
+                      </span>
+                    ) : (
+                      <span
+                        data-testid={`session-status-${session.id}`}
+                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium capitalize ${statusBadgeClass(
+                          session.status,
+                        )}`}
+                      >
+                        {session.status}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     {formatDateTime(session.started_at)}
@@ -279,6 +294,7 @@ export function SessionsTab({
           initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
           onOpenSettings={onOpenSettings}
           onSessionUpdated={onSessionUpdated}
+          onRefreshSessions={onRefreshSessions ?? onRefresh}
           onResearchApproved={onRefresh}
         />
       )}

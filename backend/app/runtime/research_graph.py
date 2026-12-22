@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 from typing import Annotated, Any, TypedDict
+import uuid
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -36,6 +37,7 @@ from app.runtime.acquisition import (
     web_search,
 )
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.streaming import emit_stage, emit_tool_activity
 
 _MAX_FETCH_URLS = 3
 _EXCERPT_CHAR_LIMIT = 4_000
@@ -450,16 +452,37 @@ def build_research_graph(
     """Build the Topic-batch research LangGraph workflow with human review interrupt()."""
 
     async def resolve_targets_node(state: ResearchState) -> dict[str, Any]:
-        return _resolve_targets_from_db(db_path, state)
+        await emit_stage(
+            "resolve_targets",
+            "Resolving Research Targets",
+            "running",
+            "Loading subject, topic, and subtopic definitions...",
+        )
+        result = _resolve_targets_from_db(db_path, state)
+        subtopic_count = len(result.get("target_subtopics") or [])
+        await emit_stage(
+            "resolve_targets",
+            "Resolving Research Targets",
+            "done",
+            f"Resolved {subtopic_count} subtopic(s).",
+        )
+        return result
 
     async def gather_sources_node(state: ResearchState) -> dict[str, Any]:
         subject_id = state.get("subject_id") or ""
         subject_label = (state.get("subject_title") or subject_id).strip()
+        await emit_stage(
+            "gather_sources",
+            "Gathering Sources",
+            "running",
+            "Loading registered sources...",
+        )
         sources = _load_registered_sources(db_path, subject_id)
         search_errors: list[dict[str, Any]] = []
         context_sections: list[str] = []
         registered_urls: list[str] = []
         discovered_urls: list[str] = []
+        fetched_count = 0
 
         for src in sources:
             url = src.get("url")
@@ -467,6 +490,13 @@ def build_research_graph(
                 registered_urls.append(url)
 
         for raw_path in state.get("local_paths") or []:
+            call_id = f"local-{uuid.uuid4().hex[:8]}"
+            await emit_tool_activity(
+                phase="start",
+                call_id=call_id,
+                name="read_local_doc",
+                input_data={"path": raw_path},
+            )
             try:
                 doc = read_local_document(raw_path, allowed_roots=allowed_roots)
                 local_src_id = f"local-{_slugify(Path(doc['path']).stem, 'doc')}"
@@ -484,13 +514,39 @@ def build_research_graph(
                 context_sections.append(
                     f"### Local Document: {doc['title']} ({local_src_id})\n{doc['text'][:_EXCERPT_CHAR_LIMIT]}"
                 )
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="read_local_doc",
+                    output_data={
+                        "source_id": local_src_id,
+                        "title": doc["title"],
+                        "chars": len(doc["text"]),
+                    },
+                    status="ok",
+                )
             except AcquisitionError as exc:
-                search_errors.append(exc.to_dict())
+                err_dict = exc.to_dict()
+                search_errors.append(err_dict)
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="read_local_doc",
+                    output_data=err_dict,
+                    status="error",
+                )
 
         topic_label = state.get("topic_title") or ""
         subtopic_labels = [s["title"] for s in (state.get("target_subtopics") or [])]
         query_terms = " ".join(p for p in [subject_label, topic_label, *subtopic_labels[:2]] if p).strip()
         if query_terms:
+            call_id = f"search-{uuid.uuid4().hex[:8]}"
+            await emit_tool_activity(
+                phase="start",
+                call_id=call_id,
+                name="search_web",
+                input_data={"query": query_terms, "max_results": 5},
+            )
             try:
                 search_data = await web_search(
                     query_terms,
@@ -500,7 +556,8 @@ def build_research_graph(
                 )
                 if search_data.get("primary_error"):
                     search_errors.append(search_data["primary_error"])
-                for idx, item in enumerate(search_data.get("results") or []):
+                raw_results = search_data.get("results") or []
+                for idx, item in enumerate(raw_results):
                     url = str(item.get("url") or "").strip()
                     title = str(item.get("title") or url).strip()
                     snippet = str(item.get("snippet") or "").strip()
@@ -520,11 +577,38 @@ def build_research_graph(
                     )
                     if url not in registered_urls and url not in discovered_urls:
                         discovered_urls.append(url)
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="search_web",
+                    output_data={
+                        "provider": search_data.get("provider"),
+                        "used_fallback": bool(search_data.get("used_fallback")),
+                        "result_count": len(raw_results),
+                        "primary_error": search_data.get("primary_error"),
+                    },
+                    status="ok",
+                )
             except AcquisitionError as exc:
-                search_errors.append(exc.to_dict())
+                err_dict = exc.to_dict()
+                search_errors.append(err_dict)
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="search_web",
+                    output_data=err_dict,
+                    status="error",
+                )
 
         urls_to_fetch = _select_fetch_urls(registered_urls, discovered_urls)
         for url in urls_to_fetch:
+            call_id = f"fetch-{uuid.uuid4().hex[:8]}"
+            await emit_tool_activity(
+                phase="start",
+                call_id=call_id,
+                name="fetch_url",
+                input_data={"url": url},
+            )
             try:
                 page = await fetch_url_markdown(
                     url,
@@ -533,12 +617,42 @@ def build_research_graph(
                 )
                 heading = page.get("title") or url
                 context_sections.append(f"### Web Page: {heading} ({url})\n{page['markdown']}")
+                fetched_count += 1
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="fetch_url",
+                    output_data={
+                        "url": page.get("url") or url,
+                        "title": page.get("title") or "",
+                        "chars": len(page.get("markdown") or ""),
+                        "truncated": bool(page.get("truncated")),
+                    },
+                    status="ok",
+                )
             except AcquisitionError as exc:
+                err_dict = exc.to_dict()
+                err_dict["provider"] = err_dict.get("provider") or "fetch"
+                err_dict["settings_url"] = None
                 if exc.code in {"auth_error", "quota_exceeded", "network_error"}:
-                    search_errors.append(exc.to_dict())
+                    search_errors.append(err_dict)
+                await emit_tool_activity(
+                    phase="end",
+                    call_id=call_id,
+                    name="fetch_url",
+                    output_data=err_dict,
+                    status="error",
+                )
 
+        deduped_sources = _dedupe_sources(sources)
+        await emit_stage(
+            "gather_sources",
+            "Gathering Sources",
+            "done",
+            f"Loaded {len(deduped_sources)} source(s); fetched {fetched_count} page(s).",
+        )
         return {
-            "sources": _dedupe_sources(sources),
+            "sources": deduped_sources,
             "search_errors": search_errors,
             "gathered_context": "\n\n".join(context_sections),
         }
@@ -546,6 +660,14 @@ def build_research_graph(
     async def draft_packs_node(state: ResearchState) -> dict[str, Any]:
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute research graph.")
+        subtopic_count = len(state.get("target_subtopic_ids") or state.get("target_subtopics") or [])
+        model_label = state.get("model_id") or "model"
+        await emit_stage(
+            "draft_packs",
+            "Drafting Knowledge Packs",
+            "running",
+            f"Generating drafts for {subtopic_count} subtopic(s) with {model_label}...",
+        )
         model = model_resolver(
             state["provider_id"],
             state["model_id"],
@@ -567,6 +689,17 @@ def build_research_graph(
             )
         elif not validation_errors:
             validation_errors.append("No Knowledge Pack drafts were generated.")
+        summary_detail = (
+            f"Drafted {len(packs)} pack(s) with {len(validation_errors)} validation issue(s)."
+            if validation_errors
+            else f"Drafted {len(packs)} valid pack(s)."
+        )
+        await emit_stage(
+            "draft_packs",
+            "Drafting Knowledge Packs",
+            "done",
+            summary_detail,
+        )
         return {
             "sources": merged_sources,
             "packs": packs,
@@ -585,9 +718,28 @@ def build_research_graph(
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
+        await emit_stage(
+            "review_and_commit",
+            "Review & Commit",
+            "running",
+            "Waiting for review…",
+        )
         resume_val = interrupt(payload)
 
+        await emit_stage(
+            "review_and_commit",
+            "Review & Commit",
+            "validating",
+            "Validating review decision and packs...",
+        )
+
         if not isinstance(resume_val, dict):
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "running",
+                "Invalid review payload; waiting for review…",
+            )
             return Command(
                 goto="review_and_commit",
                 update={
@@ -599,6 +751,12 @@ def build_research_graph(
 
         decision = str(resume_val.get("decision") or "").strip().lower()
         if decision == "reject":
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "done",
+                "Research batch rejected. No Knowledge Packs were saved.",
+            )
             return Command(
                 goto=END,
                 update={
@@ -611,6 +769,12 @@ def build_research_graph(
             )
 
         if decision != "approve":
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "running",
+                f"Unsupported decision '{decision}'; waiting for review…",
+            )
             return Command(
                 goto="review_and_commit",
                 update={
@@ -627,6 +791,12 @@ def build_research_graph(
         if submitted_sources is None:
             submitted_sources = state.get("sources") or []
         elif not isinstance(submitted_sources, list):
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "running",
+                "Validation issues found; waiting for review…",
+            )
             return Command(
                 goto="review_and_commit",
                 update={
@@ -643,6 +813,12 @@ def build_research_graph(
             merged_sources,
         )
         if errors:
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "running",
+                f"{len(errors)} validation issue(s) found; waiting for review…",
+            )
             return Command(
                 goto="review_and_commit",
                 update={
@@ -652,6 +828,12 @@ def build_research_graph(
                 },
             )
 
+        await emit_stage(
+            "review_and_commit",
+            "Review & Commit",
+            "committing",
+            f"Saving {len(submitted_packs)} Knowledge Pack(s)...",
+        )
         try:
             with closing(connect_db(db_path)) as con:
                 committed = commit_research_batch(
@@ -664,6 +846,12 @@ def build_research_graph(
                 )
         except (ApiProblem, ValueError, sqlite3.IntegrityError) as exc:
             err_msg = exc.message if isinstance(exc, ApiProblem) else str(exc)
+            await emit_stage(
+                "review_and_commit",
+                "Review & Commit",
+                "running",
+                f"Commit failed: {err_msg}",
+            )
             return Command(
                 goto="review_and_commit",
                 update={
@@ -673,6 +861,12 @@ def build_research_graph(
                 },
             )
 
+        await emit_stage(
+            "review_and_commit",
+            "Review & Commit",
+            "done",
+            f"Saved {len(committed['packs'])} Knowledge Pack(s).",
+        )
         pack_lines = [
             f"- {p['subtopic_id']} (rev {p['revision']}, {p['claim_count']} claims)"
             for p in committed["packs"]

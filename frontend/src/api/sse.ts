@@ -9,6 +9,7 @@ import type {
 } from './runtimeTypes'
 
 const KNOWN_EVENTS = new Set<string>([
+  'stage',
   'token',
   'thinking',
   'tool:start',
@@ -47,21 +48,19 @@ function dispatchBlock<TEvent>(
   onEvent({ type: rawType, data: parsed } as TEvent)
 }
 
-async function postSse<TEvent>(
+async function readSse<TEvent>(
   path: string,
-  body: unknown,
+  init: RequestInit,
   handlers: SseStreamHandlers<TEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
   let response: Response
   try {
+    const headers = new Headers(init.headers)
+    if (!headers.has('Accept')) headers.set('Accept', 'text/event-stream')
     response = await fetch(path, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify(body),
+      ...init,
+      headers,
       signal,
     })
   } catch (err) {
@@ -147,6 +146,37 @@ async function postSse<TEvent>(
   } finally {
     reader.releaseLock()
   }
+}
+
+function postSse<TEvent>(
+  path: string,
+  body: unknown,
+  handlers: SseStreamHandlers<TEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return readSse<TEvent>(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    handlers,
+    signal,
+  )
+}
+
+export function tailSessionRun(
+  sessionId: string,
+  handlers: SseStreamHandlers<ChatStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return readSse<ChatStreamEvent>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/run/stream`,
+    { method: 'GET' },
+    handlers,
+    signal,
+  )
 }
 
 export function streamChat(

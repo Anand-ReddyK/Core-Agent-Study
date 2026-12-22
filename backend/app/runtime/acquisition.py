@@ -77,6 +77,7 @@ class AcquisitionError(Exception):
         *,
         provider: str | None = None,
         status_code: int | None = None,
+        settings_url: str | None = SETTINGS_SEARCH_URL,
         secrets: Iterable[str | None] = (),
     ) -> None:
         safe_message = redact_secrets(message, secrets).strip() or code
@@ -85,6 +86,7 @@ class AcquisitionError(Exception):
         self.message = safe_message
         self.provider = provider
         self.status_code = status_code
+        self.settings_url = settings_url
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,7 +94,7 @@ class AcquisitionError(Exception):
             "provider": self.provider,
             "status_code": self.status_code,
             "message": self.message,
-            "settings_url": SETTINGS_SEARCH_URL,
+            "settings_url": self.settings_url,
         }
 
 
@@ -378,7 +380,16 @@ async def fetch_url_markdown(
 ) -> dict[str, Any]:
     """Fetch an http/https URL safely and return cleaned markdown with truncation metadata."""
     enforce_public_ip = http_transport is None
-    initial_url = _validate_target_url(url, enforce_public_ip=enforce_public_ip)
+    try:
+        initial_url = _validate_target_url(url, enforce_public_ip=enforce_public_ip)
+    except AcquisitionError as exc:
+        raise AcquisitionError(
+            exc.code,
+            exc.message,
+            provider="fetch",
+            status_code=exc.status_code,
+            settings_url=None,
+        ) from exc
     current_url = initial_url
     byte_truncated = False
     raw_ct = ""
@@ -403,37 +414,56 @@ async def fetch_url_markdown(
                             raise AcquisitionError(
                                 "network_error",
                                 f"Redirect response (HTTP {response.status_code}) missing Location header.",
+                                provider="fetch",
                                 status_code=response.status_code,
+                                settings_url=None,
                             )
                         if hop >= max_redirects:
                             raise AcquisitionError(
                                 "network_error",
                                 f"Too many redirects fetching '{initial_url}' (max {max_redirects}).",
+                                provider="fetch",
                                 status_code=response.status_code,
+                                settings_url=None,
                             )
                         next_url = urljoin(current_url, location)
-                        current_url = _validate_target_url(
-                            next_url, enforce_public_ip=enforce_public_ip
-                        )
+                        try:
+                            current_url = _validate_target_url(
+                                next_url, enforce_public_ip=enforce_public_ip
+                            )
+                        except AcquisitionError as exc:
+                            raise AcquisitionError(
+                                exc.code,
+                                exc.message,
+                                provider="fetch",
+                                status_code=exc.status_code,
+                                settings_url=None,
+                            ) from exc
                         continue
 
                     if response.status_code in {401, 403}:
                         raise AcquisitionError(
                             "auth_error",
                             f"Access denied fetching '{current_url}' (HTTP {response.status_code}).",
+                            provider="fetch",
                             status_code=response.status_code,
+                            settings_url=None,
                         )
                     if response.status_code == 429:
                         raise AcquisitionError(
                             "quota_exceeded",
                             f"Rate limited fetching '{current_url}' (HTTP 429).",
+                            provider="fetch",
                             status_code=429,
+                            settings_url=None,
                         )
                     if response.status_code >= 400:
                         raise AcquisitionError(
                             "network_error",
                             f"Failed to fetch '{current_url}' (HTTP {response.status_code}).",
+                            provider="fetch",
                             status_code=response.status_code,
+                            settings_url=None,
                         )
 
                     raw_ct = response.headers.get("content-type", "")
@@ -458,11 +488,15 @@ async def fetch_url_markdown(
         raise AcquisitionError(
             "network_error",
             f"Timed out fetching '{current_url}': {exc}",
+            provider="fetch",
+            settings_url=None,
         ) from exc
     except httpx.RequestError as exc:
         raise AcquisitionError(
             "network_error",
             f"Failed to fetch '{current_url}': {exc}",
+            provider="fetch",
+            settings_url=None,
         ) from exc
 
     content_type = raw_ct.split(";", 1)[0].strip().lower() or "text/plain"

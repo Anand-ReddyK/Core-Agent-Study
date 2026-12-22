@@ -560,6 +560,23 @@ class SessionUpdate(BaseModel):
         return _reject_explicit_nulls(self, ("mode", "targets"))
 
 
+class ActiveRunOut(BaseModel):
+    run_id: str
+    status: str
+    current_stage: dict[str, Any] | None = None
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    started_at: str
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class SessionStopResponse(BaseModel):
+    session_id: str
+    stopped: bool
+    session_status: str
+    run_status: str | None = None
+
+
 class SessionResponse(BaseModel):
     id: str
     subject_id: str
@@ -575,6 +592,8 @@ class SessionResponse(BaseModel):
     active_seconds: float
     wall_seconds: float
     summary: str | None
+    is_running: bool = False
+    active_stage: str | None = None
     created_at: str
     updated_at: str
 
@@ -596,9 +615,12 @@ class SessionTurnOut(BaseModel):
 class SessionTurnsResponse(BaseModel):
     session_id: str
     thread_id: str | None = None
+    session_status: str = "active"
     turns: list[SessionTurnOut]
     has_pending_interrupt: bool = False
     pending_interrupt: dict[str, Any] | None = None
+    active_run: ActiveRunOut | None = None
+    stalled_at: list[str] = Field(default_factory=list)
 
 
 class ChatStreamRequest(BaseModel):
@@ -609,6 +631,7 @@ class ChatStreamRequest(BaseModel):
     topic_id: str | None = None
     subtopic_ids: list[str] | None = None
     local_paths: list[str] | None = None
+    resume_checkpoint: bool = False
 
 
 class ChatResumeRequest(BaseModel):

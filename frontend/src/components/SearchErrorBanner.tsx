@@ -14,12 +14,29 @@ const ERROR_CODE_LABELS: Record<string, string> = {
   missing_key: 'Missing API key',
 }
 
+function isFetchError(err: SearchErrorPayload): boolean {
+  return err.provider === 'fetch' || err.settings_url === null
+}
+
+function isSearchProviderError(err: SearchErrorPayload): boolean {
+  return err.settings_url !== null && err.provider !== 'fetch'
+}
+
 export function SearchErrorBanner({
   errors,
   onOpenSearchSettings,
   className = '',
 }: SearchErrorBannerProps) {
   if (!errors || errors.length === 0) return null
+
+  const hasSearchProviderError = errors.some(isSearchProviderError)
+  const hasFetchError = errors.some(isFetchError)
+  const heading =
+    hasSearchProviderError && hasFetchError
+      ? 'Web Search & Fetch Warnings'
+      : hasFetchError
+        ? 'Page Fetch Warning'
+        : 'Web Search Error'
 
   return (
     <div
@@ -32,19 +49,36 @@ export function SearchErrorBanner({
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div className="space-y-1">
             <p className="text-xs font-semibold tracking-wide text-amber-900 uppercase">
-              Web Search Error
+              {heading}
             </p>
             <ul className="space-y-1.5 text-xs text-amber-900">
               {errors.map((err, idx) => {
-                const label = ERROR_CODE_LABELS[err.code] ?? err.code
+                const fetchErr = isFetchError(err)
+                const label = fetchErr
+                  ? err.status_code !== null && err.status_code !== undefined
+                    ? `Page fetch failed (HTTP ${err.status_code})`
+                    : 'Page fetch failed'
+                  : (ERROR_CODE_LABELS[err.code] ?? err.code)
                 return (
                   <li key={`${err.code}-${err.provider ?? 'search'}-${idx}`} className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded bg-amber-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-950">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          fetchErr
+                            ? 'bg-slate-200/80 text-slate-800'
+                            : 'bg-amber-200/70 text-amber-950'
+                        }`}
+                      >
                         {err.code}
                       </span>
                       {err.provider && (
-                        <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-900 ring-1 ring-amber-200">
+                        <span
+                          className={`rounded bg-white px-1.5 py-0.5 text-[10px] font-medium ring-1 ${
+                            fetchErr
+                              ? 'text-slate-700 ring-slate-200'
+                              : 'text-amber-900 ring-amber-200'
+                          }`}
+                        >
                           {err.provider}
                         </span>
                       )}
@@ -63,7 +97,7 @@ export function SearchErrorBanner({
           </div>
         </div>
 
-        {onOpenSearchSettings && (
+        {onOpenSearchSettings && hasSearchProviderError && (
           <button
             type="button"
             onClick={onOpenSearchSettings}

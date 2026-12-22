@@ -23,10 +23,12 @@ import {
   type ResearchBatchContext,
   type ResearchPackReviewPayload,
   type SessionTurnOut,
+  type StageEvent,
   type ToolCallSummary,
 } from '../api/runtimeTypes'
-import { resumeChat, streamChat } from '../api/sse'
+import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
+import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
@@ -37,6 +39,7 @@ interface SessionChatViewProps {
   initialResearchContext?: ResearchBatchContext | null
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
+  onRefreshSessions?: () => Promise<void> | void
   onResearchApproved?: () => Promise<void> | void
 }
 
@@ -46,6 +49,8 @@ interface LiveAssistantState {
   thinking: string
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  stages: StageEvent[]
+  currentStage: StageEvent | null
   providerId: string | null
   modelId: string | null
   aborted: boolean
@@ -112,6 +117,32 @@ function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
       title: typeof item.title === 'string' ? item.title : null,
       kind: typeof item.kind === 'string' ? item.kind : 'markdown',
       content: typeof item.content === 'string' ? item.content : '',
+    }))
+}
+
+function readStages(metadata: Record<string, unknown>): StageEvent[] {
+  const raw = metadata.stages
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && typeof (item as { stage?: unknown }).stage === 'string'),
+    )
+    .map((item) => ({
+      stage: String(item.stage),
+      label: typeof item.label === 'string' ? item.label : String(item.stage),
+      status:
+        item.status === 'done' ||
+        item.status === 'running' ||
+        item.status === 'validating' ||
+        item.status === 'committing' ||
+        item.status === 'error'
+          ? item.status
+          : 'done',
+      detail: typeof item.detail === 'string' ? item.detail : undefined,
+      timestamp: typeof item.timestamp === 'string' ? item.timestamp : '',
+      turn_id: typeof item.turn_id === 'string' ? item.turn_id : undefined,
+      thread_id: typeof item.thread_id === 'string' ? item.thread_id : undefined,
     }))
 }
 
@@ -202,19 +233,23 @@ function AssistantMessageBody({
   thinking,
   toolCalls,
   artifacts,
+  stages = [],
   providerId,
   modelId,
   aborted,
   errorCode,
+  stoppedAtStage,
 }: {
   content: string
   thinking: string | null
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  stages?: StageEvent[]
   providerId: string | null
   modelId: string | null
   aborted: boolean
   errorCode?: string | null
+  stoppedAtStage?: string | null
 }) {
   const modelBadge =
     providerId && modelId
@@ -228,7 +263,7 @@ function AssistantMessageBody({
         <div className="flex items-center gap-1.5">
           {aborted && (
             <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-              Stopped
+              {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
             </span>
           )}
           {errorCode && (
@@ -243,6 +278,8 @@ function AssistantMessageBody({
           )}
         </div>
       </div>
+
+      {stages.length > 0 && <LiveProgressCard active={false} stages={stages} />}
 
       {thinking && <ThinkingBlock text={thinking} />}
 
@@ -277,15 +314,21 @@ export function SessionChatView({
   initialResearchContext = null,
   onOpenSettings,
   onSessionUpdated,
+  onRefreshSessions,
   onResearchApproved,
 }: SessionChatViewProps) {
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
   const [loadingTurns, setLoadingTurns] = useState(false)
+  const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
   const [interruptReply, setInterruptReply] = useState('')
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [runStartedAt, setRunStartedAt] = useState<string | null>(null)
+  const [stalledAt, setStalledAt] = useState<string[]>([])
+  const [sessionStatus, setSessionStatus] = useState<string>(session.status)
   const [live, setLive] = useState<LiveAssistantState | null>(null)
   const [error, setError] = useState<ChatErrorState | null>(null)
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
@@ -294,7 +337,11 @@ export function SessionChatView({
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
   const abortRef = useRef<AbortController | null>(null)
   const liveRef = useRef<LiveAssistantState | null>(null)
+  const stopRequestedRef = useRef(false)
+  const hasActiveRunRef = useRef(false)
   const autoResearchTriggeredRef = useRef<string | null>(null)
+
+  const effectiveStatus = sessionStatus ?? session.status
 
   const updateLive = useCallback(
     (updater: (prev: LiveAssistantState | null) => LiveAssistantState | null) => {
@@ -311,6 +358,10 @@ export function SessionChatView({
   }, [session.id, session.provider_id, session.model_id])
 
   useEffect(() => {
+    setSessionStatus(session.status)
+  }, [session.id, session.status])
+
+  useEffect(() => {
     const controller = new AbortController()
     api.providers
       .list(controller.signal)
@@ -323,40 +374,6 @@ export function SessionChatView({
       })
     return () => controller.abort()
   }, [providersVersion])
-
-  useEffect(() => {
-    // Cancel any active stream and clear transient UI state when switching sessions.
-    abortRef.current?.abort()
-    abortRef.current = null
-    setStreaming(false)
-    updateLive(() => null)
-    setError(null)
-    setDraft('')
-    setInterruptReply('')
-    setTurns([])
-    setPendingInterrupt(null)
-
-    const controller = new AbortController()
-    setLoadingTurns(true)
-    api.sessions
-      .turns(session.id, controller.signal)
-      .then((res) => {
-        setTurns(res.turns)
-        setPendingInterrupt(res.has_pending_interrupt ? res.pending_interrupt : null)
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return
-        setError({ message: getErrorMessage(err) })
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingTurns(false)
-      })
-
-    return () => {
-      controller.abort()
-      abortRef.current?.abort()
-    }
-  }, [session.id, updateLive])
 
   const effectiveProviderId =
     selectedProviderId ?? providers.find((p) => p.is_enabled)?.id ?? null
@@ -390,6 +407,29 @@ export function SessionChatView({
 
   const handleStreamEvent = useCallback(
     (event: ChatStreamEvent, turnProvider: string | null, turnModel: string | null) => {
+      if (event.type === 'stage') {
+        updateLive((prev) => {
+          const base: LiveAssistantState = prev ?? {
+            turnId: event.data.turn_id ?? '',
+            content: '',
+            thinking: '',
+            toolCalls: [],
+            artifacts: [],
+            stages: [],
+            currentStage: null,
+            providerId: turnProvider,
+            modelId: turnModel,
+            aborted: false,
+          }
+          return {
+            ...base,
+            turnId: base.turnId || event.data.turn_id || '',
+            stages: upsertStageEvent(base.stages, event.data),
+            currentStage: event.data,
+          }
+        })
+        return
+      }
       if (event.type === 'token') {
         updateLive((prev) => ({
           turnId: event.data.turn_id,
@@ -397,6 +437,8 @@ export function SessionChatView({
           thinking: prev?.thinking ?? '',
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          stages: prev?.stages ?? [],
+          currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
           modelId: prev?.modelId ?? turnModel,
           aborted: false,
@@ -410,6 +452,8 @@ export function SessionChatView({
           thinking: (prev?.thinking ?? '') + event.data.text,
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          stages: prev?.stages ?? [],
+          currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
           modelId: prev?.modelId ?? turnModel,
           aborted: false,
@@ -424,6 +468,8 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            stages: [],
+            currentStage: null,
             providerId: turnProvider,
             modelId: turnModel,
             aborted: false,
@@ -451,6 +497,8 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            stages: [],
+            currentStage: null,
             providerId: turnProvider,
             modelId: turnModel,
             aborted: false,
@@ -483,13 +531,18 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            stages: [],
+            currentStage: null,
             providerId: turnProvider,
             modelId: turnModel,
             aborted: false,
           }
           return {
             ...base,
-            artifacts: [...base.artifacts, event.data],
+            artifacts: [
+              ...base.artifacts.filter((a) => a.artifact_id !== event.data.artifact_id),
+              event.data,
+            ],
           }
         })
         return
@@ -519,124 +572,310 @@ export function SessionChatView({
     [updateLive],
   )
 
-  const commitLiveTurnIfNeeded = (aborted: boolean, errorCode?: string) => {
-    const curr = liveRef.current
-    updateLive(() => null)
-    if (!curr) return
-    if (
-      !curr.content &&
-      !curr.thinking &&
-      curr.toolCalls.length === 0 &&
-      curr.artifacts.length === 0
-    ) {
-      return
-    }
-    const committedTools = curr.toolCalls.map((t) => ({
-      ...t,
-      status: aborted && t.status === 'running' ? 'aborted' : t.status,
-    }))
-    setTurns((prev) => {
-      const id = curr.turnId || `local-${Date.now()}`
-      if (prev.some((t) => t.id === id)) return prev
-      const nextPos = prev.reduce((max, t) => Math.max(max, t.position), -1) + 1
-      const synthesized: SessionTurnOut = {
-        id,
-        session_id: session.id,
-        role: 'assistant',
-        content: curr.content,
-        thinking: curr.thinking || null,
-        tool_calls: committedTools,
-        provider_id: curr.providerId,
-        model_id: curr.modelId,
-        metadata: {
-          ...(aborted ? { aborted: true } : {}),
-          ...(errorCode ? { error_code: errorCode } : {}),
-          ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
-        },
-        position: nextPos,
-        created_at: new Date().toISOString(),
+  const commitLiveTurnIfNeeded = useCallback(
+    (aborted: boolean, errorCode?: string) => {
+      const curr = liveRef.current
+      updateLive(() => null)
+      if (!curr) return
+      if (
+        !curr.content &&
+        !curr.thinking &&
+        curr.toolCalls.length === 0 &&
+        curr.artifacts.length === 0
+      ) {
+        return
       }
-      return [...prev, synthesized]
-    })
-  }
-
-  const runStream = async (
-    start: (
-      handlers: { onEvent: (ev: ChatStreamEvent) => void },
-      signal: AbortSignal,
-    ) => Promise<{ aborted: boolean }>,
-    options: {
-      turnProvider: string | null
-      turnModel: string | null
-      onPreStreamError?: () => void
-      onIncomplete?: (sawNewInterrupt: boolean) => void
-      onCompleted?: (
-        selection: { providerId: string | null; modelId: string | null },
-        sawNewInterrupt: boolean,
-      ) => void
-    },
-  ) => {
-    const controller = new AbortController()
-    abortRef.current = controller
-    setStreaming(true)
-    updateLive(() => null)
-
-    let sawAnyEvent = false
-    let streamErrorCode: string | undefined
-    let sawNewInterrupt = false
-    let finalProviderId = options.turnProvider
-    let finalModelId = options.turnModel
-
-    try {
-      const result = await start(
-        {
-          onEvent: (ev) => {
-            sawAnyEvent = true
-            if (ev.type === 'error') streamErrorCode = ev.data.code
-            if (ev.type === 'interrupt') sawNewInterrupt = true
-            if (ev.type === 'final') {
-              finalProviderId = ev.data.provider_id
-              finalModelId = ev.data.model_id
-            }
-            handleStreamEvent(ev, options.turnProvider, options.turnModel)
+      const committedTools = curr.toolCalls.map((t) => ({
+        ...t,
+        status: aborted && t.status === 'running' ? 'aborted' : t.status,
+      }))
+      setTurns((prev) => {
+        const id = curr.turnId || `local-${Date.now()}`
+        if (prev.some((t) => t.id === id)) return prev
+        const nextPos = prev.reduce((max, t) => Math.max(max, t.position), -1) + 1
+        const synthesized: SessionTurnOut = {
+          id,
+          session_id: session.id,
+          role: 'assistant',
+          content: curr.content,
+          thinking: curr.thinking || null,
+          tool_calls: committedTools,
+          provider_id: curr.providerId,
+          model_id: curr.modelId,
+          metadata: {
+            ...(aborted ? { aborted: true } : {}),
+            ...(errorCode ? { error_code: errorCode } : {}),
+            ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
+            ...(curr.stages.length > 0 ? { stages: curr.stages } : {}),
           },
-        },
-        controller.signal,
-      )
-      const isIncomplete = result.aborted || Boolean(streamErrorCode)
-      commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
-      if (isIncomplete) {
-        options.onIncomplete?.(sawNewInterrupt)
-      } else {
-        options.onCompleted?.(
-          { providerId: finalProviderId, modelId: finalModelId },
-          sawNewInterrupt,
+          position: nextPos,
+          created_at: new Date().toISOString(),
+        }
+        return [...prev, synthesized]
+      })
+    },
+    [session.id, updateLive],
+  )
+
+  const syncSessionAfterRun = useCallback(
+    async (
+      options: { sawNewInterrupt?: boolean; fallbackStatus?: string; replaceTurnsIfNonEmpty?: boolean } = {},
+    ) => {
+      try {
+        const refreshed = await api.sessions.turns(session.id)
+        if (refreshed.session_status) {
+          setSessionStatus(refreshed.session_status)
+        } else if (options.fallbackStatus) {
+          setSessionStatus(options.fallbackStatus)
+        }
+        setStalledAt(refreshed.stalled_at ?? [])
+        if (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0) {
+          setTurns(refreshed.turns)
+        }
+        if (!options.sawNewInterrupt) {
+          if (refreshed.has_pending_interrupt && refreshed.pending_interrupt) {
+            setPendingInterrupt(refreshed.pending_interrupt)
+          } else {
+            setPendingInterrupt(null)
+          }
+        }
+        const nextStatus = refreshed.session_status ?? options.fallbackStatus ?? session.status
+        onSessionUpdated?.({
+          ...session,
+          status: nextStatus,
+          is_running: refreshed.active_run?.status === 'running',
+          active_stage: refreshed.active_run?.current_stage?.stage ?? null,
+        })
+      } catch {
+        if (options.fallbackStatus) {
+          setSessionStatus(options.fallbackStatus)
+          onSessionUpdated?.({
+            ...session,
+            status: options.fallbackStatus,
+            is_running: false,
+            active_stage: null,
+          })
+        }
+      }
+      await onRefreshSessions?.()
+    },
+    [onRefreshSessions, onSessionUpdated, session],
+  )
+
+  const runStream = useCallback(
+    async (
+      start: (
+        handlers: { onEvent: (ev: ChatStreamEvent) => void },
+        signal: AbortSignal,
+      ) => Promise<{ aborted: boolean }>,
+      options: {
+        turnProvider: string | null
+        turnModel: string | null
+        startedAt?: string
+        preserveInitialLive?: boolean
+        ignoreNotFoundActiveRun?: boolean
+        onPreStreamError?: () => void
+        onIncomplete?: (sawNewInterrupt: boolean) => void
+        onCompleted?: (
+          selection: { providerId: string | null; modelId: string | null },
+          sawNewInterrupt: boolean,
+        ) => void
+      },
+    ) => {
+      const controller = new AbortController()
+      abortRef.current = controller
+      stopRequestedRef.current = false
+      hasActiveRunRef.current = true
+      setStreaming(true)
+      setStalledAt([])
+      setRunStartedAt(options.startedAt ?? new Date().toISOString())
+      if (!options.preserveInitialLive) {
+        updateLive(() => null)
+      }
+      onSessionUpdated?.({
+        ...session,
+        status: sessionStatus,
+        is_running: true,
+        active_stage: liveRef.current?.currentStage?.stage ?? null,
+      })
+
+      let sawAnyEvent = false
+      let streamErrorCode: string | undefined
+      let sawNewInterrupt = false
+      let finalProviderId = options.turnProvider
+      let finalModelId = options.turnModel
+
+      try {
+        const result = await start(
+          {
+            onEvent: (ev) => {
+              sawAnyEvent = true
+              if (ev.type === 'error') streamErrorCode = ev.data.code
+              if (ev.type === 'interrupt') sawNewInterrupt = true
+              if (ev.type === 'final') {
+                finalProviderId = ev.data.provider_id
+                finalModelId = ev.data.model_id
+              }
+              handleStreamEvent(ev, options.turnProvider, options.turnModel)
+            },
+          },
+          controller.signal,
         )
+        if (stopRequestedRef.current) {
+          return
+        }
+        const isIncomplete = result.aborted || Boolean(streamErrorCode)
+        commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
+        if (isIncomplete) {
+          options.onIncomplete?.(sawNewInterrupt)
+          if (!result.aborted) {
+            void syncSessionAfterRun({
+              sawNewInterrupt,
+              fallbackStatus: 'paused',
+              replaceTurnsIfNonEmpty: false,
+            })
+          }
+        } else {
+          options.onCompleted?.(
+            { providerId: finalProviderId, modelId: finalModelId },
+            sawNewInterrupt,
+          )
+          void syncSessionAfterRun({
+            sawNewInterrupt,
+            fallbackStatus: sawNewInterrupt ? 'paused' : undefined,
+          })
+        }
+      } catch (err) {
+        if (stopRequestedRef.current) {
+          return
+        }
+        if (
+          options.ignoreNotFoundActiveRun &&
+          err instanceof ApiError &&
+          err.status === 404
+        ) {
+          void syncSessionAfterRun({ replaceTurnsIfNonEmpty: true })
+          return
+        }
+        if (!sawAnyEvent) {
+          options.onPreStreamError?.()
+        } else {
+          commitLiveTurnIfNeeded(true, streamErrorCode)
+        }
+        options.onIncomplete?.(sawNewInterrupt)
+        if (err instanceof ApiError) {
+          setError({ code: err.code, message: err.detail })
+        } else {
+          setError({ message: getErrorMessage(err) })
+        }
+        void syncSessionAfterRun({
+          sawNewInterrupt,
+          fallbackStatus: 'paused',
+          replaceTurnsIfNonEmpty: false,
+        })
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          hasActiveRunRef.current = false
+          if (!stopRequestedRef.current) {
+            setStreaming(false)
+            setRunStartedAt(null)
+          }
+        }
       }
-    } catch (err) {
-      if (!sawAnyEvent) {
-        options.onPreStreamError?.()
-      } else {
-        commitLiveTurnIfNeeded(true, streamErrorCode)
-      }
-      options.onIncomplete?.(sawNewInterrupt)
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.detail })
-      } else {
+    },
+    [
+      commitLiveTurnIfNeeded,
+      handleStreamEvent,
+      onSessionUpdated,
+      session,
+      sessionStatus,
+      syncSessionAfterRun,
+      updateLive,
+    ],
+  )
+
+  useEffect(() => {
+    // Detach any local SSE reader and clear transient UI state when switching sessions.
+    // NEVER call api.sessions.stop() here — switching tabs/unmounting must not kill the backend run.
+    abortRef.current?.abort()
+    abortRef.current = null
+    stopRequestedRef.current = false
+    hasActiveRunRef.current = false
+    setStreaming(false)
+    setStopping(false)
+    setRunStartedAt(null)
+    setStalledAt([])
+    updateLive(() => null)
+    setError(null)
+    setDraft('')
+    setInterruptReply('')
+    setTurns([])
+    setTurnsLoadedForSessionId(null)
+    setPendingInterrupt(null)
+
+    const controller = new AbortController()
+    setLoadingTurns(true)
+    api.sessions
+      .turns(session.id, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return
+        setTurns(res.turns)
+        setPendingInterrupt(res.has_pending_interrupt ? res.pending_interrupt : null)
+        setStalledAt(res.stalled_at ?? [])
+        if (res.session_status) {
+          setSessionStatus(res.session_status)
+        }
+        setTurnsLoadedForSessionId(session.id)
+
+        if (res.active_run && res.active_run.status === 'running') {
+          hasActiveRunRef.current = true
+          const activeRun = res.active_run
+          const seededProvider = activeRun.provider_id ?? session.provider_id
+          const seededModel = activeRun.model_id ?? session.model_id
+          updateLive(() => ({
+            turnId: '',
+            content: '',
+            thinking: '',
+            toolCalls: [],
+            artifacts: [],
+            stages: activeRun.stages ?? [],
+            currentStage: activeRun.current_stage ?? null,
+            providerId: seededProvider,
+            modelId: seededModel,
+            aborted: false,
+          }))
+          void runStream(
+            (handlers, signal) => tailSessionRun(session.id, handlers, signal),
+            {
+              turnProvider: seededProvider,
+              turnModel: seededModel,
+              startedAt: activeRun.started_at,
+              preserveInitialLive: true,
+              ignoreNotFoundActiveRun: true,
+            },
+          )
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
         setError({ message: getErrorMessage(err) })
-      }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null
-      }
-      setStreaming(false)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingTurns(false)
+      })
+
+    return () => {
+      controller.abort()
+      abortRef.current?.abort()
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id])
 
   const runSend = useCallback(
     async (text: string) => {
       const trimmed = text.trim()
-      if (!trimmed || streaming || session.status === 'closed' || pendingInterrupt) return
+      if (!trimmed || streaming || effectiveStatus === 'closed' || pendingInterrupt) return
 
       setError(null)
       setDraft('')
@@ -699,6 +938,7 @@ export function SessionChatView({
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      effectiveStatus,
       streaming,
       session,
       pendingInterrupt,
@@ -708,6 +948,45 @@ export function SessionChatView({
       onSessionUpdated,
     ],
   )
+
+  const handleResumeCheckpoint = useCallback(async () => {
+    if (streaming || effectiveStatus === 'closed' || pendingInterrupt || stalledAt.length === 0) {
+      return
+    }
+    const prevStalled = stalledAt
+    setError(null)
+    setStalledAt([])
+    await runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: 'Resume from checkpoint',
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+            resume_checkpoint: true,
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+        onPreStreamError: () => {
+          setStalledAt(prevStalled)
+        },
+      },
+    )
+  }, [
+    effectiveModelId,
+    effectiveProviderId,
+    effectiveStatus,
+    pendingInterrupt,
+    runStream,
+    session.id,
+    stalledAt,
+    streaming,
+  ])
 
   const resumeWithValue = async (
     value: unknown,
@@ -777,11 +1056,14 @@ export function SessionChatView({
     if (
       session.mode !== 'research' ||
       !initialResearchContext ||
-      session.status === 'closed' ||
+      effectiveStatus === 'closed' ||
       loadingTurns ||
+      turnsLoadedForSessionId !== session.id ||
       turns.length > 0 ||
       pendingInterrupt ||
       streaming ||
+      hasActiveRunRef.current ||
+      stalledAt.length > 0 ||
       providers.length === 0 ||
       !effectiveProviderId ||
       !effectiveModelId
@@ -798,20 +1080,72 @@ export function SessionChatView({
   }, [
     session.id,
     session.mode,
-    session.status,
+    effectiveStatus,
     initialResearchContext,
     loadingTurns,
+    turnsLoadedForSessionId,
     turns.length,
     pendingInterrupt,
     streaming,
+    stalledAt.length,
     providers.length,
     effectiveProviderId,
     effectiveModelId,
     runSend,
   ])
 
-  const handleStop = () => {
+  const handleStop = async () => {
+    if (stopping) return
+    stopRequestedRef.current = true
+    setStopping(true)
+    setError(null)
+    let stopStatus: string | undefined
+    try {
+      const stopRes = await api.sessions.stop(session.id)
+      stopStatus = stopRes.session_status
+    } catch (err) {
+      setError({ message: getErrorMessage(err) })
+    }
     abortRef.current?.abort()
+    abortRef.current = null
+    hasActiveRunRef.current = false
+
+    let syncedFromBackend = false
+    try {
+      const refreshed = await api.sessions.turns(session.id)
+      if (refreshed.session_status) {
+        setSessionStatus(refreshed.session_status)
+        stopStatus = refreshed.session_status
+      } else if (stopStatus) {
+        setSessionStatus(stopStatus)
+      }
+      setStalledAt(refreshed.stalled_at ?? [])
+      setPendingInterrupt(refreshed.has_pending_interrupt ? refreshed.pending_interrupt : null)
+      if (refreshed.turns.length > 0) {
+        setTurns(refreshed.turns)
+        updateLive(() => null)
+        syncedFromBackend = true
+      }
+    } catch {
+      if (stopStatus) setSessionStatus(stopStatus)
+    }
+
+    if (!syncedFromBackend) {
+      commitLiveTurnIfNeeded(true)
+    }
+    const nextStatus = stopStatus ?? 'paused'
+    setSessionStatus(nextStatus)
+    setStreaming(false)
+    setRunStartedAt(null)
+    setStopping(false)
+    stopRequestedRef.current = false
+    onSessionUpdated?.({
+      ...session,
+      status: nextStatus,
+      is_running: false,
+      active_stage: null,
+    })
+    await onRefreshSessions?.()
   }
 
   const interruptPromptText =
@@ -839,7 +1173,7 @@ export function SessionChatView({
           </h3>
           <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
         </div>
-        {session.status === 'closed' && (
+        {effectiveStatus === 'closed' && (
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
             Session closed (read-only)
           </span>
@@ -850,7 +1184,7 @@ export function SessionChatView({
       <div className="max-h-[480px] min-h-[220px] space-y-3 overflow-y-auto p-4">
         {loadingTurns ? (
           <p className="py-6 text-center text-xs text-slate-500">Loading conversation…</p>
-        ) : turns.length === 0 && !live ? (
+        ) : turns.length === 0 && !live && !streaming ? (
           <p className="py-8 text-center text-xs text-slate-400">
             No turns yet. Select a model below and send a message to start.
           </p>
@@ -869,9 +1203,15 @@ export function SessionChatView({
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
                 artifacts={readArtifacts(turn.metadata)}
+                stages={readStages(turn.metadata)}
                 providerId={turn.provider_id}
                 modelId={turn.model_id}
                 aborted={Boolean(turn.metadata?.aborted)}
+                stoppedAtStage={
+                  typeof turn.metadata?.stopped_at_stage === 'string'
+                    ? turn.metadata.stopped_at_stage
+                    : null
+                }
                 errorCode={
                   typeof turn.metadata?.error_code === 'string'
                     ? turn.metadata.error_code
@@ -882,17 +1222,59 @@ export function SessionChatView({
           )
         )}
 
-        {live && (
-          <AssistantMessageBody
-            content={live.content}
-            thinking={live.thinking || null}
-            toolCalls={live.toolCalls}
-            artifacts={live.artifacts}
-            providerId={live.providerId}
-            modelId={live.modelId}
-            aborted={live.aborted}
+        {streaming && (
+          <LiveProgressCard
+            active
+            stages={live?.stages ?? []}
+            currentStage={live?.currentStage ?? null}
+            startedAt={runStartedAt}
           />
         )}
+
+        {live &&
+          (live.content ||
+            live.thinking ||
+            live.toolCalls.length > 0 ||
+            live.artifacts.length > 0) && (
+            <AssistantMessageBody
+              content={live.content}
+              thinking={live.thinking || null}
+              toolCalls={live.toolCalls}
+              artifacts={live.artifacts}
+              providerId={live.providerId}
+              modelId={live.modelId}
+              aborted={live.aborted}
+            />
+          )}
+
+        {!streaming &&
+          !pendingInterrupt &&
+          stalledAt.length > 0 &&
+          effectiveStatus !== 'closed' && (
+            <div
+              data-testid="stalled-recovery-banner"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-semibold">
+                    Run paused mid-way at {stalledAt.join(', ')}.
+                  </p>
+                  <p className="text-amber-800">
+                    Resume from the saved checkpoint without restarting completed steps.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleResumeCheckpoint()}
+                className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+              >
+                Resume from Checkpoint
+              </button>
+            </div>
+          )}
 
         {pendingInterrupt &&
           (isResearchPackReview(pendingInterrupt.payload) ? (
@@ -972,7 +1354,7 @@ export function SessionChatView({
         <textarea
           aria-label="Chat message"
           rows={2}
-          disabled={session.status === 'closed' || streaming || Boolean(pendingInterrupt)}
+          disabled={effectiveStatus === 'closed' || streaming || Boolean(pendingInterrupt)}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -982,7 +1364,7 @@ export function SessionChatView({
             }
           }}
           placeholder={
-            session.status === 'closed'
+            effectiveStatus === 'closed'
               ? 'This session is closed.'
               : pendingInterrupt
                 ? 'Resolve the pending interrupt above before sending a new message.'
@@ -997,7 +1379,7 @@ export function SessionChatView({
             providersVersion={providersVersion}
             selectedProviderId={effectiveProviderId}
             selectedModelId={effectiveModelId}
-            disabled={session.status === 'closed' || streaming}
+            disabled={effectiveStatus === 'closed' || streaming}
             onSelect={(providerId, modelId) => void handleModelSelect(providerId, modelId)}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('providers') : undefined}
           />
@@ -1005,16 +1387,17 @@ export function SessionChatView({
           {streaming ? (
             <button
               type="button"
-              onClick={handleStop}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+              disabled={stopping}
+              onClick={() => void handleStop()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-60"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              Stop
+              {stopping ? 'Stopping…' : 'Stop'}
             </button>
           ) : (
             <button
               type="submit"
-              disabled={session.status === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
+              disabled={effectiveStatus === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />

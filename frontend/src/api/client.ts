@@ -16,6 +16,7 @@ import type {
   SearchSettingsUpdate,
   SearchTestRequest,
   SearchTestResult,
+  SessionStopResponse,
   SessionTurnsResponse,
 } from './runtimeTypes'
 import type {
@@ -435,6 +436,11 @@ export const api = {
     },
     close(sessionId: string): Promise<SessionResponse> {
       return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/close`, {
+        method: 'POST',
+      })
+    },
+    stop(sessionId: string): Promise<SessionStopResponse> {
+      return request<SessionStopResponse>(`/api/sessions/${enc(sessionId)}/stop`, {
         method: 'POST',
       })
     },

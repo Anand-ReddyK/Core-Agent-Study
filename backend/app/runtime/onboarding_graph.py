@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import json
 from pathlib import Path
 from typing import Any, TypedDict
+import uuid
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -27,6 +28,7 @@ from app.runtime._llm_json import (
 )
 from app.runtime.acquisition import AcquisitionError, web_search
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.streaming import emit_stage, emit_tool_activity
 
 _QUESTION_MAP: dict[str, str] = {
     "goal": "What is your Subject Goal (why are you learning this, urgency, and target depth)?",
@@ -216,10 +218,28 @@ def build_onboarding_graph(
         prompt = str(state.get("prompt") or "").strip()
         use_web_search = bool(state.get("use_web_search", False))
 
+        await emit_stage(
+            "collect_brief",
+            "Collecting Subject Brief",
+            "running",
+            "Checking goal, milestones, and cadence...",
+        )
         missing = _missing_brief_fields(goal, milestones, cadence)
         if not missing:
+            await emit_stage(
+                "collect_brief",
+                "Collecting Subject Brief",
+                "done",
+                "Subject brief complete.",
+            )
             return {"brief_ready": True, "cancelled": False}
 
+        await emit_stage(
+            "collect_brief",
+            "Collecting Subject Brief",
+            "running",
+            f"Waiting for {len(missing)} missing detail(s)…",
+        )
         answers = interrupt(
             {
                 "kind": "curriculum_onboarding_questions",
@@ -238,6 +258,12 @@ def build_onboarding_graph(
         )
         if isinstance(answers, Mapping):
             if str(answers.get("decision") or "").strip().lower() == "reject":
+                await emit_stage(
+                    "collect_brief",
+                    "Collecting Subject Brief",
+                    "done",
+                    "Onboarding cancelled.",
+                )
                 return {"cancelled": True, "brief_ready": False}
             if answers.get("goal") is not None:
                 goal = answers["goal"]
@@ -251,6 +277,13 @@ def build_onboarding_graph(
                 use_web_search = answers["use_web_search"]
 
         still_missing = _missing_brief_fields(goal, milestones, cadence)
+        if not still_missing:
+            await emit_stage(
+                "collect_brief",
+                "Collecting Subject Brief",
+                "done",
+                "Subject brief complete.",
+            )
         return {
             "prompt": prompt,
             "goal": goal,
@@ -274,6 +307,19 @@ def build_onboarding_graph(
         query = _build_search_query(str(state.get("prompt") or ""), state.get("goal"))
         search_errors: list[dict[str, Any]] = list(state.get("search_errors") or [])
         discovered: list[dict[str, Any]] = []
+        await emit_stage(
+            "search_sources",
+            "Searching Reference Sources",
+            "running",
+            f"Searching for '{query[:80]}'...",
+        )
+        call_id = f"search-{uuid.uuid4().hex[:8]}"
+        await emit_tool_activity(
+            phase="start",
+            call_id=call_id,
+            name="search_web",
+            input_data={"query": query, "max_results": 5},
+        )
         try:
             outcome = await web_search(
                 query,
@@ -283,7 +329,8 @@ def build_onboarding_graph(
             )
             if outcome.get("primary_error"):
                 search_errors.append(outcome["primary_error"])
-            for idx, item in enumerate(outcome.get("results") or []):
+            raw_results = outcome.get("results") or []
+            for idx, item in enumerate(raw_results):
                 url = str(item.get("url") or "").strip()
                 title = str(item.get("title") or url).strip()
                 if not url:
@@ -298,13 +345,46 @@ def build_onboarding_graph(
                         "status": "draft",
                     }
                 )
+            await emit_tool_activity(
+                phase="end",
+                call_id=call_id,
+                name="search_web",
+                output_data={
+                    "provider": outcome.get("provider"),
+                    "used_fallback": bool(outcome.get("used_fallback")),
+                    "result_count": len(raw_results),
+                    "primary_error": outcome.get("primary_error"),
+                },
+                status="ok",
+            )
         except AcquisitionError as exc:
-            search_errors.append(exc.to_dict())
+            err_dict = exc.to_dict()
+            search_errors.append(err_dict)
+            await emit_tool_activity(
+                phase="end",
+                call_id=call_id,
+                name="search_web",
+                output_data=err_dict,
+                status="error",
+            )
+        await emit_stage(
+            "search_sources",
+            "Searching Reference Sources",
+            "done",
+            f"Found {len(discovered)} reference source(s).",
+        )
         return {"search_sources": discovered, "search_errors": search_errors}
 
     async def draft_curriculum(state: OnboardingState) -> dict[str, Any]:
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute onboarding graph.")
+        model_label = str(state.get("model_id") or "model")
+        await emit_stage(
+            "draft_curriculum",
+            "Drafting Curriculum",
+            "running",
+            f"Generating curriculum draft with {model_label}...",
+        )
         model = model_resolver(
             str(state.get("provider_id") or ""),
             str(state.get("model_id") or ""),
@@ -355,6 +435,17 @@ def build_onboarding_graph(
         )
         validation_errors.extend(check_errors)
 
+        draft_detail = (
+            f"Drafted {len(norm_topics)} topic(s) with {len(validation_errors)} issue(s)."
+            if validation_errors
+            else f"Drafted {len(norm_topics)} valid topic(s)."
+        )
+        await emit_stage(
+            "draft_curriculum",
+            "Drafting Curriculum",
+            "done",
+            draft_detail,
+        )
         return {
             "draft_subject": norm_subject,
             "draft_topics": norm_topics,
@@ -364,6 +455,12 @@ def build_onboarding_graph(
         }
 
     async def review_draft(state: OnboardingState) -> dict[str, Any]:
+        await emit_stage(
+            "review_draft",
+            "Reviewing Curriculum Draft",
+            "running",
+            "Waiting for review…",
+        )
         decision_payload = interrupt(
             {
                 "kind": "curriculum_onboarding_review",
@@ -377,8 +474,20 @@ def build_onboarding_graph(
         return {"review_response": decision_payload}
 
     async def process_review(state: OnboardingState) -> dict[str, Any]:
+        await emit_stage(
+            "review_draft",
+            "Reviewing Curriculum Draft",
+            "validating",
+            "Validating reviewed curriculum...",
+        )
         resp = state.get("review_response")
         if not isinstance(resp, Mapping):
+            await emit_stage(
+                "review_draft",
+                "Reviewing Curriculum Draft",
+                "running",
+                "Invalid review payload; waiting for review…",
+            )
             return {
                 "review_outcome": "retry",
                 "validation_errors": [
@@ -388,8 +497,20 @@ def build_onboarding_graph(
 
         decision = str(resp.get("decision") or "").strip().lower()
         if decision == "reject":
+            await emit_stage(
+                "review_draft",
+                "Reviewing Curriculum Draft",
+                "done",
+                "Curriculum onboarding cancelled.",
+            )
             return {"review_outcome": "rejected"}
         if decision != "approve":
+            await emit_stage(
+                "review_draft",
+                "Reviewing Curriculum Draft",
+                "running",
+                f"Unsupported decision '{decision}'; waiting for review…",
+            )
             return {
                 "review_outcome": "retry",
                 "validation_errors": [
@@ -410,6 +531,12 @@ def build_onboarding_graph(
             db_path, norm_subject, norm_topics, norm_sources
         )
         if errors or import_req is None:
+            await emit_stage(
+                "review_draft",
+                "Reviewing Curriculum Draft",
+                "running",
+                f"{len(errors or [1])} validation issue(s) found; waiting for review…",
+            )
             return {
                 "review_outcome": "retry",
                 "draft_subject": norm_subject,
@@ -421,6 +548,12 @@ def build_onboarding_graph(
         try:
             created_id = import_subject_atomic(db_path, import_req)
         except SubjectImportError as exc:
+            await emit_stage(
+                "review_draft",
+                "Reviewing Curriculum Draft",
+                "running",
+                f"Save failed: {exc.detail}",
+            )
             return {
                 "review_outcome": "retry",
                 "draft_subject": norm_subject,
@@ -429,6 +562,12 @@ def build_onboarding_graph(
                 "validation_errors": [exc.detail],
             }
 
+        await emit_stage(
+            "review_draft",
+            "Reviewing Curriculum Draft",
+            "done",
+            f"Created Subject '{import_req.subject.title}'.",
+        )
         topic_count = len(import_req.topics)
         subtopic_count = sum(len(t.subtopics) for t in import_req.topics)
         return {

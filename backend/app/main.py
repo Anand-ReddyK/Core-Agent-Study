@@ -26,6 +26,7 @@ from app.routers import (
     sources,
     subjects,
 )
+from app.runtime.runs import SessionRunRegistry
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -42,9 +43,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
-            yield
+            try:
+                yield
+            finally:
+                await app.state.run_registry.shutdown()
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
+    app.state.run_registry = SessionRunRegistry()
     app.state.model_factory = None
     app.state.http_transport = None
     app.state.allowed_doc_roots = None

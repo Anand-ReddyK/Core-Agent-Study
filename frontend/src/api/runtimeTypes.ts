@@ -33,7 +33,36 @@ export interface SearchErrorPayload {
   provider?: string | null
   status_code?: number | null
   message: string
-  settings_url?: string
+  settings_url?: string | null
+}
+
+export type StageStatus = 'running' | 'done' | 'validating' | 'committing' | 'error'
+
+export interface StageEvent {
+  stage: string
+  label: string
+  status: StageStatus
+  detail?: string
+  timestamp: string
+  turn_id?: string
+  thread_id?: string
+}
+
+export interface ActiveRunInfo {
+  run_id: string
+  status: 'running' | string
+  current_stage: StageEvent | null
+  stages: StageEvent[]
+  started_at: string
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SessionStopResponse {
+  session_id: string
+  stopped: boolean
+  session_status: string
+  run_status: string | null
 }
 
 export interface ReadinessSubtopicRef {
@@ -295,6 +324,7 @@ export interface OnboardingDoneEventData {
 }
 
 export type OnboardingStreamEvent =
+  | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: { text: string; thread_id: string } }
   | { type: 'thinking'; data: { text: string; thread_id: string } }
   | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
@@ -465,6 +495,9 @@ export interface SessionTurnsResponse {
   turns: SessionTurnOut[]
   has_pending_interrupt: boolean
   pending_interrupt: PendingInterrupt | null
+  session_status?: 'active' | 'paused' | 'closed' | string
+  active_run?: ActiveRunInfo | null
+  stalled_at?: string[]
 }
 
 export interface ChatStreamRequest {
@@ -475,6 +508,7 @@ export interface ChatStreamRequest {
   topic_id?: string | null
   subtopic_ids?: string[] | null
   local_paths?: string[] | null
+  resume_checkpoint?: boolean
 }
 
 export interface ChatResumeRequest {
@@ -545,6 +579,7 @@ export interface ChatErrorEventData {
 }
 
 export type ChatStreamEvent =
+  | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: ChatTokenEventData }
   | { type: 'thinking'; data: ChatThinkingEventData }
   | { type: 'tool:start'; data: ChatToolStartEventData }

@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness
@@ -18,11 +18,14 @@ from app.routers.common import (
     get_db_path,
     load_json,
 )
+from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import extract_pending_interrupt
 from app.schemas import (
+    ActiveRunOut,
     SessionCreate,
     SessionResponse,
     SessionStatus,
+    SessionStopResponse,
     SessionTurnOut,
     SessionTurnsResponse,
     SessionUpdate,
@@ -30,8 +33,29 @@ from app.schemas import (
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
 
-def _row_to_session(row: sqlite3.Row) -> SessionResponse:
+
+def _get_run_registry(request: Request | None) -> SessionRunRegistry | None:
+    if request is None:
+        return None
+    return getattr(request.app.state, "run_registry", None)
+
+
+def _row_to_session(
+    row: sqlite3.Row,
+    registry: SessionRunRegistry | None = None,
+) -> SessionResponse:
+    active_info = registry.get_active_run_info(str(row["id"])) if registry is not None else None
+    current_stage = active_info.get("current_stage") if isinstance(active_info, dict) else None
+    active_stage_label = (
+        str(current_stage.get("label") or current_stage.get("stage"))
+        if isinstance(current_stage, dict)
+        else None
+    )
     return SessionResponse(
         id=row["id"],
         subject_id=row["subject_id"],
@@ -47,6 +71,8 @@ def _row_to_session(row: sqlite3.Row) -> SessionResponse:
         active_seconds=float(row["active_seconds"]),
         wall_seconds=float(row["wall_seconds"]),
         summary=row["summary"],
+        is_running=active_info is not None,
+        active_stage=active_stage_label,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -93,10 +119,12 @@ def _transition(
 
 @router.get("", response_model=list[SessionResponse])
 def list_sessions(
+    request: Request,
     subject_id: str | None = Query(default=None),
     session_status: SessionStatus | None = Query(default=None, alias="status"),
     db_path: Path = Depends(get_db_path),
 ) -> list[SessionResponse]:
+    registry = _get_run_registry(request)
     clauses: list[str] = []
     params: list[object] = []
     if subject_id is not None:
@@ -111,7 +139,7 @@ def list_sessions(
             f"SELECT * FROM sessions {where_sql} ORDER BY started_at DESC, id DESC",
             params,
         ).fetchall()
-        return [_row_to_session(row) for row in rows]
+        return [_row_to_session(row, registry) for row in rows]
 
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
@@ -169,12 +197,17 @@ def create_session(
 
 
 @router.get("/{session_id}", response_model=SessionResponse)
-def get_session(session_id: str, db_path: Path = Depends(get_db_path)) -> SessionResponse:
+def get_session(
+    session_id: str,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> SessionResponse:
+    registry = _get_run_registry(request)
     with closing(connect_db(db_path)) as con:
         row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
-        return _row_to_session(row)
+        return _row_to_session(row, registry)
 
 
 @router.patch("/{session_id}", response_model=SessionResponse)
@@ -236,7 +269,10 @@ async def list_session_turns(
     db_path: Path = Depends(get_db_path),
 ) -> SessionTurnsResponse:
     with closing(connect_db(db_path)) as con:
-        session = con.execute("SELECT id, mode, thread_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        session = con.execute(
+            "SELECT id, mode, status, thread_id FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
         if session is None:
             raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
         rows = con.execute(
@@ -262,6 +298,7 @@ async def list_session_turns(
     ]
     thread_id = session["thread_id"] or session["id"]
     pending_interrupt = None
+    state_snapshot = None
     graph = (
         build_request_graph(
             request,
@@ -276,13 +313,70 @@ async def list_session_turns(
         state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
         pending_interrupt = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
 
+    registry = _get_run_registry(request)
+    active_info = registry.get_active_run_info(session_id) if registry is not None else None
+    active_run = ActiveRunOut.model_validate(active_info) if active_info is not None else None
+    stalled_at: list[str] = []
+    if active_run is None and pending_interrupt is None and state_snapshot is not None:
+        stalled_at = [str(node) for node in (getattr(state_snapshot, "next", None) or ())]
+
     return SessionTurnsResponse(
         session_id=session_id,
         thread_id=thread_id,
+        session_status=str(session["status"]),
         turns=turns,
         has_pending_interrupt=pending_interrupt is not None,
         pending_interrupt=pending_interrupt,
+        active_run=active_run,
+        stalled_at=stalled_at,
     )
+
+
+@router.get("/{session_id}/run/stream")
+async def stream_active_session_run(
+    session_id: str,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> StreamingResponse:
+    with closing(connect_db(db_path)) as con:
+        session = con.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    if session is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+    registry = _get_run_registry(request)
+    run = registry.get_active_run(session_id) if registry is not None else None
+    if run is None or registry is None:
+        raise ApiProblem(
+            404,
+            "NO_ACTIVE_RUN",
+            f"Session '{session_id}' has no active run to stream.",
+        )
+    return StreamingResponse(
+        registry.subscribe(run),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+@router.post("/{session_id}/stop", response_model=SessionStopResponse)
+async def stop_session_run(
+    session_id: str,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> SessionStopResponse:
+    with closing(connect_db(db_path)) as con:
+        session = con.execute("SELECT id, status FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    if session is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+    registry = _get_run_registry(request)
+    if registry is None:
+        return SessionStopResponse(
+            session_id=session_id,
+            stopped=False,
+            session_status=str(session["status"]),
+            run_status=None,
+        )
+    result = await registry.stop_run(db_path, session_id)
+    return SessionStopResponse.model_validate(result)
 
 
 @router.post("/{session_id}/pause", response_model=SessionResponse)

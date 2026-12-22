@@ -453,6 +453,8 @@ export interface SessionResponse {
   mode: string
   targets: string[]
   status: SessionStatus | string
+  is_running?: boolean
+  active_stage?: string | null
   provider_id: string | null
   model_id: string | null
   thread_id: string | null
