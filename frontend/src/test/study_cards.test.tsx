@@ -152,9 +152,19 @@ function installMockWithStudyRoutes() {
       path.includes('/notes/') ||
       path.startsWith('/api/flashcards/') ||
       path.includes('/glossary/terms/') ||
+      path.includes('/tool-calls/') ||
       path.startsWith('/api/chat/')
     ) {
       studyRequests.push({ method, url: path, body })
+    }
+
+    if (path.match(/^\/api\/sessions\/[^/]+\/turns\/[^/]+\/tool-calls\/[^/]+$/)) {
+      if (method === 'PATCH') {
+        return new Response(
+          JSON.stringify({ call_id: path.split('/').pop(), ...(body as Record<string, unknown>) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
     }
 
     if (path.match(/^\/api\/subjects\/[^/]+\/teaching-anchors\/[^/]+$/)) {
@@ -347,7 +357,17 @@ describe('StudyToolCard integration in SessionChatView', () => {
 
     expect(studyRequests).toEqual([
       { method: 'DELETE', url: '/api/subjects/db/teaching-anchors/anc-1', body: undefined },
+      {
+        method: 'PATCH',
+        url: '/api/sessions/sess-learn-1/turns/t-1/tool-calls/call-anchor',
+        body: { undone: true, undone_message: 'Removed teaching anchor.' },
+      },
       { method: 'DELETE', url: '/api/flashcards/card-1', body: undefined },
+      {
+        method: 'PATCH',
+        url: '/api/sessions/sess-learn-1/turns/t-1/tool-calls/call-card',
+        body: { undone: true, undone_message: 'Removed flashcard.' },
+      },
       {
         method: 'PUT',
         url: '/api/subjects/db/notes/db.mvcc',
@@ -355,6 +375,11 @@ describe('StudyToolCard integration in SessionChatView', () => {
           title: 'Original MVCC Note',
           content_markdown: 'Initial draft.',
         },
+      },
+      {
+        method: 'PATCH',
+        url: '/api/sessions/sess-learn-1/turns/t-1/tool-calls/call-note',
+        body: { undone: true, undone_message: 'Restored previous note.' },
       },
       {
         method: 'PATCH',
@@ -366,6 +391,11 @@ describe('StudyToolCard integration in SessionChatView', () => {
           aliases: ['old alias'],
           avoid: [],
         },
+      },
+      {
+        method: 'PATCH',
+        url: '/api/sessions/sess-learn-1/turns/t-1/tool-calls/call-gloss',
+        body: { undone: true, undone_message: 'Restored previous glossary term.' },
       },
     ])
   })
@@ -574,5 +604,67 @@ describe('StudyToolCard integration in SessionChatView', () => {
       expect(screen.getByText('Created a live anchor.')).toBeInTheDocument()
     })
     expect(screen.getByTestId('study-tool-card-save_teaching_anchor')).toBeInTheDocument()
+  })
+
+  it('persists undone flag via PATCH and renders reloaded undone tool calls as undone', async () => {
+    const user = userEvent.setup()
+    const { controller, studyRequests } = installMockWithStudyRoutes()
+    const calls = makeAllFourToolCalls()
+    controller.runtime.turnsBySession['sess-learn-1'] = [
+      {
+        id: 't-persist-1',
+        session_id: 'sess-learn-1',
+        role: 'assistant',
+        content: 'Saved artifacts.',
+        thinking: null,
+        tool_calls: calls,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 0,
+        created_at: '2026-04-01T10:00:00Z',
+      },
+    ]
+
+    const { unmount } = render(<SessionChatView session={LEARN_SESSION} />)
+    const anchorCard = await screen.findByTestId('study-tool-card-save_teaching_anchor')
+    await user.click(within(anchorCard).getByRole('button', { name: /Undo/i }))
+
+    await waitFor(() => {
+      expect(studyRequests).toContainEqual({
+        method: 'PATCH',
+        url: '/api/sessions/sess-learn-1/turns/t-persist-1/tool-calls/call-anchor',
+        body: { undone: true, undone_message: 'Removed teaching anchor.' },
+      })
+    })
+    unmount()
+
+    // Reload with the persisted undone flag from GET /api/sessions/{id}/turns
+    controller.runtime.turnsBySession['sess-learn-1'] = [
+      {
+        id: 't-persist-1',
+        session_id: 'sess-learn-1',
+        role: 'assistant',
+        content: 'Saved artifacts.',
+        thinking: null,
+        tool_calls: calls.map((c) =>
+          c.call_id === 'call-anchor'
+            ? { ...c, undone: true, undone_message: 'Removed teaching anchor.' }
+            : c,
+        ),
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 0,
+        created_at: '2026-04-01T10:00:00Z',
+      },
+    ]
+    render(<SessionChatView session={LEARN_SESSION} />)
+
+    const reloadedAnchor = await screen.findByTestId('study-tool-card-save_teaching_anchor')
+    expect(within(reloadedAnchor).getByText('Removed teaching anchor.')).toBeInTheDocument()
+    expect(within(reloadedAnchor).getByText('undone')).toBeInTheDocument()
+    expect(within(reloadedAnchor).queryByRole('button', { name: /Undo/i })).not.toBeInTheDocument()
+    expect(within(reloadedAnchor).queryByRole('button', { name: /Edit/i })).not.toBeInTheDocument()
   })
 })

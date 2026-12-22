@@ -8,6 +8,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness
@@ -35,6 +36,11 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+class ToolCallStateUpdate(BaseModel):
+    undone: bool
+    undone_message: str | None = None
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -333,6 +339,58 @@ async def list_session_turns(
         active_run=active_run,
         stalled_at=stalled_at,
     )
+
+
+@router.patch("/{session_id}/turns/{turn_id}/tool-calls/{call_id}")
+def update_turn_tool_call_state(
+    session_id: str,
+    turn_id: str,
+    call_id: str,
+    payload: ToolCallStateUpdate,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT tool_calls_json FROM session_turns WHERE id = ? AND session_id = ?",
+                (turn_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise ApiProblem(
+                    404,
+                    "TURN_NOT_FOUND",
+                    f"Turn '{turn_id}' not found in session '{session_id}'",
+                )
+            tool_calls = load_json(row["tool_calls_json"], [])
+            if not isinstance(tool_calls, list):
+                tool_calls = []
+            matched: dict[str, Any] | None = None
+            for entry in tool_calls:
+                if isinstance(entry, dict) and entry.get("call_id") == call_id:
+                    entry["undone"] = payload.undone
+                    if payload.undone_message is not None:
+                        entry["undone_message"] = payload.undone_message
+                    else:
+                        entry.pop("undone_message", None)
+                    matched = entry
+                    break
+            if matched is None:
+                raise ApiProblem(
+                    404,
+                    "TOOL_CALL_NOT_FOUND",
+                    f"Tool call '{call_id}' not found in turn '{turn_id}'",
+                )
+            con.execute(
+                "UPDATE session_turns SET tool_calls_json = ? WHERE id = ? AND session_id = ?",
+                (dump_json(tool_calls), turn_id, session_id),
+            )
+            con.commit()
+            return matched
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
 
 
 @router.get("/{session_id}/run/stream")

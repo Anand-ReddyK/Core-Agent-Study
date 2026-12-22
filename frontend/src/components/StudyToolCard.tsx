@@ -156,19 +156,29 @@ interface StudyToolCardProps {
   tool: ToolCallSummary
   result: StudyToolResult
   fallbackSubjectId?: string
+  sessionId?: string
+  turnId?: string
 }
 
 export function StudyToolCard({
   tool,
   result,
   fallbackSubjectId = '',
+  sessionId,
+  turnId,
 }: StudyToolCardProps) {
   const subjectId = result.subject_id || fallbackSubjectId
   const meta = ENTITY_META[result.entity_type]
+  const defaultUndoneMessage =
+    result.action === 'created' || result.previous_state === null
+      ? `Removed ${meta.label.toLowerCase()}.`
+      : `Restored previous ${meta.label.toLowerCase()}.`
   const [currentState, setCurrentState] = useState<Record<string, unknown>>(result.current_state)
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [undoneMessage, setUndoneMessage] = useState<string | null>(null)
+  const [undoneMessage, setUndoneMessage] = useState<string | null>(
+    tool.undone ? tool.undone_message || defaultUndoneMessage : null,
+  )
   const [savedNotice, setSavedNotice] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -289,6 +299,7 @@ export function StudyToolCard({
     try {
       const prev = result.previous_state
       const shouldDelete = result.action === 'created' || prev === null
+      let nextUndoneMessage: string
       if (shouldDelete) {
         if (result.entity_type === 'teaching_anchor') {
           await api.teachingAnchors.delete(subjectId, String(result.entity_id))
@@ -300,7 +311,7 @@ export function StudyToolCard({
         } else if (result.entity_type === 'glossary_term') {
           await api.glossary.deleteTerm(subjectId, Number(result.entity_id))
         }
-        setUndoneMessage(`Removed ${meta.label.toLowerCase()}.`)
+        nextUndoneMessage = `Removed ${meta.label.toLowerCase()}.`
       } else {
         if (result.entity_type === 'teaching_anchor') {
           const updated = await api.teachingAnchors.update(subjectId, String(result.entity_id), {
@@ -333,9 +344,20 @@ export function StudyToolCard({
           })
           setCurrentState({ ...currentState, ...updated })
         }
-        setUndoneMessage(`Restored previous ${meta.label.toLowerCase()}.`)
+        nextUndoneMessage = `Restored previous ${meta.label.toLowerCase()}.`
       }
+      setUndoneMessage(nextUndoneMessage)
       setEditing(false)
+      if (sessionId && turnId) {
+        try {
+          await api.sessions.updateToolCall(sessionId, turnId, tool.call_id, {
+            undone: true,
+            undone_message: nextUndoneMessage,
+          })
+        } catch (persistErr) {
+          setError(`Undone, but failed to save card status: ${getErrorMessage(persistErr)}`)
+        }
+      }
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {

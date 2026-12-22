@@ -850,3 +850,75 @@ def test_topic_context_excludes_future_flashcards_and_multi_target_summary(
         assert len(tcp_sums) == 1
         assert len(udp_sums) == 1
 
+
+def test_patch_turn_tool_call_persists_undone_flag(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.runtime.streaming import append_session_turn
+
+    db_path = temp_db_paths["workbench_db"]
+    init_db(db_path)
+    _seed_subject_curriculum(db_path)
+    _insert_session_with_turns(
+        db_path,
+        session_id="sess-undo-flag",
+        mode="learn",
+        targets=["cn.transport.tcp"],
+        turns=[],
+    )
+    turn = append_session_turn(
+        db_path,
+        session_id="sess-undo-flag",
+        role="assistant",
+        content="Saved an anchor and flashcard.",
+        tool_calls=[
+            {
+                "call_id": "call-anc",
+                "name": "save_teaching_anchor",
+                "status": "ok",
+                "output": {"entity_type": "teaching_anchor", "entity_id": "anc-1"},
+            },
+            {
+                "call_id": "call-fc",
+                "name": "create_flashcard",
+                "status": "ok",
+                "output": {"entity_type": "flashcard", "entity_id": "fc-1"},
+            },
+        ],
+    )
+    turn_id = turn["id"]
+
+    app = create_app()
+    with TestClient(app) as client:
+        # 404 cases
+        assert (
+            client.patch(
+                f"/api/sessions/sess-undo-flag/turns/missing/tool-calls/call-anc",
+                json={"undone": True},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.patch(
+                f"/api/sessions/sess-undo-flag/turns/{turn_id}/tool-calls/missing",
+                json={"undone": True},
+            ).status_code
+            == 404
+        )
+
+        # Persist undone flag on one tool call without clobbering sibling
+        res = client.patch(
+            f"/api/sessions/sess-undo-flag/turns/{turn_id}/tool-calls/call-anc",
+            json={"undone": True, "undone_message": "Removed teaching anchor."},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["undone"] is True
+        assert res.json()["undone_message"] == "Removed teaching anchor."
+
+        turns = client.get("/api/sessions/sess-undo-flag/turns").json()["turns"]
+        tools = {t["call_id"]: t for t in turns[0]["tool_calls"]}
+        assert tools["call-anc"]["undone"] is True
+        assert tools["call-anc"]["undone_message"] == "Removed teaching anchor."
+        assert "undone" not in tools["call-fc"]
+
+

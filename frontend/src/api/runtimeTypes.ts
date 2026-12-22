@@ -458,6 +458,8 @@ export interface ToolCallSummary {
   input?: unknown
   output?: unknown
   status: 'running' | 'ok' | 'error' | 'aborted'
+  undone?: boolean
+  undone_message?: string | null
 }
 
 export interface ArtifactItem {

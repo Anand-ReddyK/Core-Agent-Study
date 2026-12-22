@@ -484,6 +484,20 @@ export const api = {
         signal,
       })
     },
+    updateToolCall(
+      sessionId: string,
+      turnId: string,
+      callId: string,
+      payload: { undone: boolean; undone_message?: string | null },
+    ): Promise<Record<string, unknown>> {
+      return request<Record<string, unknown>>(
+        `/api/sessions/${enc(sessionId)}/turns/${enc(turnId)}/tool-calls/${enc(callId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
   },
 
   providers: {

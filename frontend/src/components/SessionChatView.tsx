@@ -109,6 +109,8 @@ function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
           : item.status === 'aborted'
             ? 'aborted'
             : 'ok',
+    undone: typeof item.undone === 'boolean' ? item.undone : undefined,
+    undone_message: typeof item.undone_message === 'string' ? item.undone_message : undefined,
   }))
 }
 
@@ -166,10 +168,28 @@ function ThinkingBlock({ text }: { text: string }) {
   )
 }
 
-function ToolCallCard({ tool, subjectId }: { tool: ToolCallSummary; subjectId?: string }) {
+function ToolCallCard({
+  tool,
+  subjectId,
+  sessionId,
+  turnId,
+}: {
+  tool: ToolCallSummary
+  subjectId?: string
+  sessionId?: string
+  turnId?: string
+}) {
   const studyResult = parseStudyToolResult(tool)
   if (studyResult) {
-    return <StudyToolCard tool={tool} result={studyResult} fallbackSubjectId={subjectId} />
+    return (
+      <StudyToolCard
+        tool={tool}
+        result={studyResult}
+        fallbackSubjectId={subjectId}
+        sessionId={sessionId}
+        turnId={turnId}
+      />
+    )
   }
 
   const statusClass =
@@ -240,6 +260,8 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
 
 function AssistantMessageBody({
   subjectId,
+  sessionId,
+  turnId,
   content,
   thinking,
   toolCalls,
@@ -252,6 +274,8 @@ function AssistantMessageBody({
   stoppedAtStage,
 }: {
   subjectId?: string
+  sessionId?: string
+  turnId?: string
   content: string
   thinking: string | null
   toolCalls: ToolCallSummary[]
@@ -299,7 +323,13 @@ function AssistantMessageBody({
       {toolCalls.length > 0 && (
         <div className="space-y-1.5">
           {toolCalls.map((tool) => (
-            <ToolCallCard key={tool.call_id} tool={tool} subjectId={subjectId} />
+            <ToolCallCard
+              key={tool.call_id}
+              tool={tool}
+              subjectId={subjectId}
+              sessionId={sessionId}
+              turnId={turnId}
+            />
           ))}
         </div>
       )}
@@ -1263,6 +1293,8 @@ export function SessionChatView({
               <AssistantMessageBody
                 key={turn.id}
                 subjectId={session.subject_id}
+                sessionId={session.id}
+                turnId={turn.id}
                 content={turn.content}
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
