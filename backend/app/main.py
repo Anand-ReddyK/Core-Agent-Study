@@ -4,17 +4,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import db_health, init_db
+from app.domain.providers import seed_providers_from_env
+from app.errors import ApiProblem, api_error_response
 from app.routers import (
+    chat,
     curriculum,
     flashcards,
     glossaries,
+    models,
     notes,
+    providers,
     sessions,
     sources,
     subjects,
@@ -27,12 +32,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         init_db(cfg.workbench_db_path)
+        seed_providers_from_env(
+            cfg.workbench_db_path,
+            env_file=cfg.env_file,
+            seed_from_env=cfg.seed_from_env,
+        )
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
             yield
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
+    app.state.model_factory = None
+    app.state.http_transport = None
+    app.state.chat_tools = None
+    app.state.chat_graph_builder = None
+
+    @app.exception_handler(ApiProblem)
+    async def handle_api_problem(_request: Request, exc: ApiProblem) -> JSONResponse:
+        return api_error_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            provider_id=exc.provider_id,
+            field=exc.field,
+        )
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
@@ -52,6 +76,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(glossaries.router)
     app.include_router(sources.router)
     app.include_router(sessions.router)
+    app.include_router(providers.router)
+    app.include_router(models.router)
+    app.include_router(chat.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
 

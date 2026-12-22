@@ -1,11 +1,10 @@
 """Pydantic request and response contracts for the Workbench REST API."""
 
 from typing import Any, Literal
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+from app.domain.providers import SLUG_PATTERN, validate_http_url
 
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
@@ -27,15 +26,9 @@ SourceStatus = Literal["draft", "active", "quarantined", "deprecated", "supersed
 
 
 def _validate_http_url(value: str | None) -> str | None:
-    if value is None:
+    if value is None or not value.strip():
         return None
-    stripped = value.strip()
-    if not stripped:
-        return None
-    parsed = urlparse(stripped)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("URL must use http or https scheme with a valid host")
-    return stripped
+    return validate_http_url(value)
 
 
 def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...]) -> BaseModel:
@@ -548,6 +541,8 @@ class SessionUpdate(BaseModel):
     mode: str | None = Field(default=None, min_length=1, max_length=64)
     targets: list[str] | None = None
     summary: str | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "SessionUpdate":
@@ -571,3 +566,39 @@ class SessionResponse(BaseModel):
     summary: str | None
     created_at: str
     updated_at: str
+
+
+class SessionTurnOut(BaseModel):
+    id: str
+    session_id: str
+    role: str
+    content: str
+    thinking: str | None = None
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    provider_id: str | None = None
+    model_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    position: int
+    created_at: str
+
+
+class SessionTurnsResponse(BaseModel):
+    session_id: str
+    thread_id: str | None = None
+    turns: list[SessionTurnOut]
+    has_pending_interrupt: bool = False
+    pending_interrupt: dict[str, Any] | None = None
+
+
+class ChatStreamRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class ChatResumeRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    value: Any
+    provider_id: str | None = None
+    model_id: str | None = None

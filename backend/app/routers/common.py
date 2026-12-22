@@ -1,32 +1,67 @@
 """Shared router dependencies and SQLite helper utilities."""
 
-import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
 
+from app.db import dump_json, load_json
+from app.domain.providers import ProviderRecord, get_provider_record
+from app.errors import ApiProblem
+from app.runtime.chat_graph import ModelResolver, build_chat_graph
+
 
 def get_db_path(request: Request) -> Path:
     return request.app.state.settings.workbench_db_path
 
 
-def load_json(raw: str | None, default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return default
+def require_provider(db_path: Path, provider_id: str) -> ProviderRecord:
+    provider = get_provider_record(db_path, provider_id)
+    if provider is None:
+        raise ApiProblem(
+            404,
+            "PROVIDER_NOT_FOUND",
+            f"Provider '{provider_id}' not found.",
+            provider_id=provider_id,
+        )
+    return provider
 
 
-def dump_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
+def build_request_graph(
+    request: Request,
+    *,
+    model_resolver: ModelResolver | None = None,
+    require_checkpointer: bool = True,
+) -> Any | None:
+    checkpointer = getattr(request.app.state, "checkpointer", None)
+    if checkpointer is None:
+        if require_checkpointer:
+            raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
+        return None
+    graph_builder = getattr(request.app.state, "chat_graph_builder", None) or build_chat_graph
+    tools = getattr(request.app.state, "chat_tools", None) or []
+    return graph_builder(checkpointer, model_resolver=model_resolver, tools=tools)
 
 
 def canonical_term_key(term: str) -> str:
     return term.strip().casefold()
+
+
+__all__ = [
+    "build_request_graph",
+    "canonical_term_key",
+    "cleanup_orphan_sources",
+    "dedupe_preserve_order",
+    "dump_json",
+    "ensure_subject_exists",
+    "ensure_subtopic_in_subject",
+    "get_db_path",
+    "load_json",
+    "replace_list_rows",
+    "require_provider",
+    "validate_subject_sources",
+]
 
 
 def ensure_subject_exists(con: sqlite3.Connection, subject_id: str) -> sqlite3.Row:

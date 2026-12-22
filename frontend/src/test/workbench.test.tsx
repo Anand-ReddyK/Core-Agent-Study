@@ -301,7 +301,7 @@ describe('Core Study Workbench UI', () => {
     render(<App />)
     await screen.findByText('Graph Traversal')
 
-    await user.click(screen.getByRole('button', { name: /settings/i }))
+    await user.click(screen.getByRole('button', { name: /subject settings/i }))
     const dialog = await screen.findByRole('dialog')
 
     // Blank milestone label should show validation error instead of silently dropping

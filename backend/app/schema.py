@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -485,4 +485,40 @@ CREATE INDEX IF NOT EXISTS idx_session_summaries_subtopic ON session_summaries (
 CREATE INDEX IF NOT EXISTS idx_teaching_anchors_subtopic ON teaching_anchors (subject_id, subtopic_id);
 CREATE INDEX IF NOT EXISTS idx_visual_artifacts_subject_subtopic ON visual_artifacts (subject_id, subtopic_id);
 CREATE INDEX IF NOT EXISTS idx_lesson_pages_subject ON lesson_pages (subject_id);
+"""
+
+SCHEMA_V2_SQL = """
+CREATE TABLE IF NOT EXISTS provider_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('google', 'openai', 'anthropic', 'openai_compatible', 'anthropic_compatible')),
+    base_url TEXT,
+    api_key TEXT,
+    extra_headers_json TEXT NOT NULL DEFAULT '{}',
+    default_model TEXT,
+    is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_models (
+    provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    display_name TEXT,
+    source TEXT NOT NULL CHECK (source IN ('discovered', 'manual')),
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (provider_id, model_id, source)
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_models_provider ON provider_models (provider_id, source, model_id);
+
+CREATE TABLE IF NOT EXISTS search_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    provider TEXT NOT NULL DEFAULT 'tavily',
+    base_url TEXT,
+    api_key TEXT,
+    is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
+    updated_at TEXT NOT NULL
+);
 """

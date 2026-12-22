@@ -1,4 +1,19 @@
 import type {
+  ManualModelCreate,
+  ProviderCreate,
+  ProviderModelOut,
+  ProviderModelsPreviewRequest,
+  ProviderModelsResponse,
+  ProviderOut,
+  ProviderTestResult,
+  ProviderUpdate,
+  SearchSettingsOut,
+  SearchSettingsUpdate,
+  SearchTestRequest,
+  SearchTestResult,
+  SessionTurnsResponse,
+} from './runtimeTypes'
+import type {
   CurriculumTreeResponse,
   FlashcardCreate,
   FlashcardResponse,
@@ -33,13 +48,62 @@ import type {
 export class ApiError extends Error {
   readonly status: number
   readonly detail: string
+  readonly code?: string
+  readonly providerId?: string | null
+  readonly field?: string | null
 
-  constructor(status: number, detail: string) {
+  constructor(
+    status: number,
+    detail: string,
+    meta: { code?: string; providerId?: string | null; field?: string | null } = {},
+  ) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
+    this.code = meta.code
+    this.providerId = meta.providerId
+    this.field = meta.field
   }
+}
+
+function extractErrorMeta(body: unknown): {
+  code?: string
+  providerId?: string | null
+  field?: string | null
+} {
+  if (!body || typeof body !== 'object' || !('error' in body)) return {}
+  const err = (body as { error?: unknown }).error
+  if (!err || typeof err !== 'object') return {}
+  const record = err as Record<string, unknown>
+  return {
+    code: typeof record.code === 'string' ? record.code : undefined,
+    providerId:
+      typeof record.provider_id === 'string' || record.provider_id === null
+        ? (record.provider_id as string | null)
+        : undefined,
+    field:
+      typeof record.field === 'string' || record.field === null
+        ? (record.field as string | null)
+        : undefined,
+  }
+}
+
+export async function parseApiError(response: Response): Promise<ApiError> {
+  let body: unknown = null
+  try {
+    const text = await response.text()
+    if (text) {
+      body = JSON.parse(text) as unknown
+    }
+  } catch {
+    body = null
+  }
+  return new ApiError(
+    response.status,
+    extractErrorDetail(body, response.status),
+    extractErrorMeta(body),
+  )
 }
 
 function extractErrorDetail(body: unknown, fallbackStatus: number): string {
@@ -81,16 +145,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   })
 
   if (!response.ok) {
-    let body: unknown = null
-    try {
-      const text = await response.text()
-      if (text) {
-        body = JSON.parse(text) as unknown
-      }
-    } catch {
-      body = null
-    }
-    throw new ApiError(response.status, extractErrorDetail(body, response.status))
+    throw await parseApiError(response)
   }
 
   if (response.status === 204) {
@@ -356,6 +411,97 @@ export const api = {
     close(sessionId: string): Promise<SessionResponse> {
       return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/close`, {
         method: 'POST',
+      })
+    },
+    turns(sessionId: string, signal?: AbortSignal): Promise<SessionTurnsResponse> {
+      return request<SessionTurnsResponse>(`/api/sessions/${enc(sessionId)}/turns`, {
+        signal,
+      })
+    },
+  },
+
+  providers: {
+    list(signal?: AbortSignal): Promise<ProviderOut[]> {
+      return request<ProviderOut[]>('/api/providers', { signal })
+    },
+    get(providerId: string, signal?: AbortSignal): Promise<ProviderOut> {
+      return request<ProviderOut>(`/api/providers/${enc(providerId)}`, { signal })
+    },
+    create(payload: ProviderCreate): Promise<ProviderOut> {
+      return request<ProviderOut>('/api/providers', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(providerId: string, payload: ProviderUpdate): Promise<ProviderOut> {
+      return request<ProviderOut>(`/api/providers/${enc(providerId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+    delete(providerId: string): Promise<void> {
+      return request<void>(`/api/providers/${enc(providerId)}`, {
+        method: 'DELETE',
+      })
+    },
+    test(providerId: string): Promise<ProviderTestResult> {
+      return request<ProviderTestResult>(`/api/providers/${enc(providerId)}/test`, {
+        method: 'POST',
+      })
+    },
+    previewModels(
+      payload: ProviderModelsPreviewRequest,
+      signal?: AbortSignal,
+    ): Promise<ProviderModelsResponse> {
+      return request<ProviderModelsResponse>('/api/providers/preview-models', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    listModels(
+      providerId: string,
+      options: { refresh?: boolean; signal?: AbortSignal } = {},
+    ): Promise<ProviderModelsResponse> {
+      const qs = options.refresh ? '?refresh=true' : ''
+      return request<ProviderModelsResponse>(
+        `/api/providers/${enc(providerId)}/models${qs}`,
+        { signal: options.signal },
+      )
+    },
+    addModel(providerId: string, payload: ManualModelCreate): Promise<ProviderModelOut> {
+      return request<ProviderModelOut>(`/api/providers/${enc(providerId)}/models`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    deleteModel(providerId: string, modelId: string): Promise<void> {
+      return request<void>(
+        `/api/providers/${enc(providerId)}/models/${enc(modelId)}`,
+        { method: 'DELETE' },
+      )
+    },
+  },
+
+  searchSettings: {
+    get(signal?: AbortSignal): Promise<SearchSettingsOut> {
+      return request<SearchSettingsOut>('/api/settings/search', { signal })
+    },
+    update(payload: SearchSettingsUpdate): Promise<SearchSettingsOut> {
+      return request<SearchSettingsOut>('/api/settings/search', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+    clearKey(): Promise<SearchSettingsOut> {
+      return request<SearchSettingsOut>('/api/settings/search', {
+        method: 'DELETE',
+      })
+    },
+    test(payload: SearchTestRequest = {}): Promise<SearchTestResult> {
+      return request<SearchTestResult>('/api/settings/search/test', {
+        method: 'POST',
+        body: JSON.stringify(payload),
       })
     },
   },

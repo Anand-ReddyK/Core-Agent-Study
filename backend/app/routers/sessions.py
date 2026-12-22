@@ -5,11 +5,26 @@ from pathlib import Path
 import sqlite3
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.db import connect_db, utc_now_iso
-from app.routers.common import dump_json, ensure_subject_exists, get_db_path, load_json
-from app.schemas import SessionCreate, SessionResponse, SessionStatus, SessionUpdate
+from app.errors import ApiProblem
+from app.routers.common import (
+    build_request_graph,
+    dump_json,
+    ensure_subject_exists,
+    get_db_path,
+    load_json,
+)
+from app.runtime.streaming import extract_pending_interrupt
+from app.schemas import (
+    SessionCreate,
+    SessionResponse,
+    SessionStatus,
+    SessionTurnOut,
+    SessionTurnsResponse,
+    SessionUpdate,
+)
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -48,12 +63,13 @@ def _transition(
         with con:
             row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if row is None:
-                raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+                raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
             current = str(row["status"])
             if current not in allowed_from:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
+                raise ApiProblem(
+                    status.HTTP_409_CONFLICT,
+                    "INVALID_SESSION_TRANSITION",
+                    f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
                 )
             if close:
                 con.execute(
@@ -159,19 +175,68 @@ def update_session(
             con.execute(
                 """
                 UPDATE sessions
-                SET mode = ?, targets_json = ?, summary = ?, updated_at = ?
+                SET mode = ?, targets_json = ?, summary = ?, provider_id = ?, model_id = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     updates.get("mode", row["mode"]),
                     dump_json(updates["targets"]) if "targets" in updates and payload.targets is not None else row["targets_json"],
                     updates["summary"] if "summary" in updates else row["summary"],
+                    updates["provider_id"] if "provider_id" in updates else row["provider_id"],
+                    updates["model_id"] if "model_id" in updates else row["model_id"],
                     now_iso,
                     session_id,
                 ),
             )
             updated = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             return _row_to_session(updated)
+
+
+@router.get("/{session_id}/turns", response_model=SessionTurnsResponse)
+async def list_session_turns(
+    session_id: str,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> SessionTurnsResponse:
+    with closing(connect_db(db_path)) as con:
+        session = con.execute("SELECT id, thread_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if session is None:
+            raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+        rows = con.execute(
+            "SELECT * FROM session_turns WHERE session_id = ? ORDER BY position ASC",
+            (session_id,),
+        ).fetchall()
+
+    turns = [
+        SessionTurnOut(
+            id=row["id"],
+            session_id=row["session_id"],
+            role=row["role"],
+            content=row["content"],
+            thinking=row["thinking"],
+            tool_calls=load_json(row["tool_calls_json"], []),
+            provider_id=row["provider_id"],
+            model_id=row["model_id"],
+            metadata=load_json(row["metadata_json"], {}),
+            position=int(row["position"]),
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+    thread_id = session["thread_id"] or session["id"]
+    pending_interrupt = None
+    graph = build_request_graph(request, require_checkpointer=False) if thread_id else None
+    if graph is not None:
+        state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        pending_interrupt = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+
+    return SessionTurnsResponse(
+        session_id=session_id,
+        thread_id=thread_id,
+        turns=turns,
+        has_pending_interrupt=pending_interrupt is not None,
+        pending_interrupt=pending_interrupt,
+    )
 
 
 @router.post("/{session_id}/pause", response_model=SessionResponse)
