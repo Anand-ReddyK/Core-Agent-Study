@@ -385,6 +385,7 @@ def test_search_settings_crud_masking_and_validation(
         assert ibody["has_key"] is False
         assert ibody["api_key_masked"] is None
         assert ibody["is_enabled"] is True
+        assert ibody["fallback_enabled"] is False
         assert ibody["updated_at"]
 
         # PUT creates singleton row and masks key
@@ -409,11 +410,20 @@ def test_search_settings_crud_masking_and_validation(
         assert got.json()["api_key_masked"] == "••••1111"
 
         # PUT with omitted or null api_key preserves existing key
-        put2 = client.put("/api/settings/search", json={"provider": "brave", "api_key": None})
+        put2 = client.put(
+            "/api/settings/search",
+            json={"provider": "brave", "api_key": None, "fallback_enabled": True},
+        )
         assert put2.status_code == 200, put2.text
         assert put2.json()["provider"] == "brave"
         assert put2.json()["has_key"] is True
         assert put2.json()["api_key_masked"] == "••••1111"
+        assert put2.json()["fallback_enabled"] is True
+
+        # Omitting fallback_enabled preserves existing setting
+        put2b = client.put("/api/settings/search", json={"provider": "brave"})
+        assert put2b.status_code == 200
+        assert put2b.json()["fallback_enabled"] is True
 
         # PUT replaces key (trimmed)
         put3 = client.put("/api/settings/search", json={"api_key": f"  {raw_search_key_2}  "})
@@ -448,7 +458,7 @@ def test_search_settings_crud_masking_and_validation(
         assert bad_url.json()["error"]["field"] == "base_url"
 
         # Explicit null on non-nullable fields rejected via Pydantic validation
-        for bad in ({"provider": None}, {"is_enabled": None}):
+        for bad in ({"provider": None}, {"is_enabled": None}, {"fallback_enabled": None}):
             r = client.put("/api/settings/search", json=bad)
             assert r.status_code == 422
 

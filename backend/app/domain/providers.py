@@ -83,6 +83,18 @@ class ProviderRecord:
     updated_at: str
 
 
+@dataclass(frozen=True)
+class SearchSettingsRecord:
+    """Internal web search settings carrying raw api_key; never serialize directly."""
+
+    provider: SearchProvider
+    base_url: str | None
+    api_key: str | None
+    is_enabled: bool
+    fallback_enabled: bool
+    updated_at: str
+
+
 def mask_secret(secret: str | None) -> str | None:
     if not secret:
         return None
@@ -399,6 +411,21 @@ def list_provider_records(db_path: Path) -> list[ProviderRecord]:
             "SELECT * FROM provider_profiles ORDER BY id ASC"
         ).fetchall()
     return [_row_to_provider_record(row) for row in rows]
+
+
+def get_search_settings_record(db_path: Path) -> SearchSettingsRecord | None:
+    with closing(connect_db(db_path)) as con:
+        row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    return SearchSettingsRecord(
+        provider=row["provider"],
+        base_url=row["base_url"],
+        api_key=row["api_key"],
+        is_enabled=bool(row["is_enabled"]),
+        fallback_enabled=bool(row["fallback_enabled"]),
+        updated_at=row["updated_at"],
+    )
 
 
 def provider_record_to_out(rec: ProviderRecord) -> dict[str, Any]:

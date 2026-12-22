@@ -66,7 +66,7 @@ def test_health_initializes_db_and_checkpointer(temp_db_paths: dict[str, Path]) 
         "ready": True,
         "foreign_keys": True,
         "journal_mode": "wal",
-        "schema_version": 2,
+        "schema_version": 3,
     }
     assert body["checkpointer"] == {"ready": True}
     assert temp_db_paths["workbench_db"].exists()
@@ -266,8 +266,8 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
     first = init_db(db_path)
     second = init_db(db_path)
 
-    assert first["schema_version"] == 2
-    assert second["schema_version"] == 2
+    assert first["schema_version"] == 3
+    assert second["schema_version"] == 3
 
     with connect_db(db_path) as con:
         versions = [
@@ -276,7 +276,7 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == [1, 2]
+        assert versions == [1, 2, 3]
         assert con.execute("SELECT title FROM subjects WHERE id = 'algos'").fetchone()[0] == "Algorithms"
         assert con.execute("SELECT mode FROM sessions WHERE id = 'sess-1'").fetchone()[0] == "learn"
 
@@ -308,6 +308,10 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
             "INSERT INTO search_settings (id, updated_at) VALUES (1, ?)",
             (now,),
         )
+        fallback_default = con.execute(
+            "SELECT fallback_enabled FROM search_settings WHERE id = 1"
+        ).fetchone()[0]
+        assert fallback_default == 0
         with pytest.raises(sqlite3.IntegrityError):
             con.execute(
                 "INSERT INTO search_settings (id, updated_at) VALUES (2, ?)",

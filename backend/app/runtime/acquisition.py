@@ -1,0 +1,883 @@
+"""Source acquisition tools: HTTP-to-Markdown fetcher, local document reader, and web search."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import re
+from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
+
+import httpx
+from langchain_core.tools import BaseTool, tool
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+from app.domain.providers import (
+    SEARCH_PROVIDERS,
+    get_search_settings_record,
+    redact_secrets,
+    validate_base_url,
+    validate_http_url,
+)
+from app.errors import ApiProblem
+from app.runtime.model_discovery import extract_upstream_error_detail
+from app.runtime.search_test import (
+    DEFAULT_BRAVE_BASE_URL,
+    DEFAULT_EXA_BASE_URL,
+    DEFAULT_SERPER_BASE_URL,
+    DEFAULT_TAVILY_BASE_URL,
+)
+
+SEARCH_ERROR_CODES: frozenset[str] = frozenset(
+    {"auth_error", "quota_exceeded", "network_error", "missing_key"}
+)
+SETTINGS_SEARCH_URL = "#/settings/search"
+DEFAULT_MAX_CHARS = 24_000
+DEFAULT_TIMEOUT_SECONDS = 15.0
+DUCKDUCKGO_HTML_URL = "https://html.duckduckgo.com/html/"
+_SUPPORTED_TEXT_EXTS: frozenset[str] = frozenset({".txt", ".md", ".markdown"})
+_SUPPORTED_DOC_EXTS: frozenset[str] = _SUPPORTED_TEXT_EXTS | {".pdf"}
+_QUOTA_KEYWORDS: tuple[str, ...] = (
+    "quota",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "credit",
+    "insufficient",
+    "billing",
+    "limit exceeded",
+)
+
+_IGNORED_TAGS: frozenset[str] = frozenset(
+    {"script", "style", "noscript", "svg", "nav", "footer"}
+)
+_VOID_TAGS: frozenset[str] = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+)
+_HEADING_LEVELS: dict[str, int] = {f"h{i}": i for i in range(1, 7)}
+_LANG_CLASS_RE = re.compile(r"(?:language|lang)-([a-zA-Z0-9_+-]+)")
+_MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_INLINE_WS_RE = re.compile(r"[ \t\r\n]+")
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#+\s+(.+?)\s*$", re.MULTILINE)
+
+
+class AcquisitionError(Exception):
+    """Structured acquisition/search error safe to surface to UI and LLM tools."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        provider: str | None = None,
+        status_code: int | None = None,
+        secrets: Iterable[str | None] = (),
+    ) -> None:
+        safe_message = redact_secrets(message, secrets).strip() or code
+        super().__init__(safe_message)
+        self.code = code
+        self.message = safe_message
+        self.provider = provider
+        self.status_code = status_code
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "provider": self.provider,
+            "status_code": self.status_code,
+            "message": self.message,
+            "settings_url": SETTINGS_SEARCH_URL,
+        }
+
+
+def _extract_markdown_title(text: str, fallback: str = "") -> str:
+    match = _MD_HEADING_RE.search(text)
+    if match:
+        return match.group(1).strip()
+    return fallback
+
+
+class _HtmlToMarkdownParser(HTMLParser):
+    """Lightweight stdlib HTML-to-Markdown converter preserving technical doc structure."""
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self._skip_depth = 0
+        self._in_title = False
+        self._title_parts: list[str] = []
+        self._in_pre = False
+        self._in_code = False
+        self._code_lang = ""
+        self._pre_parts: list[str] = []
+        self._list_stack: list[list[Any]] = []  # [tag, counter]
+        self._link_stack: list[tuple[str | None, list[str]]] = []
+        self._out: list[str] = []
+
+    def _emit(self, text: str) -> None:
+        if self._link_stack:
+            self._link_stack[-1][1].append(text)
+        else:
+            self._out.append(text)
+
+    def _ensure_block_break(self, count: int = 2) -> None:
+        if self._link_stack or not self._out:
+            return
+        tail = "".join(self._out[-4:])
+        newlines = len(tail) - len(tail.rstrip("\n"))
+        if newlines < count:
+            self._out.append("\n" * (count - newlines))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+
+        if tag == "title" and self._skip_depth == 0:
+            self._in_title = True
+            return
+
+        if tag in _IGNORED_TAGS:
+            if tag not in _VOID_TAGS:
+                self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+
+        if tag in _HEADING_LEVELS:
+            self._ensure_block_break(2)
+            self._emit("#" * _HEADING_LEVELS[tag] + " ")
+        elif tag == "p":
+            self._ensure_block_break(2)
+        elif tag == "br":
+            self._emit("\n" if self._in_pre else "  \n")
+        elif tag == "hr":
+            self._ensure_block_break(2)
+            self._emit("---\n\n")
+        elif tag == "blockquote":
+            self._ensure_block_break(2)
+            self._emit("> ")
+        elif tag in {"ul", "ol"}:
+            self._ensure_block_break(2 if not self._list_stack else 1)
+            self._list_stack.append([tag, 0])
+        elif tag == "li":
+            self._ensure_block_break(1)
+            indent = "  " * max(0, len(self._list_stack) - 1)
+            if self._list_stack and self._list_stack[-1][0] == "ol":
+                self._list_stack[-1][1] += 1
+                marker = f"{self._list_stack[-1][1]}. "
+            else:
+                marker = "- "
+            self._emit(f"{indent}{marker}")
+        elif tag == "pre":
+            self._ensure_block_break(2)
+            self._in_pre = True
+            self._code_lang = ""
+            self._pre_parts = []
+        elif tag == "code":
+            if self._in_pre:
+                class_attr = attr_map.get("class", "")
+                match = _LANG_CLASS_RE.search(class_attr)
+                if match:
+                    self._code_lang = match.group(1)
+            else:
+                self._in_code = True
+                self._emit("`")
+        elif tag == "a":
+            href = attr_map.get("href", "").strip()
+            resolved: str | None = None
+            if href and not href.startswith(("#", "javascript:", "mailto:")):
+                resolved = urljoin(self.base_url, href)
+            self._link_stack.append((resolved, []))
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "title" and self._in_title:
+            self._in_title = False
+            return
+
+        if tag in _IGNORED_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+
+        if tag in _HEADING_LEVELS or tag == "p" or tag == "blockquote":
+            self._ensure_block_break(2)
+        elif tag in {"ul", "ol"}:
+            if self._list_stack:
+                self._list_stack.pop()
+            self._ensure_block_break(2 if not self._list_stack else 1)
+        elif tag == "li":
+            self._ensure_block_break(1)
+        elif tag == "code":
+            if not self._in_pre and self._in_code:
+                self._in_code = False
+                self._emit("`")
+        elif tag == "pre":
+            if self._in_pre:
+                self._in_pre = False
+                code_text = "".join(self._pre_parts).strip("\n")
+                self._emit(f"```{self._code_lang}\n{code_text}\n```")
+                self._ensure_block_break(2)
+                self._pre_parts = []
+                self._code_lang = ""
+        elif tag == "a" and self._link_stack:
+            href, parts = self._link_stack.pop()
+            label = _INLINE_WS_RE.sub(" ", "".join(parts)).strip()
+            if href and label:
+                self._emit(f"[{label}]({href})")
+            elif label:
+                self._emit(label)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title_parts.append(data)
+            return
+        if self._skip_depth > 0:
+            return
+        if self._in_pre:
+            self._pre_parts.append(data)
+            return
+        if self._in_code:
+            self._emit(data)
+            return
+        normalized = _INLINE_WS_RE.sub(" ", data)
+        if not normalized.strip():
+            # Preserve single inter-word space inside text runs, skip leading whitespace after newlines.
+            if self._out and not self._out[-1].endswith((" ", "\n")) and not self._link_stack:
+                self._out.append(" ")
+            elif self._link_stack and self._link_stack[-1][1] and not self._link_stack[-1][1][-1].endswith(" "):
+                self._link_stack[-1][1].append(" ")
+            return
+        if self._out and self._out[-1].endswith("\n"):
+            normalized = normalized.lstrip(" ")
+        self._emit(normalized)
+
+    def get_result(self) -> tuple[str, str]:
+        title = _INLINE_WS_RE.sub(" ", "".join(self._title_parts)).strip()
+        raw = "".join(self._out)
+        cleaned_lines = [line.rstrip() for line in raw.splitlines()]
+        markdown = _MULTI_BLANK_RE.sub("\n\n", "\n".join(cleaned_lines)).strip()
+        return title, markdown
+
+
+def html_to_markdown(html: str, *, base_url: str = "") -> tuple[str, str]:
+    """Convert HTML string into (title, markdown) using stdlib html.parser."""
+    parser = _HtmlToMarkdownParser(base_url=base_url)
+    parser.feed(html)
+    parser.close()
+    return parser.get_result()
+
+
+def _truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
+    if max_chars > 0 and len(text) > max_chars:
+        return text[:max_chars], True
+    return text, False
+
+
+async def fetch_url_markdown(
+    url: str,
+    *,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Fetch an http/https URL and return cleaned markdown with truncation metadata."""
+    try:
+        validated_url = validate_http_url(url)
+    except ValueError as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Invalid URL '{url}': {exc}",
+        ) from exc
+
+    try:
+        async with httpx.AsyncClient(
+            transport=http_transport,
+            timeout=timeout,
+            follow_redirects=True,
+        ) as client:
+            response = await client.get(
+                validated_url,
+                headers={"User-Agent": "CoreStudyWorkbench/1.0"},
+            )
+    except httpx.TimeoutException as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Timed out fetching '{validated_url}': {exc}",
+        ) from exc
+    except httpx.RequestError as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Failed to fetch '{validated_url}': {exc}",
+        ) from exc
+
+    if response.status_code in {401, 403}:
+        raise AcquisitionError(
+            "auth_error",
+            f"Access denied fetching '{validated_url}' (HTTP {response.status_code}).",
+            status_code=response.status_code,
+        )
+    if response.status_code == 429:
+        raise AcquisitionError(
+            "quota_exceeded",
+            f"Rate limited fetching '{validated_url}' (HTTP 429).",
+            status_code=429,
+        )
+    if response.status_code >= 400:
+        raise AcquisitionError(
+            "network_error",
+            f"Failed to fetch '{validated_url}' (HTTP {response.status_code}).",
+            status_code=response.status_code,
+        )
+
+    raw_ct = response.headers.get("content-type", "")
+    content_type = raw_ct.split(";", 1)[0].strip().lower() or "text/plain"
+    body = response.text
+
+    if content_type in {"text/html", "application/xhtml+xml"} or (
+        not content_type.startswith("text/") and "<html" in body[:500].lower()
+    ):
+        title, markdown = html_to_markdown(body, base_url=str(response.url))
+    else:
+        markdown = body.strip()
+        title = _extract_markdown_title(markdown)
+
+    markdown, truncated = _truncate_text(markdown, max_chars)
+    return {
+        "url": validated_url,
+        "title": title,
+        "markdown": markdown,
+        "content_type": content_type,
+        "truncated": truncated,
+    }
+
+
+def _resolve_local_path(
+    path: str | Path,
+    allowed_roots: Sequence[str | Path] | None,
+) -> Path:
+    raw = str(path).strip()
+    if not raw or "\x00" in raw:
+        raise AcquisitionError("network_error", "Local document path must be non-empty.")
+
+    resolved = Path(raw).expanduser().resolve()
+    if allowed_roots is not None:
+        roots = [Path(root).expanduser().resolve() for root in allowed_roots]
+        if not any(resolved.is_relative_to(root) for root in roots):
+            raise AcquisitionError(
+                "auth_error",
+                f"Path '{raw}' is outside the allowed document directories.",
+            )
+    if not resolved.exists() or not resolved.is_file():
+        raise AcquisitionError(
+            "network_error",
+            f"Local document '{raw}' was not found.",
+        )
+    return resolved
+
+
+def read_local_document(
+    path: str | Path,
+    *,
+    allowed_roots: Sequence[str | Path] | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> dict[str, Any]:
+    """Read a local .txt, .md, .markdown, or .pdf file with optional root confinement."""
+    resolved = _resolve_local_path(path, allowed_roots)
+    suffix = resolved.suffix.lower()
+    if suffix not in _SUPPORTED_DOC_EXTS:
+        allowed = ", ".join(sorted(_SUPPORTED_DOC_EXTS))
+        raise AcquisitionError(
+            "network_error",
+            f"Unsupported document extension '{suffix or '<none>'}'. Supported: {allowed}.",
+        )
+
+    page_count: int | None = None
+    title = resolved.stem
+
+    if suffix == ".pdf":
+        try:
+            reader = PdfReader(str(resolved))
+            page_count = len(reader.pages)
+            meta_title = (reader.metadata.title if reader.metadata else None) or ""
+            if isinstance(meta_title, str) and meta_title.strip():
+                title = meta_title.strip()
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            text = "\n\n".join(p for p in pages if p)
+        except (PdfReadError, OSError, ValueError) as exc:
+            raise AcquisitionError(
+                "network_error",
+                f"Failed to read PDF '{resolved.name}': {exc}",
+            ) from exc
+    else:
+        raw_bytes = resolved.read_bytes()
+        if b"\x00" in raw_bytes:
+            raise AcquisitionError(
+                "network_error",
+                f"File '{resolved.name}' appears to be binary rather than UTF-8 text.",
+            )
+        try:
+            text = raw_bytes.decode("utf-8").strip()
+        except UnicodeDecodeError as exc:
+            raise AcquisitionError(
+                "network_error",
+                f"File '{resolved.name}' is not valid UTF-8 text.",
+            ) from exc
+        if suffix in {".md", ".markdown"}:
+            title = _extract_markdown_title(text, fallback=resolved.stem)
+
+    text, truncated = _truncate_text(text, max_chars)
+    return {
+        "path": str(resolved),
+        "title": title,
+        "text": text,
+        "page_count": page_count,
+        "truncated": truncated,
+    }
+
+
+def _build_search_request(
+    provider: str,
+    api_key: str,
+    base_url: str | None,
+    query: str,
+    max_results: int,
+) -> tuple[str, str, dict[str, str], dict[str, str], dict[str, Any] | None]:
+    if provider == "tavily":
+        base = (base_url or DEFAULT_TAVILY_BASE_URL).rstrip("/")
+        url = base if base.endswith("/search") else f"{base}/search"
+        return (
+            "POST",
+            url,
+            {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            {},
+            {"query": query, "search_depth": "basic", "max_results": max_results},
+        )
+    if provider == "brave":
+        base = (base_url or DEFAULT_BRAVE_BASE_URL).rstrip("/")
+        url = base if base.endswith("/web/search") else f"{base}/res/v1/web/search"
+        return (
+            "GET",
+            url,
+            {"Accept": "application/json", "X-Subscription-Token": api_key},
+            {"q": query, "count": str(max_results)},
+            None,
+        )
+    if provider == "serper":
+        base = (base_url or DEFAULT_SERPER_BASE_URL).rstrip("/")
+        url = base if base.endswith("/search") else f"{base}/search"
+        return (
+            "POST",
+            url,
+            {"X-API-KEY": api_key, "Content-Type": "application/json"},
+            {},
+            {"q": query, "num": max_results},
+        )
+    if provider == "exa":
+        base = (base_url or DEFAULT_EXA_BASE_URL).rstrip("/")
+        url = base if base.endswith("/search") else f"{base}/search"
+        return (
+            "POST",
+            url,
+            {"x-api-key": api_key, "Content-Type": "application/json"},
+            {},
+            {"query": query, "type": "auto", "numResults": max_results},
+        )
+    allowed = ", ".join(SEARCH_PROVIDERS)
+    raise AcquisitionError(
+        "network_error",
+        f"Unsupported search provider '{provider}'. Allowed values: {allowed}.",
+        provider=provider,
+    )
+
+
+def _normalize_search_results(
+    provider: str,
+    payload: Any,
+    max_results: int,
+) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    raw_items: Any = []
+    if provider in {"tavily", "exa"}:
+        raw_items = payload.get("results") or []
+    elif provider == "brave":
+        web = payload.get("web")
+        raw_items = web.get("results") if isinstance(web, dict) else []
+    elif provider == "serper":
+        raw_items = payload.get("organic") or []
+
+    results: list[dict[str, Any]] = []
+    if not isinstance(raw_items, list):
+        return results
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or item.get("link") or "").strip()
+        title = str(item.get("title") or url).strip()
+        snippet = str(
+            item.get("content")
+            or item.get("description")
+            or item.get("snippet")
+            or item.get("text")
+            or ""
+        ).strip()
+        if not url:
+            continue
+        entry: dict[str, Any] = {
+            "title": title,
+            "url": url,
+            "snippet": snippet,
+        }
+        if item.get("score") is not None:
+            entry["score"] = item["score"]
+        results.append(entry)
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _classify_http_search_error(
+    provider: str,
+    response: httpx.Response,
+    secrets: Iterable[str | None],
+) -> AcquisitionError:
+    status = response.status_code
+    detail = extract_upstream_error_detail(response, secrets)
+    suffix = f" ({detail})" if detail else ""
+    lowered = detail.lower()
+    if status in {401, 403}:
+        return AcquisitionError(
+            "auth_error",
+            f"Authentication failed for search provider '{provider}' (HTTP {status}){suffix}.",
+            provider=provider,
+            status_code=status,
+            secrets=secrets,
+        )
+    if status in {402, 429} or any(kw in lowered for kw in _QUOTA_KEYWORDS):
+        return AcquisitionError(
+            "quota_exceeded",
+            f"Quota or rate limit exceeded for search provider '{provider}' (HTTP {status}){suffix}.",
+            provider=provider,
+            status_code=status,
+            secrets=secrets,
+        )
+    return AcquisitionError(
+        "network_error",
+        f"Search provider '{provider}' returned HTTP {status}{suffix}.",
+        provider=provider,
+        status_code=status,
+        secrets=secrets,
+    )
+
+
+def _decode_ddg_url(href: str) -> str:
+    raw = href.strip()
+    if raw.startswith("//"):
+        raw = f"https:{raw}"
+    parsed = urlparse(raw)
+    if "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
+        uddg = parse_qs(parsed.query).get("uddg", [])
+        if uddg:
+            return uddg[0]
+    return raw
+
+
+class _DuckDuckGoHtmlParser(HTMLParser):
+    """Minimal parser for DuckDuckGo HTML search results."""
+
+    def __init__(self, max_results: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.max_results = max_results
+        self.results: list[dict[str, Any]] = []
+        self._in_title = False
+        self._in_snippet = False
+        self._cur_url = ""
+        self._cur_title: list[str] = []
+        self._cur_snippet: list[str] = []
+
+    def _flush_current(self) -> None:
+        if self._cur_url and len(self.results) < self.max_results:
+            title = _INLINE_WS_RE.sub(" ", "".join(self._cur_title)).strip() or self._cur_url
+            snippet = _INLINE_WS_RE.sub(" ", "".join(self._cur_snippet)).strip()
+            self.results.append({"title": title, "url": self._cur_url, "snippet": snippet})
+        self._cur_url = ""
+        self._cur_title = []
+        self._cur_snippet = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").split())
+        if tag == "a" and "result__a" in classes:
+            if self._cur_url:
+                self._flush_current()
+            candidate = _decode_ddg_url(attr_map.get("href", ""))
+            if candidate.startswith(("http://", "https://")):
+                self._cur_url = candidate
+                self._in_title = True
+        elif "result__snippet" in classes and self._cur_url:
+            self._in_snippet = True
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "a" and self._in_title:
+            self._in_title = False
+        elif self._in_snippet and tag in {"a", "div", "span"}:
+            self._in_snippet = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._cur_title.append(data)
+        elif self._in_snippet:
+            self._cur_snippet.append(data)
+
+    def finalize(self) -> list[dict[str, Any]]:
+        if self._cur_url:
+            self._flush_current()
+        return self.results
+
+
+async def _duckduckgo_fallback_search(
+    query: str,
+    *,
+    max_results: int,
+    http_transport: httpx.AsyncBaseTransport | None,
+    timeout: float,
+) -> list[dict[str, Any]]:
+    try:
+        async with httpx.AsyncClient(
+            transport=http_transport,
+            timeout=timeout,
+            follow_redirects=True,
+        ) as client:
+            response = await client.post(
+                DUCKDUCKGO_HTML_URL,
+                data={"q": query},
+                headers={"User-Agent": "CoreStudyWorkbench/1.0"},
+            )
+    except httpx.TimeoutException as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Timed out contacting DuckDuckGo fallback search: {exc}",
+            provider="duckduckgo",
+        ) from exc
+    except httpx.RequestError as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"DuckDuckGo fallback search failed: {exc}",
+            provider="duckduckgo",
+        ) from exc
+
+    if response.status_code >= 400:
+        raise AcquisitionError(
+            "network_error",
+            f"DuckDuckGo fallback search returned HTTP {response.status_code}.",
+            provider="duckduckgo",
+            status_code=response.status_code,
+        )
+
+    parser = _DuckDuckGoHtmlParser(max_results=max_results)
+    parser.feed(response.text)
+    parser.close()
+    return parser.finalize()
+
+
+async def _run_primary_search(
+    *,
+    provider: str,
+    api_key: str,
+    base_url: str | None,
+    query: str,
+    max_results: int,
+    http_transport: httpx.AsyncBaseTransport | None,
+    timeout: float,
+) -> list[dict[str, Any]]:
+    try:
+        validated_base_url = validate_base_url(
+            base_url,
+            required=False,
+            error_code="SEARCH_VALIDATION_ERROR",
+        )
+    except ApiProblem as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Invalid search base_url for '{provider}': {exc.message}",
+            provider=provider,
+        ) from exc
+
+    secrets = (api_key,)
+    method, url, headers, params, json_body = _build_search_request(
+        provider,
+        api_key,
+        validated_base_url,
+        query,
+        max_results,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=http_transport,
+            timeout=timeout,
+        ) as client:
+            response = await client.request(
+                method,
+                url,
+                headers=headers,
+                params=params,
+                json=json_body,
+            )
+    except httpx.TimeoutException as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Timed out contacting search provider '{provider}': {exc}",
+            provider=provider,
+            secrets=secrets,
+        ) from exc
+    except httpx.RequestError as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Could not reach search provider '{provider}': {exc}",
+            provider=provider,
+            secrets=secrets,
+        ) from exc
+
+    if response.status_code >= 400:
+        raise _classify_http_search_error(provider, response, secrets)
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Search provider '{provider}' returned a non-JSON response.",
+            provider=provider,
+            secrets=secrets,
+        ) from exc
+
+    return _normalize_search_results(provider, payload, max_results)
+
+
+async def web_search(
+    query: str,
+    *,
+    db_path: Path,
+    max_results: int = 5,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Run web search via configured provider, optionally falling back to DuckDuckGo HTML."""
+    cleaned_query = (query or "").strip()
+    if not cleaned_query:
+        raise AcquisitionError("network_error", "Search query must not be blank.")
+    limit = max(1, min(int(max_results), 20))
+
+    settings = get_search_settings_record(db_path)
+    provider = settings.provider if settings is not None else "tavily"
+    fallback_enabled = settings.fallback_enabled if settings is not None else False
+    api_key = (settings.api_key or "").strip() if settings is not None else ""
+    primary_error: AcquisitionError | None = None
+
+    if settings is None or not settings.is_enabled or not api_key:
+        reason = (
+            f"Search provider '{provider}' is disabled. Enable it in Settings or turn on fallback."
+            if settings is not None and not settings.is_enabled
+            else f"No API key configured for search provider '{provider}'. Add one in Settings."
+        )
+        primary_error = AcquisitionError("missing_key", reason, provider=provider)
+    else:
+        try:
+            results = await _run_primary_search(
+                provider=provider,
+                api_key=api_key,
+                base_url=settings.base_url,
+                query=cleaned_query,
+                max_results=limit,
+                http_transport=http_transport,
+                timeout=timeout,
+            )
+            return {
+                "provider": provider,
+                "query": cleaned_query,
+                "results": results,
+                "used_fallback": False,
+                "primary_error": None,
+            }
+        except AcquisitionError as exc:
+            primary_error = exc
+
+    if not fallback_enabled:
+        raise primary_error
+
+    fallback_results = await _duckduckgo_fallback_search(
+        cleaned_query,
+        max_results=limit,
+        http_transport=http_transport,
+        timeout=timeout,
+    )
+    return {
+        "provider": "duckduckgo",
+        "query": cleaned_query,
+        "results": fallback_results,
+        "used_fallback": True,
+        "primary_error": primary_error.to_dict(),
+    }
+
+
+def _dump_tool_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def build_acquisition_tools(
+    *,
+    db_path: Path,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> list[BaseTool]:
+    """Build LangChain @tool wrappers that serialize acquisition errors without raising."""
+
+    @tool("fetch_url")
+    async def fetch_url(url: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
+        """Fetch an HTTP/HTTPS technical reference URL and return clean markdown."""
+        try:
+            data = await fetch_url_markdown(
+                url,
+                http_transport=http_transport,
+                max_chars=max_chars,
+            )
+            return _dump_tool_json(data)
+        except AcquisitionError as exc:
+            return _dump_tool_json({"error": exc.to_dict()})
+
+    @tool("read_local_doc")
+    def read_local_doc(path: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
+        """Read a local .txt, .md, .markdown, or .pdf reference document."""
+        try:
+            data = read_local_document(
+                path,
+                allowed_roots=allowed_roots,
+                max_chars=max_chars,
+            )
+            return _dump_tool_json(data)
+        except AcquisitionError as exc:
+            return _dump_tool_json({"error": exc.to_dict()})
+
+    @tool("search_web")
+    async def search_web(query: str, max_results: int = 5) -> str:
+        """Search the web using the configured search provider (with optional fallback)."""
+        try:
+            data = await web_search(
+                query,
+                db_path=db_path,
+                max_results=max_results,
+                http_transport=http_transport,
+            )
+            return _dump_tool_json(data)
+        except AcquisitionError as exc:
+            return _dump_tool_json({"error": exc.to_dict()})
+
+    return [fetch_url, read_local_doc, search_web]
