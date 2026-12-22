@@ -13,6 +13,7 @@ import type {
 import { AppShell } from './components/AppShell'
 import { FlashcardsTab } from './components/FlashcardsTab'
 import { HomeHub } from './components/HomeHub'
+import { SettingsModal } from './components/SettingsModal'
 import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
@@ -26,6 +27,8 @@ export default function App() {
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [creatorOpen, setCreatorOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [providersVersion, setProvidersVersion] = useState(0)
 
   // Strictly isolated active-subject workspace data
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
@@ -222,6 +225,7 @@ export default function App() {
       onPauseSession={(id) => void handleSessionAction(id, 'pause')}
       onResumeSession={(id) => void handleSessionAction(id, 'resume')}
       onCloseSession={(id) => void handleSessionAction(id, 'close')}
+      onOpenSettings={() => setSettingsOpen(true)}
     >
       {globalError && (
         <div className="mb-4">
@@ -266,6 +270,8 @@ export default function App() {
             sources={sources}
             sessions={sessions}
             loading={workspaceLoading}
+            providersVersion={providersVersion}
+            onOpenSettings={() => setSettingsOpen(true)}
             onRefreshWorkspace={refreshWorkspaceAndSubjects}
             onSubjectUpdated={(updated) =>
               setSubjects((prev) =>
@@ -292,6 +298,12 @@ export default function App() {
           setSubjects((prev) => [...prev, created])
           navigate({ view: 'home' })
         }}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        onProvidersChanged={() => setProvidersVersion((v) => v + 1)}
       />
     </AppShell>
   )

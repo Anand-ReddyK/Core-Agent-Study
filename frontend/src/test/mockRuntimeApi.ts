@@ -1,0 +1,720 @@
+import type {
+  ApiErrorDetail,
+  DiscoveryStatus,
+  ProviderKind,
+  ProviderModelOut,
+  ProviderModelsResponse,
+  ProviderOut,
+  SearchProvider,
+  SearchSettingsOut,
+  SessionTurnOut,
+  SessionTurnsResponse,
+} from '../api/runtimeTypes'
+import { installMockFetch, type MockState, type RecordedCall } from './mockApi'
+
+export interface InternalProvider {
+  id: string
+  name: string
+  kind: ProviderKind
+  base_url: string | null
+  api_key: string | null
+  extra_headers: Record<string, string>
+  default_model: string | null
+  is_enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface InternalSearchSettings {
+  provider: SearchProvider
+  base_url: string | null
+  api_key: string | null
+  is_enabled: boolean
+  updated_at: string
+}
+
+export interface RuntimeMockState {
+  providers: InternalProvider[]
+  models: Record<string, ProviderModelOut[]>
+  discoveryStatus: Record<string, { status: DiscoveryStatus; error: ApiErrorDetail | null }>
+  testResultOverrides: Record<
+    string,
+    { status: number; body: Record<string, unknown> } | undefined
+  >
+  searchSettings: InternalSearchSettings
+  turnsBySession: Record<string, SessionTurnOut[]>
+  pendingInterruptBySession: Record<
+    string,
+    { interrupt_id: string | null; payload: unknown; thread_id: string } | null
+  >
+  onChatStream?: (
+    body: {
+      session_id: string
+      message: string
+      provider_id?: string | null
+      model_id?: string | null
+    },
+    signal: AbortSignal | undefined,
+    runtime: RuntimeMockController,
+  ) => Response | Promise<Response>
+  onChatResume?: (
+    body: {
+      session_id: string
+      value: unknown
+      provider_id?: string | null
+      model_id?: string | null
+    },
+    signal: AbortSignal | undefined,
+    runtime: RuntimeMockController,
+  ) => Response | Promise<Response>
+}
+
+export interface RuntimeMockController {
+  baseState: MockState
+  runtime: RuntimeMockState
+  calls: RecordedCall[]
+  fetchMock: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+}
+
+export function maskSecret(secret: string | null | undefined): string | null {
+  if (!secret) return null
+  if (secret.length <= 4) return '••••'
+  if (secret.length <= 7) return `••••${secret.slice(-2)}`
+  return `••••${secret.slice(-4)}`
+}
+
+const SENSITIVE_HEADER_KEYS = new Set([
+  'authorization',
+  'api-key',
+  'x-api-key',
+  'token',
+  'secret',
+  'proxy-authorization',
+])
+
+function maskHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(headers)) {
+    out[k] = SENSITIVE_HEADER_KEYS.has(k.toLowerCase()) ? (maskSecret(v) ?? '') : v
+  }
+  return out
+}
+
+function toProviderOut(p: InternalProvider): ProviderOut {
+  return {
+    id: p.id,
+    name: p.name,
+    kind: p.kind,
+    base_url: p.base_url,
+    has_key: Boolean(p.api_key),
+    api_key_masked: maskSecret(p.api_key),
+    extra_headers: maskHeaders(p.extra_headers),
+    default_model: p.default_model,
+    is_enabled: p.is_enabled,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  }
+}
+
+function toSearchOut(s: InternalSearchSettings): SearchSettingsOut {
+  return {
+    provider: s.provider,
+    base_url: s.base_url,
+    has_key: Boolean(s.api_key),
+    api_key_masked: maskSecret(s.api_key),
+    is_enabled: s.is_enabled,
+    updated_at: s.updated_at,
+  }
+}
+
+function jsonResponse(data: unknown, status = 200): Response {
+  if (status === 204) return new Response(null, { status: 204 })
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function apiErrorResponse(
+  status: number,
+  code: string,
+  message: string,
+  extra: { provider_id?: string; field?: string } = {},
+): Response {
+  return jsonResponse(
+    {
+      detail: message,
+      error: {
+        code,
+        message,
+        ...extra,
+      },
+    },
+    status,
+  )
+}
+
+export function createChunkedSseResponse(
+  chunks: string[],
+  options: { status?: number; onCancel?: () => void } = {},
+): Response {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk))
+      }
+      controller.close()
+    },
+    cancel() {
+      options.onCancel?.()
+    },
+  })
+  return new Response(stream, {
+    status: options.status ?? 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  })
+}
+
+export function createControlledSseResponse(
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+) {
+  const encoder = new TextEncoder()
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+  let closed = false
+
+  const closeSafely = () => {
+    if (closed) return
+    closed = true
+    try {
+      streamController?.close()
+    } catch {
+      // Already closed/errored
+    }
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller
+      if (signal) {
+        if (signal.aborted) {
+          onAbort?.()
+          closeSafely()
+          return
+        }
+        signal.addEventListener(
+          'abort',
+          () => {
+            onAbort?.()
+            closeSafely()
+          },
+          { once: true },
+        )
+      }
+    },
+    cancel() {
+      onAbort?.()
+      closed = true
+    },
+  })
+
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    }),
+    push(text: string) {
+      if (closed || !streamController) return
+      streamController.enqueue(encoder.encode(text))
+    },
+    close: closeSafely,
+  }
+}
+
+export function sseEvent(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+}
+
+export function createDefaultRuntimeState(): RuntimeMockState {
+  const now = '2026-12-21T12:00:00Z'
+  return {
+    providers: [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        kind: 'openai',
+        base_url: null,
+        api_key: 'sk-test-openai-9999',
+        extra_headers: {},
+        default_model: 'gpt-4o-mini',
+        is_enabled: true,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        kind: 'anthropic',
+        base_url: null,
+        api_key: 'sk-ant-test-4321',
+        extra_headers: {},
+        default_model: 'claude-sonnet-4-20250514',
+        is_enabled: true,
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    models: {
+      openai: [
+        {
+          model_id: 'gpt-4o-mini',
+          display_name: 'GPT-4o mini',
+          source: 'discovered',
+          capabilities: {},
+          fetched_at: now,
+        },
+        {
+          model_id: 'o3-mini',
+          display_name: 'o3-mini',
+          source: 'discovered',
+          capabilities: {},
+          fetched_at: now,
+        },
+      ],
+      anthropic: [
+        {
+          model_id: 'claude-sonnet-4-20250514',
+          display_name: 'Claude Sonnet 4',
+          source: 'discovered',
+          capabilities: {},
+          fetched_at: now,
+        },
+      ],
+    },
+    discoveryStatus: {
+      openai: { status: 'cached', error: null },
+      anthropic: { status: 'cached', error: null },
+    },
+    testResultOverrides: {},
+    searchSettings: {
+      provider: 'tavily',
+      base_url: null,
+      api_key: 'tvly-secret-1234',
+      is_enabled: true,
+      updated_at: now,
+    },
+    turnsBySession: {},
+    pendingInterruptBySession: {},
+  }
+}
+
+export function installRuntimeMockFetch(
+  runtimeInitial: RuntimeMockState = createDefaultRuntimeState(),
+): RuntimeMockController {
+  const base = installMockFetch()
+  const runtime: RuntimeMockState = {
+    ...structuredClone({
+      providers: runtimeInitial.providers,
+      models: runtimeInitial.models,
+      discoveryStatus: runtimeInitial.discoveryStatus,
+      testResultOverrides: runtimeInitial.testResultOverrides,
+      searchSettings: runtimeInitial.searchSettings,
+      turnsBySession: runtimeInitial.turnsBySession,
+      pendingInterruptBySession: runtimeInitial.pendingInterruptBySession,
+    }),
+    onChatStream: runtimeInitial.onChatStream,
+    onChatResume: runtimeInitial.onChatResume,
+  }
+
+  const controller: RuntimeMockController = {
+    baseState: base.state,
+    runtime,
+    calls: base.calls,
+    fetchMock: async (input, init) => {
+      const urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      const parsedUrl = new URL(urlStr, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      const path = parsedUrl.pathname
+      const fullUrl = `${path}${parsedUrl.search}`
+      let body: unknown = undefined
+      if (typeof init?.body === 'string' && init.body) {
+        body = JSON.parse(init.body) as unknown
+      }
+      const now = '2026-12-22T06:00:00Z'
+
+      // --- Providers CRUD ---
+      if (path === '/api/providers' && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        return jsonResponse(runtime.providers.map(toProviderOut))
+      }
+
+      if (path === '/api/providers' && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        const payload = body as {
+          id?: string
+          name: string
+          kind: ProviderKind
+          base_url?: string | null
+          api_key?: string | null
+          extra_headers?: Record<string, string>
+          default_model?: string | null
+          is_enabled?: boolean
+        }
+        const id =
+          payload.id?.trim() ||
+          payload.name
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+        if (runtime.providers.some((p) => p.id === id)) {
+          return apiErrorResponse(409, 'PROVIDER_DUPLICATE', `Provider '${id}' already exists`, {
+            provider_id: id,
+            field: 'id',
+          })
+        }
+        const isEnabled = payload.is_enabled ?? true
+        const trimmedKey = payload.api_key?.trim() || null
+        if (
+          (payload.kind === 'openai_compatible' || payload.kind === 'anthropic_compatible') &&
+          !payload.base_url?.trim()
+        ) {
+          return apiErrorResponse(
+            400,
+            'PROVIDER_VALIDATION_ERROR',
+            'Base URL is required for compatible endpoints.',
+            { field: 'base_url' },
+          )
+        }
+        if (isEnabled && !trimmedKey && payload.kind !== 'openai_compatible') {
+          return apiErrorResponse(
+            400,
+            'MISSING_API_KEY',
+            'API key is required to enable this provider.',
+            { provider_id: id, field: 'api_key' },
+          )
+        }
+        const created: InternalProvider = {
+          id,
+          name: payload.name.trim(),
+          kind: payload.kind,
+          base_url: payload.base_url?.trim() || null,
+          api_key: trimmedKey,
+          extra_headers: payload.extra_headers ?? {},
+          default_model: payload.default_model?.trim() || null,
+          is_enabled: isEnabled,
+          created_at: now,
+          updated_at: now,
+        }
+        runtime.providers.push(created)
+        runtime.models[id] ??= []
+        runtime.discoveryStatus[id] ??= { status: 'cached', error: null }
+        return jsonResponse(toProviderOut(created), 201)
+      }
+
+      const providerTestMatch = path.match(/^\/api\/providers\/([^/]+)\/test$/)
+      if (providerTestMatch && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        const providerId = decodeURIComponent(providerTestMatch[1])
+        const p = runtime.providers.find((item) => item.id === providerId)
+        if (!p) {
+          return apiErrorResponse(404, 'PROVIDER_NOT_FOUND', `Provider '${providerId}' not found`, {
+            provider_id: providerId,
+          })
+        }
+        const override = runtime.testResultOverrides[providerId]
+        if (override) {
+          return jsonResponse(override.body, override.status)
+        }
+        if (!p.is_enabled) {
+          return jsonResponse(
+            {
+              ok: false,
+              provider_id: providerId,
+              latency_ms: null,
+              model_count: null,
+              detail: 'Provider is disabled.',
+              error: {
+                code: 'PROVIDER_DISABLED',
+                message: 'Provider is disabled.',
+                provider_id: providerId,
+              },
+            },
+            400,
+          )
+        }
+        if (!p.api_key && p.kind !== 'openai_compatible') {
+          return jsonResponse(
+            {
+              ok: false,
+              provider_id: providerId,
+              latency_ms: null,
+              model_count: null,
+              detail: 'API key is missing.',
+              error: {
+                code: 'MISSING_API_KEY',
+                message: 'API key is missing.',
+                provider_id: providerId,
+                field: 'api_key',
+              },
+            },
+            400,
+          )
+        }
+        const modelCount = (runtime.models[providerId] ?? []).length
+        return jsonResponse({
+          ok: true,
+          provider_id: providerId,
+          latency_ms: 42,
+          model_count: modelCount,
+          detail: `Connected (${modelCount} models discovered).`,
+          error: null,
+        })
+      }
+
+      const providerModelsDeleteMatch = path.match(/^\/api\/providers\/([^/]+)\/models\/(.+)$/)
+      if (providerModelsDeleteMatch && method === 'DELETE') {
+        base.calls.push({ method, url: fullUrl, body })
+        const providerId = decodeURIComponent(providerModelsDeleteMatch[1])
+        const modelId = decodeURIComponent(providerModelsDeleteMatch[2])
+        const list = runtime.models[providerId] ?? []
+        const idx = list.findIndex((m) => m.model_id === modelId && m.source === 'manual')
+        if (idx === -1) {
+          return apiErrorResponse(404, 'MODEL_NOT_FOUND', `Manual model '${modelId}' not found`, {
+            provider_id: providerId,
+          })
+        }
+        list.splice(idx, 1)
+        return jsonResponse(null, 204)
+      }
+
+      const providerModelsMatch = path.match(/^\/api\/providers\/([^/]+)\/models$/)
+      if (providerModelsMatch) {
+        base.calls.push({ method, url: fullUrl, body })
+        const providerId = decodeURIComponent(providerModelsMatch[1])
+        if (!runtime.providers.some((p) => p.id === providerId)) {
+          return apiErrorResponse(404, 'PROVIDER_NOT_FOUND', `Provider '${providerId}' not found`, {
+            provider_id: providerId,
+          })
+        }
+        if (method === 'GET') {
+          const list = runtime.models[providerId] ?? []
+          const statusInfo = runtime.discoveryStatus[providerId] ?? {
+            status: 'cached' as DiscoveryStatus,
+            error: null,
+          }
+          const resp: ProviderModelsResponse = {
+            provider_id: providerId,
+            models: list,
+            discovered_count: list.filter((m) => m.source === 'discovered').length,
+            manual_count: list.filter((m) => m.source === 'manual').length,
+            discovery_status: statusInfo.status,
+            error: statusInfo.error,
+            fetched_at: now,
+          }
+          return jsonResponse(resp)
+        }
+        if (method === 'POST') {
+          const payload = body as { model_id: string; display_name?: string | null }
+          const list = (runtime.models[providerId] ??= [])
+          const created: ProviderModelOut = {
+            model_id: payload.model_id.trim(),
+            display_name: payload.display_name?.trim() || payload.model_id.trim(),
+            source: 'manual',
+            capabilities: {},
+            fetched_at: now,
+          }
+          const existingIdx = list.findIndex(
+            (m) => m.model_id === created.model_id && m.source === 'manual',
+          )
+          if (existingIdx === -1) list.push(created)
+          else list[existingIdx] = created
+          return jsonResponse(created, 201)
+        }
+      }
+
+      const providerItemMatch = path.match(/^\/api\/providers\/([^/]+)$/)
+      if (providerItemMatch) {
+        base.calls.push({ method, url: fullUrl, body })
+        const providerId = decodeURIComponent(providerItemMatch[1])
+        const idx = runtime.providers.findIndex((p) => p.id === providerId)
+        if (idx === -1) {
+          return apiErrorResponse(404, 'PROVIDER_NOT_FOUND', `Provider '${providerId}' not found`, {
+            provider_id: providerId,
+          })
+        }
+        if (method === 'GET') return jsonResponse(toProviderOut(runtime.providers[idx]))
+        if (method === 'PATCH') {
+          const patch = body as {
+            name?: string
+            kind?: ProviderKind
+            base_url?: string | null
+            api_key?: string | null
+            extra_headers?: Record<string, string>
+            default_model?: string | null
+            is_enabled?: boolean
+          }
+          const existing = runtime.providers[idx]
+          let nextKey = existing.api_key
+          if (patch.api_key === '') nextKey = null
+          else if (typeof patch.api_key === 'string') nextKey = patch.api_key.trim()
+
+          let nextHeaders = existing.extra_headers
+          if (patch.extra_headers !== undefined) {
+            nextHeaders = {}
+            for (const [k, v] of Object.entries(patch.extra_headers)) {
+              const prevVal = existing.extra_headers[k]
+              if (
+                SENSITIVE_HEADER_KEYS.has(k.toLowerCase()) &&
+                prevVal &&
+                v === maskSecret(prevVal)
+              ) {
+                nextHeaders[k] = prevVal
+              } else if (v !== '') {
+                nextHeaders[k] = v
+              }
+            }
+          }
+
+          const updated: InternalProvider = {
+            ...existing,
+            name: patch.name !== undefined ? patch.name.trim() : existing.name,
+            kind: patch.kind ?? existing.kind,
+            base_url: patch.base_url !== undefined ? patch.base_url?.trim() || null : existing.base_url,
+            api_key: nextKey,
+            extra_headers: nextHeaders,
+            default_model:
+              patch.default_model !== undefined
+                ? patch.default_model?.trim() || null
+                : existing.default_model,
+            is_enabled: patch.is_enabled ?? existing.is_enabled,
+            updated_at: now,
+          }
+          runtime.providers[idx] = updated
+          return jsonResponse(toProviderOut(updated))
+        }
+        if (method === 'DELETE') {
+          runtime.providers.splice(idx, 1)
+          return jsonResponse(null, 204)
+        }
+      }
+
+      // --- Search settings ---
+      if (path === '/api/settings/search') {
+        base.calls.push({ method, url: fullUrl, body })
+        if (method === 'GET') return jsonResponse(toSearchOut(runtime.searchSettings))
+        if (method === 'PUT') {
+          const patch = body as {
+            provider?: SearchProvider
+            base_url?: string | null
+            api_key?: string | null
+            is_enabled?: boolean
+          }
+          let nextKey = runtime.searchSettings.api_key
+          if (patch.api_key === '') nextKey = null
+          else if (typeof patch.api_key === 'string') nextKey = patch.api_key.trim()
+
+          runtime.searchSettings = {
+            provider: patch.provider ?? runtime.searchSettings.provider,
+            base_url:
+              patch.base_url !== undefined
+                ? patch.base_url?.trim() || null
+                : runtime.searchSettings.base_url,
+            api_key: nextKey,
+            is_enabled: patch.is_enabled ?? runtime.searchSettings.is_enabled,
+            updated_at: now,
+          }
+          return jsonResponse(toSearchOut(runtime.searchSettings))
+        }
+        if (method === 'DELETE') {
+          runtime.searchSettings = {
+            ...runtime.searchSettings,
+            api_key: null,
+            updated_at: now,
+          }
+          return jsonResponse(toSearchOut(runtime.searchSettings))
+        }
+      }
+
+      // --- Session PATCH (provider_id / model_id) & turns ---
+      const sessionTurnsMatch = path.match(/^\/api\/sessions\/([^/]+)\/turns$/)
+      if (sessionTurnsMatch && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionTurnsMatch[1])
+        const session = base.state.sessions.find((s) => s.id === sessionId)
+        if (!session) {
+          return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
+        }
+        const pending = runtime.pendingInterruptBySession[sessionId] ?? null
+        const resp: SessionTurnsResponse = {
+          session_id: sessionId,
+          thread_id: session.thread_id ?? sessionId,
+          turns: runtime.turnsBySession[sessionId] ?? [],
+          has_pending_interrupt: Boolean(pending),
+          pending_interrupt: pending,
+        }
+        return jsonResponse(resp)
+      }
+
+      const sessionPatchMatch = path.match(/^\/api\/sessions\/([^/]+)$/)
+      if (sessionPatchMatch && method === 'PATCH') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionPatchMatch[1])
+        const session = base.state.sessions.find((s) => s.id === sessionId)
+        if (!session) {
+          return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
+        }
+        const patch = body as Record<string, unknown>
+        if ('provider_id' in patch) session.provider_id = patch.provider_id as string | null
+        if ('model_id' in patch) session.model_id = patch.model_id as string | null
+        if ('mode' in patch && typeof patch.mode === 'string') session.mode = patch.mode
+        if ('summary' in patch) session.summary = patch.summary as string | null
+        session.updated_at = now
+        return jsonResponse(session)
+      }
+
+      // --- Chat SSE stream / resume ---
+      if (path === '/api/chat/stream' && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        const payload = body as {
+          session_id: string
+          message: string
+          provider_id?: string | null
+          model_id?: string | null
+        }
+        const session = base.state.sessions.find((s) => s.id === payload.session_id)
+        if (session) {
+          if (payload.provider_id !== undefined) session.provider_id = payload.provider_id
+          if (payload.model_id !== undefined) session.model_id = payload.model_id
+        }
+        if (runtime.onChatStream) {
+          return runtime.onChatStream(payload, init?.signal ?? undefined, controller)
+        }
+        return apiErrorResponse(500, 'STREAM_ERROR', 'No mock onChatStream handler configured')
+      }
+
+      if (path === '/api/chat/resume' && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        const payload = body as {
+          session_id: string
+          value: unknown
+          provider_id?: string | null
+          model_id?: string | null
+        }
+        if (runtime.onChatResume) {
+          return runtime.onChatResume(payload, init?.signal ?? undefined, controller)
+        }
+        return apiErrorResponse(500, 'STREAM_ERROR', 'No mock onChatResume handler configured')
+      }
+
+      return base.fetchMock(input, init)
+    },
+  }
+
+  return controller
+}

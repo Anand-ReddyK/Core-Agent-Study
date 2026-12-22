@@ -443,6 +443,8 @@ export interface SessionUpdate {
   mode?: string
   targets?: string[]
   summary?: string | null
+  provider_id?: string | null
+  model_id?: string | null
 }
 
 export interface SessionResponse {
