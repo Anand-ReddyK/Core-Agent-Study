@@ -41,6 +41,8 @@ export interface RuntimeMockState {
     string,
     { status: number; body: Record<string, unknown> } | undefined
   >
+  searchTestOverride?: { status: number; body: Record<string, unknown> }
+  previewModelsOverride?: { status: number; body: Record<string, unknown> }
   searchSettings: InternalSearchSettings
   turnsBySession: Record<string, SessionTurnOut[]>
   pendingInterruptBySession: Record<
@@ -417,6 +419,49 @@ export function installRuntimeMockFetch(
         return jsonResponse(toProviderOut(created), 201)
       }
 
+      if (path === '/api/providers/preview-models' && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        if (runtime.previewModelsOverride) {
+          return jsonResponse(
+            runtime.previewModelsOverride.body,
+            runtime.previewModelsOverride.status,
+          )
+        }
+        const payload = body as {
+          provider_id?: string | null
+          kind: ProviderKind
+          api_key?: string | null
+        }
+        const existing = payload.provider_id
+          ? runtime.providers.find((item) => item.id === payload.provider_id)
+          : undefined
+        const list = existing ? (runtime.models[existing.id] ?? []) : [
+          {
+            model_id: payload.kind === 'google' ? 'gemini-2.5-flash' : 'preview-model-1',
+            display_name: payload.kind === 'google' ? 'Gemini 2.5 Flash' : 'Preview Model 1',
+            source: 'discovered' as const,
+            capabilities: {},
+            fetched_at: now,
+          },
+          {
+            model_id: payload.kind === 'google' ? 'gemini-2.5-pro' : 'preview-model-2',
+            display_name: payload.kind === 'google' ? 'Gemini 2.5 Pro' : 'Preview Model 2',
+            source: 'discovered' as const,
+            capabilities: {},
+            fetched_at: now,
+          },
+        ]
+        return jsonResponse({
+          provider_id: existing?.id ?? 'preview',
+          models: list,
+          discovered_count: list.length,
+          manual_count: 0,
+          discovery_status: 'ok',
+          error: null,
+          fetched_at: now,
+        })
+      }
+
       const providerTestMatch = path.match(/^\/api\/providers\/([^/]+)\/test$/)
       if (providerTestMatch && method === 'POST') {
         base.calls.push({ method, url: fullUrl, body })
@@ -605,6 +650,44 @@ export function installRuntimeMockFetch(
       }
 
       // --- Search settings ---
+      if (path === '/api/settings/search/test' && method === 'POST') {
+        base.calls.push({ method, url: fullUrl, body })
+        if (runtime.searchTestOverride) {
+          return jsonResponse(
+            runtime.searchTestOverride.body,
+            runtime.searchTestOverride.status,
+          )
+        }
+        const payload = (body ?? {}) as { provider?: SearchProvider; api_key?: string | null }
+        const provider = payload.provider ?? runtime.searchSettings.provider
+        const key = payload.api_key?.trim() || runtime.searchSettings.api_key
+        if (!key) {
+          return jsonResponse(
+            {
+              ok: false,
+              provider,
+              latency_ms: null,
+              result_count: null,
+              detail: `Web search provider '${provider}' requires an API key.`,
+              error: {
+                code: 'MISSING_API_KEY',
+                message: `Web search provider '${provider}' requires an API key.`,
+                field: 'api_key',
+              },
+            },
+            400,
+          )
+        }
+        return jsonResponse({
+          ok: true,
+          provider,
+          latency_ms: 58,
+          result_count: 1,
+          detail: 'Connected (1 sample result).',
+          error: null,
+        })
+      }
+
       if (path === '/api/settings/search') {
         base.calls.push({ method, url: fullUrl, body })
         if (method === 'GET') return jsonResponse(toSearchOut(runtime.searchSettings))

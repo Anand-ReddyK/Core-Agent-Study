@@ -2,12 +2,15 @@ import type {
   ManualModelCreate,
   ProviderCreate,
   ProviderModelOut,
+  ProviderModelsPreviewRequest,
   ProviderModelsResponse,
   ProviderOut,
   ProviderTestResult,
   ProviderUpdate,
   SearchSettingsOut,
   SearchSettingsUpdate,
+  SearchTestRequest,
+  SearchTestResult,
   SessionTurnsResponse,
 } from './runtimeTypes'
 import type {
@@ -446,6 +449,16 @@ export const api = {
         method: 'POST',
       })
     },
+    previewModels(
+      payload: ProviderModelsPreviewRequest,
+      signal?: AbortSignal,
+    ): Promise<ProviderModelsResponse> {
+      return request<ProviderModelsResponse>('/api/providers/preview-models', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
     listModels(
       providerId: string,
       options: { refresh?: boolean; signal?: AbortSignal } = {},
@@ -483,6 +496,12 @@ export const api = {
     clearKey(): Promise<SearchSettingsOut> {
       return request<SearchSettingsOut>('/api/settings/search', {
         method: 'DELETE',
+      })
+    },
+    test(payload: SearchTestRequest = {}): Promise<SearchTestResult> {
+      return request<SearchTestResult>('/api/settings/search/test', {
+        method: 'POST',
+        body: JSON.stringify(payload),
       })
     },
   },

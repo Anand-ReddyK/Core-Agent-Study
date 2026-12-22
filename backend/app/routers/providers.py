@@ -5,7 +5,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app.db import connect_db, utc_now_iso
@@ -26,6 +27,7 @@ from app.domain.providers import (
 )
 from app.errors import ApiProblem
 from app.routers.common import dump_json, get_db_path, require_provider
+from app.runtime.search_test import test_search_connection
 from app.schemas import _reject_explicit_nulls
 
 router = APIRouter(tags=["providers"])
@@ -384,6 +386,48 @@ def upsert_search_settings(
             )
             row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
     return _search_row_to_out(row)
+
+
+class SearchSettingsTestRequest(BaseModel):
+    provider: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+
+
+@router.post("/api/settings/search/test")
+async def test_search_settings(
+    request: Request,
+    payload: SearchSettingsTestRequest | None = None,
+    db_path: Path = Depends(get_db_path),
+) -> JSONResponse:
+    with closing(connect_db(db_path)) as con:
+        existing = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+
+    body = payload or SearchSettingsTestRequest()
+    fields = body.model_fields_set
+    provider = (
+        body.provider
+        if "provider" in fields and body.provider is not None
+        else (existing["provider"] if existing is not None else "tavily")
+    )
+    base_url = (
+        body.base_url
+        if "base_url" in fields
+        else (existing["base_url"] if existing is not None else None)
+    )
+    raw_key = (
+        normalize_api_key(body.api_key)
+        if "api_key" in fields and body.api_key is not None and body.api_key.strip()
+        else (existing["api_key"] if existing is not None else None)
+    )
+    http_transport = getattr(request.app.state, "http_transport", None)
+    http_status, result = await test_search_connection(
+        provider=provider,
+        api_key=raw_key,
+        base_url=base_url,
+        http_transport=http_transport,
+    )
+    return JSONResponse(status_code=http_status, content=result)
 
 
 @router.delete("/api/settings/search", response_model=SearchSettingsOut)

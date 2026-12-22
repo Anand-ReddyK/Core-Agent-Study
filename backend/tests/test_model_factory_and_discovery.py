@@ -1007,3 +1007,86 @@ def test_discovery_redacts_sensitive_extra_headers_and_short_secrets(
         test_res = client.post("/api/providers/hdr-compat/test")
         assert test_res.status_code == 401
         assert extra_secret not in test_res.text
+
+
+def test_preview_provider_models_without_db_mutation_and_saved_key_fallback(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    seen_auth: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization", ""))
+        if request.headers.get("authorization") == "Bearer sk-bad-draft-key":
+            return httpx.Response(
+                401,
+                json={"error": {"message": "Bad key sk-bad-draft-key"}},
+            )
+        if request.url.host == "generativelanguage.googleapis.com":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-flash",
+                            "displayName": "Gemini 2.5 Flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-2.5-pro",
+                            "displayName": "Gemini 2.5 Pro",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"data": [{"id": "preview-model-a"}]})
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        # Preview before saving provider does not write to provider_profiles
+        res = client.post(
+            "/api/providers/preview-models",
+            json={"kind": "google", "api_key": "AIza-draft-preview-1234"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["discovery_status"] == "ok"
+        assert [m["model_id"] for m in body["models"]] == [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+        ]
+        assert client.get("/api/providers").json() == []
+
+        # 401 preview returns error and redacts secret
+        bad = client.post(
+            "/api/providers/preview-models",
+            json={"kind": "openai", "api_key": "sk-bad-draft-key"},
+        )
+        assert bad.status_code == 200
+        assert bad.json()["discovery_status"] == "error"
+        assert bad.json()["error"]["code"] == "INVALID_API_KEY"
+        assert "sk-bad-draft-key" not in bad.text
+
+        # Falls back to saved provider key when provider_id is supplied without api_key
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "saved-openai",
+                    "name": "Saved OpenAI",
+                    "kind": "openai",
+                    "api_key": "sk-saved-preview-8888",
+                },
+            ).status_code
+            == 201
+        )
+        fb = client.post(
+            "/api/providers/preview-models",
+            json={
+                "provider_id": "saved-openai",
+                "kind": "openai_compatible",
+                "base_url": "https://alt.example.test/v1",
+            },
+        )
+        assert fb.status_code == 200
+        assert [m["model_id"] for m in fb.json()["models"]] == ["preview-model-a"]
+        assert seen_auth[-1] == "Bearer sk-saved-preview-8888"

@@ -959,4 +959,102 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
       expect(within(dialog).queryByText(/42 ms/i)).not.toBeInTheDocument()
     })
   })
+
+  it('tests web search settings and clears stale result when edited', async () => {
+    const server = installRuntimeMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('tab', { name: /web search/i }))
+
+    await user.click(within(dialog).getByRole('button', { name: /test search/i }))
+    expect(await within(dialog).findByText(/Connected \(1 sample result\)\./i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/58 ms/i)).toBeInTheDocument()
+
+    // Changing provider clears stale result
+    await user.selectOptions(within(dialog).getByLabelText(/search provider/i), 'brave')
+    expect(within(dialog).queryByText(/58 ms/i)).not.toBeInTheDocument()
+
+    // Surface actionable error from /api/settings/search/test
+    server.runtime.searchTestOverride = {
+      status: 401,
+      body: {
+        ok: false,
+        provider: 'brave',
+        latency_ms: 19,
+        result_count: null,
+        detail: 'Authentication failed for search provider.',
+        error: { code: 'INVALID_API_KEY', message: 'Authentication failed for search provider.' },
+      },
+    }
+    await user.click(within(dialog).getByRole('button', { name: /test search/i }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/INVALID_API_KEY/)
+  })
+
+  it('fetches models into a dropdown on edit and on add after entering an API key', async () => {
+    const server = installRuntimeMockFetch()
+    // Add 10 models to openai so filter input renders too
+    server.runtime.models.openai = Array.from({ length: 10 }, (_, idx) => ({
+      model_id: `gpt-model-${idx}`,
+      display_name: `GPT Model ${idx}`,
+      source: 'discovered' as const,
+      capabilities: {},
+      fetched_at: '2026-12-22T06:00:00Z',
+    }))
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog')
+
+    // Edit auto-fetches models and renders searchable dropdown preserving current value
+    const openaiCard = await within(dialog).findByTestId('provider-card-openai')
+    await user.click(within(openaiCard).getByRole('button', { name: /edit/i }))
+    const select = (await within(dialog).findByRole('combobox', {
+      name: /^default model$/i,
+    })) as HTMLSelectElement
+    expect(select.tagName).toBe('SELECT')
+    expect(select.value).toBe('gpt-4o-mini')
+
+    const filter = within(dialog).getByLabelText(/filter default models/i)
+    await user.type(filter, 'model-7')
+    await user.selectOptions(select, 'gpt-model-7')
+    expect(select.value).toBe('gpt-model-7')
+
+    await user.click(within(dialog).getByRole('button', { name: /save provider/i }))
+    expect(await within(dialog).findByTestId('provider-card-openai')).toHaveTextContent('gpt-model-7')
+
+    // Add new provider: entering API key and blurring auto-fetches preview dropdown
+    await user.click(within(dialog).getByRole('button', { name: /add provider/i }))
+    await user.selectOptions(within(dialog).getByLabelText(/provider kind/i), 'google')
+    await user.type(within(dialog).getByLabelText(/display name/i), 'Gemini Free')
+    const keyInput = within(dialog).getByLabelText(/api key/i)
+    await user.type(keyInput, 'AIza-preview-test-1234')
+    await user.tab()
+
+    const createSelect = (await within(dialog).findByRole('combobox', {
+      name: /default model/i,
+    })) as HTMLSelectElement
+    expect(createSelect.tagName).toBe('SELECT')
+    await user.selectOptions(createSelect, 'gemini-2.5-flash')
+    expect(createSelect.value).toBe('gemini-2.5-flash')
+
+    // Can still switch to custom text input
+    await user.click(within(dialog).getByRole('button', { name: /enter custom id/i }))
+    const customInput = within(dialog).getByRole('textbox', {
+      name: /^default model$/i,
+    }) as HTMLInputElement
+    expect(customInput.tagName).toBe('INPUT')
+    await user.click(within(dialog).getByRole('button', { name: /choose from fetched list/i }))
+    await user.click(within(dialog).getByRole('button', { name: /save provider/i }))
+    expect(await within(dialog).findByTestId('provider-card-gemini-free')).toHaveTextContent(
+      'gemini-2.5-flash',
+    )
+  })
 })

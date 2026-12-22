@@ -79,6 +79,29 @@ export interface SearchSettingsUpdate {
   is_enabled?: boolean
 }
 
+export interface SearchTestRequest {
+  provider?: SearchProvider
+  base_url?: string | null
+  api_key?: string | null
+}
+
+export interface SearchTestResult {
+  ok: boolean
+  provider: SearchProvider | string
+  latency_ms: number | null
+  result_count: number | null
+  detail: string
+  error: ApiErrorDetail | null
+}
+
+export interface ProviderModelsPreviewRequest {
+  provider_id?: string | null
+  kind: ProviderKind
+  base_url?: string | null
+  api_key?: string | null
+  extra_headers?: Record<string, string>
+}
+
 export type ProviderModelSource = 'discovered' | 'manual'
 export type DiscoveryStatus = 'ok' | 'cached' | 'unsupported' | 'error'
 

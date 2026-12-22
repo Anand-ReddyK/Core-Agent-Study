@@ -30,7 +30,7 @@ DISCOVERY_TIMEOUT_SECONDS = 15.0
 UNSUPPORTED_STATUS_CODES: frozenset[int] = frozenset({404, 405, 501})
 
 
-def _extract_upstream_error_detail(
+def extract_upstream_error_detail(
     response: httpx.Response,
     secrets: Iterable[str | None],
 ) -> str:
@@ -333,7 +333,7 @@ def _compose_models_response(
     }
 
 
-async def _fetch_upstream_models(
+async def fetch_upstream_models(
     provider: ProviderRecord,
     *,
     http_transport: httpx.AsyncBaseTransport | None = None,
@@ -391,7 +391,7 @@ async def _fetch_upstream_models(
         return "unsupported", None, response.status_code, None
 
     if response.status_code in {401, 403}:
-        detail = _extract_upstream_error_detail(response, secrets)
+        detail = extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -406,7 +406,7 @@ async def _fetch_upstream_models(
         )
 
     if response.status_code == 429:
-        detail = _extract_upstream_error_detail(response, secrets)
+        detail = extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -420,7 +420,7 @@ async def _fetch_upstream_models(
         )
 
     if response.status_code >= 400:
-        detail = _extract_upstream_error_detail(response, secrets)
+        detail = extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -470,7 +470,7 @@ async def discover_provider_models(
             error=None,
         )
 
-    status, parsed, _http_status, error = await _fetch_upstream_models(
+    status, parsed, _http_status, error = await fetch_upstream_models(
         provider,
         http_transport=http_transport,
     )
@@ -500,7 +500,7 @@ async def test_provider_connection(
 ) -> tuple[int, dict[str, Any]]:
     """Test provider credentials and reachability via /models, returning (http_status, body)."""
     started = time.monotonic()
-    status, parsed, failure_status, error = await _fetch_upstream_models(
+    status, parsed, failure_status, error = await fetch_upstream_models(
         provider,
         http_transport=http_transport,
     )

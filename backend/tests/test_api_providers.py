@@ -538,3 +538,135 @@ def test_first_run_env_seeding_and_no_resurrection_after_delete(
         assert search_after["has_key"] is False
 
 
+def test_search_settings_test_endpoint_all_providers_and_errors(temp_db_paths) -> None:
+    import json
+    import httpx
+    from app.main import create_app
+
+    seen: list[tuple[str, str, dict[str, str], str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.method,
+                str(request.url),
+                {k.lower(): v for k, v in request.headers.items()},
+                request.content.decode("utf-8") if request.content else "",
+            )
+        )
+        host = request.url.host
+        if host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [{"url": "https://example.com"}]})
+        if host == "api.search.brave.com":
+            return httpx.Response(200, json={"web": {"results": [{"url": "https://example.com"}]}})
+        if host == "google.serper.dev":
+            return httpx.Response(200, json={"organic": [{"link": "https://example.com"}]})
+        if host == "api.exa.ai":
+            return httpx.Response(200, json={"results": [{"id": "1"}, {"id": "2"}]})
+        if host == "bad-key.example.test":
+            body_text = request.headers.get("authorization", "")
+            return httpx.Response(401, json={"error": f"Invalid token {body_text}"})
+        if host == "rate-limit.example.test":
+            return httpx.Response(429, json={"error": "Too many requests"})
+        raise httpx.ConnectError("refused")
+
+    app = create_app()
+    app.state.http_transport = httpx.MockTransport(handler)
+    with TestClient(app) as client:
+        # Missing key when unconfigured
+        missing = client.post("/api/settings/search/test")
+        assert missing.status_code == 400
+        assert missing.json()["ok"] is False
+        assert missing.json()["error"]["code"] == "MISSING_API_KEY"
+
+        # Invalid provider
+        bad_provider = client.post(
+            "/api/settings/search/test",
+            json={"provider": "unknown", "api_key": "k-12345678"},
+        )
+        assert bad_provider.status_code == 400
+        assert bad_provider.json()["error"]["code"] == "SEARCH_VALIDATION_ERROR"
+
+        # Saved tavily key tested without passing api_key in body
+        client.put(
+            "/api/settings/search",
+            json={"provider": "tavily", "api_key": "tvly-secret-9999"},
+        )
+        res_tavily = client.post("/api/settings/search/test")
+        assert res_tavily.status_code == 200
+        assert res_tavily.json()["ok"] is True
+        assert res_tavily.json()["result_count"] == 1
+        assert seen[-1][0] == "POST"
+        assert seen[-1][1] == "https://api.tavily.com/search"
+        assert seen[-1][2]["authorization"] == "Bearer tvly-secret-9999"
+        assert json.loads(seen[-1][3])["max_results"] == 1
+
+        # Draft probes for brave, serper, exa
+        res_brave = client.post(
+            "/api/settings/search/test",
+            json={"provider": "brave", "api_key": "brave-draft-1111"},
+        )
+        assert res_brave.status_code == 200
+        assert res_brave.json()["result_count"] == 1
+        assert seen[-1][0] == "GET"
+        assert seen[-1][1].startswith("https://api.search.brave.com/res/v1/web/search?")
+        assert seen[-1][2]["x-subscription-token"] == "brave-draft-1111"
+
+        res_serper = client.post(
+            "/api/settings/search/test",
+            json={"provider": "serper", "api_key": "serper-draft-2222"},
+        )
+        assert res_serper.status_code == 200
+        assert res_serper.json()["result_count"] == 1
+        assert seen[-1][2]["x-api-key"] == "serper-draft-2222"
+
+        res_exa = client.post(
+            "/api/settings/search/test",
+            json={"provider": "exa", "api_key": "exa-draft-3333"},
+        )
+        assert res_exa.status_code == 200
+        assert res_exa.json()["result_count"] == 2
+        assert seen[-1][2]["x-api-key"] == "exa-draft-3333"
+
+        # Error cases with redaction
+        secret = "tvly-leak-check-7777"
+        res_401 = client.post(
+            "/api/settings/search/test",
+            json={
+                "provider": "tavily",
+                "base_url": "https://bad-key.example.test",
+                "api_key": secret,
+            },
+        )
+        assert res_401.status_code == 401
+        assert res_401.json()["ok"] is False
+        assert res_401.json()["error"]["code"] == "INVALID_API_KEY"
+        assert secret not in res_401.text
+
+        res_429 = client.post(
+            "/api/settings/search/test",
+            json={
+                "provider": "tavily",
+                "base_url": "https://rate-limit.example.test",
+                "api_key": secret,
+            },
+        )
+        assert res_429.status_code == 429
+        assert res_429.json()["error"]["code"] == "RATE_LIMITED"
+
+        res_down = client.post(
+            "/api/settings/search/test",
+            json={
+                "provider": "tavily",
+                "base_url": "https://down.example.test",
+                "api_key": secret,
+            },
+        )
+        assert res_down.status_code == 502
+        assert res_down.json()["error"]["code"] == "ENDPOINT_UNREACHABLE"
+        assert secret not in res_down.text
+
+        # Saved search key was never overwritten by draft tests
+        assert client.get("/api/settings/search").json()["api_key_masked"] == "••••9999"
+
+

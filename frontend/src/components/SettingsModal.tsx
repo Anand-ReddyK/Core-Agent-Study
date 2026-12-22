@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Switch } from '@base-ui/react/switch'
 import { Tabs } from '@base-ui/react/tabs'
@@ -8,17 +8,21 @@ import {
   KeyRound,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   X,
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
+  DiscoveryStatus,
   ProviderKind,
+  ProviderModelOut,
   ProviderOut,
   ProviderTestResult,
   SearchProvider,
   SearchSettingsOut,
+  SearchTestResult,
 } from '../api/runtimeTypes'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
@@ -92,6 +96,13 @@ export function SettingsModal({
   const [isEnabled, setIsEnabled] = useState(true)
   const [savingProvider, setSavingProvider] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [formModels, setFormModels] = useState<ProviderModelOut[]>([])
+  const [modelFilter, setModelFilter] = useState('')
+  const [customDefaultModel, setCustomDefaultModel] = useState(false)
+  const [loadingFormModels, setLoadingFormModels] = useState(false)
+  const [formModelsStatus, setFormModelsStatus] = useState<DiscoveryStatus | null>(null)
+  const [formModelsError, setFormModelsError] = useState<string | null>(null)
+  const formModelsAbortRef = useRef<AbortController | null>(null)
 
   // Per-provider test & delete state
   const [testingId, setTestingId] = useState<string | null>(null)
@@ -107,6 +118,8 @@ export function SettingsModal({
   const [searchApiKeyInput, setSearchApiKeyInput] = useState('')
   const [searchEnabled, setSearchEnabled] = useState(true)
   const [savingSearch, setSavingSearch] = useState(false)
+  const [testingSearch, setTestingSearch] = useState(false)
+  const [searchTestResult, setSearchTestResult] = useState<SearchTestResult | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searchNotice, setSearchNotice] = useState<string | null>(null)
 
@@ -142,6 +155,17 @@ export function SettingsModal({
     }
   }, [])
 
+  const resetFormModels = useCallback(() => {
+    formModelsAbortRef.current?.abort()
+    formModelsAbortRef.current = null
+    setFormModels([])
+    setModelFilter('')
+    setCustomDefaultModel(false)
+    setLoadingFormModels(false)
+    setFormModelsStatus(null)
+    setFormModelsError(null)
+  }, [])
+
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
@@ -150,17 +174,136 @@ export function SettingsModal({
     setConfirmDeleteId(null)
     setProviderNotice(null)
     setSearchNotice(null)
+    setSearchTestResult(null)
     setFormError(null)
+    resetFormModels()
     void loadProviders(controller.signal)
     void loadSearch(controller.signal)
-    return () => controller.abort()
-  }, [open, loadProviders, loadSearch])
+    return () => {
+      controller.abort()
+      formModelsAbortRef.current?.abort()
+    }
+  }, [open, loadProviders, loadSearch, resetFormModels])
 
   const editingProvider = editingId
     ? providers.find((p) => p.id === editingId) ?? null
     : null
 
+  const collectExtraHeaders = useCallback((): Record<string, string> => {
+    const extraHeaders: Record<string, string> = {}
+    for (const row of headers) {
+      const k = row.key.trim()
+      if (k) extraHeaders[k] = row.value.trim()
+    }
+    return extraHeaders
+  }, [headers])
+
+  const fetchFormModels = useCallback(
+    async (opts: {
+      mode: 'create' | 'edit'
+      provider?: ProviderOut | null
+      refresh?: boolean
+      draftKind?: ProviderKind
+      draftBaseUrl?: string
+      draftApiKey?: string
+      draftClearKey?: boolean
+      draftHeaders?: Record<string, string>
+    }) => {
+      const targetKind = opts.draftKind ?? kind
+      const targetBaseUrl = (opts.draftBaseUrl ?? baseUrl).trim()
+      const targetKey = (opts.draftApiKey ?? apiKeyInput).trim()
+      const targetClear = opts.draftClearKey ?? clearSavedKey
+      const targetHeaders = opts.draftHeaders ?? collectExtraHeaders()
+      const savedProvider = opts.provider ?? editingProvider
+
+      if (opts.mode === 'create') {
+        if (isCompatibleKind(targetKind) && !targetBaseUrl) return
+        if (targetKind !== 'openai_compatible' && !targetKey) return
+      } else if (savedProvider) {
+        if (targetClear && targetKind !== 'openai_compatible') {
+          setFormModelsError('MISSING_API_KEY: Enter an API key before fetching models.')
+          return
+        }
+      }
+
+      formModelsAbortRef.current?.abort()
+      const controller = new AbortController()
+      formModelsAbortRef.current = controller
+      setLoadingFormModels(true)
+      setFormModelsError(null)
+
+      try {
+        let res
+        const draftChanged =
+          opts.mode === 'edit' &&
+          savedProvider !== null &&
+          (Boolean(targetKey) ||
+            targetKind !== savedProvider.kind ||
+            (targetBaseUrl || null) !== (savedProvider.base_url || null) ||
+            targetClear)
+
+        if (opts.mode === 'edit' && savedProvider && !draftChanged) {
+          res = await api.providers.listModels(savedProvider.id, {
+            refresh: Boolean(opts.refresh),
+            signal: controller.signal,
+          })
+          if (opts.refresh && res.discovery_status === 'ok') {
+            onProvidersChanged?.()
+          }
+        } else {
+          res = await api.providers.previewModels(
+            {
+              provider_id:
+                opts.mode === 'edit' && savedProvider && !targetClear
+                  ? savedProvider.id
+                  : null,
+              kind: targetKind,
+              base_url: targetBaseUrl || null,
+              api_key: targetClear ? '' : targetKey || null,
+              extra_headers: targetHeaders,
+            },
+            controller.signal,
+          )
+        }
+        if (controller.signal.aborted) return
+        setFormModels(res.models)
+        setFormModelsStatus(res.discovery_status)
+        if (res.error) {
+          setFormModelsError(`${res.error.code}: ${res.error.message}`)
+        } else if (res.discovery_status === 'unsupported') {
+          setFormModelsError(
+            'This endpoint does not expose /models. Enter a default model ID manually.',
+          )
+        } else {
+          setFormModelsError(null)
+        }
+        if (res.models.length > 0) {
+          setCustomDefaultModel(false)
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return
+        if (err instanceof ApiError && err.code) {
+          setFormModelsError(`${err.code}: ${err.detail}`)
+        } else {
+          setFormModelsError(getErrorMessage(err))
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoadingFormModels(false)
+      }
+    },
+    [
+      apiKeyInput,
+      baseUrl,
+      clearSavedKey,
+      collectExtraHeaders,
+      editingProvider,
+      kind,
+      onProvidersChanged,
+    ],
+  )
+
   const openCreateForm = () => {
+    resetFormModels()
     setFormMode('create')
     setEditingId(null)
     setKind('openai_compatible')
@@ -177,6 +320,7 @@ export function SettingsModal({
   }
 
   const openEditForm = (provider: ProviderOut) => {
+    resetFormModels()
     setFormMode('edit')
     setEditingId(provider.id)
     setKind(provider.kind)
@@ -186,15 +330,25 @@ export function SettingsModal({
     setApiKeyInput('')
     setClearSavedKey(false)
     setDefaultModel(provider.default_model ?? '')
-    setHeaders(
-      Object.entries(provider.extra_headers ?? {}).map(([key, value]) => ({
-        key,
-        value,
-      })),
+    const initialHeaders = Object.entries(provider.extra_headers ?? {}).map(
+      ([key, value]) => ({ key, value }),
     )
+    setHeaders(initialHeaders)
     setIsEnabled(provider.is_enabled)
     setFormError(null)
     setProviderNotice(null)
+    if (provider.has_key || provider.kind === 'openai_compatible') {
+      void fetchFormModels({
+        mode: 'edit',
+        provider,
+        refresh: false,
+        draftKind: provider.kind,
+        draftBaseUrl: provider.base_url ?? '',
+        draftApiKey: '',
+        draftClearKey: false,
+        draftHeaders: provider.extra_headers ?? {},
+      })
+    }
   }
 
   const handleSaveProvider = async (e: React.FormEvent) => {
@@ -211,11 +365,7 @@ export function SettingsModal({
       return
     }
 
-    const extraHeaders: Record<string, string> = {}
-    for (const row of headers) {
-      const k = row.key.trim()
-      if (k) extraHeaders[k] = row.value.trim()
-    }
+    const extraHeaders = collectExtraHeaders()
 
     setSavingProvider(true)
     try {
@@ -264,6 +414,7 @@ export function SettingsModal({
       }
       setApiKeyInput('')
       setClearSavedKey(false)
+      resetFormModels()
       setFormMode('closed')
       setEditingId(null)
       onProvidersChanged?.()
@@ -383,6 +534,7 @@ export function SettingsModal({
       const updated = await api.searchSettings.update(payload)
       setSearchSettings(updated)
       setSearchApiKeyInput('')
+      setSearchTestResult(null)
       setSearchNotice('Web search settings saved.')
     } catch (err) {
       if (err instanceof ApiError && err.code) {
@@ -395,6 +547,51 @@ export function SettingsModal({
     }
   }
 
+  const handleTestSearch = async () => {
+    setTestingSearch(true)
+    setSearchError(null)
+    try {
+      const payload: {
+        provider: SearchProvider
+        base_url: string | null
+        api_key?: string
+      } = {
+        provider: searchProvider,
+        base_url: searchBaseUrl.trim() || null,
+      }
+      if (searchApiKeyInput.trim()) payload.api_key = searchApiKeyInput.trim()
+      const res = await api.searchSettings.test(payload)
+      setSearchTestResult(res)
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setSearchTestResult({
+          ok: false,
+          provider: searchProvider,
+          latency_ms: null,
+          result_count: null,
+          detail: err.detail,
+          error: {
+            code: err.code ?? 'TEST_FAILED',
+            message: err.detail,
+            field: err.field,
+          },
+        })
+      } else {
+        const message = getErrorMessage(err)
+        setSearchTestResult({
+          ok: false,
+          provider: searchProvider,
+          latency_ms: null,
+          result_count: null,
+          detail: message,
+          error: { code: 'TEST_FAILED', message },
+        })
+      }
+    } finally {
+      setTestingSearch(false)
+    }
+  }
+
   const handleClearSearchKey = async () => {
     setSavingSearch(true)
     setSearchError(null)
@@ -403,6 +600,7 @@ export function SettingsModal({
       const updated = await api.searchSettings.clearKey()
       setSearchSettings(updated)
       setSearchApiKeyInput('')
+      setSearchTestResult(null)
       setSearchNotice('Search API key cleared.')
     } catch (err) {
       setSearchError(getErrorMessage(err))
@@ -503,6 +701,7 @@ export function SettingsModal({
                       <button
                         type="button"
                         onClick={() => {
+                          resetFormModels()
                           setFormMode('closed')
                           setEditingId(null)
                           setFormError(null)
@@ -564,16 +763,130 @@ export function SettingsModal({
                         />
                       </label>
 
-                      <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Default Model</span>
-                        <input
-                          type="text"
-                          value={defaultModel}
-                          onChange={(e) => setDefaultModel(e.target.value)}
-                          placeholder="e.g. gpt-4o-mini or qwen3-coder"
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
-                        />
-                      </label>
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-medium text-slate-700">
+                            Default Model
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {formModels.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setCustomDefaultModel((prev) => !prev)}
+                                className="text-xs font-medium text-indigo-700 hover:underline"
+                              >
+                                {customDefaultModel
+                                  ? 'Choose from fetched list'
+                                  : 'Enter custom ID'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={
+                                loadingFormModels ||
+                                (formMode === 'create'
+                                  ? (isCompatibleKind(kind) && !baseUrl.trim()) ||
+                                    (kind !== 'openai_compatible' && !apiKeyInput.trim())
+                                  : clearSavedKey &&
+                                    kind !== 'openai_compatible' &&
+                                    !apiKeyInput.trim())
+                              }
+                              onClick={() => {
+                                if (formMode === 'create' || formMode === 'edit') {
+                                  void fetchFormModels({
+                                    mode: formMode,
+                                    provider: editingProvider,
+                                    refresh: true,
+                                  })
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${loadingFormModels ? 'animate-spin' : ''}`}
+                              />
+                              {loadingFormModels
+                                ? 'Fetching…'
+                                : formModels.length > 0
+                                  ? 'Refresh Models'
+                                  : 'Fetch Models'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {formModels.length > 0 && !customDefaultModel ? (
+                          <div className="space-y-1.5">
+                            {formModels.length > 8 && (
+                              <input
+                                type="search"
+                                aria-label="Filter default models"
+                                value={modelFilter}
+                                onChange={(e) => setModelFilter(e.target.value)}
+                                placeholder={`Filter ${formModels.length} models…`}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                              />
+                            )}
+                            <select
+                              aria-label="Default Model"
+                              value={defaultModel}
+                              onChange={(e) => setDefaultModel(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="">— No default model —</option>
+                              {(() => {
+                                const q = modelFilter.trim().toLowerCase()
+                                const filtered = q
+                                  ? formModels.filter(
+                                      (m) =>
+                                        m.model_id.toLowerCase().includes(q) ||
+                                        (m.display_name ?? '').toLowerCase().includes(q),
+                                    )
+                                  : formModels
+                                const hasCurrent =
+                                  !defaultModel ||
+                                  filtered.some((m) => m.model_id === defaultModel)
+                                return (
+                                  <>
+                                    {!hasCurrent && (
+                                      <option value={defaultModel}>
+                                        {defaultModel} (current)
+                                      </option>
+                                    )}
+                                    {filtered.map((m) => (
+                                      <option key={m.model_id} value={m.model_id}>
+                                        {m.display_name && m.display_name !== m.model_id
+                                          ? `${m.display_name} (${m.model_id})`
+                                          : m.model_id}
+                                      </option>
+                                    ))}
+                                  </>
+                                )
+                              })()}
+                            </select>
+                          </div>
+                        ) : (
+                          <input
+                            type="text"
+                            aria-label="Default Model"
+                            value={defaultModel}
+                            onChange={(e) => setDefaultModel(e.target.value)}
+                            placeholder="e.g. gpt-4o-mini or qwen3-coder"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                          />
+                        )}
+
+                        {formModelsError ? (
+                          <p className="text-xs text-rose-700" role="alert">
+                            {formModelsError}
+                          </p>
+                        ) : formModels.length > 0 ? (
+                          <p className="text-xs text-slate-500">
+                            {formModels.length}{' '}
+                            {formModels.length === 1 ? 'model' : 'models'} loaded
+                            {formModelsStatus === 'cached' ? ' (cached)' : ''}.
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="space-y-1.5">
@@ -591,6 +904,16 @@ export function SettingsModal({
                           required={isCompatibleKind(kind)}
                           value={baseUrl}
                           onChange={(e) => setBaseUrl(e.target.value)}
+                          onBlur={() => {
+                            if (
+                              formMode === 'create' &&
+                              kind === 'openai_compatible' &&
+                              baseUrl.trim() &&
+                              formModels.length === 0
+                            ) {
+                              void fetchFormModels({ mode: 'create', refresh: true })
+                            }
+                          }}
                           placeholder="https://opencode.ai/zen/v1"
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
                         />
@@ -621,6 +944,15 @@ export function SettingsModal({
                           disabled={clearSavedKey}
                           value={apiKeyInput}
                           onChange={(e) => setApiKeyInput(e.target.value)}
+                          onBlur={() => {
+                            if (
+                              (formMode === 'create' || formMode === 'edit') &&
+                              apiKeyInput.trim() &&
+                              (!isCompatibleKind(kind) || baseUrl.trim())
+                            ) {
+                              void fetchFormModels({ mode: formMode, refresh: true })
+                            }
+                          }}
                           placeholder={
                             formMode === 'edit' && editingProvider?.has_key
                               ? `Saved (${editingProvider.api_key_masked}) — leave blank to keep`
@@ -902,7 +1234,10 @@ export function SettingsModal({
                         <select
                           aria-label="Search Provider"
                           value={searchProvider}
-                          onChange={(e) => setSearchProvider(e.target.value as SearchProvider)}
+                          onChange={(e) => {
+                            setSearchProvider(e.target.value as SearchProvider)
+                            setSearchTestResult(null)
+                          }}
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                         >
                           {SEARCH_PROVIDER_OPTIONS.map((opt) => (
@@ -920,7 +1255,10 @@ export function SettingsModal({
                         <input
                           type="url"
                           value={searchBaseUrl}
-                          onChange={(e) => setSearchBaseUrl(e.target.value)}
+                          onChange={(e) => {
+                            setSearchBaseUrl(e.target.value)
+                            setSearchTestResult(null)
+                          }}
                           placeholder="Default provider endpoint"
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
                         />
@@ -933,7 +1271,10 @@ export function SettingsModal({
                         type="password"
                         autoComplete="new-password"
                         value={searchApiKeyInput}
-                        onChange={(e) => setSearchApiKeyInput(e.target.value)}
+                        onChange={(e) => {
+                          setSearchApiKeyInput(e.target.value)
+                          setSearchTestResult(null)
+                        }}
                         placeholder={
                           searchSettings?.has_key
                             ? `Saved (${searchSettings.api_key_masked}) — leave blank to keep`
@@ -955,7 +1296,16 @@ export function SettingsModal({
                         Enabled
                       </label>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={testingSearch || savingSearch}
+                          onClick={() => void handleTestSearch()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <FlaskConical className="h-4 w-4" />
+                          {testingSearch ? 'Testing…' : 'Test Search'}
+                        </button>
                         {searchSettings?.has_key && (
                           <button
                             type="button"
@@ -975,6 +1325,26 @@ export function SettingsModal({
                         </button>
                       </div>
                     </div>
+
+                    {searchTestResult && (
+                      <div
+                        role={searchTestResult.ok ? 'status' : 'alert'}
+                        className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          searchTestResult.ok
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                        }`}
+                      >
+                        {searchTestResult.ok && (
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {searchTestResult.ok
+                            ? `${searchTestResult.detail}${searchTestResult.latency_ms !== null ? ` (${searchTestResult.latency_ms} ms)` : ''}`
+                            : `${searchTestResult.error?.code ? `${searchTestResult.error.code}: ` : ''}${searchTestResult.detail}`}
+                        </span>
+                      </div>
+                    )}
                   </form>
                 )}
               </Tabs.Panel>
