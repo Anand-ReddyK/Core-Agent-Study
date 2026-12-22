@@ -207,7 +207,11 @@ def build_chat_model(
                 **_anthropic_thinking_kwargs(thinking),
             }
             if base_url is not None:
-                kwargs["base_url"] = base_url
+                normalized_base = base_url.rstrip("/")
+                if normalized_base.endswith("/v1"):
+                    normalized_base = normalized_base[:-3].rstrip("/")
+                if normalized_base:
+                    kwargs["base_url"] = normalized_base
             if temperature is not None:
                 kwargs["temperature"] = temperature
             if provider.extra_headers:

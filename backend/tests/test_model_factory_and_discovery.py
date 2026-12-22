@@ -261,6 +261,50 @@ def test_build_chat_model_validation_errors_and_no_secret_leak() -> None:
     assert raw_secret not in ctor_exc.value.message
 
 
+def test_build_chat_model_strips_v1_suffix_for_anthropic_only() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    for url in (
+        "https://api.commandcode.ai/provider/v1",
+        "https://api.commandcode.ai/provider/v1/",
+    ):
+        ant = build_chat_model(
+            _make_provider(
+                id="command-code",
+                kind="anthropic_compatible",
+                base_url=url,
+                api_key="sk-cc-1234",
+            ),
+            "claude-sonnet-4-20250514",
+        )
+        assert isinstance(ant, ChatAnthropic)
+        assert ant.anthropic_api_url == "https://api.commandcode.ai/provider"
+
+    ant_plain = build_chat_model(
+        _make_provider(
+            id="ant-plain",
+            kind="anthropic_compatible",
+            base_url="https://proxy.example.test",
+            api_key="sk-proxy-1234",
+        ),
+        "claude-sonnet-4-20250514",
+    )
+    assert isinstance(ant_plain, ChatAnthropic)
+    assert ant_plain.anthropic_api_url == "https://proxy.example.test"
+
+    oai = build_chat_model(
+        _make_provider(
+            id="command-code-oai",
+            kind="openai_compatible",
+            base_url="https://api.commandcode.ai/provider/v1",
+            api_key="sk-cc-1234",
+        ),
+        "gpt-4o",
+    )
+    assert isinstance(oai, ChatOpenAI)
+    assert oai.openai_api_base == "https://api.commandcode.ai/provider/v1"
+
+
 def _make_app_with_transport(transport: httpx.AsyncBaseTransport | None = None):
     app = create_app()
     app.state.http_transport = transport

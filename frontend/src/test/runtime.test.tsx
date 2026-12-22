@@ -297,6 +297,32 @@ describe('SettingsModal (providers & web search)', () => {
     expect(await within(dialog).findByText(/no key saved/i)).toBeInTheDocument()
     expect(server.runtime.searchSettings.api_key).toBeNull()
   })
+
+  it('fills Base URL from Command Code preset chip for compatible providers', async () => {
+    const server = installRuntimeMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await screen.findByText('Algorithms Lab')
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog')
+
+    await user.click(within(dialog).getByRole('button', { name: /add provider/i }))
+    const kindSelect = within(dialog).getByLabelText(/provider kind/i)
+    await user.selectOptions(kindSelect, 'openai_compatible')
+
+    const presetChip = within(dialog).getByRole('button', { name: 'Command Code' })
+    expect(presetChip).toBeVisible()
+    await user.click(presetChip)
+    expect(within(dialog).getByLabelText(/base url/i)).toHaveValue(
+      'https://api.commandcode.ai/provider/v1',
+    )
+
+    await user.selectOptions(kindSelect, 'anthropic_compatible')
+    expect(within(dialog).getByRole('button', { name: 'Command Code' })).toBeVisible()
+  })
 })
 
 describe('ModelPickerPopover', () => {
