@@ -1039,6 +1039,22 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       }
     }
 
+    // Providers & session turns (empty defaults for legacy workbench tests)
+    if (method === 'GET' && path === '/api/providers') {
+      return jsonResponse([])
+    }
+    const sessionTurnsMatch = path.match(/^\/api\/sessions\/([^/]+)\/turns$/)
+    if (method === 'GET' && sessionTurnsMatch) {
+      const sessionId = decodeURIComponent(sessionTurnsMatch[1])
+      return jsonResponse({
+        session_id: sessionId,
+        thread_id: sessionId,
+        turns: [],
+        has_pending_interrupt: false,
+        pending_interrupt: null,
+      })
+    }
+
     // Sessions
     if (method === 'GET' && path === '/api/sessions') {
       const sid = parsedUrl.searchParams.get('subject_id')

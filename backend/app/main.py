@@ -17,6 +17,7 @@ from app.routers import (
     curriculum,
     flashcards,
     glossaries,
+    models,
     notes,
     providers,
     sessions,
@@ -76,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sources.router)
     app.include_router(sessions.router)
     app.include_router(providers.router)
+    app.include_router(models.router)
     app.include_router(chat.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app

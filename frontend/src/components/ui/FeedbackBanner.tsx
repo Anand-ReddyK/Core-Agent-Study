@@ -1,12 +1,14 @@
+import type { ReactNode } from 'react'
 import { AlertCircle, CheckCircle2, X } from 'lucide-react'
 
 interface FeedbackBannerProps {
   tone: 'error' | 'success' | 'info'
   message: string
+  action?: ReactNode
   onDismiss?: () => void
 }
 
-export function FeedbackBanner({ tone, message, onDismiss }: FeedbackBannerProps) {
+export function FeedbackBanner({ tone, message, action, onDismiss }: FeedbackBannerProps) {
   const styles =
     tone === 'error'
       ? 'border-rose-200 bg-rose-50 text-rose-800'
@@ -23,6 +25,7 @@ export function FeedbackBanner({ tone, message, onDismiss }: FeedbackBannerProps
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0" />
       <span className="flex-1 break-words">{message}</span>
+      {action && <div className="shrink-0">{action}</div>}
       {onDismiss && (
         <button
           type="button"

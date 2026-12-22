@@ -1,1 +1,1 @@
-"""Runtime modules for model factory, discovery, chat graph, and SSE streaming."""
+"""Runtime modules for model construction, discovery, chat graph, and SSE streaming."""

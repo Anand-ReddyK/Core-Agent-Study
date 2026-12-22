@@ -1,21 +1,37 @@
 import { useState } from 'react'
-import { Pause, Play, Plus, Square } from 'lucide-react'
+import { MessageSquare, Pause, Play, Plus, Square } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
 import type { SessionResponse, SubjectResponse } from '../api/types'
 import { formatDateTime, splitCommaList, statusBadgeClass } from '../lib/format'
+import { SessionChatView } from './SessionChatView'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SessionsTabProps {
   subject: SubjectResponse
   sessions: SessionResponse[]
+  providersVersion?: number
+  onOpenSettings?: () => void
   onRefresh: () => Promise<void>
 }
 
-export function SessionsTab({ subject, sessions, onRefresh }: SessionsTabProps) {
+export function SessionsTab({
+  subject,
+  sessions,
+  providersVersion,
+  onOpenSettings,
+  onRefresh,
+}: SessionsTabProps) {
   const [mode, setMode] = useState('learn')
   const [targetsText, setTargetsText] = useState('')
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const selectedSession =
+    sessions.find((s) => s.id === selectedSessionId) ??
+    sessions.find((s) => s.status === 'active' || s.status === 'paused') ??
+    sessions[0] ??
+    null
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -118,8 +134,14 @@ export function SessionsTab({ subject, sessions, onRefresh }: SessionsTabProps) 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sessions.map((session) => (
-                <tr key={session.id} data-testid={`session-row-${session.id}`}>
+              {sessions.map((session) => {
+                const isSelected = selectedSession?.id === session.id
+                return (
+                <tr
+                  key={session.id}
+                  data-testid={`session-row-${session.id}`}
+                  className={isSelected ? 'bg-indigo-50/40' : undefined}
+                >
                   <td className="px-4 py-3">
                     <div className="font-medium capitalize text-slate-900">
                       {session.mode}
@@ -158,6 +180,18 @@ export function SessionsTab({ subject, sessions, onRefresh }: SessionsTabProps) 
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSessionId(session.id)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                          isSelected
+                            ? 'border-indigo-300 bg-indigo-100 text-indigo-800'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <MessageSquare className="h-3 w-3" />
+                        Chat
+                      </button>
                       {session.status === 'active' && (
                         <button
                           type="button"
@@ -194,10 +228,20 @@ export function SessionsTab({ subject, sessions, onRefresh }: SessionsTabProps) 
                     </div>
                   </td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>
+      )}
+
+      {selectedSession && (
+        <SessionChatView
+          session={selectedSession}
+          providersVersion={providersVersion}
+          onOpenSettings={onOpenSettings}
+          onSessionUpdated={() => void onRefresh()}
+        />
       )}
     </div>
   )

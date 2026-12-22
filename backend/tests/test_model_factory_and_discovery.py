@@ -1,0 +1,869 @@
+"""Tests for the multi-provider LangChain model factory and /models discovery."""
+
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
+
+from app.domain.providers import ProviderRecord
+from app.errors import ApiProblem
+from app.main import create_app
+
+
+def _make_provider(
+    *,
+    id: str = "test-provider",
+    name: str = "Test Provider",
+    kind: str = "openai",
+    base_url: str | None = None,
+    api_key: str | None = "sk-test-secret-1234",
+    extra_headers: dict[str, str] | None = None,
+    default_model: str | None = None,
+    is_enabled: bool = True,
+) -> ProviderRecord:
+    return ProviderRecord(
+        id=id,
+        name=name,
+        kind=kind,  # type: ignore[arg-type]
+        base_url=base_url,
+        api_key=api_key,
+        extra_headers=extra_headers or {},
+        default_model=default_model,
+        is_enabled=is_enabled,
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+
+
+def test_build_chat_model_all_five_provider_kinds() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    google = build_chat_model(
+        _make_provider(
+            id="google",
+            kind="google",
+            api_key="AIzaGoogleKey9999",
+            extra_headers={"X-Google-Trace": "trace-1"},
+        ),
+        "gemini-2.5-flash",
+        temperature=0.3,
+        thinking={"enabled": True, "thinking_budget": 1024},
+        streaming=True,
+    )
+    assert isinstance(google, ChatGoogleGenerativeAI)
+    assert google.model == "gemini-2.5-flash"
+    assert google.google_api_key.get_secret_value() == "AIzaGoogleKey9999"
+    assert google.temperature == 0.3
+    assert google.include_thoughts is True
+    assert google.thinking_budget == 1024
+    assert google.streaming is True
+    assert google.additional_headers == {"X-Google-Trace": "trace-1"}
+
+    openai = build_chat_model(
+        _make_provider(
+            id="openai",
+            kind="openai",
+            api_key="sk-openai-9999",
+            extra_headers={"X-Org": "study"},
+        ),
+        "gpt-4o-mini",
+        temperature=0.2,
+        thinking=True,
+        streaming=True,
+    )
+    assert isinstance(openai, ChatOpenAI)
+    assert openai.model_name == "gpt-4o-mini"
+    assert openai.openai_api_key.get_secret_value() == "sk-openai-9999"
+    assert openai.temperature == 0.2
+    assert openai.reasoning == {"effort": "medium"}
+    assert openai.default_headers == {"X-Org": "study"}
+    assert openai.streaming is True
+
+    anthropic = build_chat_model(
+        _make_provider(
+            id="anthropic",
+            kind="anthropic",
+            api_key="sk-ant-9999",
+            extra_headers={"X-Anthropic-Tag": "bench"},
+        ),
+        "claude-sonnet-4-20250514",
+        temperature=0.5,
+        thinking={"enabled": True, "budget_tokens": 2048},
+        streaming=False,
+    )
+    assert isinstance(anthropic, ChatAnthropic)
+    assert anthropic.model == "claude-sonnet-4-20250514"
+    assert anthropic.anthropic_api_key.get_secret_value() == "sk-ant-9999"
+    assert anthropic.temperature == 0.5
+    assert anthropic.thinking == {"type": "enabled", "budget_tokens": 2048}
+    assert anthropic.default_headers == {"X-Anthropic-Tag": "bench"}
+    assert anthropic.streaming is False
+
+    ollama = build_chat_model(
+        _make_provider(
+            id="ollama",
+            kind="openai_compatible",
+            base_url="http://localhost:11434/v1",
+            api_key=None,
+        ),
+        "llama3.2",
+        streaming=True,
+    )
+    assert isinstance(ollama, ChatOpenAI)
+    assert ollama.model_name == "llama3.2"
+    assert ollama.openai_api_base == "http://localhost:11434/v1"
+    assert ollama.openai_api_key.get_secret_value() == "not-needed"
+
+    opencode = build_chat_model(
+        _make_provider(
+            id="opencode-zen",
+            kind="openai_compatible",
+            base_url="https://opencode.ai/zen/v1",
+            api_key="sk-opencode-1234",
+            extra_headers={"X-Custom": "ok"},
+        ),
+        "claude-sonnet-4",
+        session_id="sess-abc-123",
+    )
+    assert isinstance(opencode, ChatOpenAI)
+    assert opencode.openai_api_base == "https://opencode.ai/zen/v1"
+    assert opencode.default_headers == {
+        "X-Custom": "ok",
+        "x-opencode-session": "sess-abc-123",
+    }
+
+    opencode_by_url = build_chat_model(
+        _make_provider(
+            id="my-gateway",
+            kind="openai_compatible",
+            base_url="https://opencode.ai/zen/v1",
+            api_key="sk-opencode-5678",
+        ),
+        "gpt-4o",
+        session_id="sess-url-456",
+    )
+    assert isinstance(opencode_by_url, ChatOpenAI)
+    assert opencode_by_url.default_headers == {"x-opencode-session": "sess-url-456"}
+
+    anthropic_compat = build_chat_model(
+        _make_provider(
+            id="ant-proxy",
+            kind="anthropic_compatible",
+            base_url="https://proxy.example.test",
+            api_key="sk-proxy-9999",
+            extra_headers={"X-Proxy-Auth": "token"},
+        ),
+        "claude-opus-4",
+        thinking=False,
+    )
+    assert isinstance(anthropic_compat, ChatAnthropic)
+    assert anthropic_compat.anthropic_api_url == "https://proxy.example.test"
+    assert anthropic_compat.anthropic_api_key.get_secret_value() == "sk-proxy-9999"
+    assert anthropic_compat.default_headers == {"X-Proxy-Auth": "token"}
+    assert anthropic_compat.thinking == {"type": "disabled"}
+
+
+def test_build_chat_model_thinking_normalization() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    g_off = build_chat_model(
+        _make_provider(kind="google", api_key="AIzaKey"),
+        "gemini-2.5-flash",
+        thinking=False,
+    )
+    assert g_off.include_thoughts is False
+    assert g_off.thinking_budget == 0
+
+    g_on = build_chat_model(
+        _make_provider(kind="google", api_key="AIzaKey"),
+        "gemini-2.5-flash",
+        thinking=True,
+    )
+    assert g_on.include_thoughts is True
+
+    g_level = build_chat_model(
+        _make_provider(kind="google", api_key="AIzaKey"),
+        "gemini-2.5-pro",
+        thinking={"thinking_level": "low"},
+    )
+    assert g_level.reasoning_effort == "low"
+
+    o_dict = build_chat_model(
+        _make_provider(kind="openai", api_key="sk-oai"),
+        "o3-mini",
+        thinking={"effort": "high", "summary": "auto"},
+    )
+    assert o_dict.reasoning == {"effort": "high", "summary": "auto"}
+
+    o_off = build_chat_model(
+        _make_provider(kind="openai", api_key="sk-oai"),
+        "gpt-4o",
+        thinking=False,
+    )
+    assert o_off.reasoning is None
+
+    a_on = build_chat_model(
+        _make_provider(kind="anthropic", api_key="sk-ant"),
+        "claude-sonnet-4-20250514",
+        thinking=True,
+    )
+    assert a_on.thinking == {"type": "enabled", "budget_tokens": 1024}
+
+
+def test_build_chat_model_validation_errors_and_no_secret_leak() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    with pytest.raises(ApiProblem) as disabled_exc:
+        build_chat_model(_make_provider(is_enabled=False), "gpt-4o")
+    assert disabled_exc.value.status_code == 400
+    assert disabled_exc.value.code == "PROVIDER_DISABLED"
+
+    with pytest.raises(ApiProblem) as blank_model_exc:
+        build_chat_model(_make_provider(), "   ")
+    assert blank_model_exc.value.status_code == 400
+    assert blank_model_exc.value.code == "MODEL_NOT_SPECIFIED"
+
+    for kind, base_url in (
+        ("google", None),
+        ("openai", None),
+        ("anthropic", None),
+        ("anthropic_compatible", "https://proxy.example.test"),
+    ):
+        with pytest.raises(ApiProblem) as missing_key_exc:
+            build_chat_model(
+                _make_provider(id=f"no-key-{kind}", kind=kind, base_url=base_url, api_key=None),
+                "some-model",
+            )
+        assert missing_key_exc.value.status_code == 400
+        assert missing_key_exc.value.code == "MISSING_API_KEY"
+
+    with pytest.raises(ApiProblem) as missing_url_exc:
+        build_chat_model(
+            _make_provider(kind="openai_compatible", base_url=None, api_key=None),
+            "llama3",
+        )
+    assert missing_url_exc.value.status_code == 400
+    assert missing_url_exc.value.code == "PROVIDER_VALIDATION_ERROR"
+
+    # Constructor failure (invalid temperature) must not leak the raw API key.
+    raw_secret = "AIzaSuperSecretDoNotLeak1234"
+    with pytest.raises(ApiProblem) as ctor_exc:
+        build_chat_model(
+            _make_provider(kind="google", api_key=raw_secret),
+            "gemini-2.5-flash",
+            temperature=99.0,
+        )
+    assert ctor_exc.value.status_code == 400
+    assert raw_secret not in ctor_exc.value.message
+
+
+def _make_app_with_transport(transport: httpx.AsyncBaseTransport | None = None):
+    app = create_app()
+    app.state.http_transport = transport
+    return app
+
+
+def test_discovery_openai_and_caching(temp_db_paths: dict[str, Path]) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert request.method == "GET"
+        assert str(request.url) == "https://api.openai.com/v1/models"
+        assert request.headers["authorization"] == "Bearer sk-openai-discovery-1234"
+        assert request.headers["x-trace"] == "abc"
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "gpt-4o", "object": "model"},
+                    {"id": "gpt-4o-mini", "object": "model"},
+                    {"id": "gpt-4o", "object": "model"},  # duplicate ignored
+                ],
+            },
+        )
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        resp = client.post(
+            "/api/providers",
+            json={
+                "id": "openai",
+                "name": "OpenAI",
+                "kind": "openai",
+                "api_key": "sk-openai-discovery-1234",
+                "extra_headers": {"X-Trace": "abc"},
+            },
+        )
+        assert resp.status_code == 201
+
+        # First call with refresh=false discovers because cache is empty.
+        first = client.get("/api/providers/openai/models?refresh=false")
+        assert first.status_code == 200, first.text
+        body = first.json()
+        assert body["provider_id"] == "openai"
+        assert body["discovery_status"] == "ok"
+        assert body["error"] is None
+        assert body["discovered_count"] == 2
+        assert body["manual_count"] == 0
+        assert [m["model_id"] for m in body["models"]] == ["gpt-4o", "gpt-4o-mini"]
+        assert body["fetched_at"] is not None
+        assert len(calls) == 1
+
+        # Subsequent call with refresh=false serves from cache with 0 extra HTTP requests.
+        cached = client.get("/api/providers/openai/models?refresh=false")
+        assert cached.status_code == 200
+        cbody = cached.json()
+        assert cbody["discovery_status"] == "cached"
+        assert cbody["discovered_count"] == 2
+        assert len(calls) == 1
+
+        # refresh=true forces upstream call.
+        refreshed = client.get("/api/providers/openai/models?refresh=true")
+        assert refreshed.status_code == 200
+        assert refreshed.json()["discovery_status"] == "ok"
+        assert len(calls) == 2
+
+
+def test_discovery_openai_compatible_avoids_double_models_and_preserves_manual(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    seen_urls: list[str] = []
+    seen_auth: list[str | None] = []
+    round_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal round_num
+        round_num += 1
+        seen_urls.append(str(request.url))
+        seen_auth.append(request.headers.get("authorization"))
+        if round_num == 1:
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "old-model"}, {"id": "shared-model"}]},
+            )
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "new-model"}, {"id": "shared-model"}]},
+        )
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "ollama",
+                    "name": "Ollama",
+                    "kind": "openai_compatible",
+                    "base_url": "http://localhost:11434/v1/",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "custom-models-url",
+                    "name": "Custom Models URL",
+                    "kind": "openai_compatible",
+                    "base_url": "https://example.test/v1/models/",
+                    "api_key": "sk-compat-key-9999",
+                },
+            ).status_code
+            == 201
+        )
+
+        # Add manual models including one containing '/' and one overlapping discovered ID.
+        m1 = client.post(
+            "/api/providers/ollama/models",
+            json={
+                "model_id": "meta-llama/llama-3.3-70b-instruct",
+                "display_name": "Llama 3.3 70B",
+            },
+        )
+        assert m1.status_code == 201
+        assert m1.json()["source"] == "manual"
+        assert m1.json()["display_name"] == "Llama 3.3 70B"
+
+        m2 = client.post(
+            "/api/providers/ollama/models",
+            json={"model_id": "shared-model", "display_name": "Pinned Shared"},
+        )
+        assert m2.status_code == 201
+
+        # Refresh discovers old-model + shared-model while keeping manual models.
+        first = client.get("/api/providers/ollama/models?refresh=true")
+        assert first.status_code == 200
+        fbody = first.json()
+        assert fbody["discovered_count"] == 2
+        assert fbody["manual_count"] == 2
+        by_id = {m["model_id"]: m for m in fbody["models"]}
+        assert set(by_id.keys()) == {
+            "old-model",
+            "shared-model",
+            "meta-llama/llama-3.3-70b-instruct",
+        }
+        # Manual entry wins deduplication for overlapping model_id.
+        assert by_id["shared-model"]["source"] == "manual"
+        assert by_id["shared-model"]["display_name"] == "Pinned Shared"
+        assert seen_urls[0] == "http://localhost:11434/v1/models"
+        assert seen_auth[0] is None  # keyless local server omits Authorization
+
+        # Second refresh replaces discovered rows (old-model gone, new-model present) while preserving manual.
+        second = client.get("/api/providers/ollama/models?refresh=true")
+        assert second.status_code == 200
+        sbody = second.json()
+        assert sbody["discovered_count"] == 2
+        assert sbody["manual_count"] == 2
+        s_ids = {m["model_id"] for m in sbody["models"]}
+        assert "old-model" not in s_ids
+        assert "new-model" in s_ids
+        assert "meta-llama/llama-3.3-70b-instruct" in s_ids
+        assert seen_urls[1] == "http://localhost:11434/v1/models"
+
+        # Base URL already ending in /models must not double to /models/models.
+        custom = client.get("/api/providers/custom-models-url/models?refresh=true")
+        assert custom.status_code == 200
+        assert seen_urls[2] == "https://example.test/v1/models"
+        assert seen_auth[2] == "Bearer sk-compat-key-9999"
+
+        # Deleting manual model with '/' in ID works; deleting again returns 404 MODEL_NOT_FOUND.
+        deleted = client.delete(
+            "/api/providers/ollama/models/meta-llama/llama-3.3-70b-instruct"
+        )
+        assert deleted.status_code == 204
+        missing = client.delete(
+            "/api/providers/ollama/models/meta-llama/llama-3.3-70b-instruct"
+        )
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "MODEL_NOT_FOUND"
+
+        # Blank manual model_id is rejected with 400.
+        bad = client.post("/api/providers/ollama/models", json={"model_id": "   "})
+        assert bad.status_code == 400
+        assert bad.json()["error"]["code"] == "PROVIDER_VALIDATION_ERROR"
+
+
+def test_discovery_anthropic_and_anthropic_compatible_v1_urls(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("x-api-key"),
+                request.headers.get("anthropic-version"),
+            )
+        )
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4"}
+                ]
+            },
+        )
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "kind": "anthropic",
+                    "api_key": "sk-ant-default-1234",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "ant-v1",
+                    "name": "Anthropic Proxy v1",
+                    "kind": "anthropic_compatible",
+                    "base_url": "https://proxy.example.test/v1/",
+                    "api_key": "sk-ant-proxy-5678",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "ant-root",
+                    "name": "Anthropic Proxy Root",
+                    "kind": "anthropic_compatible",
+                    "base_url": "https://root.example.test/",
+                    "api_key": "sk-ant-root-9999",
+                },
+            ).status_code
+            == 201
+        )
+
+        r1 = client.get("/api/providers/anthropic/models?refresh=true")
+        r2 = client.get("/api/providers/ant-v1/models?refresh=true")
+        r3 = client.get("/api/providers/ant-root/models?refresh=true")
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r3.status_code == 200
+        assert r1.json()["models"][0]["display_name"] == "Claude Sonnet 4"
+
+        assert seen == [
+            ("https://api.anthropic.com/v1/models", "sk-ant-default-1234", "2023-06-01"),
+            ("https://proxy.example.test/v1/models", "sk-ant-proxy-5678", "2023-06-01"),
+            ("https://root.example.test/v1/models", "sk-ant-root-9999", "2023-06-01"),
+        ]
+
+
+def test_discovery_google_filters_generate_content_and_strips_prefix(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Gemini 2.5 Flash",
+                        "supportedGenerationMethods": ["generateContent", "countTokens"],
+                    },
+                    {
+                        "name": "models/text-embedding-004",
+                        "displayName": "Text Embedding 004",
+                        "supportedGenerationMethods": ["embedContent"],
+                    },
+                    {
+                        "name": "models/gemini-no-methods",
+                        "displayName": "Gemini Legacy",
+                    },
+                ]
+            },
+        )
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "google",
+                    "name": "Google Gemini",
+                    "kind": "google",
+                    "api_key": "AIzaGoogleSecret1234",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "google-custom",
+                    "name": "Google Custom",
+                    "kind": "google",
+                    "base_url": "https://gemini-proxy.test/v1beta/",
+                    "api_key": "AIzaCustomSecret5678",
+                },
+            ).status_code
+            == 201
+        )
+
+        r1 = client.get("/api/providers/google/models?refresh=true")
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["discovery_status"] == "ok"
+        assert [m["model_id"] for m in body["models"]] == [
+            "gemini-2.5-flash",
+            "gemini-no-methods",
+        ]
+        assert body["models"][0]["display_name"] == "Gemini 2.5 Flash"
+        assert seen_urls[0] == (
+            "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaGoogleSecret1234"
+        )
+
+        r2 = client.get("/api/providers/google-custom/models?refresh=true")
+        assert r2.status_code == 200
+        assert seen_urls[1] == (
+            "https://gemini-proxy.test/v1beta/models?key=AIzaCustomSecret5678"
+        )
+
+
+@pytest.mark.parametrize("status_code", [404, 405, 501])
+def test_discovery_unsupported_status_falls_back_gracefully(
+    temp_db_paths: dict[str, Path],
+    status_code: int,
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json={"error": "not supported"})
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "compat",
+                    "name": "Compat",
+                    "kind": "openai_compatible",
+                    "base_url": "https://compat.example.test/v1",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers/compat/models",
+                json={"model_id": "custom-local-model"},
+            ).status_code
+            == 201
+        )
+
+        resp = client.get("/api/providers/compat/models?refresh=true")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["discovery_status"] == "unsupported"
+        assert body["error"] is None
+        assert [m["model_id"] for m in body["models"]] == ["custom-local-model"]
+
+
+def test_discovery_error_codes_preserve_manual_models_and_redact_key(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    google_secret = "AIzaLeakedInErrorBody9876"
+    mode = "401"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "401":
+            return httpx.Response(
+                401,
+                json={"error": {"message": f"Invalid key {google_secret} at {request.url}"}},
+            )
+        if mode == "403":
+            return httpx.Response(403, text=f"Forbidden for {google_secret}")
+        if mode == "429":
+            return httpx.Response(429, text="Rate limit exceeded")
+        raise httpx.ConnectError(f"Connection refused for {request.url}", request=request)
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "google",
+                    "name": "Google",
+                    "kind": "google",
+                    "api_key": google_secret,
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers/google/models",
+                json={"model_id": "manual-gemini"},
+            ).status_code
+            == 201
+        )
+
+        for current_mode, expected_code in (
+            ("401", "INVALID_API_KEY"),
+            ("403", "INVALID_API_KEY"),
+            ("429", "RATE_LIMITED"),
+            ("connect", "ENDPOINT_UNREACHABLE"),
+        ):
+            mode = current_mode
+            resp = client.get("/api/providers/google/models?refresh=true")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["discovery_status"] == "error"
+            assert body["error"]["code"] == expected_code
+            assert google_secret not in resp.text
+            assert [m["model_id"] for m in body["models"]] == ["manual-gemini"]
+
+        # Disabled provider with missing key still lists manual models on refresh=false.
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "disabled-openai",
+                    "name": "Disabled OpenAI",
+                    "kind": "openai",
+                    "is_enabled": False,
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers/disabled-openai/models",
+                json={"model_id": "saved-manual-model"},
+            ).status_code
+            == 201
+        )
+        disabled_list = client.get("/api/providers/disabled-openai/models?refresh=false")
+        assert disabled_list.status_code == 200
+        assert disabled_list.json()["discovery_status"] == "cached"
+        assert [m["model_id"] for m in disabled_list.json()["models"]] == [
+            "saved-manual-model"
+        ]
+
+
+def test_provider_test_endpoint_success_and_failure_statuses(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    import sqlite3
+
+    google_secret = "AIzaTestEndpointSecret4321"
+    mode = "ok"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "ok":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-flash",
+                            "displayName": "Gemini 2.5 Flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                        }
+                    ]
+                },
+            )
+        if mode == "404":
+            return httpx.Response(404, json={"error": "not implemented"})
+        if mode == "401":
+            return httpx.Response(
+                401,
+                json={"error": {"message": f"Bad API key {google_secret}"}},
+            )
+        if mode == "429":
+            return httpx.Response(429, text="Too many requests")
+        if mode == "timeout":
+            raise httpx.ReadTimeout(f"Read timed out for {request.url}", request=request)
+        raise httpx.ConnectError(f"Unreachable {request.url}", request=request)
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        missing = client.post("/api/providers/nonexistent/test")
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "PROVIDER_NOT_FOUND"
+
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "google",
+                    "name": "Google",
+                    "kind": "google",
+                    "api_key": google_secret,
+                },
+            ).status_code
+            == 201
+        )
+
+        # Success caches discovered models and reports latency + count.
+        ok = client.post("/api/providers/google/test")
+        assert ok.status_code == 200
+        obody = ok.json()
+        assert obody["ok"] is True
+        assert obody["provider_id"] == "google"
+        assert isinstance(obody["latency_ms"], int) and obody["latency_ms"] >= 0
+        assert obody["model_count"] == 1
+        assert obody["error"] is None
+        assert "1 models discovered" in obody["detail"]
+
+        # Unsupported /models still confirms reachability with HTTP 200.
+        mode = "404"
+        unsupported = client.post("/api/providers/google/test")
+        assert unsupported.status_code == 200
+        assert unsupported.json()["ok"] is True
+        assert unsupported.json()["model_count"] == 0
+        assert unsupported.json()["error"] is None
+
+        for current_mode, expected_status, expected_code in (
+            ("401", 401, "INVALID_API_KEY"),
+            ("429", 429, "RATE_LIMITED"),
+            ("timeout", 502, "ENDPOINT_UNREACHABLE"),
+            ("connect", 502, "ENDPOINT_UNREACHABLE"),
+        ):
+            mode = current_mode
+            resp = client.post("/api/providers/google/test")
+            assert resp.status_code == expected_status
+            body = resp.json()
+            assert body["ok"] is False
+            assert body["provider_id"] == "google"
+            assert body["model_count"] is None
+            assert body["error"]["code"] == expected_code
+            assert body["detail"] == body["error"]["message"]
+            assert google_secret not in resp.text
+
+        # Disabled provider -> 400 PROVIDER_DISABLED on /test and error on /models?refresh=true.
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "disabled-ant",
+                    "name": "Disabled Anthropic",
+                    "kind": "anthropic",
+                    "is_enabled": False,
+                },
+            ).status_code
+            == 201
+        )
+        disabled_test = client.post("/api/providers/disabled-ant/test")
+        assert disabled_test.status_code == 400
+        assert disabled_test.json()["ok"] is False
+        assert disabled_test.json()["error"]["code"] == "PROVIDER_DISABLED"
+
+        disabled_refresh = client.get("/api/providers/disabled-ant/models?refresh=true")
+        assert disabled_refresh.status_code == 200
+        assert disabled_refresh.json()["discovery_status"] == "error"
+        assert disabled_refresh.json()["error"]["code"] == "PROVIDER_DISABLED"
+
+        # Enabled key-required provider missing key in DB -> 400 on /test, 200 w/ manual fallback on /models.
+        con = sqlite3.connect(temp_db_paths["workbench_db"])
+        con.execute(
+            """
+            INSERT INTO provider_profiles (
+                id, name, kind, base_url, api_key, extra_headers_json,
+                default_model, is_enabled, created_at, updated_at
+            ) VALUES (
+                'no-key-openai', 'OpenAI Missing Key', 'openai', NULL, NULL, '{}',
+                NULL, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+            )
+            """
+        )
+        con.commit()
+        con.close()
+        assert (
+            client.post(
+                "/api/providers/no-key-openai/models",
+                json={"model_id": "manual-fallback"},
+            ).status_code
+            == 201
+        )
+        mk_models = client.get("/api/providers/no-key-openai/models?refresh=false")
+        assert mk_models.status_code == 200
+        assert mk_models.json()["discovery_status"] == "error"
+        assert mk_models.json()["error"]["code"] == "MISSING_API_KEY"
+        assert [m["model_id"] for m in mk_models.json()["models"]] == [
+            "manual-fallback"
+        ]
+
+        mk_test = client.post("/api/providers/no-key-openai/test")
+        assert mk_test.status_code == 400
+        assert mk_test.json()["ok"] is False
+        assert mk_test.json()["error"]["code"] == "MISSING_API_KEY"
