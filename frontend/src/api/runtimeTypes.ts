@@ -19,6 +19,328 @@ export type ProviderKind =
 
 export type SearchProvider = 'tavily' | 'brave' | 'serper' | 'exa'
 
+export const SEARCH_ERROR_CODES = [
+  'auth_error',
+  'quota_exceeded',
+  'network_error',
+  'missing_key',
+] as const
+
+export type SearchErrorCode = (typeof SEARCH_ERROR_CODES)[number]
+
+export interface SearchErrorPayload {
+  code: SearchErrorCode | string
+  provider?: string | null
+  status_code?: number | null
+  message: string
+  settings_url?: string | null
+}
+
+export type StageStatus = 'running' | 'done' | 'validating' | 'committing' | 'error'
+
+export interface StageEvent {
+  stage: string
+  label: string
+  status: StageStatus
+  detail?: string
+  timestamp: string
+  turn_id?: string
+  thread_id?: string
+}
+
+export interface ActiveRunInfo {
+  run_id: string
+  status: 'running' | string
+  current_stage: StageEvent | null
+  stages: StageEvent[]
+  started_at: string
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SessionStopResponse {
+  session_id: string
+  stopped: boolean
+  session_status: string
+  run_status: string | null
+}
+
+export interface ReadinessSubtopicRef {
+  id: string
+  title: string
+  topic_id?: string
+  topic_title?: string
+}
+
+export interface ReadinessResult {
+  ready: boolean
+  code: string | null
+  subject_id: string
+  subtopic_id?: string | null
+  topic_id?: string | null
+  topic_title?: string | null
+  missing_subtopics: ReadinessSubtopicRef[]
+  sibling_unpacked: Array<{ id: string; title: string }>
+}
+
+export interface KnowledgePackStatusItem {
+  subtopic_id: string
+  topic_id: string
+  topic_title: string
+  subtopic_title: string
+  has_active_pack: boolean
+  status: string
+  pack_id: string | null
+  active_revision: number | null
+  latest_revision: number
+  updated_at: string | null
+  claim_count: number
+  valid_until: string | null
+}
+
+export interface KnowledgePackListResponse {
+  subject_id: string
+  total_subtopics: number
+  packed_count: number
+  missing_count: number
+  items: KnowledgePackStatusItem[]
+}
+
+export interface KnowledgePackLocator {
+  source_id?: string
+  section?: string
+  url?: string
+  quote?: string
+  [key: string]: unknown
+}
+
+export interface KnowledgePackClaim {
+  claim_id: string
+  statement: string
+  claim_type: string
+  scope?: Record<string, unknown>
+  source_ids: string[]
+  locators: Array<KnowledgePackLocator | string>
+  outcome?: string
+  [key: string]: unknown
+}
+
+export interface KnowledgePackMisconception {
+  misconception_id?: string
+  misconception: string
+  correction: string
+  claim_ids?: string[]
+  source_ids?: string[]
+  [key: string]: unknown
+}
+
+export interface KnowledgePackRevisionSummary {
+  revision: number
+  revision_id: string
+  content_digest: string
+  status: string
+  author: string | null
+  valid_until: string | null
+  created_at: string
+  reviewed_at: string | null
+  published_at: string | null
+  superseded_at: string | null
+}
+
+export interface KnowledgePackDraft {
+  pack_id?: string
+  subtopic_id: string
+  title: string
+  version_scope?: string
+  valid_until?: string | null
+  outcomes?: Record<string, string> | string[]
+  sources?: Array<string | CandidateSource>
+  claims: KnowledgePackClaim[]
+  misconceptions?: KnowledgePackMisconception[]
+  [key: string]: unknown
+}
+
+export interface KnowledgePackDetailResponse {
+  pack_id: string
+  subject_id: string
+  subtopic_id: string
+  status: string
+  active_revision: number | null
+  latest_revision: number
+  revision: number
+  revision_id: string
+  content_digest: string
+  author: string | null
+  valid_until: string | null
+  created_at: string
+  updated_at: string
+  pack: KnowledgePackDraft
+  claims: KnowledgePackClaim[]
+  dependencies: Array<Record<string, unknown>>
+  revisions: KnowledgePackRevisionSummary[]
+}
+
+export interface CandidateSource {
+  id: string
+  title?: string
+  url?: string | null
+  snippet?: string
+  authority_type?: string
+  evidence_quality?: string
+  status?: string
+  [key: string]: unknown
+}
+
+export interface ResearchPackReviewPayload {
+  kind: 'research_pack_review'
+  subject_id: string
+  topic_id?: string | null
+  topic_title?: string | null
+  target_subtopic_ids: string[]
+  packs: KnowledgePackDraft[]
+  sources: CandidateSource[]
+  search_errors: SearchErrorPayload[]
+  validation_errors: string[]
+}
+
+export interface OnboardingQuestion {
+  field: string
+  question: string
+}
+
+export interface OnboardingQuestionsPayload {
+  kind: 'curriculum_onboarding_questions'
+  missing_fields: string[]
+  questions: OnboardingQuestion[]
+  prompt: string
+  collected: {
+    goal?: unknown
+    milestones?: unknown
+    cadence?: unknown
+  }
+}
+
+export interface OnboardingSubtopicDraft {
+  id: string
+  title: string
+  description?: string
+  order_index?: number
+  tier?: string
+  outcomes?: Record<string, string>
+  prerequisites?: string[]
+  source_ids?: string[]
+}
+
+export interface OnboardingTopicDraft {
+  id: string
+  title: string
+  description?: string
+  order_index?: number
+  subtopics: OnboardingSubtopicDraft[]
+}
+
+export interface OnboardingSubjectDraft {
+  id?: string
+  title?: string
+  description?: string
+  goal?: {
+    purpose?: string
+    urgency?: string
+    target_depth?: string
+    target_date?: string | null
+    coaching_profile?: string
+  }
+  cadence?: {
+    frequency?: string
+    target_session_minutes?: number
+    days_between_nudges?: number
+    preferred_days?: string[]
+  }
+  milestones?: Array<{
+    id?: string
+    label?: string
+    description?: string
+    default_level?: number
+  }>
+  [key: string]: unknown
+}
+
+export interface CurriculumOnboardingReviewPayload {
+  kind: 'curriculum_onboarding_review'
+  subject: OnboardingSubjectDraft
+  topics: OnboardingTopicDraft[]
+  sources: CandidateSource[]
+  search_errors: SearchErrorPayload[]
+  validation_errors: string[]
+}
+
+export interface OnboardingStreamRequest {
+  thread_id?: string
+  prompt: string
+  goal?: string | Record<string, unknown> | null
+  milestones?: string | Array<Record<string, unknown>> | string[] | null
+  cadence?: string | Record<string, unknown> | null
+  use_web_search?: boolean
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface OnboardingResumeRequest {
+  thread_id: string
+  interrupt_id?: string | null
+  value: unknown
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface OnboardingStateResponse {
+  thread_id: string
+  has_pending_interrupt: boolean
+  pending_interrupt: PendingInterrupt | null
+  created_subject_id: string | null
+  cancelled: boolean
+  summary: string | null
+  search_errors: SearchErrorPayload[]
+  validation_errors: string[]
+}
+
+export interface OnboardingFinalEventData {
+  thread_id: string
+  created_subject_id: string | null
+  cancelled: boolean
+  summary: string | null
+  subject: OnboardingSubjectDraft | null
+  search_errors: SearchErrorPayload[]
+  validation_errors: string[]
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface OnboardingDoneEventData {
+  thread_id: string
+  interrupted: boolean
+  aborted: boolean
+  created_subject_id: string | null
+}
+
+export type OnboardingStreamEvent =
+  | { type: 'stage'; data: StageEvent }
+  | { type: 'token'; data: { text: string; thread_id: string } }
+  | { type: 'thinking'; data: { text: string; thread_id: string } }
+  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
+  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
+  | { type: 'interrupt'; data: { interrupt_id: string | null; payload: unknown; thread_id: string } }
+  | { type: 'final'; data: OnboardingFinalEventData }
+  | { type: 'done'; data: OnboardingDoneEventData }
+  | { type: 'error'; data: ChatErrorEventData }
+
+export interface ResearchBatchContext {
+  topicId?: string
+  topicTitle?: string
+  subtopicIds?: string[]
+  localPaths?: string[]
+}
+
 export interface ProviderOut {
   id: string
   name: string
@@ -69,6 +391,7 @@ export interface SearchSettingsOut {
   has_key: boolean
   api_key_masked: string | null
   is_enabled: boolean
+  fallback_enabled: boolean
   updated_at: string
 }
 
@@ -77,6 +400,7 @@ export interface SearchSettingsUpdate {
   base_url?: string | null
   api_key?: string | null
   is_enabled?: boolean
+  fallback_enabled?: boolean
 }
 
 export interface SearchTestRequest {
@@ -171,6 +495,9 @@ export interface SessionTurnsResponse {
   turns: SessionTurnOut[]
   has_pending_interrupt: boolean
   pending_interrupt: PendingInterrupt | null
+  session_status?: 'active' | 'paused' | 'closed' | string
+  active_run?: ActiveRunInfo | null
+  stalled_at?: string[]
 }
 
 export interface ChatStreamRequest {
@@ -178,6 +505,10 @@ export interface ChatStreamRequest {
   message: string
   provider_id?: string | null
   model_id?: string | null
+  topic_id?: string | null
+  subtopic_ids?: string[] | null
+  local_paths?: string[] | null
+  resume_checkpoint?: boolean
 }
 
 export interface ChatResumeRequest {
@@ -248,6 +579,7 @@ export interface ChatErrorEventData {
 }
 
 export type ChatStreamEvent =
+  | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: ChatTokenEventData }
   | { type: 'thinking'; data: ChatThinkingEventData }
   | { type: 'tool:start'; data: ChatToolStartEventData }

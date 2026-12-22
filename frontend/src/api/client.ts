@@ -1,5 +1,9 @@
 import type {
+  KnowledgePackDetailResponse,
+  KnowledgePackDraft,
+  KnowledgePackListResponse,
   ManualModelCreate,
+  OnboardingStateResponse,
   ProviderCreate,
   ProviderModelOut,
   ProviderModelsPreviewRequest,
@@ -7,10 +11,12 @@ import type {
   ProviderOut,
   ProviderTestResult,
   ProviderUpdate,
+  ReadinessResult,
   SearchSettingsOut,
   SearchSettingsUpdate,
   SearchTestRequest,
   SearchTestResult,
+  SessionStopResponse,
   SessionTurnsResponse,
 } from './runtimeTypes'
 import type {
@@ -51,11 +57,19 @@ export class ApiError extends Error {
   readonly code?: string
   readonly providerId?: string | null
   readonly field?: string | null
+  readonly readiness?: ReadinessResult
+  readonly validationErrors?: string[]
 
   constructor(
     status: number,
     detail: string,
-    meta: { code?: string; providerId?: string | null; field?: string | null } = {},
+    meta: {
+      code?: string
+      providerId?: string | null
+      field?: string | null
+      readiness?: ReadinessResult
+      validationErrors?: string[]
+    } = {},
   ) {
     super(detail)
     this.name = 'ApiError'
@@ -64,6 +78,8 @@ export class ApiError extends Error {
     this.code = meta.code
     this.providerId = meta.providerId
     this.field = meta.field
+    this.readiness = meta.readiness
+    this.validationErrors = meta.validationErrors
   }
 }
 
@@ -71,21 +87,31 @@ function extractErrorMeta(body: unknown): {
   code?: string
   providerId?: string | null
   field?: string | null
+  readiness?: ReadinessResult
+  validationErrors?: string[]
 } {
-  if (!body || typeof body !== 'object' || !('error' in body)) return {}
-  const err = (body as { error?: unknown }).error
-  if (!err || typeof err !== 'object') return {}
-  const record = err as Record<string, unknown>
+  if (!body || typeof body !== 'object') return {}
+  const top = body as Record<string, unknown>
+  const err = top.error && typeof top.error === 'object' ? (top.error as Record<string, unknown>) : null
+  const readiness =
+    top.readiness && typeof top.readiness === 'object'
+      ? (top.readiness as ReadinessResult)
+      : undefined
+  const rawValidationErrors = Array.isArray(top.validation_errors)
+    ? top.validation_errors.filter((v): v is string => typeof v === 'string')
+    : undefined
   return {
-    code: typeof record.code === 'string' ? record.code : undefined,
+    code: err && typeof err.code === 'string' ? err.code : undefined,
     providerId:
-      typeof record.provider_id === 'string' || record.provider_id === null
-        ? (record.provider_id as string | null)
+      err && (typeof err.provider_id === 'string' || err.provider_id === null)
+        ? (err.provider_id as string | null)
         : undefined,
     field:
-      typeof record.field === 'string' || record.field === null
-        ? (record.field as string | null)
+      err && (typeof err.field === 'string' || err.field === null)
+        ? (err.field as string | null)
         : undefined,
+    readiness,
+    validationErrors: rawValidationErrors,
   }
 }
 
@@ -413,6 +439,11 @@ export const api = {
         method: 'POST',
       })
     },
+    stop(sessionId: string): Promise<SessionStopResponse> {
+      return request<SessionStopResponse>(`/api/sessions/${enc(sessionId)}/stop`, {
+        method: 'POST',
+      })
+    },
     turns(sessionId: string, signal?: AbortSignal): Promise<SessionTurnsResponse> {
       return request<SessionTurnsResponse>(`/api/sessions/${enc(sessionId)}/turns`, {
         signal,
@@ -503,6 +534,59 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       })
+    },
+  },
+
+  knowledgePacks: {
+    list(subjectId: string, signal?: AbortSignal): Promise<KnowledgePackListResponse> {
+      return request<KnowledgePackListResponse>(
+        `/api/subjects/${enc(subjectId)}/knowledge-packs`,
+        { signal },
+      )
+    },
+    get(
+      subjectId: string,
+      subtopicId: string,
+      signal?: AbortSignal,
+    ): Promise<KnowledgePackDetailResponse> {
+      return request<KnowledgePackDetailResponse>(
+        `/api/subjects/${enc(subjectId)}/knowledge-packs/${enc(subtopicId)}`,
+        { signal },
+      )
+    },
+    update(
+      subjectId: string,
+      subtopicId: string,
+      payload: KnowledgePackDraft,
+    ): Promise<KnowledgePackDetailResponse> {
+      return request<KnowledgePackDetailResponse>(
+        `/api/subjects/${enc(subjectId)}/knowledge-packs/${enc(subtopicId)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    readiness(
+      subjectId: string,
+      mode: string,
+      targets: string[] = [],
+      signal?: AbortSignal,
+    ): Promise<ReadinessResult> {
+      const search = new URLSearchParams({ mode })
+      for (const target of targets) {
+        search.append('target', target)
+      }
+      return request<ReadinessResult>(
+        `/api/subjects/${enc(subjectId)}/readiness?${search.toString()}`,
+        { signal },
+      )
+    },
+  },
+
+  onboarding: {
+    getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
+      return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
     },
   },
 }

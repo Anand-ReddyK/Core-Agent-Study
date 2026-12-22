@@ -7,7 +7,12 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from app.db import dump_json, load_json
-from app.domain.providers import ProviderRecord, get_provider_record
+from app.domain.providers import (
+    ProviderRecord,
+    get_provider_record,
+    list_provider_records,
+    validate_usable_provider,
+)
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver, build_chat_graph
 
@@ -28,20 +33,120 @@ def require_provider(db_path: Path, provider_id: str) -> ProviderRecord:
     return provider
 
 
+def resolve_provider_and_model(
+    db_path: Path,
+    *,
+    requested_provider_id: str | None,
+    requested_model_id: str | None,
+    fallback_provider_id: str | None = None,
+    fallback_model_id: str | None = None,
+    allow_first_enabled: bool = False,
+) -> tuple[ProviderRecord, str]:
+    req_prov = (requested_provider_id or "").strip() or None
+    fb_prov = (fallback_provider_id or "").strip() or None
+    provider_id = req_prov if req_prov is not None else fb_prov
+
+    if provider_id:
+        provider = validate_usable_provider(
+            get_provider_record(db_path, provider_id),
+            provider_id=provider_id,
+        )
+    elif allow_first_enabled:
+        enabled = [rec for rec in list_provider_records(db_path) if rec.is_enabled]
+        if not enabled:
+            raise ApiProblem(
+                400,
+                "PROVIDER_NOT_FOUND",
+                "No enabled provider is configured. Add a provider in Settings.",
+                field="provider_id",
+            )
+        provider = validate_usable_provider(enabled[0], provider_id=enabled[0].id)
+    else:
+        raise ApiProblem(
+            400,
+            "PROVIDER_NOT_FOUND",
+            "No provider is selected for this session. Choose a provider in the Model Picker.",
+            field="provider_id",
+        )
+
+    req_model = (requested_model_id or "").strip() or None
+    if req_model is not None:
+        model_id = req_model
+    elif (req_prov is None or req_prov == fb_prov) and (fallback_model_id or "").strip():
+        model_id = (fallback_model_id or "").strip()
+    else:
+        model_id = (provider.default_model or "").strip()
+
+    if not model_id:
+        raise ApiProblem(
+            400,
+            "MODEL_NOT_SPECIFIED",
+            f"No model specified for provider '{provider.id}'. Select a model in the Model Picker.",
+            provider_id=provider.id,
+            field="model_id",
+        )
+
+    return provider, model_id
+
+
+def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
+    def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
+        provider = validate_usable_provider(
+            get_provider_record(db_path, provider_id),
+            provider_id=provider_id,
+        )
+        factory = getattr(request.app.state, "model_factory", None)
+        if factory is not None:
+            return factory(provider, model_id, session_id=session_id)
+        from app.runtime.model_factory import build_chat_model
+
+        return build_chat_model(provider, model_id, session_id=session_id)
+
+    return resolve
+
+
+def get_allowed_doc_roots(request: Request) -> tuple[Path, ...]:
+    override = getattr(request.app.state, "allowed_doc_roots", None)
+    if override is not None:
+        return tuple(Path(p).expanduser().resolve() for p in override)
+    settings = getattr(request.app.state, "settings", None)
+    if settings is not None and getattr(settings, "allowed_doc_roots", None):
+        return tuple(settings.allowed_doc_roots)
+    return ()
+
+
 def build_request_graph(
     request: Request,
     *,
     model_resolver: ModelResolver | None = None,
     require_checkpointer: bool = True,
+    mode: str | None = None,
+    db_path: Path | None = None,
 ) -> Any | None:
     checkpointer = getattr(request.app.state, "checkpointer", None)
     if checkpointer is None:
         if require_checkpointer:
             raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
         return None
-    graph_builder = getattr(request.app.state, "chat_graph_builder", None) or build_chat_graph
+    override_builder = getattr(request.app.state, "chat_graph_builder", None)
+    if override_builder is not None:
+        tools = getattr(request.app.state, "chat_tools", None) or []
+        return override_builder(checkpointer, model_resolver=model_resolver, tools=tools)
+    if mode == "research":
+        from app.runtime.research_graph import build_research_graph
+
+        resolved_db = db_path or get_db_path(request)
+        http_transport = getattr(request.app.state, "http_transport", None)
+        allowed_roots = get_allowed_doc_roots(request)
+        return build_research_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+            http_transport=http_transport,
+            allowed_roots=allowed_roots,
+        )
     tools = getattr(request.app.state, "chat_tools", None) or []
-    return graph_builder(checkpointer, model_resolver=model_resolver, tools=tools)
+    return build_chat_graph(checkpointer, model_resolver=model_resolver, tools=tools)
 
 
 def canonical_term_key(term: str) -> str:
@@ -56,10 +161,13 @@ __all__ = [
     "dump_json",
     "ensure_subject_exists",
     "ensure_subtopic_in_subject",
+    "get_allowed_doc_roots",
     "get_db_path",
     "load_json",
+    "make_model_resolver",
     "replace_list_rows",
     "require_provider",
+    "resolve_provider_and_model",
     "validate_subject_sources",
 ]
 

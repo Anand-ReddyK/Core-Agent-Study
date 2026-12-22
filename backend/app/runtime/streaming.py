@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import closing
 from datetime import date, datetime
 import json
@@ -12,10 +12,12 @@ from typing import Any
 import uuid
 
 import httpx
+from langchain_core.callbacks.manager import adispatch_custom_event
 
 from app.db import connect_db, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
+from app.runtime._llm_json import extract_text_content
 
 OPEN_THINK_TAG = "<think>"
 CLOSE_THINK_TAG = "</think>"
@@ -24,6 +26,54 @@ CLOSE_THINK_TAG = "</think>"
 def format_sse(event: str, data: dict[str, Any]) -> str:
     """Format a normalized Server-Sent Event frame with UTF-8 JSON payload."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def emit_stage(
+    stage: str,
+    label: str,
+    status: str,
+    detail: str | None = None,
+) -> None:
+    """Emit a normalized custom stage event (no-op outside runnable context)."""
+    payload: dict[str, Any] = {
+        "stage": stage,
+        "label": label,
+        "status": status,
+        "timestamp": utc_now_iso(),
+    }
+    if detail is not None:
+        payload["detail"] = detail
+    try:
+        await adispatch_custom_event("stage", payload)
+    except RuntimeError:
+        return
+
+
+async def emit_tool_activity(
+    *,
+    phase: str,
+    call_id: str,
+    name: str,
+    input_data: Any = None,
+    output_data: Any = None,
+    status: str | None = None,
+) -> None:
+    """Emit a normalized custom tool_activity event (no-op outside runnable context)."""
+    payload: dict[str, Any] = {
+        "phase": phase,
+        "call_id": call_id,
+        "name": name,
+    }
+    if input_data is not None:
+        payload["input"] = _to_json_safe(input_data)
+    if output_data is not None:
+        payload["output"] = _to_json_safe(output_data)
+    if status is not None:
+        payload["status"] = status
+    try:
+        await adispatch_custom_event("tool_activity", payload)
+    except RuntimeError:
+        return
 
 
 def _split_partial_tag(buffer: str, tag: str) -> tuple[str, str]:
@@ -377,42 +427,83 @@ def _collect_tool_calls(
     return items
 
 
+def _extract_trailing_ai_text(
+    state_snapshot: Any,
+    pre_msg_count: int,
+) -> str:
+    """Return text of a newly appended trailing AIMessage (e.g. from a non-LLM node)."""
+    values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        return ""
+    messages = values.get("messages")
+    if not isinstance(messages, list) or len(messages) <= pre_msg_count:
+        return ""
+    last = messages[-1]
+    msg_type = str(getattr(last, "type", "") or "").lower()
+    role = str(getattr(last, "role", "") or "").lower() if not msg_type else ""
+    if msg_type != "ai" and role != "assistant":
+        return ""
+    return extract_text_content(last).strip()
+
+
 async def stream_graph_events(
     graph: Any,
     graph_input: Any,
     config: dict[str, Any],
     *,
-    db_path: Path,
-    session_id: str,
+    db_path: Path | None = None,
+    session_id: str | None = None,
     thread_id: str,
     provider_id: str | None,
     model_id: str | None,
     turn_id: str | None = None,
     secrets: Iterable[str | None] = (),
+    final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
+    done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
 ) -> AsyncIterator[str]:
-    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
+    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
+
+    When session_id is None (non-session workflows such as onboarding), turn persistence
+    is skipped and SSE frames carry thread_id instead of turn_id.
+    """
+    persist_turns = bool(session_id and db_path is not None)
     assistant_turn_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    frame_scope = (
+        {"turn_id": assistant_turn_id} if session_id is not None else {"thread_id": thread_id}
+    )
     sanitizer = ThinkTagSanitizer()
     content_parts: list[str] = []
     thinking_parts: list[str] = []
     tool_order: list[str] = []
     tool_calls_by_id: dict[str, dict[str, Any]] = {}
     artifacts: list[dict[str, Any]] = []
+    stages: list[dict[str, Any]] = []
+    stage_index_by_key: dict[str, int] = {}
+    current_stage: dict[str, Any] | None = None
     streamed_run_ids: set[str] = set()
+
+    pre_msg_count = 0
+    try:
+        pre_snapshot = await graph.aget_state(config)
+        pre_values = getattr(pre_snapshot, "values", None)
+        if isinstance(pre_values, dict) and isinstance(pre_values.get("messages"), list):
+            pre_msg_count = len(pre_values["messages"])
+    except Exception:
+        pre_msg_count = 0
 
     def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[str]:
         frames: list[str] = []
         if think_raw:
             thinking_parts.append(think_raw)
-            frames.append(format_sse("thinking", {"text": think_raw, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("thinking", {"text": think_raw, **frame_scope}))
         if text_raw:
             clean_text, inline_think = sanitizer.feed(text_raw)
             if inline_think:
                 thinking_parts.append(inline_think)
-                frames.append(format_sse("thinking", {"text": inline_think, "turn_id": assistant_turn_id}))
+                frames.append(format_sse("thinking", {"text": inline_think, **frame_scope}))
             if clean_text:
                 content_parts.append(clean_text)
-                frames.append(format_sse("token", {"text": clean_text, "turn_id": assistant_turn_id}))
+                frames.append(format_sse("token", {"text": clean_text, **frame_scope}))
         return frames
 
     def _flush_sanitizer() -> list[str]:
@@ -420,27 +511,48 @@ async def stream_graph_events(
         clean_tail, think_tail = sanitizer.flush()
         if think_tail:
             thinking_parts.append(think_tail)
-            frames.append(format_sse("thinking", {"text": think_tail, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("thinking", {"text": think_tail, **frame_scope}))
         if clean_tail:
             content_parts.append(clean_tail)
-            frames.append(format_sse("token", {"text": clean_tail, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("token", {"text": clean_tail, **frame_scope}))
         return frames
 
     completed = False
+
+    def _active_stage_info() -> dict[str, Any] | None:
+        if current_stage is not None and current_stage.get("status") == "running":
+            return current_stage
+        for entry in reversed(stages):
+            if entry.get("status") == "running":
+                return entry
+        return current_stage or (stages[-1] if stages else None)
 
     def _build_metadata(**extra: Any) -> dict[str, Any]:
         meta: dict[str, Any] = {}
         if artifacts:
             meta["artifacts"] = artifacts
+        if stages:
+            meta["stages"] = [dict(s) for s in stages]
         meta.update(extra)
         return meta
 
-    async def _persist_aborted_turn(**extra_metadata: Any) -> None:
+    async def _persist_aborted_turn(
+        *,
+        fallback_content: str | None = None,
+        force_persist: bool = False,
+        **extra_metadata: Any,
+    ) -> None:
+        if not persist_turns or db_path is None or session_id is None:
+            return
         _flush_sanitizer()
         partial_content = "".join(content_parts)
         partial_thinking = "".join(thinking_parts) or None
         partial_tools = _collect_tool_calls(tool_order, tool_calls_by_id, mark_running_aborted=True)
-        if partial_content or partial_thinking or partial_tools or artifacts:
+        if not partial_content and fallback_content is not None and (
+            force_persist or stages or partial_thinking or partial_tools or artifacts
+        ):
+            partial_content = fallback_content
+        if partial_content or partial_thinking or partial_tools or artifacts or stages:
             await asyncio.shield(
                 asyncio.to_thread(
                     append_session_turn,
@@ -456,6 +568,18 @@ async def stream_graph_events(
                     turn_id=assistant_turn_id,
                 )
             )
+
+    def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> str:
+        payload: dict[str, Any] = {
+            "thread_id": thread_id,
+            "interrupted": interrupted,
+            "aborted": aborted,
+        }
+        if session_id is not None:
+            payload["session_id"] = session_id
+        if done_extra_builder is not None:
+            payload.update(done_extra_builder(state_snapshot, interrupted))
+        return format_sse("done", payload)
 
     try:
         async for event in graph.astream_events(graph_input, config=config, version="v2"):
@@ -497,7 +621,7 @@ async def stream_graph_events(
                         "call_id": call_id,
                         "name": name,
                         "input": safe_input,
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
 
@@ -525,13 +649,81 @@ async def stream_graph_events(
                         "name": name,
                         "output": safe_output,
                         "status": status,
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
                 artifact = _extract_artifact(raw_output)
-                if artifact is not None:
+                if artifact is not None and session_id is not None:
                     artifacts.append(artifact)
-                    yield format_sse("artifact", {**artifact, "turn_id": assistant_turn_id})
+                    yield format_sse("artifact", {**artifact, **frame_scope})
+
+            elif kind == "on_custom_event":
+                custom_name = str(event.get("name") or "")
+                if custom_name == "stage" and isinstance(data, dict):
+                    stage_key = str(data.get("stage") or "").strip()
+                    if stage_key:
+                        stage_record: dict[str, Any] = {
+                            "stage": stage_key,
+                            "label": str(data.get("label") or stage_key),
+                            "status": str(data.get("status") or "running"),
+                            "timestamp": str(data.get("timestamp") or utc_now_iso()),
+                        }
+                        if data.get("detail") is not None:
+                            stage_record["detail"] = str(data["detail"])
+                        if stage_key in stage_index_by_key:
+                            stages[stage_index_by_key[stage_key]] = stage_record
+                        else:
+                            stage_index_by_key[stage_key] = len(stages)
+                            stages.append(stage_record)
+                        current_stage = stage_record
+                        yield format_sse("stage", {**stage_record, **frame_scope})
+                elif custom_name == "tool_activity" and isinstance(data, dict):
+                    phase = str(data.get("phase") or "").strip().lower()
+                    call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")
+                    tool_name = str(data.get("name") or "tool")
+                    if phase == "start":
+                        safe_input = _to_json_safe(data.get("input"))
+                        tool_calls_by_id[call_id] = {
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "input": safe_input,
+                            "status": "running",
+                        }
+                        if call_id not in tool_order:
+                            tool_order.append(call_id)
+                        yield format_sse(
+                            "tool:start",
+                            {
+                                "call_id": call_id,
+                                "name": tool_name,
+                                "input": safe_input,
+                                **frame_scope,
+                            },
+                        )
+                    elif phase == "end":
+                        status = str(data.get("status") or "ok")
+                        safe_output = _to_json_safe(data.get("output"))
+                        if status == "error":
+                            safe_output = _redact_value(safe_output, secrets)
+                        if call_id not in tool_calls_by_id:
+                            tool_calls_by_id[call_id] = {
+                                "call_id": call_id,
+                                "name": tool_name,
+                                "input": None,
+                            }
+                            tool_order.append(call_id)
+                        tool_calls_by_id[call_id]["output"] = safe_output
+                        tool_calls_by_id[call_id]["status"] = status
+                        yield format_sse(
+                            "tool:end",
+                            {
+                                "call_id": call_id,
+                                "name": tool_name,
+                                "output": safe_output,
+                                "status": status,
+                                **frame_scope,
+                            },
+                        )
 
             elif kind == "on_tool_error":
                 call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
@@ -554,7 +746,7 @@ async def stream_graph_events(
                         "name": name,
                         "output": safe_err,
                         "status": "error",
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
 
@@ -568,84 +760,94 @@ async def stream_graph_events(
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
 
         if pending is not None:
-            if final_content or final_thinking or final_tools or artifacts:
-                await asyncio.to_thread(
-                    append_session_turn,
-                    db_path,
-                    session_id=session_id,
-                    role="assistant",
-                    content=final_content,
-                    thinking=final_thinking,
-                    tool_calls=final_tools,
-                    provider_id=provider_id,
-                    model_id=model_id,
-                    metadata=_build_metadata(interrupted=True, interrupt=pending),
-                    turn_id=assistant_turn_id,
-                )
-            yield format_sse("interrupt", {**pending, "turn_id": assistant_turn_id})
-            yield format_sse(
-                "done",
-                {
-                    "session_id": session_id,
-                    "thread_id": thread_id,
-                    "interrupted": True,
-                    "aborted": False,
-                },
-            )
+            if persist_turns and db_path is not None and session_id is not None:
+                if final_content or final_thinking or final_tools or artifacts or stages:
+                    await asyncio.to_thread(
+                        append_session_turn,
+                        db_path,
+                        session_id=session_id,
+                        role="assistant",
+                        content=final_content,
+                        thinking=final_thinking,
+                        tool_calls=final_tools,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        metadata=_build_metadata(interrupted=True, interrupt=pending),
+                        turn_id=assistant_turn_id,
+                    )
+            yield format_sse("interrupt", {**pending, **frame_scope})
+            yield _done_frame(state_snapshot, interrupted=True)
             completed = True
             return
 
-        turn_out = await asyncio.to_thread(
-            append_session_turn,
-            db_path,
-            session_id=session_id,
-            role="assistant",
-            content=final_content,
-            thinking=final_thinking,
-            tool_calls=final_tools,
-            provider_id=provider_id,
-            model_id=model_id,
-            metadata=_build_metadata(),
-            turn_id=assistant_turn_id,
-        )
-        yield format_sse(
-            "final",
-            {
-                "turn": turn_out,
-                "provider_id": provider_id,
-                "model_id": model_id,
-                "thread_id": thread_id,
-            },
-        )
-        yield format_sse(
-            "done",
-            {
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "interrupted": False,
-                "aborted": False,
-            },
-        )
+        if not final_content:
+            trailing_text = _extract_trailing_ai_text(state_snapshot, pre_msg_count)
+            if trailing_text:
+                content_parts.append(trailing_text)
+                final_content = trailing_text
+                yield format_sse("token", {"text": trailing_text, **frame_scope})
+
+        if final_payload_builder is not None:
+            yield format_sse("final", final_payload_builder(state_snapshot))
+        elif persist_turns and db_path is not None and session_id is not None:
+            turn_out = await asyncio.to_thread(
+                append_session_turn,
+                db_path,
+                session_id=session_id,
+                role="assistant",
+                content=final_content,
+                thinking=final_thinking,
+                tool_calls=final_tools,
+                provider_id=provider_id,
+                model_id=model_id,
+                metadata=_build_metadata(),
+                turn_id=assistant_turn_id,
+            )
+            yield format_sse(
+                "final",
+                {
+                    "turn": turn_out,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "thread_id": thread_id,
+                },
+            )
+
+        yield _done_frame(state_snapshot, interrupted=False)
         completed = True
 
     except Exception as exc:
         completed = True
         code, message = map_stream_error(exc, secrets=secrets)
-        await _persist_aborted_turn(error_code=code)
+        stopped_stage = _active_stage_info()
+        extra_meta: dict[str, Any] = {"error_code": code}
+        if stopped_stage is not None:
+            extra_meta["stopped_at_stage"] = stopped_stage["stage"]
+            fallback_msg = f"Failed during {stopped_stage['label']}: {message}"
+        else:
+            fallback_msg = f"Failed: {message}"
+        await _persist_aborted_turn(
+            fallback_content=fallback_msg,
+            force_persist=True,
+            **extra_meta,
+        )
         yield format_sse(
             "error",
             {"code": code, "message": message, "detail": message},
         )
-        yield format_sse(
-            "done",
-            {
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "interrupted": False,
-                "aborted": False,
-            },
-        )
+        yield _done_frame(None, interrupted=False)
 
     finally:
         if not completed:
-            await _persist_aborted_turn()
+            stopped_stage = _active_stage_info()
+            extra_meta = {}
+            if stopped_stage is not None:
+                extra_meta["stopped_at_stage"] = stopped_stage["stage"]
+                fallback_msg = f"Stopped during {stopped_stage['label']}."
+            else:
+                fallback_msg = "Stopped before completion."
+            await _persist_aborted_turn(
+                fallback_content=fallback_msg,
+                force_persist=True,
+                **extra_meta,
+            )

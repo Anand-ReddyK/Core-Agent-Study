@@ -135,7 +135,51 @@ export function splitCommaList(value: string): string[] {
     .filter(Boolean)
 }
 
+export function safeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export function isSafeHttpUrl(url: string | null | undefined): boolean {
-  if (!url) return false
-  return /^https?:\/\//i.test(url.trim())
+  return safeHttpUrl(url) !== null
+}
+
+export function outcomesToLines(
+  outcomes: Record<string, string> | string[] | undefined,
+): string {
+  if (!outcomes) return ''
+  if (Array.isArray(outcomes)) return outcomes.join('\n')
+  return Object.entries(outcomes)
+    .map(([k, v]) => (v ? `${k}: ${v}` : k))
+    .join('\n')
+}
+
+export function linesToOutcomes(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const lines = raw.split('\n')
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim()
+    if (!line) return
+    const colonIdx = line.indexOf(':')
+    if (colonIdx > 0) {
+      const key = line.slice(0, colonIdx).trim()
+      const val = line.slice(colonIdx + 1).trim()
+      if (key) {
+        out[key] = val
+        return
+      }
+    }
+    out[`o${idx + 1}`] = line
+  })
+  return out
 }

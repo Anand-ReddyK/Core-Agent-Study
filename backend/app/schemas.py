@@ -9,6 +9,7 @@ from app.domain.providers import SLUG_PATTERN, validate_http_url
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
 SessionStatus = Literal["active", "paused", "closed"]
+SessionMode = Literal["learn", "research", "revise", "interview", "study"]
 AuthorityType = Literal[
     "primary_documentation",
     "primary_standard",
@@ -531,22 +532,49 @@ class SourceResponse(BaseModel):
 class SessionCreate(BaseModel):
     id: str | None = None
     subject_id: str = Field(min_length=1)
-    mode: str = Field(min_length=1, max_length=64)
+    mode: SessionMode
     targets: list[str] = Field(default_factory=list)
     provider_id: str | None = None
     model_id: str | None = None
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
 
 class SessionUpdate(BaseModel):
-    mode: str | None = Field(default=None, min_length=1, max_length=64)
+    mode: SessionMode | None = None
     targets: list[str] | None = None
     summary: str | None = None
     provider_id: str | None = None
     model_id: str | None = None
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
     @model_validator(mode="after")
     def _no_nulls(self) -> "SessionUpdate":
         return _reject_explicit_nulls(self, ("mode", "targets"))
+
+
+class ActiveRunOut(BaseModel):
+    run_id: str
+    status: str
+    current_stage: dict[str, Any] | None = None
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    started_at: str
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class SessionStopResponse(BaseModel):
+    session_id: str
+    stopped: bool
+    session_status: str
+    run_status: str | None = None
 
 
 class SessionResponse(BaseModel):
@@ -564,6 +592,8 @@ class SessionResponse(BaseModel):
     active_seconds: float
     wall_seconds: float
     summary: str | None
+    is_running: bool = False
+    active_stage: str | None = None
     created_at: str
     updated_at: str
 
@@ -585,9 +615,12 @@ class SessionTurnOut(BaseModel):
 class SessionTurnsResponse(BaseModel):
     session_id: str
     thread_id: str | None = None
+    session_status: str = "active"
     turns: list[SessionTurnOut]
     has_pending_interrupt: bool = False
     pending_interrupt: dict[str, Any] | None = None
+    active_run: ActiveRunOut | None = None
+    stalled_at: list[str] = Field(default_factory=list)
 
 
 class ChatStreamRequest(BaseModel):
@@ -595,6 +628,10 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(min_length=1)
     provider_id: str | None = None
     model_id: str | None = None
+    topic_id: str | None = None
+    subtopic_ids: list[str] | None = None
+    local_paths: list[str] | None = None
+    resume_checkpoint: bool = False
 
 
 class ChatResumeRequest(BaseModel):
@@ -602,3 +639,35 @@ class ChatResumeRequest(BaseModel):
     value: Any
     provider_id: str | None = None
     model_id: str | None = None
+
+
+# --- Onboarding ---
+
+class OnboardingStreamRequest(BaseModel):
+    thread_id: str | None = None
+    prompt: str = Field(min_length=1)
+    goal: str | dict[str, Any] | None = None
+    milestones: str | list[dict[str, Any]] | list[str] | None = None
+    cadence: str | dict[str, Any] | None = None
+    use_web_search: bool = False
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class OnboardingResumeRequest(BaseModel):
+    thread_id: str = Field(min_length=1)
+    interrupt_id: str | None = None
+    value: Any
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class OnboardingStateResponse(BaseModel):
+    thread_id: str
+    has_pending_interrupt: bool = False
+    pending_interrupt: dict[str, Any] | None = None
+    created_subject_id: str | None = None
+    cancelled: bool = False
+    summary: str | None = None
+    search_errors: list[dict[str, Any]] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)

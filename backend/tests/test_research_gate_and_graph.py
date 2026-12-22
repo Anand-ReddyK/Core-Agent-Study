@@ -1,0 +1,903 @@
+"""HTTP/SSE + Resume tests for the Knowledge Pack gate, pack REST API, and research batch graph."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import closing
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi.testclient import TestClient
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from pydantic import Field
+
+from app.db import connect_db
+from app.main import create_app
+
+
+def _seed_subject_with_topic(
+    client: TestClient,
+    *,
+    subject_id: str = "cn",
+    topic_id: str = "cn.foundations",
+    topic_title: str = "Foundations",
+    subtopics: list[tuple[str, str]] | None = None,
+) -> None:
+    if client.get(f"/api/subjects/{subject_id}").status_code == 404:
+        assert (
+            client.post(
+                "/api/subjects",
+                json={"id": subject_id, "title": subject_id.upper()},
+            ).status_code
+            == 201
+        )
+    assert (
+        client.post(
+            "/api/curriculum/topics",
+            json={"id": topic_id, "subject_id": subject_id, "title": topic_title},
+        ).status_code
+        == 201
+    )
+    items = subtopics or [
+        (f"{topic_id}.models", "OSI & TCP/IP Models"),
+        (f"{topic_id}.switching", "Circuit vs Packet Switching"),
+    ]
+    for idx, (sid, title) in enumerate(items):
+        assert (
+            client.post(
+                "/api/curriculum/subtopics",
+                json={
+                    "id": sid,
+                    "subject_id": subject_id,
+                    "topic_id": topic_id,
+                    "title": title,
+                    "order_index": idx,
+                },
+            ).status_code
+            == 201
+        )
+
+
+def _seed_source(
+    client: TestClient,
+    *,
+    subject_id: str = "cn",
+    source_id: str = "CNP3",
+    title: str = "Computer Networking: Principles, Protocols and Practice",
+    url: str = "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+) -> None:
+    resp = client.post(
+        f"/api/subjects/{subject_id}/sources",
+        json={
+            "id": source_id,
+            "authority_type": "authoritative_textbook",
+            "evidence_quality": "primary",
+            "title": title,
+            "url": url,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+
+def _sample_pack(
+    subtopic_id: str,
+    *,
+    source_id: str = "CNP3",
+    title: str = "OSI and TCP/IP models",
+) -> dict[str, Any]:
+    return {
+        "subtopic_id": subtopic_id,
+        "title": title,
+        "version_scope": "Conceptual reference models from CNP3 third edition.",
+        "valid_until": "2027-12-18",
+        "outcomes": {
+            "interview_ready": "Name layers and responsibilities.",
+        },
+        "sources": [source_id],
+        "claims": [
+            {
+                "claim_id": "C-FIVE-LAYERS",
+                "claim_type": "technical_semantics",
+                "statement": "CNP3 uses a five-layer reference model.",
+                "scope": {"subject": "cn"},
+                "source_ids": [source_id],
+                "locators": [
+                    {
+                        "source_id": source_id,
+                        "section": "The reference models",
+                        "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                    }
+                ],
+            }
+        ],
+        "misconceptions": [
+            {
+                "misconception_id": "M-1",
+                "misconception": "TCP/IP strictly mandates 7 layers.",
+                "correction": "The 7-layer stack is the OSI reference model.",
+                "claim_ids": ["C-FIVE-LAYERS"],
+                "source_ids": [source_id],
+            }
+        ],
+    }
+
+
+def test_learn_gate_blocks_unpacked_subtopic_and_readiness_mirrors(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed_subject_with_topic(client)
+
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        )
+        assert readiness.status_code == 200, readiness.text
+        r_body = readiness.json()
+        assert r_body["ready"] is False
+        assert r_body["code"] == "pack_missing"
+        assert r_body["subject_id"] == "cn"
+        assert r_body["subtopic_id"] == "cn.foundations.models"
+        assert r_body["topic_id"] == "cn.foundations"
+        assert r_body["topic_title"] == "Foundations"
+        assert [m["id"] for m in r_body["missing_subtopics"]] == ["cn.foundations.models"]
+        assert [s["id"] for s in r_body["sibling_unpacked"]] == [
+            "cn.foundations.models",
+            "cn.foundations.switching",
+        ]
+
+        blocked = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "learn",
+                "targets": ["cn.foundations.models"],
+            },
+        )
+        assert blocked.status_code == 409, blocked.text
+        payload = blocked.json()
+        assert payload["error"]["code"] == "pack_missing"
+        assert payload["readiness"]["topic_id"] == "cn.foundations"
+        assert payload["readiness"]["topic_title"] == "Foundations"
+        assert [s["id"] for s in payload["readiness"]["sibling_unpacked"]] == [
+            "cn.foundations.models",
+            "cn.foundations.switching",
+        ]
+
+        # Empty targets stay allowed (Spec 2 chat streaming compatibility)
+        open_sess = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "learn", "targets": []},
+        )
+        assert open_sess.status_code == 201, open_sess.text
+
+
+def test_knowledge_packs_get_put_validation_and_subject_isolation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed_subject_with_topic(client, subject_id="cn", topic_id="cn.foundations")
+        _seed_subject_with_topic(
+            client,
+            subject_id="os",
+            topic_id="os.procs",
+            topic_title="Processes",
+            subtopics=[("os.procs.threads", "Threads")],
+        )
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+
+        # Initial status list shows both missing
+        listing = client.get("/api/subjects/cn/knowledge-packs")
+        assert listing.status_code == 200, listing.text
+        summary = listing.json()
+        assert summary["total_subtopics"] == 2
+        assert summary["packed_count"] == 0
+        assert summary["missing_count"] == 2
+        assert all(item["has_active_pack"] is False for item in summary["items"])
+
+        # Missing pack returns 404 PACK_NOT_FOUND
+        missing = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models")
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "PACK_NOT_FOUND"
+
+        # Invalid draft rejected with 400 and structured validation_errors
+        bad_draft = _sample_pack("cn.foundations.models", source_id="UNKNOWN_SRC")
+        bad_draft["claims"][0]["locators"] = []
+        bad_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=bad_draft,
+        )
+        assert bad_resp.status_code == 400, bad_resp.text
+        assert len(bad_resp.json()["validation_errors"]) >= 1
+
+        # Cross-subject subtopic lookup rejected
+        cross = client.get("/api/subjects/cn/knowledge-packs/os.procs.threads")
+        assert cross.status_code == 404
+
+        # Valid PUT creates active revision 1 and unblocks learn
+        good_draft = _sample_pack("cn.foundations.models", source_id="CNP3")
+        put1 = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=good_draft,
+        )
+        assert put1.status_code == 200, put1.text
+        detail1 = put1.json()
+        assert detail1["status"] == "active"
+        assert detail1["active_revision"] == 1
+        assert len(detail1["claims"]) == 1
+        assert detail1["revisions"][0]["revision"] == 1
+
+        # Readiness now ready for packed target, still blocked for unpacked sibling
+        r_ready = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        )
+        assert r_ready.status_code == 200
+        assert r_ready.json()["ready"] is True
+
+        sess_ok = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
+        )
+        assert sess_ok.status_code == 201, sess_ok.text
+
+        # Second PUT bumps revision to 2 and marks rev 1 superseded
+        good_draft["title"] = "OSI and TCP/IP models (edited)"
+        put2 = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=good_draft,
+        )
+        assert put2.status_code == 200
+        detail2 = put2.json()
+        assert detail2["active_revision"] == 2
+        assert detail2["pack"]["title"] == "OSI and TCP/IP models (edited)"
+        rev_statuses = {r["revision"]: r["status"] for r in detail2["revisions"]}
+        assert rev_statuses == {1: "superseded", 2: "active"}
+
+        # Status summary reflects 1 packed, 1 missing; os stays isolated (0 packed)
+        cn_summary = client.get("/api/subjects/cn/knowledge-packs").json()
+        assert cn_summary["packed_count"] == 1
+        assert cn_summary["missing_count"] == 1
+        os_summary = client.get("/api/subjects/os/knowledge-packs").json()
+        assert os_summary["total_subtopics"] == 1
+        assert os_summary["packed_count"] == 0
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for block in raw.split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = ""
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:") :].strip())
+        if event_name and data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+class _FakeResearchChatModel(BaseChatModel):
+    response_text: str = ""
+    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-research"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.recorded_messages.append(list(messages))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.response_text))])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        self.recorded_messages.append(list(messages))
+        chunk = AIMessageChunk(content=self.response_text)
+        if run_manager:
+            await run_manager.on_llm_new_token(self.response_text, chunk=ChatGenerationChunk(message=chunk))
+        yield ChatGenerationChunk(message=chunk)
+
+
+def _seed_provider_and_search(
+    client: TestClient,
+    *,
+    search_api_key: str = "tvly-test-key",
+    fallback_enabled: bool = False,
+) -> None:
+    resp = client.post(
+        "/api/providers",
+        json={
+            "id": "openai",
+            "name": "OpenAI",
+            "kind": "openai",
+            "api_key": "sk-test-1234",
+            "default_model": "gpt-4o-mini",
+            "is_enabled": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    s_resp = client.put(
+        "/api/settings/search",
+        json={
+            "provider": "tavily",
+            "api_key": search_api_key,
+            "is_enabled": True,
+            "fallback_enabled": fallback_enabled,
+        },
+    )
+    assert s_resp.status_code == 200, s_resp.text
+
+
+def _make_research_transport(
+    *,
+    search_status: int = 200,
+    search_body: dict[str, Any] | None = None,
+    page_html: str = "<html><head><title>CNP3 Ref Models</title></head><body><h1>Reference Models</h1><p>Five layers: Physical, Datalink, Network, Transport, Application.</p></body></html>",
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.tavily.com" in str(request.url):
+            if search_status != 200:
+                return httpx.Response(
+                    search_status,
+                    json={"detail": f"Upstream error {search_status}"},
+                )
+            body = search_body or {
+                "results": [
+                    {
+                        "title": "CNP3 Reference Models",
+                        "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                        "content": "Five-layer reference model derived from OSI.",
+                    }
+                ]
+            }
+            return httpx.Response(200, json=body)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=page_html,
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_research_batch_stream_interrupt_approve_commits_and_unblocks_learn(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    draft_payload = {
+        "sources": [
+            {
+                "id": "CNP3-WEB",
+                "title": "CNP3 Reference Models",
+                "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                "authority_type": "authoritative_textbook",
+                "evidence_quality": "primary",
+            }
+        ],
+        "packs": [
+            _sample_pack(
+                "cn.foundations.models",
+                source_id="CNP3-WEB",
+                title="OSI & TCP/IP Models",
+            ),
+            _sample_pack(
+                "cn.foundations.switching",
+                source_id="CNP3-WEB",
+                title="Circuit vs Packet Switching",
+            ),
+        ],
+    }
+    fake_model = _FakeResearchChatModel(
+        response_text=f"Here is the draft:\n```json\n{json.dumps(draft_payload)}\n```"
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert sess.status_code == 201, sess.text
+        sid = sess.json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research the Foundations topic."},
+        )
+        assert stream_resp.status_code == 200, stream_resp.text
+        events = _parse_sse(stream_resp.text)
+        intr_events = [data for name, data in events if name == "interrupt"]
+        assert len(intr_events) == 1
+        intr = intr_events[0]["payload"]
+        assert intr["kind"] == "research_pack_review"
+        assert intr["subject_id"] == "cn"
+        assert intr["topic_id"] == "cn.foundations"
+        assert intr["target_subtopic_ids"] == [
+            "cn.foundations.models",
+            "cn.foundations.switching",
+        ]
+        assert len(intr["packs"]) == 2
+        assert intr["search_errors"] == []
+        assert intr["validation_errors"] == []
+        assert any(s["id"] == "CNP3-WEB" for s in intr["sources"])
+
+        # Turns endpoint surfaces pending interrupt cleanly
+        turns_resp = client.get(f"/api/sessions/{sid}/turns")
+        assert turns_resp.status_code == 200
+        turns_body = turns_resp.json()
+        assert turns_body["has_pending_interrupt"] is True
+        assert turns_body["pending_interrupt"]["payload"]["kind"] == "research_pack_review"
+
+        # Approve with an inline title edit
+        edited_packs = json.loads(json.dumps(intr["packs"]))
+        edited_packs[0]["title"] = "OSI & TCP/IP Models (Approved)"
+        resume_resp = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": sid,
+                "value": {
+                    "decision": "approve",
+                    "packs": edited_packs,
+                    "sources": intr["sources"],
+                },
+            },
+        )
+        assert resume_resp.status_code == 200, resume_resp.text
+        res_events = _parse_sse(resume_resp.text)
+        assert [name for name, _ in res_events][-2:] == ["final", "done"]
+        done_ev = next(data for name, data in res_events if name == "done")
+        assert done_ev["interrupted"] is False
+
+        # Verify persisted packs and candidate source
+        pack_summary = client.get("/api/subjects/cn/knowledge-packs").json()
+        assert pack_summary["packed_count"] == 2
+        assert pack_summary["missing_count"] == 0
+        models_detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models").json()
+        assert models_detail["pack"]["title"] == "OSI & TCP/IP Models (Approved)"
+        assert models_detail["active_revision"] == 1
+        src_ids = {s["id"] for s in client.get("/api/subjects/cn/sources").json()}
+        assert "CNP3-WEB" in src_ids
+
+        # Learn is now unblocked for both subtopics
+        learn_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "learn",
+                "targets": ["cn.foundations.models", "cn.foundations.switching"],
+            },
+        )
+        assert learn_sess.status_code == 201, learn_sess.text
+
+
+def test_research_search_errors_propagate_without_crashing(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    for status_code, expected_code in ((401, "auth_error"), (429, "quota_exceeded")):
+        fake_model = _FakeResearchChatModel(
+            response_text=json.dumps(
+                {
+                    "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+                }
+            )
+        )
+        app = create_app()
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+        app.state.http_transport = _make_research_transport(search_status=status_code)
+
+        with TestClient(app) as client:
+            if client.get("/api/subjects/cn").status_code == 404:
+                _seed_subject_with_topic(client)
+                _seed_source(client, subject_id="cn", source_id="CNP3")
+                _seed_provider_and_search(client)
+            sess = client.post(
+                "/api/sessions",
+                json={
+                    "subject_id": "cn",
+                    "mode": "research",
+                    "targets": ["cn.foundations.models"],
+                    "provider_id": "openai",
+                    "model_id": "gpt-4o-mini",
+                },
+            )
+            assert sess.status_code == 201
+            resp = client.post(
+                "/api/chat/stream",
+                json={"session_id": sess.json()["id"], "message": "Research models."},
+            )
+            assert resp.status_code == 200
+            events = _parse_sse(resp.text)
+            intr = next(data for name, data in events if name == "interrupt")["payload"]
+            assert intr["kind"] == "research_pack_review"
+            assert any(err["code"] == expected_code for err in intr["search_errors"])
+            assert all(err["settings_url"] == "#/settings/search" for err in intr["search_errors"])
+
+
+def test_research_reject_does_not_persist_and_learn_stays_blocked(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        _seed_provider_and_search(client)
+
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        assert any(name == "interrupt" for name, _ in _parse_sse(stream_resp.text))
+
+        res_resp = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "reject"}},
+        )
+        assert res_resp.status_code == 200
+        res_events = _parse_sse(res_resp.text)
+        assert [name for name, _ in res_events][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+        blocked = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "pack_missing"
+
+
+def test_research_invalid_approve_reinterrupts_with_validation_errors(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    bad_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+    good_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+    bad_pack["claims"][0]["locators"] = []
+    bad_pack["claims"][0]["source_ids"] = ["NONEXISTENT"]
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps({"packs": [bad_pack]})
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        _seed_provider_and_search(client)
+
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        intr1 = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert len(intr1["validation_errors"]) >= 1
+
+        # Approving still-invalid draft re-interrupts with validation_errors
+        res1 = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve", "packs": [bad_pack]}},
+        )
+        assert res1.status_code == 200
+        events1 = _parse_sse(res1.text)
+        intr2 = next(data for name, data in events1 if name == "interrupt")["payload"]
+        assert intr2["kind"] == "research_pack_review"
+        assert len(intr2["validation_errors"]) >= 1
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+
+        # Fixing and re-approving succeeds and unblocks learn
+        res2 = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve", "packs": [good_pack]}},
+        )
+        assert res2.status_code == 200
+        assert [name for name, _ in _parse_sse(res2.text)][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        assert (
+            client.post(
+                "/api/sessions",
+                json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
+            ).status_code
+            == 201
+        )
+
+
+def test_research_local_document_source_persists_without_url_error(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "networking-notes.md"
+    doc_path.write_text("# Local Notes\n\nFive layers separate concerns cleanly.\n", encoding="utf-8")
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [_sample_pack("cn.foundations.models", source_id="local-networking-notes")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport(search_status=429)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Use my local notes.",
+                "local_paths": [str(doc_path)],
+            },
+        )
+        assert stream_resp.status_code == 200
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert any(s.get("local_path") == str(doc_path) for s in intr["sources"])
+        # Match source id dynamically from the gathered local source
+        local_src = next(s for s in intr["sources"] if s.get("local_path") == str(doc_path))
+        pack = _sample_pack("cn.foundations.models", source_id=local_src["id"])
+
+        res = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": sid,
+                "value": {"decision": "approve", "packs": [pack], "sources": intr["sources"]},
+            },
+        )
+        assert res.status_code == 200
+        assert [name for name, _ in _parse_sse(res.text)][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        sources = client.get("/api/subjects/cn/sources").json()
+        saved_local = next(s for s in sources if s["id"] == local_src["id"])
+        assert saved_local["url"] is None
+
+
+def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
+    allowed_dir = temp_db_paths["tmp_path"] / "allowed_docs"
+    allowed_dir.mkdir()
+    outside_doc = temp_db_paths["tmp_path"] / "secret-outside.md"
+    outside_doc.write_text("# Secret\nDo not read outside allowed roots.", encoding="utf-8")
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+    app.state.allowed_doc_roots = (allowed_dir,)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        client.post("/api/subjects", json={"id": "os", "title": "Operating Systems"})
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        _seed_source(client, subject_id="os", source_id="OS-BOOK")
+        _seed_provider_and_search(client)
+
+        # 1. Mixed real + hallucinated source_id rejected by PUT
+        mixed_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+        mixed_pack["claims"][0]["source_ids"] = ["CNP3", "FAKE-SRC"]
+        bad_mixed = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=mixed_pack,
+        )
+        assert bad_mixed.status_code == 400
+        assert any("FAKE-SRC" in err for err in bad_mixed.json()["validation_errors"])
+
+        # 2. Invalid candidate source URL scheme returns 400 PACK_VALIDATION_ERROR (not 500)
+        bad_url_pack = _sample_pack("cn.foundations.models", source_id="BAD-URL-SRC")
+        bad_url_pack["candidate_sources"] = [
+            {"id": "BAD-URL-SRC", "title": "Bad", "url": "javascript:alert(1)"}
+        ]
+        bad_url_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=bad_url_pack,
+        )
+        assert bad_url_resp.status_code == 400
+        assert bad_url_resp.json()["error"]["code"] == "PACK_VALIDATION_ERROR"
+
+        # 3. Cross-subject source hijack rejected cleanly
+        hijack_pack = _sample_pack("cn.foundations.models", source_id="OS-BOOK")
+        hijack_pack["candidate_sources"] = [
+            {"id": "OS-BOOK", "title": "Hijack", "url": "https://evil.example.test"}
+        ]
+        hijack_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=hijack_pack,
+        )
+        assert hijack_resp.status_code == 400
+        assert hijack_resp.json()["error"]["code"] == "CROSS_SUBJECT_SOURCE"
+
+        # 4. topic_id + subtopic_ids precedence + local_paths outside allowed_roots blocked
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Regenerate single subtopic only.",
+                "topic_id": "cn.foundations",
+                "subtopic_ids": ["cn.foundations.models"],
+                "local_paths": [str(outside_doc)],
+            },
+        )
+        assert stream_resp.status_code == 200
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["target_subtopic_ids"] == ["cn.foundations.models"]
+        assert any(err["code"] == "auth_error" for err in intr["search_errors"])
+        assert not any("secret-outside" in str(s) for s in intr["sources"])
+
+        # 5. Approve emits non-empty final.turn.content, writes review row, and sets distinct digests
+        approve_resp = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        assert approve_resp.status_code == 200
+        approve_events = _parse_sse(approve_resp.text)
+        final_ev = next(data for name, data in approve_events if name == "final")
+        assert "Approved and saved" in final_ev["turn"]["content"]
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            rev = con.execute(
+                "SELECT digest, content_digest, author, source_checksums_json FROM knowledge_pack_revisions WHERE subtopic_id = ?",
+                ("cn.foundations.models",),
+            ).fetchone()
+            review = con.execute(
+                "SELECT reviewer_identity, content_digest, decision FROM knowledge_pack_reviews WHERE pack_id = ?",
+                ("cn.foundations.models",),
+            ).fetchone()
+            assert rev is not None
+            assert review is not None
+            assert rev["digest"] != rev["content_digest"]
+            assert review["content_digest"] == rev["content_digest"]
+            assert review["reviewer_identity"] != rev["author"]
+            assert review["decision"] == "approved"
+            assert json.loads(rev["source_checksums_json"])
+
+        # 6. pack_id collision with another subtopic rejected cleanly
+        collide_pack = _sample_pack("cn.foundations.switching", source_id="CNP3")
+        collide_pack["pack_id"] = "cn.foundations.models"
+        collide_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.switching",
+            json=collide_pack,
+        )
+        assert collide_resp.status_code == 400
+        assert collide_resp.json()["error"]["code"] == "PACK_VALIDATION_ERROR"
+
+        # 7. Reject resume also emits non-empty final.turn.content
+        sid_reject = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.switching"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        client.post("/api/chat/stream", json={"session_id": sid_reject, "message": "Draft switching."})
+        reject_resp = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid_reject, "value": {"decision": "reject"}},
+        )
+        assert reject_resp.status_code == 200
+        rej_final = next(data for name, data in _parse_sse(reject_resp.text) if name == "final")
+        assert "rejected" in rej_final["turn"]["content"].lower()
+
+        # 8. PATCH /api/sessions/{id} enforces 409 pack_missing when switching to learn
+        study_sid = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "study", "targets": ["cn.foundations.switching"]},
+        ).json()["id"]
+        patch_blocked = client.patch(
+            f"/api/sessions/{study_sid}",
+            json={"mode": "learn"},
+        )
+        assert patch_blocked.status_code == 409
+        assert patch_blocked.json()["error"]["code"] == "pack_missing"
+
+        # 9. Expired valid_until blocks learn readiness
+        expired_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+        expired_pack["valid_until"] = "2020-01-01"
+        exp_put = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=expired_pack,
+        )
+        assert exp_put.status_code == 200
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        ).json()
+        assert readiness["ready"] is False
+        assert readiness["code"] == "pack_missing"
+        statuses = {
+            item["subtopic_id"]: item
+            for item in client.get("/api/subjects/cn/knowledge-packs").json()["items"]
+        }
+        assert statuses["cn.foundations.models"]["has_active_pack"] is False
+        assert statuses["cn.foundations.models"]["status"] == "stale"
+

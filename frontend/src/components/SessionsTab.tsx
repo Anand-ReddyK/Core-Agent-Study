@@ -1,17 +1,77 @@
-import { useState } from 'react'
-import { MessageSquare, Pause, Play, Plus, Square } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { useEffect, useState } from 'react'
+import {
+  BookOpen,
+  FlaskConical,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Square,
+} from 'lucide-react'
+import { ApiError, api, getErrorMessage } from '../api/client'
+import type { ReadinessResult, ResearchBatchContext } from '../api/runtimeTypes'
 import type { SessionResponse, SubjectResponse } from '../api/types'
 import { formatDateTime, splitCommaList, statusBadgeClass } from '../lib/format'
+import { PackMissingBanner } from './PackMissingBanner'
 import { SessionChatView } from './SessionChatView'
 import { FeedbackBanner } from './ui/FeedbackBanner'
+
+function ModeAvatar({ mode }: { mode: string }) {
+  const m = mode.toLowerCase()
+  if (m === 'research') {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-700">
+        <FlaskConical className="h-4 w-4" />
+      </span>
+    )
+  }
+  if (m === 'learn') {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
+        <BookOpen className="h-4 w-4" />
+      </span>
+    )
+  }
+  if (m === 'revise') {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+        <RefreshCw className="h-4 w-4" />
+      </span>
+    )
+  }
+  return (
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+      <MessageSquare className="h-4 w-4" />
+    </span>
+  )
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  return sameDay
+    ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
 
 interface SessionsTabProps {
   subject: SubjectResponse
   sessions: SessionResponse[]
   providersVersion?: number
-  onOpenSettings?: () => void
+  focusSessionId?: string | null
+  researchContextBySession?: Record<string, ResearchBatchContext>
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
+  onRefreshSessions?: () => Promise<void> | void
+  onLaunchResearchBatch?: (ctx: ResearchBatchContext) => Promise<void> | void
   onRefresh: () => Promise<void>
 }
 
@@ -19,19 +79,31 @@ export function SessionsTab({
   subject,
   sessions,
   providersVersion,
+  focusSessionId = null,
+  researchContextBySession = {},
   onOpenSettings,
   onSessionUpdated,
+  onRefreshSessions,
+  onLaunchResearchBatch,
   onRefresh,
 }: SessionsTabProps) {
   const [mode, setMode] = useState('learn')
   const [targetsText, setTargetsText] = useState('')
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(focusSessionId)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+
+  useEffect(() => {
+    if (focusSessionId) {
+      setSelectedSessionId(focusSessionId)
+    }
+  }, [focusSessionId])
 
   const selectedSession =
     sessions.find((s) => s.id === selectedSessionId) ??
-    sessions.find((s) => s.status === 'active' || s.status === 'paused') ??
+    sessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
     sessions[0] ??
     null
 
@@ -39,16 +111,22 @@ export function SessionsTab({
     e.preventDefault()
     setBusy(true)
     setError(null)
+    setBlockedReadiness(null)
     try {
-      await api.sessions.create({
+      const created = await api.sessions.create({
         subject_id: subject.id,
         mode: mode.trim() || 'study',
         targets: splitCommaList(targetsText),
       })
       setTargetsText('')
+      setSelectedSessionId(created.id)
       await onRefresh()
     } catch (err) {
-      setError(getErrorMessage(err))
+      if (err instanceof ApiError && err.code === 'pack_missing' && err.readiness) {
+        setBlockedReadiness(err.readiness)
+      } else {
+        setError(getErrorMessage(err))
+      }
     } finally {
       setBusy(false)
     }
@@ -73,179 +151,256 @@ export function SessionsTab({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">Study Sessions</h2>
-          <p className="text-xs text-slate-500">
-            Deterministic session lifecycle scoped to {subject.title}.
-          </p>
-        </div>
-
-        <form
-          onSubmit={(e) => void handleStart(e)}
-          className="flex flex-wrap items-center gap-2"
-        >
-          <select
-            aria-label="Session mode"
-            value={mode}
-            onChange={(e) => setMode(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-          >
-            <option value="learn">learn</option>
-            <option value="revise">revise</option>
-            <option value="interview">interview</option>
-            <option value="study">study</option>
-          </select>
-          <input
-            type="text"
-            value={targetsText}
-            onChange={(e) => setTargetsText(e.target.value)}
-            placeholder="Targets (comma-separated)"
-            className="w-48 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            <Plus className="h-4 w-4" />
-            Start Session
-          </button>
-        </form>
-      </div>
-
+    <div className="space-y-3">
       {error && (
         <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
       )}
 
-      {sessions.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-          No sessions recorded for this Subject yet.
-        </div>
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="px-4 py-2.5">Session</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Started</th>
-                <th className="px-4 py-2.5">Targets</th>
-                <th className="px-4 py-2.5 text-right">Controls</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {sessions.map((session) => {
-                const isSelected = selectedSession?.id === session.id
-                return (
-                <tr
-                  key={session.id}
-                  data-testid={`session-row-${session.id}`}
-                  className={isSelected ? 'bg-indigo-50/40' : undefined}
+      {blockedReadiness && (
+        <PackMissingBanner
+          readiness={blockedReadiness}
+          title="Cannot start learn session: Knowledge Pack missing"
+          testId="session-pack-missing-prompt"
+          onLaunchResearch={
+            onLaunchResearchBatch ? (ctx) => void onLaunchResearchBatch(ctx) : undefined
+          }
+          onDismiss={() => setBlockedReadiness(null)}
+        />
+      )}
+
+      {/* WhatsApp-style split layout: session list sidebar on left, chat pane on right */}
+      <div className="flex w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:h-[calc(100dvh-16rem)] md:min-h-[460px] md:max-h-[760px] md:flex-row">
+        {/* Left Sidebar */}
+        {sidebarOpen && (
+          <aside
+            aria-label="Study sessions list"
+            className="flex max-h-[260px] w-full shrink-0 flex-col border-b border-slate-200 bg-white md:max-h-none md:w-[270px] md:border-r md:border-b-0 lg:w-[310px]"
+          >
+            {/* Sidebar Header */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5">
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-semibold text-slate-900">Study Sessions</h2>
+                <p className="truncate text-[11px] text-slate-500">
+                  {sessions.length} session{sessions.length === 1 ? '' : 's'} · {subject.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Hide sessions sidebar"
+                title="Hide sessions sidebar"
+                onClick={() => setSidebarOpen(false)}
+                className="shrink-0 rounded-md p-1 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Compact New Session Form */}
+            <form
+              onSubmit={(e) => void handleStart(e)}
+              className="shrink-0 space-y-1.5 border-b border-slate-200 bg-white p-2.5"
+            >
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Session mode"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
                 >
-                  <td className="px-4 py-3">
-                    <div className="font-medium capitalize text-slate-900">
-                      {session.mode}
-                    </div>
-                    <div className="font-mono text-xs text-slate-400">
-                      {session.id}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium capitalize ${statusBadgeClass(
-                        session.status,
-                      )}`}
+                  <option value="learn">learn</option>
+                  <option value="research">research</option>
+                  <option value="revise">revise</option>
+                  <option value="interview">interview</option>
+                  <option value="study">study</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Start Session
+                </button>
+              </div>
+              <input
+                type="text"
+                value={targetsText}
+                onChange={(e) => setTargetsText(e.target.value)}
+                placeholder="Targets (comma-separated)"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </form>
+
+            {/* Scrollable Session Chats List */}
+            <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
+              {sessions.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  No sessions recorded for this Subject yet. Start one above to begin chatting.
+                </div>
+              ) : (
+                sessions.map((session) => {
+                  const isSelected = selectedSession?.id === session.id
+                  const targetsSummary =
+                    session.targets.length > 0 ? session.targets.join(', ') : session.id
+                  return (
+                    <div
+                      key={session.id}
+                      data-testid={`session-row-${session.id}`}
+                      className={`border-l-[3px] px-3 py-2.5 transition-colors ${
+                        isSelected
+                          ? 'border-l-indigo-600 bg-indigo-50/60'
+                          : 'border-l-transparent bg-white hover:bg-slate-50'
+                      }`}
                     >
-                      {session.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    {formatDateTime(session.started_at)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {session.targets.length > 0 ? (
-                        session.targets.map((t) => (
-                          <span
-                            key={t}
-                            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
-                          >
-                            {t}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setSelectedSessionId(session.id)}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
-                          isSelected
-                            ? 'border-indigo-300 bg-indigo-100 text-indigo-800'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
+                        className="flex w-full min-w-0 items-start gap-2.5 text-left"
                       >
-                        <MessageSquare className="h-3 w-3" />
-                        Chat
+                        <ModeAvatar mode={session.mode} />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-sm font-semibold capitalize text-slate-900">
+                              {session.mode}
+                            </span>
+                            <span
+                              title={formatDateTime(session.started_at)}
+                              className="shrink-0 text-[10px] text-slate-400"
+                            >
+                              {formatShortTime(session.started_at)}
+                            </span>
+                          </div>
+                          <p
+                            title={targetsSummary}
+                            className="truncate font-mono text-[11px] text-slate-500"
+                          >
+                            {targetsSummary}
+                          </p>
+                          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                            {session.is_running ? (
+                              <span
+                                data-testid={`session-status-${session.id}`}
+                                className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-medium text-indigo-800"
+                              >
+                                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-600" />
+                                <span className="truncate">
+                                  {session.active_stage
+                                    ? `Running · ${session.active_stage}`
+                                    : 'Running'}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`session-status-${session.id}`}
+                                className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${statusBadgeClass(
+                                  session.status,
+                                )}`}
+                              >
+                                {session.status}
+                              </span>
+                            )}
+                            <span className="min-w-0 truncate font-mono text-[10px] text-slate-400">
+                              {session.id}
+                            </span>
+                          </div>
+                        </div>
                       </button>
-                      {session.status === 'active' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAction(session.id, 'pause')}
-                          className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                        >
-                          <Pause className="h-3 w-3" />
-                          Pause
-                        </button>
-                      )}
-                      {session.status === 'paused' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAction(session.id, 'resume')}
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                        >
-                          <Play className="h-3 w-3" />
-                          Resume
-                        </button>
-                      )}
+
+                      {/* Compact Session Controls */}
                       {session.status !== 'closed' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAction(session.id, 'close')}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-                        >
-                          <Square className="h-3 w-3" />
-                          Close
-                        </button>
+                        <div className="mt-1.5 flex items-center justify-end gap-1.5 pl-[48px]">
+                          {session.status === 'active' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleAction(session.id, 'pause')}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                            >
+                              <Pause className="h-3 w-3" />
+                              Pause
+                            </button>
+                          )}
+                          {session.status === 'paused' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleAction(session.id, 'resume')}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                            >
+                              <Play className="h-3 w-3" />
+                              Resume
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleAction(session.id, 'close')}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            <Square className="h-3 w-3" />
+                            Close
+                          </button>
+                        </div>
                       )}
                     </div>
-                  </td>
-                </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+                  )
+                })
+              )}
+            </div>
+          </aside>
+        )}
 
-      {selectedSession && (
-        <SessionChatView
-          key={selectedSession.id}
-          session={selectedSession}
-          providersVersion={providersVersion}
-          onOpenSettings={onOpenSettings}
-          onSessionUpdated={onSessionUpdated}
-        />
-      )}
+        {/* Right Chat Pane */}
+        <main className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-[#eef2f6]">
+          {selectedSession ? (
+            <SessionChatView
+              key={selectedSession.id}
+              session={selectedSession}
+              fullHeight
+              headerLeading={
+                !sidebarOpen ? (
+                  <button
+                    type="button"
+                    aria-label="Show sessions sidebar"
+                    title="Show sessions sidebar"
+                    onClick={() => setSidebarOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Sessions</span>
+                  </button>
+                ) : undefined
+              }
+              providersVersion={providersVersion}
+              initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
+              onOpenSettings={onOpenSettings}
+              onSessionUpdated={onSessionUpdated}
+              onRefreshSessions={onRefreshSessions ?? onRefresh}
+              onResearchApproved={onRefresh}
+            />
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+                >
+                  <PanelLeftOpen className="h-4 w-4" />
+                  Show Sessions
+                </button>
+              )}
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-slate-200">
+                <MessageSquare className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-medium text-slate-700">No session selected</p>
+              <p className="mt-1 max-w-xs text-xs text-slate-500">
+                Choose a study session on the left or start a new one to open the chat here.
+              </p>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   )
 }

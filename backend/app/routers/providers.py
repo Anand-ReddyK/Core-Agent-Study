@@ -78,10 +78,11 @@ class SearchSettingsUpdate(BaseModel):
     base_url: str | None = None
     api_key: str | None = None
     is_enabled: bool | None = None
+    fallback_enabled: bool | None = None
 
     @model_validator(mode="after")
     def _reject_nulls(self) -> "SearchSettingsUpdate":
-        return _reject_explicit_nulls(self, ("provider", "is_enabled"))
+        return _reject_explicit_nulls(self, ("provider", "is_enabled", "fallback_enabled"))
 
 
 class SearchSettingsOut(BaseModel):
@@ -90,6 +91,7 @@ class SearchSettingsOut(BaseModel):
     has_key: bool
     api_key_masked: str | None
     is_enabled: bool
+    fallback_enabled: bool
     updated_at: str
 
 
@@ -100,6 +102,7 @@ def _default_search_out() -> dict[str, Any]:
         "has_key": False,
         "api_key_masked": None,
         "is_enabled": True,
+        "fallback_enabled": False,
         "updated_at": utc_now_iso(),
     }
 
@@ -114,6 +117,7 @@ def _search_row_to_out(row: sqlite3.Row | None) -> dict[str, Any]:
         "has_key": bool(raw_key),
         "api_key_masked": mask_secret(raw_key),
         "is_enabled": bool(row["is_enabled"]),
+        "fallback_enabled": bool(row["fallback_enabled"]),
         "updated_at": row["updated_at"],
     }
 
@@ -370,19 +374,32 @@ def upsert_search_settings(
                 if "is_enabled" in fields and payload.is_enabled is not None
                 else (bool(existing["is_enabled"]) if existing is not None else True)
             )
+            fallback_enabled = (
+                bool(payload.fallback_enabled)
+                if "fallback_enabled" in fields and payload.fallback_enabled is not None
+                else (bool(existing["fallback_enabled"]) if existing is not None else False)
+            )
             con.execute(
                 """
                 INSERT INTO search_settings (
-                    id, provider, base_url, api_key, is_enabled, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?)
+                    id, provider, base_url, api_key, is_enabled, fallback_enabled, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
                     api_key = excluded.api_key,
                     is_enabled = excluded.is_enabled,
+                    fallback_enabled = excluded.fallback_enabled,
                     updated_at = excluded.updated_at
                 """,
-                (provider, base_url, api_key, 1 if is_enabled else 0, now_iso),
+                (
+                    provider,
+                    base_url,
+                    api_key,
+                    1 if is_enabled else 0,
+                    1 if fallback_enabled else 0,
+                    now_iso,
+                ),
             )
             row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
     return _search_row_to_out(row)

@@ -10,6 +10,8 @@ import {
   Settings,
   Target,
 } from 'lucide-react'
+import { api, getErrorMessage } from '../api/client'
+import type { ResearchBatchContext } from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -27,6 +29,7 @@ import { GlossarySourcesTab } from './GlossarySourcesTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
+import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {
   subject: SubjectResponse
@@ -40,7 +43,7 @@ interface SubjectWorkspaceProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
-  onOpenSettings?: () => void
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
   onSubjectUpdated: (subject: SubjectResponse) => void
@@ -66,17 +69,62 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
+  const [researchContextBySession, setResearchContextBySession] = useState<
+    Record<string, ResearchBatchContext>
+  >({})
 
   const handleTabChange = (nextTab: WorkspaceTab) => {
     navigate({ view: 'subject', subjectId: subject.id, tab: nextTab })
   }
 
+  const handleStartResearch = async (ctx: ResearchBatchContext) => {
+    setWorkspaceError(null)
+    try {
+      const created = await api.sessions.create({
+        subject_id: subject.id,
+        mode: 'research',
+        targets: ctx.subtopicIds ?? [],
+      })
+      setResearchContextBySession((prev) => ({ ...prev, [created.id]: ctx }))
+      setFocusSessionId(created.id)
+      await onRefreshWorkspace()
+      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    } catch (err) {
+      setWorkspaceError(getErrorMessage(err))
+    }
+  }
+
+  const handleStartLearn = async (subtopicId: string) => {
+    setWorkspaceError(null)
+    try {
+      const created = await api.sessions.create({
+        subject_id: subject.id,
+        mode: 'learn',
+        targets: [subtopicId],
+      })
+      setFocusSessionId(created.id)
+      await onRefreshWorkspace()
+      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    } catch (err) {
+      setWorkspaceError(getErrorMessage(err))
+    }
+  }
+
   return (
     <div className="space-y-5">
+      {workspaceError && (
+        <FeedbackBanner
+          tone="error"
+          message={workspaceError}
+          onDismiss={() => setWorkspaceError(null)}
+        />
+      )}
       {/* Subject Header */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
-          <div className="min-w-0 space-y-1.5">
+      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs sm:px-5">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl font-semibold tracking-tight text-slate-900">
                 {subject.title}
@@ -135,9 +183,9 @@ export function SubjectWorkspace({
       <Tabs.Root
         value={tab}
         onValueChange={(v) => handleTabChange(v as WorkspaceTab)}
-        className="space-y-4"
+        className="min-w-0 space-y-3"
       >
-        <Tabs.List className="flex flex-wrap gap-1 border-b border-slate-200 pb-px">
+        <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-slate-200 pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
             { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
@@ -150,9 +198,9 @@ export function SubjectWorkspace({
               <Tabs.Tab
                 key={item.value}
                 value={item.value}
-                className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3.5 py-2.5 text-sm font-medium text-slate-500 transition hover:text-slate-800 data-[active]:border-indigo-600 data-[active]:text-indigo-700"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2 text-xs font-medium text-slate-500 transition hover:text-slate-800 data-[active]:border-indigo-600 data-[active]:text-indigo-700 sm:gap-1.5 sm:px-3 sm:text-sm"
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 {item.label}
               </Tabs.Tab>
             )
@@ -181,6 +229,8 @@ export function SubjectWorkspace({
                 subtopicId,
               })
             }
+            onStartResearch={handleStartResearch}
+            onStartLearn={handleStartLearn}
           />
         </Tabs.Panel>
 
@@ -219,8 +269,11 @@ export function SubjectWorkspace({
             subject={subject}
             sessions={sessions}
             providersVersion={providersVersion}
+            focusSessionId={focusSessionId}
+            researchContextBySession={researchContextBySession}
             onOpenSettings={onOpenSettings}
             onSessionUpdated={onSessionUpdated}
+            onLaunchResearchBatch={handleStartResearch}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>

@@ -324,7 +324,7 @@ def test_session_lifecycle_transitions(temp_db_paths: dict[str, Path]) -> None:
             "/api/sessions",
             json={
                 "subject_id": "sub-a",
-                "mode": "learn",
+                "mode": "study",
                 "targets": ["sub-a.t1.s1"],
                 "provider_id": "openai",
                 "model_id": "gpt-4o",

@@ -43,6 +43,17 @@ export function parseHash(hash: string): AppRoute {
   return { view: 'home' }
 }
 
+export function parseSettingsHash(hash: string): 'providers' | 'search' | null {
+  const raw = hash.replace(/^#/, '') || '/'
+  const [pathPart] = raw.split('?')
+  const clean = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
+  const segments = clean.split('/').filter(Boolean).map(safeDecode)
+  if (segments[0] === 'settings') {
+    return segments[1] === 'search' ? 'search' : 'providers'
+  }
+  return null
+}
+
 export function buildHash(route: AppRoute): string {
   if (route.view === 'home') return '#/'
   if (route.view === 'flashcards') return '#/flashcards'

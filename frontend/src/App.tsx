@@ -17,7 +17,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
-import { navigate, parseHash, type AppRoute } from './lib/router'
+import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
@@ -27,8 +27,16 @@ export default function App() {
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [creatorOpen, setCreatorOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>(
+    () => parseSettingsHash(window.location.hash) ?? 'providers',
+  )
   const [providersVersion, setProvidersVersion] = useState(0)
+
+  const openSettingsModal = (tab: 'providers' | 'search' = 'providers') => {
+    setSettingsInitialTab(tab)
+    setSettingsOpen(true)
+  }
 
   // Strictly isolated active-subject workspace data
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
@@ -45,7 +53,15 @@ export default function App() {
   const [allCards, setAllCards] = useState<FlashcardResponse[]>([])
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseHash(window.location.hash))
+    const onHashChange = () => {
+      const settingsTab = parseSettingsHash(window.location.hash)
+      if (settingsTab !== null) {
+        setSettingsInitialTab(settingsTab)
+        setSettingsOpen(true)
+        return
+      }
+      setRoute(parseHash(window.location.hash))
+    }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
@@ -225,7 +241,7 @@ export default function App() {
       onPauseSession={(id) => void handleSessionAction(id, 'pause')}
       onResumeSession={(id) => void handleSessionAction(id, 'resume')}
       onCloseSession={(id) => void handleSessionAction(id, 'close')}
-      onOpenSettings={() => setSettingsOpen(true)}
+      onOpenSettings={() => openSettingsModal('providers')}
     >
       {globalError && (
         <div className="mb-4">
@@ -271,7 +287,7 @@ export default function App() {
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={openSettingsModal}
             onSessionUpdated={(updated) =>
               setSessions((prev) =>
                 prev.map((s) => (s.id === updated.id ? updated : s)),
@@ -299,6 +315,7 @@ export default function App() {
       <SubjectCreatorModal
         open={creatorOpen}
         onOpenChange={setCreatorOpen}
+        onOpenSettings={openSettingsModal}
         onCreated={(created) => {
           setSubjects((prev) => [...prev, created])
           navigate({ view: 'home' })
@@ -308,6 +325,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        initialTab={settingsInitialTab}
         onProvidersChanged={() => setProvidersVersion((v) => v + 1)}
       />
     </AppShell>

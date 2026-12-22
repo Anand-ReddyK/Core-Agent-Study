@@ -60,7 +60,7 @@ export function AppShell({
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
           {/* Left: Brand / Home / Subject Switcher */}
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => navigate({ view: 'home' })}
@@ -90,7 +90,7 @@ export function AppShell({
             <Menu.Root>
               <Menu.Trigger
                 aria-label="Switch subject"
-                className="inline-flex max-w-[200px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-800 shadow-xs transition hover:border-slate-300 hover:bg-slate-50"
+                className="inline-flex min-w-0 max-w-[160px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm font-medium text-slate-800 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 sm:max-w-[200px] sm:px-2.5"
               >
                 <span className="truncate">
                   {activeSubject ? activeSubject.title : 'Switch Subject'}

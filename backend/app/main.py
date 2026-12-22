@@ -17,13 +17,16 @@ from app.routers import (
     curriculum,
     flashcards,
     glossaries,
+    knowledge_packs,
     models,
     notes,
+    onboarding,
     providers,
     sessions,
     sources,
     subjects,
 )
+from app.runtime.runs import SessionRunRegistry
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -40,13 +43,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
-            yield
+            try:
+                yield
+            finally:
+                await app.state.run_registry.shutdown()
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
+    app.state.run_registry = SessionRunRegistry()
     app.state.model_factory = None
     app.state.http_transport = None
+    app.state.allowed_doc_roots = None
     app.state.chat_tools = None
     app.state.chat_graph_builder = None
+    app.state.onboarding_graph_builder = None
 
     @app.exception_handler(ApiProblem)
     async def handle_api_problem(_request: Request, exc: ApiProblem) -> JSONResponse:
@@ -75,10 +84,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(flashcards.router)
     app.include_router(glossaries.router)
     app.include_router(sources.router)
+    app.include_router(knowledge_packs.router)
     app.include_router(sessions.router)
     app.include_router(providers.router)
     app.include_router(models.router)
     app.include_router(chat.router)
+    app.include_router(onboarding.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
 

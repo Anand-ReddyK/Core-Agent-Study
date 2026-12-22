@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -6,10 +6,17 @@ import {
   FileText,
   GitBranch,
   Layers,
+  Play,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { ApiError, api, getErrorMessage } from '../api/client'
+import type {
+  KnowledgePackStatusItem,
+  ReadinessResult,
+  ResearchBatchContext,
+} from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   SubjectResponse,
@@ -24,6 +31,8 @@ import {
   splitCommaList,
   tierBadgeClass,
 } from '../lib/format'
+import { KnowledgePackDrawer } from './KnowledgePackDrawer'
+import { PackMissingBanner } from './PackMissingBanner'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface CurriculumTabProps {
@@ -33,6 +42,8 @@ interface CurriculumTabProps {
   onRefresh: () => Promise<void>
   onOpenNote: (subtopicId: string) => void
   onOpenCards: (subtopicId: string) => void
+  onStartResearch?: (ctx: ResearchBatchContext) => Promise<void> | void
+  onStartLearn?: (subtopicId: string) => Promise<void> | void
 }
 
 export function CurriculumTab({
@@ -42,10 +53,90 @@ export function CurriculumTab({
   onRefresh,
   onOpenNote,
   onOpenCards,
+  onStartResearch,
+  onStartLearn,
 }: CurriculumTabProps) {
   const [collapsedTopics, setCollapsedTopics] = useState<Set<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [packStatuses, setPackStatuses] = useState<Map<string, KnowledgePackStatusItem>>(
+    () => new Map(),
+  )
+  const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+  const [drawerSubtopic, setDrawerSubtopic] = useState<{
+    subtopicId: string
+    subtopicTitle: string
+    topicId: string
+    topicTitle: string
+  } | null>(null)
+
+  const loadPackStatuses = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await api.knowledgePacks.list(subject.id, signal)
+        if (signal?.aborted) return
+        setPackStatuses(new Map(res.items.map((item) => [item.subtopic_id, item])))
+      } catch (err) {
+        if (signal?.aborted) return
+        setError(`Could not load Knowledge Pack statuses: ${getErrorMessage(err)}`)
+      }
+    },
+    [subject.id],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadPackStatuses(controller.signal)
+    return () => controller.abort()
+  }, [loadPackStatuses, curriculum])
+
+  const handleLearnClick = async (sub: SubtopicNode, topic: TopicNode) => {
+    setError(null)
+    setBlockedReadiness(null)
+    setBusy(true)
+    try {
+      const readiness = await api.knowledgePacks.readiness(subject.id, 'learn', [sub.id])
+      if (!readiness.ready) {
+        setBlockedReadiness({
+          ...readiness,
+          subtopic_id: readiness.subtopic_id ?? sub.id,
+          topic_id: readiness.topic_id ?? topic.id,
+          topic_title: readiness.topic_title ?? topic.title,
+        })
+        return
+      }
+      if (onStartLearn) {
+        await onStartLearn(sub.id)
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'pack_missing' && err.readiness) {
+        setBlockedReadiness(err.readiness)
+      } else {
+        setError(getErrorMessage(err))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleLaunchTopicResearch = async (
+    topic: TopicNode,
+    overrideSubtopicIds?: string[],
+  ) => {
+    if (!onStartResearch) return
+    setBlockedReadiness(null)
+    const unpackedIds =
+      overrideSubtopicIds ??
+      topic.subtopics
+        .filter((s) => !packStatuses.get(s.id)?.has_active_pack)
+        .map((s) => s.id)
+    const targets = unpackedIds.length > 0 ? unpackedIds : topic.subtopics.map((s) => s.id)
+    await onStartResearch({
+      topicId: topic.id,
+      topicTitle: topic.title,
+      subtopicIds: targets,
+    })
+  }
 
   // Topic creation / edit
   const [showAddTopic, setShowAddTopic] = useState(false)
@@ -329,6 +420,16 @@ export function CurriculumTab({
         <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
       )}
 
+      {blockedReadiness && (
+        <PackMissingBanner
+          readiness={blockedReadiness}
+          title="Knowledge Pack required before learning"
+          testId="pack-missing-prompt"
+          onLaunchResearch={onStartResearch ? (ctx) => void onStartResearch(ctx) : undefined}
+          onDismiss={() => setBlockedReadiness(null)}
+        />
+      )}
+
       {showAddTopic && (
         <form
           onSubmit={(e) => void handleCreateTopic(e)}
@@ -479,6 +580,16 @@ export function CurriculumTab({
                       </button>
 
                       <div className="flex items-center gap-1.5">
+                        {onStartResearch && topic.subtopics.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleLaunchTopicResearch(topic)}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            Research Topic
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -665,6 +776,21 @@ export function CurriculumTab({
                                   >
                                     {sub.tier}
                                   </span>
+                                  {packStatuses.get(sub.id)?.has_active_pack ? (
+                                    <span
+                                      data-testid={`pack-badge-${sub.id}`}
+                                      className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"
+                                    >
+                                      Packed
+                                    </span>
+                                  ) : (
+                                    <span
+                                      data-testid={`pack-badge-${sub.id}`}
+                                      className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200"
+                                    >
+                                      Needs Pack
+                                    </span>
+                                  )}
                                   <span className="font-mono text-[11px] text-slate-400">
                                     {sub.id}
                                   </span>
@@ -726,6 +852,32 @@ export function CurriculumTab({
                                 </div>
 
                                 <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleLearnClick(sub, topic)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                  >
+                                    <Play className="h-3 w-3" />
+                                    Learn
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDrawerSubtopic({
+                                        subtopicId: sub.id,
+                                        subtopicTitle: sub.title,
+                                        topicId: topic.id,
+                                        topicTitle: topic.title,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                                  >
+                                    <FileText className="h-3.5 w-3.5" />
+                                    Pack
+                                  </button>
+
                                   <button
                                     type="button"
                                     onClick={() => onOpenNote(sub.id)}
@@ -924,6 +1076,38 @@ export function CurriculumTab({
           })}
         </div>
       )}
+
+      <KnowledgePackDrawer
+        open={Boolean(drawerSubtopic)}
+        onOpenChange={(next) => {
+          if (!next) setDrawerSubtopic(null)
+        }}
+        subjectId={subject.id}
+        subtopicId={drawerSubtopic?.subtopicId ?? null}
+        subtopicTitle={drawerSubtopic?.subtopicTitle}
+        topicId={drawerSubtopic?.topicId}
+        topicTitle={drawerSubtopic?.topicTitle}
+        onResearchSubtopic={(subId, tId, tTitle) => {
+          if (!onStartResearch) return
+          void onStartResearch({
+            topicId: tId,
+            topicTitle: tTitle,
+            subtopicIds: [subId],
+          })
+        }}
+        onResearchTopicBatch={(tId, tTitle) => {
+          const topic = topics.find((t) => t.id === tId)
+          if (topic) {
+            void handleLaunchTopicResearch(topic)
+          } else if (onStartResearch) {
+            void onStartResearch({ topicId: tId, topicTitle: tTitle })
+          }
+        }}
+        onSaved={async () => {
+          await loadPackStatuses()
+          await onRefresh()
+        }}
+      />
     </div>
   )
 }
