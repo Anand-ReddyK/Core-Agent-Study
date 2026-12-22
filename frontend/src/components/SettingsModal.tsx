@@ -29,6 +29,7 @@ import { FeedbackBanner } from './ui/FeedbackBanner'
 interface SettingsModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialTab?: 'providers' | 'search'
   onProvidersChanged?: () => void
 }
 
@@ -74,9 +75,10 @@ function isCompatibleKind(kind: ProviderKind): boolean {
 export function SettingsModal({
   open,
   onOpenChange,
+  initialTab = 'providers',
   onProvidersChanged,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'providers' | 'search'>('providers')
+  const [activeTab, setActiveTab] = useState<'providers' | 'search'>(initialTab)
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [loadingProviders, setLoadingProviders] = useState(false)
   const [providerError, setProviderError] = useState<string | null>(null)
@@ -117,6 +119,7 @@ export function SettingsModal({
   const [searchBaseUrl, setSearchBaseUrl] = useState('')
   const [searchApiKeyInput, setSearchApiKeyInput] = useState('')
   const [searchEnabled, setSearchEnabled] = useState(true)
+  const [searchFallbackEnabled, setSearchFallbackEnabled] = useState(false)
   const [savingSearch, setSavingSearch] = useState(false)
   const [testingSearch, setTestingSearch] = useState(false)
   const [searchTestResult, setSearchTestResult] = useState<SearchTestResult | null>(null)
@@ -145,6 +148,7 @@ export function SettingsModal({
       setSearchProvider(data.provider)
       setSearchBaseUrl(data.base_url ?? '')
       setSearchEnabled(data.is_enabled)
+      setSearchFallbackEnabled(Boolean(data.fallback_enabled))
       setSearchApiKeyInput('')
       setSearchError(null)
     } catch (err) {
@@ -169,6 +173,7 @@ export function SettingsModal({
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
+    setActiveTab(initialTab)
     setFormMode('closed')
     setEditingId(null)
     setConfirmDeleteId(null)
@@ -183,7 +188,7 @@ export function SettingsModal({
       controller.abort()
       formModelsAbortRef.current?.abort()
     }
-  }, [open, loadProviders, loadSearch, resetFormModels])
+  }, [open, initialTab, loadProviders, loadSearch, resetFormModels])
 
   const editingProvider = editingId
     ? providers.find((p) => p.id === editingId) ?? null
@@ -523,11 +528,13 @@ export function SettingsModal({
         provider: SearchProvider
         base_url: string | null
         is_enabled: boolean
+        fallback_enabled: boolean
         api_key?: string
       } = {
         provider: searchProvider,
         base_url: searchBaseUrl.trim() || null,
         is_enabled: searchEnabled,
+        fallback_enabled: searchFallbackEnabled,
       }
       if (searchApiKeyInput.trim()) payload.api_key = searchApiKeyInput.trim()
 
@@ -1282,6 +1289,25 @@ export function SettingsModal({
                         }
                         className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
                       />
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+                      <Switch.Root
+                        aria-label="Enable DuckDuckGo fallback when primary search fails or is unconfigured"
+                        checked={searchFallbackEnabled}
+                        onCheckedChange={setSearchFallbackEnabled}
+                        className="relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300 transition data-[checked]:bg-indigo-600"
+                      >
+                        <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow transition data-[checked]:translate-x-[18px]" />
+                      </Switch.Root>
+                      <span>
+                        <span className="block font-medium text-slate-800">
+                          Enable DuckDuckGo fallback when primary search fails or is unconfigured
+                        </span>
+                        <span className="text-slate-500">
+                          Uses zero-key HTML search only when the primary provider returns an error or has no API key saved.
+                        </span>
+                      </span>
                     </label>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2">

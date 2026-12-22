@@ -30,6 +30,7 @@ export interface InternalSearchSettings {
   base_url: string | null
   api_key: string | null
   is_enabled: boolean
+  fallback_enabled?: boolean
   updated_at: string
 }
 
@@ -125,6 +126,7 @@ function toSearchOut(s: InternalSearchSettings): SearchSettingsOut {
     has_key: Boolean(s.api_key),
     api_key_masked: maskSecret(s.api_key),
     is_enabled: s.is_enabled,
+    fallback_enabled: Boolean(s.fallback_enabled),
     updated_at: s.updated_at,
   }
 }
@@ -697,6 +699,7 @@ export function installRuntimeMockFetch(
             base_url?: string | null
             api_key?: string | null
             is_enabled?: boolean
+            fallback_enabled?: boolean
           }
           let nextKey = runtime.searchSettings.api_key
           if (patch.api_key === '') nextKey = null
@@ -710,6 +713,10 @@ export function installRuntimeMockFetch(
                 : runtime.searchSettings.base_url,
             api_key: nextKey,
             is_enabled: patch.is_enabled ?? runtime.searchSettings.is_enabled,
+            fallback_enabled:
+              patch.fallback_enabled !== undefined
+                ? patch.fallback_enabled
+                : Boolean(runtime.searchSettings.fallback_enabled),
             updated_at: now,
           }
           return jsonResponse(toSearchOut(runtime.searchSettings))

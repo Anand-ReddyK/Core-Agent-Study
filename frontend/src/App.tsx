@@ -28,7 +28,13 @@ export default function App() {
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [creatorOpen, setCreatorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>('providers')
   const [providersVersion, setProvidersVersion] = useState(0)
+
+  const openSettingsModal = (tab: 'providers' | 'search' = 'providers') => {
+    setSettingsInitialTab(tab)
+    setSettingsOpen(true)
+  }
 
   // Strictly isolated active-subject workspace data
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
@@ -225,7 +231,7 @@ export default function App() {
       onPauseSession={(id) => void handleSessionAction(id, 'pause')}
       onResumeSession={(id) => void handleSessionAction(id, 'resume')}
       onCloseSession={(id) => void handleSessionAction(id, 'close')}
-      onOpenSettings={() => setSettingsOpen(true)}
+      onOpenSettings={() => openSettingsModal('providers')}
     >
       {globalError && (
         <div className="mb-4">
@@ -271,7 +277,7 @@ export default function App() {
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={openSettingsModal}
             onSessionUpdated={(updated) =>
               setSessions((prev) =>
                 prev.map((s) => (s.id === updated.id ? updated : s)),
@@ -299,6 +305,7 @@ export default function App() {
       <SubjectCreatorModal
         open={creatorOpen}
         onOpenChange={setCreatorOpen}
+        onOpenSettings={openSettingsModal}
         onCreated={(created) => {
           setSubjects((prev) => [...prev, created])
           navigate({ view: 'home' })
@@ -308,6 +315,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        initialTab={settingsInitialTab}
         onProvidersChanged={() => setProvidersVersion((v) => v + 1)}
       />
     </AppShell>

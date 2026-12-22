@@ -1,7 +1,14 @@
 import { parseApiError } from './client'
-import type { ChatResumeRequest, ChatStreamEvent, ChatStreamRequest } from './runtimeTypes'
+import type {
+  ChatResumeRequest,
+  ChatStreamEvent,
+  ChatStreamRequest,
+  OnboardingResumeRequest,
+  OnboardingStreamEvent,
+  OnboardingStreamRequest,
+} from './runtimeTypes'
 
-const KNOWN_EVENTS = new Set<ChatStreamEvent['type']>([
+const KNOWN_EVENTS = new Set<string>([
   'token',
   'thinking',
   'tool:start',
@@ -13,8 +20,8 @@ const KNOWN_EVENTS = new Set<ChatStreamEvent['type']>([
   'error',
 ])
 
-export interface SseStreamHandlers {
-  onEvent: (event: ChatStreamEvent) => void
+export interface SseStreamHandlers<TEvent = ChatStreamEvent> {
+  onEvent: (event: TEvent) => void
 }
 
 export interface SseStreamResult {
@@ -27,23 +34,23 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-function dispatchBlock(
+function dispatchBlock<TEvent>(
   eventName: string,
   dataLines: string[],
-  onEvent: (event: ChatStreamEvent) => void,
+  onEvent: (event: TEvent) => void,
 ) {
   if (dataLines.length === 0) return
   const rawType = (eventName || 'message').trim()
-  if (!KNOWN_EVENTS.has(rawType as ChatStreamEvent['type'])) return
+  if (!KNOWN_EVENTS.has(rawType)) return
   const payloadText = dataLines.join('\n')
   const parsed = JSON.parse(payloadText) as unknown
-  onEvent({ type: rawType, data: parsed } as ChatStreamEvent)
+  onEvent({ type: rawType, data: parsed } as TEvent)
 }
 
-async function postSse(
+async function postSse<TEvent>(
   path: string,
   body: unknown,
-  handlers: SseStreamHandlers,
+  handlers: SseStreamHandlers<TEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
   let response: Response
@@ -144,16 +151,32 @@ async function postSse(
 
 export function streamChat(
   req: ChatStreamRequest,
-  handlers: SseStreamHandlers,
+  handlers: SseStreamHandlers<ChatStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse('/api/chat/stream', req, handlers, signal)
+  return postSse<ChatStreamEvent>('/api/chat/stream', req, handlers, signal)
 }
 
 export function resumeChat(
   req: ChatResumeRequest,
-  handlers: SseStreamHandlers,
+  handlers: SseStreamHandlers<ChatStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse('/api/chat/resume', req, handlers, signal)
+  return postSse<ChatStreamEvent>('/api/chat/resume', req, handlers, signal)
+}
+
+export function streamOnboarding(
+  req: OnboardingStreamRequest,
+  handlers: SseStreamHandlers<OnboardingStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<OnboardingStreamEvent>('/api/onboarding/stream', req, handlers, signal)
+}
+
+export function resumeOnboarding(
+  req: OnboardingResumeRequest,
+  handlers: SseStreamHandlers<OnboardingStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<OnboardingStreamEvent>('/api/onboarding/resume', req, handlers, signal)
 }

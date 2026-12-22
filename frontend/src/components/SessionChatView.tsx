@@ -12,24 +12,36 @@ import {
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import { ApiError, api, getErrorMessage } from '../api/client'
-import type {
-  ArtifactItem,
-  ChatStreamEvent,
-  PendingInterrupt,
-  ProviderOut,
-  SessionTurnOut,
-  ToolCallSummary,
+import {
+  SEARCH_ERROR_CODES,
+  type ArtifactItem,
+  type CandidateSource,
+  type ChatStreamEvent,
+  type CurriculumOnboardingReviewPayload,
+  type KnowledgePackDraft,
+  type OnboardingSubjectDraft,
+  type OnboardingTopicDraft,
+  type PendingInterrupt,
+  type ProviderOut,
+  type ResearchBatchContext,
+  type ResearchPackReviewPayload,
+  type SessionTurnOut,
+  type ToolCallSummary,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat } from '../api/sse'
 import type { SessionResponse } from '../api/types'
+import { CurriculumOnboardingReviewCard } from './CurriculumOnboardingReviewCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
+import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
-  onOpenSettings?: () => void
+  initialResearchContext?: ResearchBatchContext | null
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
+  onResearchApproved?: () => Promise<void> | void
 }
 
 interface LiveAssistantState {
@@ -56,6 +68,24 @@ const SETTINGS_ERROR_CODES = new Set([
   'ENDPOINT_UNREACHABLE',
   'MODEL_NOT_SPECIFIED',
 ])
+
+const SEARCH_ERROR_CODE_SET = new Set<string>(SEARCH_ERROR_CODES)
+
+function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPayload {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      (payload as { kind?: unknown }).kind === 'research_pack_review',
+  )
+}
+
+function isOnboardingReview(payload: unknown): payload is CurriculumOnboardingReviewPayload {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      (payload as { kind?: unknown }).kind === 'curriculum_onboarding_review',
+  )
+}
 
 function formatValue(val: unknown): string {
   if (val === undefined || val === null) return ''
@@ -256,8 +286,10 @@ function AssistantMessageBody({
 export function SessionChatView({
   session,
   providersVersion = 0,
+  initialResearchContext = null,
   onOpenSettings,
   onSessionUpdated,
+  onResearchApproved,
 }: SessionChatViewProps) {
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
@@ -274,6 +306,7 @@ export function SessionChatView({
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
   const abortRef = useRef<AbortController | null>(null)
   const liveRef = useRef<LiveAssistantState | null>(null)
+  const autoResearchTriggeredRef = useRef<string | null>(null)
 
   const updateLive = useCallback(
     (updater: (prev: LiveAssistantState | null) => LiveAssistantState | null) => {
@@ -639,6 +672,13 @@ export function SessionChatView({
             message: trimmed,
             provider_id: effectiveProviderId,
             model_id: effectiveModelId,
+            ...(session.mode === 'research' && initialResearchContext
+              ? {
+                  topic_id: initialResearchContext.topicId ?? null,
+                  subtopic_ids: initialResearchContext.subtopicIds ?? null,
+                  local_paths: initialResearchContext.localPaths ?? null,
+                }
+              : {}),
           },
           handlers,
           signal,
@@ -666,12 +706,11 @@ export function SessionChatView({
     )
   }
 
-  const handleResumeInterrupt = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const resumeWithValue = async (
+    value: unknown,
+    options: { fallbackReply?: string; isResearchApprove?: boolean } = {},
+  ) => {
     if (!pendingInterrupt || streaming) return
-    const value = interruptReply.trim()
-    if (!value) return
-
     const prevInterrupt = pendingInterrupt
     setError(null)
     setPendingInterrupt(null)
@@ -695,12 +734,88 @@ export function SessionChatView({
         onIncomplete: (sawNewInterrupt) => {
           if (!sawNewInterrupt) {
             setPendingInterrupt(prevInterrupt)
-            setInterruptReply(value)
+            if (options.fallbackReply !== undefined) {
+              setInterruptReply(options.fallbackReply)
+            }
+          }
+        },
+        onCompleted: () => {
+          if (options.isResearchApprove) {
+            void onResearchApproved?.()
           }
         },
       },
     )
   }
+
+  const handleResumeInterrupt = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!pendingInterrupt || streaming) return
+    const value = interruptReply.trim()
+    if (!value) return
+    await resumeWithValue(value, { fallbackReply: value })
+  }
+
+  const handleApproveResearchPacks = (
+    packs: KnowledgePackDraft[],
+    sources: CandidateSource[],
+  ) => {
+    void resumeWithValue(
+      { decision: 'approve', packs, sources },
+      { isResearchApprove: true },
+    )
+  }
+
+  const handleRejectResearchPacks = () => {
+    void resumeWithValue({ decision: 'reject' })
+  }
+
+  const handleApproveOnboarding = (
+    subject: OnboardingSubjectDraft,
+    topics: OnboardingTopicDraft[],
+    sources: CandidateSource[],
+  ) => {
+    void resumeWithValue({ decision: 'approve', subject, topics, sources })
+  }
+
+  const handleCancelOnboarding = () => {
+    void resumeWithValue({ decision: 'reject' })
+  }
+
+  useEffect(() => {
+    if (
+      session.mode !== 'research' ||
+      !initialResearchContext ||
+      session.status === 'closed' ||
+      loadingTurns ||
+      turns.length > 0 ||
+      pendingInterrupt ||
+      streaming ||
+      providers.length === 0 ||
+      !effectiveProviderId
+    ) {
+      return
+    }
+    if (autoResearchTriggeredRef.current === session.id) return
+    autoResearchTriggeredRef.current = session.id
+    const targetLabel =
+      initialResearchContext.topicTitle ||
+      initialResearchContext.topicId ||
+      (initialResearchContext.subtopicIds?.join(', ') ?? 'target subtopics')
+    void runSend(`Research and draft Knowledge Packs for ${targetLabel}.`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    session.id,
+    session.mode,
+    session.status,
+    initialResearchContext,
+    loadingTurns,
+    turns.length,
+    pendingInterrupt,
+    streaming,
+    providers.length,
+    effectiveProviderId,
+  ])
 
   const handleStop = () => {
     abortRef.current?.abort()
@@ -714,8 +829,10 @@ export function SessionChatView({
       ? (pendingInterrupt.payload as { question: string }).question
       : formatValue(pendingInterrupt?.payload)
 
+  const isSearchError = Boolean(error?.code && SEARCH_ERROR_CODE_SET.has(error.code))
   const canOpenSettingsFromError =
-    Boolean(onOpenSettings) && Boolean(error?.code && SETTINGS_ERROR_CODES.has(error.code))
+    Boolean(onOpenSettings) &&
+    Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
   return (
     <section
@@ -784,37 +901,58 @@ export function SessionChatView({
           />
         )}
 
-        {pendingInterrupt && (
-          <form
-            onSubmit={(e) => void handleResumeInterrupt(e)}
-            className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4"
-          >
-            <div className="flex items-start gap-2 text-amber-900">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <div className="space-y-1 text-xs">
-                <p className="font-semibold">Action required to continue</p>
-                <p className="whitespace-pre-wrap text-amber-800">{interruptPromptText}</p>
+        {pendingInterrupt &&
+          (isResearchPackReview(pendingInterrupt.payload) ? (
+            <ResearchPackReviewCard
+              payload={pendingInterrupt.payload}
+              busy={streaming}
+              onApprove={handleApproveResearchPacks}
+              onReject={handleRejectResearchPacks}
+              onOpenSearchSettings={
+                onOpenSettings ? () => onOpenSettings('search') : undefined
+              }
+            />
+          ) : isOnboardingReview(pendingInterrupt.payload) ? (
+            <CurriculumOnboardingReviewCard
+              payload={pendingInterrupt.payload}
+              busy={streaming}
+              onApprove={handleApproveOnboarding}
+              onCancel={handleCancelOnboarding}
+              onOpenSearchSettings={
+                onOpenSettings ? () => onOpenSettings('search') : undefined
+              }
+            />
+          ) : (
+            <form
+              onSubmit={(e) => void handleResumeInterrupt(e)}
+              className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4"
+            >
+              <div className="flex items-start gap-2 text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="space-y-1 text-xs">
+                  <p className="font-semibold">Action required to continue</p>
+                  <p className="whitespace-pre-wrap text-amber-800">{interruptPromptText}</p>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                aria-label="Interrupt response"
-                value={interruptReply}
-                onChange={(e) => setInterruptReply(e.target.value)}
-                placeholder="Type response to resume…"
-                className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm focus:border-amber-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={streaming || !interruptReply.trim()}
-                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
-              >
-                Resume Turn
-              </button>
-            </div>
-          </form>
-        )}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="Interrupt response"
+                  value={interruptReply}
+                  onChange={(e) => setInterruptReply(e.target.value)}
+                  placeholder="Type response to resume…"
+                  className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={streaming || !interruptReply.trim()}
+                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  Resume Turn
+                </button>
+              </div>
+            </form>
+          ))}
       </div>
 
       {/* Inline error banner */}
@@ -828,11 +966,11 @@ export function SessionChatView({
               canOpenSettingsFromError && onOpenSettings ? (
                 <button
                   type="button"
-                  onClick={onOpenSettings}
+                  onClick={() => onOpenSettings(isSearchError ? 'search' : 'providers')}
                   className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  Open Settings
+                  {isSearchError ? 'Open Search Settings' : 'Open Settings'}
                 </button>
               ) : undefined
             }
@@ -878,7 +1016,7 @@ export function SessionChatView({
             selectedModelId={effectiveModelId}
             disabled={session.status === 'closed' || streaming}
             onSelect={(providerId, modelId) => void handleModelSelect(providerId, modelId)}
-            onOpenSettings={onOpenSettings}
+            onOpenSettings={onOpenSettings ? () => onOpenSettings('providers') : undefined}
           />
 
           {streaming ? (
