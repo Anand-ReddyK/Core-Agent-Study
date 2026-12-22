@@ -589,3 +589,113 @@ export type ChatStreamEvent =
   | { type: 'final'; data: ChatFinalEventData }
   | { type: 'done'; data: ChatDoneEventData }
   | { type: 'error'; data: ChatErrorEventData }
+
+export type BoardItemAction = 'learn' | 'revise' | 'interview' | 'flashcards' | 'research'
+
+export interface RecommendationBoardItem {
+  id: string
+  subject_id: string
+  subject_title: string
+  subtopic_id?: string
+  subtopic_title?: string
+  action: BoardItemAction | string
+  title: string
+  reason: string
+  urgency: string
+  estimated_minutes?: number
+}
+
+export interface RecommendationBoard {
+  id: number
+  priority_items: RecommendationBoardItem[]
+  nudge_items: RecommendationBoardItem[]
+  coach_note: string
+  updated_at: string | null
+}
+
+export interface CoachSignalsSummary {
+  generated_at: string
+  subjects: Array<Record<string, unknown>>
+  priority_candidates: Array<Record<string, unknown>>
+  nudge_candidates: Array<Record<string, unknown>>
+  totals: {
+    subject_count: number
+    priority_subject_count: number
+    nudge_subject_count: number
+    total_overdue_flashcards: number
+  }
+}
+
+export interface CoachBoardResponse {
+  board: RecommendationBoard
+  signals: CoachSignalsSummary
+}
+
+export interface CoachBoardUpdateRequest {
+  priority_items: RecommendationBoardItem[]
+  nudge_items: RecommendationBoardItem[]
+  coach_note: string
+}
+
+export interface CoachHistoryMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface CoachHistoryResponse {
+  thread_id: string
+  messages: CoachHistoryMessage[]
+  has_pending_interrupt: boolean
+  pending_interrupt: PendingInterrupt | null
+}
+
+export interface RecommendationBoardUpdatePayload {
+  kind: 'recommendation_board_update'
+  type?: 'recommendation_board_update'
+  proposed_board: Omit<RecommendationBoard, 'updated_at'> & { updated_at?: string | null }
+  current_board?: RecommendationBoard
+  reason?: string
+}
+
+export function isRecommendationBoardUpdate(
+  payload: unknown,
+): payload is RecommendationBoardUpdatePayload {
+  if (!payload || typeof payload !== 'object') return false
+  const rec = payload as Record<string, unknown>
+  return (
+    (rec.kind === 'recommendation_board_update' || rec.type === 'recommendation_board_update') &&
+    Boolean(rec.proposed_board && typeof rec.proposed_board === 'object')
+  )
+}
+
+export interface CoachStreamRequest {
+  message: string
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface CoachResumeRequest {
+  value: unknown
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface CoachFinalEventData {
+  thread_id: string
+  board: RecommendationBoard
+  signals: CoachSignalsSummary
+  provider_id: string
+  model_id: string
+}
+
+export type CoachStreamEvent =
+  | { type: 'stage'; data: StageEvent }
+  | { type: 'token'; data: { text: string; thread_id: string } }
+  | { type: 'thinking'; data: { text: string; thread_id: string } }
+  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
+  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
+  | { type: 'interrupt'; data: PendingInterrupt }
+  | { type: 'final'; data: CoachFinalEventData }
+  | { type: 'done'; data: { thread_id: string; interrupted: boolean; aborted: boolean } }
+  | { type: 'error'; data: ChatErrorEventData }

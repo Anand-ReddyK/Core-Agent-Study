@@ -1,4 +1,7 @@
 import type {
+  CoachBoardResponse,
+  CoachBoardUpdateRequest,
+  CoachHistoryResponse,
   KnowledgePackDetailResponse,
   KnowledgePackDraft,
   KnowledgePackListResponse,
@@ -587,6 +590,27 @@ export const api = {
   onboarding: {
     getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
       return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
+    },
+  },
+
+  coach: {
+    getBoard(signal?: AbortSignal): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/board', { signal })
+    },
+    updateBoard(payload: CoachBoardUpdateRequest): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/board', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+    refresh(constraintNote = ''): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ constraint_note: constraintNote }),
+      })
+    },
+    getHistory(signal?: AbortSignal): Promise<CoachHistoryResponse> {
+      return request<CoachHistoryResponse>('/api/coach/history', { signal })
     },
   },
 }

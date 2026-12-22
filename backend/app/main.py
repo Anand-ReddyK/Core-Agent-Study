@@ -14,6 +14,7 @@ from app.domain.providers import seed_providers_from_env
 from app.errors import ApiProblem, api_error_response
 from app.routers import (
     chat,
+    coach,
     continuity,
     curriculum,
     flashcards,
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(providers.router)
     app.include_router(models.router)
     app.include_router(chat.router)
+    app.include_router(coach.router)
     app.include_router(onboarding.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
