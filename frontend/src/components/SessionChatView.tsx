@@ -28,6 +28,7 @@ import {
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
+import { statusBadgeClass } from '../lib/format'
 import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
@@ -37,6 +38,7 @@ interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
   initialResearchContext?: ResearchBatchContext | null
+  fullHeight?: boolean
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
@@ -257,8 +259,9 @@ function AssistantMessageBody({
       : modelId || providerId || null
 
   return (
-    <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+    <div className="flex justify-start">
+      <div className="w-full max-w-[92%] space-y-2 rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
         <span className="font-semibold text-slate-700">Assistant</span>
         <div className="flex items-center gap-1.5">
           {aborted && (
@@ -304,6 +307,7 @@ function AssistantMessageBody({
           ))}
         </div>
       )}
+      </div>
     </div>
   )
 }
@@ -312,6 +316,7 @@ export function SessionChatView({
   session,
   providersVersion = 0,
   initialResearchContext = null,
+  fullHeight = false,
   onOpenSettings,
   onSessionUpdated,
   onRefreshSessions,
@@ -1161,27 +1166,71 @@ export function SessionChatView({
     Boolean(onOpenSettings) &&
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' })
+  }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, streaming])
+
   return (
     <section
       aria-label={`Session chat for ${session.id}`}
-      className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-xs"
+      className={
+        fullHeight
+          ? 'flex h-full min-h-0 flex-col bg-[#eef2f6]'
+          : 'flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#eef2f6] shadow-xs'
+      }
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold capitalize text-slate-900">
-            {session.mode} Chat
-          </h3>
-          <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold capitalize text-slate-900">
+              {session.mode} Chat
+            </h3>
+            {streaming ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+                {live?.currentStage?.label ?? 'Running'}
+              </span>
+            ) : (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${statusBadgeClass(
+                  effectiveStatus,
+                )}`}
+              >
+                {effectiveStatus === 'closed' ? 'Closed (read-only)' : effectiveStatus}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
+            {session.targets.length > 0 && (
+              <span className="text-[11px] text-slate-300">·</span>
+            )}
+            {session.targets.map((t) => (
+              <span
+                key={t}
+                className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+              >
+                {t}
+              </span>
+            ))}
+          </div>
         </div>
-        {effectiveStatus === 'closed' && (
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-            Session closed (read-only)
-          </span>
-        )}
       </div>
 
       {/* Transcript */}
-      <div className="max-h-[480px] min-h-[220px] space-y-3 overflow-y-auto p-4">
+      <div
+        className={
+          fullHeight
+            ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4'
+            : 'max-h-[480px] min-h-[220px] space-y-3 overflow-y-auto p-4'
+        }
+        style={{
+          backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
+          backgroundSize: '18px 18px',
+        }}
+      >
         {loadingTurns ? (
           <p className="py-6 text-center text-xs text-slate-500">Loading conversation…</p>
         ) : turns.length === 0 && !live && !streaming ? (
@@ -1192,7 +1241,7 @@ export function SessionChatView({
           turns.map((turn) =>
             turn.role === 'user' ? (
               <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-xs">
+                <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-xs">
                   <p className="whitespace-pre-wrap">{turn.content}</p>
                 </div>
               </div>
@@ -1318,6 +1367,7 @@ export function SessionChatView({
               </div>
             </form>
           ))}
+        <div ref={transcriptEndRef} />
       </div>
 
       {/* Inline error banner */}
@@ -1349,7 +1399,7 @@ export function SessionChatView({
           e.preventDefault()
           void runSend(draft)
         }}
-        className="space-y-2 border-t border-slate-200 bg-white p-3"
+        className="shrink-0 space-y-2 border-t border-slate-200 bg-white p-3"
       >
         <textarea
           aria-label="Chat message"
