@@ -8,7 +8,7 @@ import sqlite3
 from typing import Any
 import uuid
 
-from app.db import dump_json, load_json, parse_iso_utc, utc_now_iso
+from app.db import dump_json, load_json, parse_iso_utc, session_is_non_empty_sql, utc_now_iso
 from app.domain.evidence import DEFAULT_TARGET_THRESHOLD, threshold_for_subtopic
 from app.domain.knowledge_packs import is_pack_expired
 
@@ -62,14 +62,16 @@ def _days_between(later: datetime, earlier: datetime) -> int:
 
 def _latest_activity_by_subject(con: sqlite3.Connection) -> dict[str, str]:
     latest: dict[str, str] = {}
+    non_empty_session = session_is_non_empty_sql("sessions")
     for table, col in (
         ("sessions", "updated_at"),
         ("assessment_evidence", "timestamp"),
         ("flashcards", "last_reviewed_at"),
         ("notes", "updated_at"),
     ):
+        where_clause = f"WHERE {non_empty_session}" if table == "sessions" else ""
         for row in con.execute(
-            f"SELECT subject_id, MAX({col}) AS max_ts FROM {table} GROUP BY subject_id"
+            f"SELECT subject_id, MAX({col}) AS max_ts FROM {table} {where_clause} GROUP BY subject_id"
         ).fetchall():
             ts = row["max_ts"]
             if not ts:

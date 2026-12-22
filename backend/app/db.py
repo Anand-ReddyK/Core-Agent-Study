@@ -15,6 +15,17 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (3, "search_settings_fallback_enabled", SCHEMA_V3_SQL),
 )
 
+ACTIVE_SEGMENT_KEY = "active_segment_started_at"
+
+
+def session_is_non_empty_sql(alias: str = "sessions") -> str:
+    """SQL predicate matching sessions with chat turns, active time, or summary."""
+    return (
+        f"(EXISTS (SELECT 1 FROM session_turns st WHERE st.session_id = {alias}.id) "
+        f"OR {alias}.active_seconds > 0 "
+        f"OR COALESCE(TRIM({alias}.summary), '') <> '')"
+    )
+
 if MIGRATIONS[-1][0] != SCHEMA_VERSION:
     raise RuntimeError(
         f"MIGRATIONS latest version ({MIGRATIONS[-1][0]}) does not match SCHEMA_VERSION ({SCHEMA_VERSION})"

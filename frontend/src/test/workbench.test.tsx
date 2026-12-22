@@ -249,6 +249,7 @@ describe('Core Study Workbench UI', () => {
 
     const row = await screen.findByTestId('session-row-sess-algo-1')
     expect(within(row).getByText('active')).toBeInTheDocument()
+    expect(within(row).getByTestId('session-duration-sess-algo-1')).toHaveTextContent('2m')
 
     await user.click(within(row).getByRole('button', { name: /pause/i }))
     expect(await within(row).findByText('paused')).toBeInTheDocument()

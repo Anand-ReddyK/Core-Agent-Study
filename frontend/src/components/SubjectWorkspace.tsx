@@ -21,7 +21,7 @@ import type {
   SourceResponse,
   SubjectResponse,
 } from '../api/types'
-import { urgencyBadgeClass } from '../lib/format'
+import { isEmptySession, urgencyBadgeClass } from '../lib/format'
 import { navigate, type WorkspaceTab } from '../lib/router'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
@@ -191,7 +191,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
-            { value: 'sessions', label: `Sessions (${sessions.length})`, icon: Activity },
+            { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
           ].map((item) => {
             const Icon = item.icon
             return (

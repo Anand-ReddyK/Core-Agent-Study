@@ -592,6 +592,7 @@ class SessionResponse(BaseModel):
     active_seconds: float
     wall_seconds: float
     summary: str | None
+    turn_count: int = 0
     is_running: bool = False
     active_stage: str | None = None
     created_at: str

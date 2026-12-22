@@ -6,7 +6,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, session_is_non_empty_sql, utc_now_iso
 from app.domain.subject_import import SubjectImportError, import_subject_tx
 from app.routers.common import (
     cleanup_orphan_sources,
@@ -82,10 +82,11 @@ def _compute_stats_map(
         ).fetchall()
         if r["avg_m"] is not None
     }
+    non_empty_session = session_is_non_empty_sql("sessions")
     active_subjects = {
         r["subject_id"]
         for r in con.execute(
-            f"SELECT DISTINCT subject_id FROM sessions {where_and} status = 'active'",
+            f"SELECT DISTINCT subject_id FROM sessions {where_and} status = 'active' AND {non_empty_session}",
             params,
         ).fetchall()
     }
@@ -97,8 +98,11 @@ def _compute_stats_map(
         ("flashcards", "last_reviewed_at"),
         ("assessment_evidence", "timestamp"),
     ):
+        extra_where = (
+            f"{where_and} {non_empty_session}" if table == "sessions" else where
+        )
         for r in con.execute(
-            f"SELECT subject_id, MAX({col}) AS max_ts FROM {table} {where} GROUP BY subject_id",
+            f"SELECT subject_id, MAX({col}) AS max_ts FROM {table} {extra_where} GROUP BY subject_id",
             params,
         ).fetchall():
             ts = r["max_ts"]

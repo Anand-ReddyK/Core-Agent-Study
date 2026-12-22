@@ -333,18 +333,44 @@ def test_session_lifecycle_transitions(temp_db_paths: dict[str, Path]) -> None:
         assert created.status_code == 201
         sid = created.json()["id"]
         assert created.json()["status"] == "active"
+        assert created.json()["turn_count"] == 0
+        assert created.json()["active_seconds"] == 0.0
 
-        # Subject stats reflect active session
-        assert client.get("/api/subjects/sub-a").json()["stats"]["has_active_session"] is True
+        # Empty sessions (0 turns, 0 active_seconds, no summary) do not count as active study
+        assert client.get("/api/subjects/sub-a").json()["stats"]["has_active_session"] is False
         assert client.get("/api/subjects/sub-b").json()["stats"]["has_active_session"] is False
+        assert client.get("/api/sessions?subject_id=sub-a&exclude_empty=true").json() == []
+
+        # Adding a real chat turn makes the session non-empty and starts active time tracking
+        from app.config import get_settings
+        from app.db import connect_db
+        from app.runtime.streaming import append_session_turn
+
+        db_path = get_settings().workbench_db_path
+        append_session_turn(db_path, session_id=sid, role="user", content="Teach me graphs")
+        with connect_db(db_path) as con:
+            con.execute(
+                "UPDATE sessions SET data_json = ? WHERE id = ?",
+                ('{"active_segment_started_at": "2020-01-01T00:00:00Z"}', sid),
+            )
+            con.commit()
+
+        assert client.get("/api/subjects/sub-a").json()["stats"]["has_active_session"] is True
+        non_empty = client.get("/api/sessions?subject_id=sub-a&exclude_empty=true").json()
+        assert len(non_empty) == 1
+        assert non_empty[0]["turn_count"] == 1
+        assert non_empty[0]["active_seconds"] > 0
 
         # Cannot resume an active session
         assert client.post(f"/api/sessions/{sid}/resume").status_code == 409
 
-        # active -> paused
+        # active -> paused flushes active_seconds
         paused = client.post(f"/api/sessions/{sid}/pause")
         assert paused.status_code == 200
         assert paused.json()["status"] == "paused"
+        assert paused.json()["active_seconds"] > 0
+        flushed_seconds = paused.json()["active_seconds"]
+        assert client.get(f"/api/sessions/{sid}").json()["active_seconds"] == flushed_seconds
 
         # Cannot pause an already paused session
         assert client.post(f"/api/sessions/{sid}/pause").status_code == 409

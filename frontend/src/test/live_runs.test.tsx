@@ -475,17 +475,18 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
       is_running: true,
       active_stage: 'draft_packs',
     })
-    const sPaused = makeSession({ id: 's-paused', status: 'paused', is_running: false })
-    const sClosed = makeSession({ id: 's-closed', status: 'closed', is_running: false })
-    const sActive = makeSession({ id: 's-active', status: 'active', is_running: false })
+    const sPaused = makeSession({ id: 's-paused', status: 'paused', is_running: false, turn_count: 1 })
+    const sClosed = makeSession({ id: 's-closed', status: 'closed', is_running: false, turn_count: 2 })
+    const sActive = makeSession({ id: 's-active', status: 'active', is_running: false, turn_count: 1 })
+    const sEmpty = makeSession({ id: 's-empty', status: 'active', is_running: false, turn_count: 0, active_seconds: 0 })
     server.baseState.subjects = [SUBJECT]
-    server.baseState.sessions = [sRunning, sPaused, sClosed, sActive]
+    server.baseState.sessions = [sRunning, sPaused, sClosed, sActive, sEmpty]
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
 
     render(
       <SessionsTab
         subject={SUBJECT}
-        sessions={[sRunning, sPaused, sClosed, sActive]}
+        sessions={[sRunning, sPaused, sClosed, sActive, sEmpty]}
         onRefresh={async () => {}}
       />,
     )

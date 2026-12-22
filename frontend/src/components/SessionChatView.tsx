@@ -28,8 +28,10 @@ import {
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
+import { SessionActiveTime } from './SessionActiveTime'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
-import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
+import { AgentWorkTrace } from './AgentWorkTrace'
+import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
@@ -1252,6 +1254,15 @@ export function SessionChatView({
                   {effectiveStatus === 'closed' ? 'Closed (read-only)' : effectiveStatus}
                 </span>
               )}
+              <SessionActiveTime
+                session={{
+                  ...session,
+                  turn_count: Math.max(turns.length, session.turn_count ?? 0),
+                }}
+                effectiveStatus={effectiveStatus}
+                testId="session-active-duration"
+                className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+              />
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
               <p className="font-mono text-[11px] text-slate-400">{session.id}</p>

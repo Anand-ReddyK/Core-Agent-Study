@@ -180,7 +180,7 @@ def _seed_urgent_and_hobby_subjects(db_path: Path) -> None:
                 ("cube-f2l", "speedcubing", 1.2, 0.3, 1, 1, "2026-12-02T10:00:00Z", "2026-12-02T10:00:00Z", "2026-12-02T10:00:00Z"),
             ],
         )
-        # Sessions for activity timestamps
+        # Sessions for activity timestamps (non-empty: include chat turns)
         con.executemany(
             """
             INSERT INTO sessions (id, subject_id, mode, status, started_at, updated_at, created_at)
@@ -189,6 +189,16 @@ def _seed_urgent_and_hobby_subjects(db_path: Path) -> None:
             [
                 ("sess-db", "databases", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z", "2026-12-20T09:00:00Z"),
                 ("sess-cube", "speedcubing", "2026-12-02T09:00:00Z", "2026-12-02T10:00:00Z", "2026-12-02T09:00:00Z"),
+            ],
+        )
+        con.executemany(
+            """
+            INSERT INTO session_turns (id, session_id, role, content, position, created_at)
+            VALUES (?, ?, 'user', 'Study chat', 0, ?)
+            """,
+            [
+                ("turn-db-1", "sess-db", "2026-12-20T09:05:00Z"),
+                ("turn-cube-1", "sess-cube", "2026-12-02T09:05:00Z"),
             ],
         )
         # Flashcards: 2 overdue in databases, 5 overdue in speedcubing

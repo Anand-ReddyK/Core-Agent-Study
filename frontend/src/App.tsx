@@ -17,6 +17,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
+import { isEmptySession } from './lib/format'
 import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
 
 export default function App() {
@@ -179,7 +180,8 @@ export default function App() {
     ? subjects.find((s) => s.id === activeSubjectId) ?? null
     : null
   const activeSession =
-    sessions.find((s) => s.status === 'active' || s.status === 'paused') ?? null
+    sessions.find((s) => (s.status === 'active' || s.status === 'paused') && !isEmptySession(s)) ??
+    null
   const totalDueFlashcards = subjects.reduce(
     (sum, s) => sum + s.stats.due_flashcard_count,
     0,

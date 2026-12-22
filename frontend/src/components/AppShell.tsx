@@ -14,6 +14,7 @@ import {
 import type { HealthResponse, SessionResponse, SubjectResponse } from '../api/types'
 import type { AppRoute } from '../lib/router'
 import { navigate } from '../lib/router'
+import { SessionActiveTime } from './SessionActiveTime'
 
 interface AppShellProps {
   route: AppRoute
@@ -156,6 +157,10 @@ export function AppShell({
                       <Circle className="h-2 w-2 fill-current" />
                       {activeSession.mode} ({activeSession.status})
                     </span>
+                    <SessionActiveTime
+                      session={activeSession}
+                      className="rounded px-1 text-[11px] font-medium text-slate-600"
+                    />
                     {activeSession.status === 'active' ? (
                       <button
                         type="button"

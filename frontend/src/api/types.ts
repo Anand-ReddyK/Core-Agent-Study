@@ -464,6 +464,7 @@ export interface SessionResponse {
   active_seconds: number
   wall_seconds: number
   summary: string | null
+  turn_count?: number
   created_at: string
   updated_at: string
 }

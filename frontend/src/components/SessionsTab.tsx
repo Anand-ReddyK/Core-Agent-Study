@@ -18,8 +18,9 @@ import type {
   SessionSummaryOut,
 } from '../api/runtimeTypes'
 import type { SessionResponse, SubjectResponse } from '../api/types'
-import { formatDateTime, splitCommaList, statusBadgeClass } from '../lib/format'
+import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
 import { PackMissingBanner } from './PackMissingBanner'
+import { SessionActiveTime } from './SessionActiveTime'
 import { SessionChatView } from './SessionChatView'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
@@ -106,10 +107,15 @@ export function SessionsTab({
     }
   }, [focusSessionId])
 
+  const nonEmptySessions = sessions.filter((s) => !isEmptySession(s))
+  const visibleSessions = sessions.filter(
+    (s) => !isEmptySession(s) || s.id === selectedSessionId,
+  )
+
   const selectedSession =
-    sessions.find((s) => s.id === selectedSessionId) ??
-    sessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
-    sessions[0] ??
+    visibleSessions.find((s) => s.id === selectedSessionId) ??
+    visibleSessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
+    visibleSessions[0] ??
     null
 
   const handleStart = async (e: React.FormEvent) => {
@@ -200,7 +206,7 @@ export function SessionsTab({
               <div className="min-w-0">
                 <h2 className="truncate text-sm font-semibold text-slate-900">Study Sessions</h2>
                 <p className="truncate text-[11px] text-slate-500">
-                  {sessions.length} session{sessions.length === 1 ? '' : 's'} · {subject.title}
+                  {nonEmptySessions.length} session{nonEmptySessions.length === 1 ? '' : 's'} · {subject.title}
                 </p>
               </div>
               <button
@@ -252,12 +258,12 @@ export function SessionsTab({
 
             {/* Scrollable Session Chats List */}
             <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
-              {sessions.length === 0 ? (
+              {visibleSessions.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs text-slate-500">
                   No sessions recorded for this Subject yet. Start one above to begin chatting.
                 </div>
               ) : (
-                sessions.map((session) => {
+                visibleSessions.map((session) => {
                   const isSelected = selectedSession?.id === session.id
                   const targetsSummary =
                     session.targets.length > 0 ? session.targets.join(', ') : session.id
@@ -296,28 +302,35 @@ export function SessionsTab({
                             {targetsSummary}
                           </p>
                           <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                            {session.is_running ? (
-                              <span
-                                data-testid={`session-status-${session.id}`}
-                                className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-medium text-indigo-800"
-                              >
-                                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-600" />
-                                <span className="truncate">
-                                  {session.active_stage
-                                    ? `Running · ${session.active_stage}`
-                                    : 'Running'}
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {session.is_running ? (
+                                <span
+                                  data-testid={`session-status-${session.id}`}
+                                  className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-medium text-indigo-800"
+                                >
+                                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-600" />
+                                  <span className="truncate">
+                                    {session.active_stage
+                                      ? `Running · ${session.active_stage}`
+                                      : 'Running'}
+                                  </span>
                                 </span>
-                              </span>
-                            ) : (
-                              <span
-                                data-testid={`session-status-${session.id}`}
-                                className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${statusBadgeClass(
-                                  session.status,
-                                )}`}
-                              >
-                                {session.status}
-                              </span>
-                            )}
+                              ) : (
+                                <span
+                                  data-testid={`session-status-${session.id}`}
+                                  className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${statusBadgeClass(
+                                    session.status,
+                                  )}`}
+                                >
+                                  {session.status}
+                                </span>
+                              )}
+                              <SessionActiveTime
+                                session={session}
+                                testId={`session-duration-${session.id}`}
+                                className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+                              />
+                            </div>
                             <span className="min-w-0 truncate font-mono text-[10px] text-slate-400">
                               {session.id}
                             </span>

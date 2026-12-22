@@ -10,7 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.db import connect_db, utc_now_iso
+from app.db import (
+    ACTIVE_SEGMENT_KEY,
+    connect_db,
+    parse_iso_utc,
+    session_is_non_empty_sql,
+    utc_now_iso,
+)
 from app.domain.knowledge_packs import check_learn_readiness
 from app.errors import ApiProblem, api_error_response
 from app.routers.common import (
@@ -54,9 +60,64 @@ def _get_run_registry(request: Request | None) -> SessionRunRegistry | None:
     return getattr(request.app.state, "run_registry", None)
 
 
+_SESSION_SELECT_SQL = """
+SELECT s.*,
+       COALESCE(tc.turn_count, 0) AS turn_count,
+       tc.first_turn_at AS first_turn_at
+FROM sessions s
+LEFT JOIN (
+    SELECT session_id, COUNT(*) AS turn_count, MIN(created_at) AS first_turn_at
+    FROM session_turns
+    GROUP BY session_id
+) tc ON tc.session_id = s.id
+"""
+
+
+def _row_data(row: sqlite3.Row) -> dict[str, Any]:
+    raw = load_json(row["data_json"], {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _is_row_non_empty(row: sqlite3.Row, turn_count: int) -> bool:
+    if turn_count > 0:
+        return True
+    if float(row["active_seconds"] or 0.0) > 0:
+        return True
+    summary = row["summary"]
+    return bool(summary and str(summary).strip())
+
+
+def _compute_active_seconds(
+    row: sqlite3.Row,
+    *,
+    turn_count: int,
+    first_turn_at: str | None,
+    now_iso: str,
+) -> float:
+    stored = float(row["active_seconds"] or 0.0)
+    if not _is_row_non_empty(row, turn_count):
+        return 0.0
+    if str(row["status"]) != "active":
+        return round(stored, 1)
+    data = _row_data(row)
+    seg_raw = data.get(ACTIVE_SEGMENT_KEY) or first_turn_at or row["started_at"]
+    seg_dt = parse_iso_utc(seg_raw)
+    now_dt = parse_iso_utc(now_iso)
+    if seg_dt is None or now_dt is None:
+        return round(stored, 1)
+    delta = max(0.0, (now_dt - seg_dt).total_seconds())
+    return round(stored + delta, 1)
+
+
+def _fetch_session_row(con: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
+    return con.execute(f"{_SESSION_SELECT_SQL} WHERE s.id = ?", (session_id,)).fetchone()
+
+
 def _row_to_session(
     row: sqlite3.Row,
     registry: SessionRunRegistry | None = None,
+    *,
+    now_iso: str | None = None,
 ) -> SessionResponse:
     active_info = registry.get_active_run_info(str(row["id"])) if registry is not None else None
     current_stage = active_info.get("current_stage") if isinstance(active_info, dict) else None
@@ -64,6 +125,16 @@ def _row_to_session(
         str(current_stage.get("label") or current_stage.get("stage"))
         if isinstance(current_stage, dict)
         else None
+    )
+    keys = set(row.keys())
+    turn_count = int(row["turn_count"]) if "turn_count" in keys else 0
+    first_turn_at = row["first_turn_at"] if "first_turn_at" in keys else None
+    resolved_now = now_iso or utc_now_iso()
+    active_seconds = _compute_active_seconds(
+        row,
+        turn_count=turn_count,
+        first_turn_at=first_turn_at,
+        now_iso=resolved_now,
     )
     return SessionResponse(
         id=row["id"],
@@ -77,9 +148,10 @@ def _row_to_session(
         started_at=row["started_at"],
         ended_at=row["ended_at"],
         closed_at=row["closed_at"],
-        active_seconds=float(row["active_seconds"]),
+        active_seconds=active_seconds,
         wall_seconds=float(row["wall_seconds"]),
         summary=row["summary"],
+        turn_count=turn_count,
         is_running=active_info is not None,
         active_stage=active_stage_label,
         created_at=row["created_at"],
@@ -98,7 +170,7 @@ def _transition(
     now_iso = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
-            row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            row = _fetch_session_row(con, session_id)
             if row is None:
                 raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
             current = str(row["status"])
@@ -108,22 +180,67 @@ def _transition(
                     "INVALID_SESSION_TRANSITION",
                     f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
                 )
+            turn_count = int(row["turn_count"])
+            first_turn_at = row["first_turn_at"]
+            non_empty = _is_row_non_empty(row, turn_count)
+            data = _row_data(row)
+            next_active_seconds = float(row["active_seconds"] or 0.0)
+            next_wall_seconds = float(row["wall_seconds"] or 0.0)
+            started_dt = parse_iso_utc(row["started_at"])
+            now_dt = parse_iso_utc(now_iso)
+            if non_empty and started_dt is not None and now_dt is not None:
+                next_wall_seconds = max(next_wall_seconds, (now_dt - started_dt).total_seconds())
+
+            if target_status == "paused" or close:
+                if current == "active" and non_empty:
+                    next_active_seconds = _compute_active_seconds(
+                        row,
+                        turn_count=turn_count,
+                        first_turn_at=first_turn_at,
+                        now_iso=now_iso,
+                    )
+                data.pop(ACTIVE_SEGMENT_KEY, None)
+            elif target_status == "active" and non_empty:
+                data[ACTIVE_SEGMENT_KEY] = now_iso
+
             if close:
                 con.execute(
                     """
                     UPDATE sessions
-                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?, updated_at = ?
+                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?,
+                        active_seconds = ?, wall_seconds = ?, data_json = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (target_status, now_iso, now_iso, now_iso, session_id),
+                    (
+                        target_status,
+                        now_iso,
+                        now_iso,
+                        round(next_active_seconds, 1),
+                        round(next_wall_seconds, 1),
+                        dump_json(data),
+                        now_iso,
+                        session_id,
+                    ),
                 )
             else:
                 con.execute(
-                    "UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?",
-                    (target_status, now_iso, session_id),
+                    """
+                    UPDATE sessions
+                    SET status = ?, active_seconds = ?, wall_seconds = ?, data_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        target_status,
+                        round(next_active_seconds, 1),
+                        round(next_wall_seconds, 1),
+                        dump_json(data),
+                        now_iso,
+                        session_id,
+                    ),
                 )
-            updated = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            return _row_to_session(updated)
+            updated = _fetch_session_row(con, session_id)
+            assert updated is not None
+            return _row_to_session(updated, now_iso=now_iso)
 
 
 @router.get("", response_model=list[SessionResponse])
@@ -131,24 +248,28 @@ def list_sessions(
     request: Request,
     subject_id: str | None = Query(default=None),
     session_status: SessionStatus | None = Query(default=None, alias="status"),
+    exclude_empty: bool = Query(default=False),
     db_path: Path = Depends(get_db_path),
 ) -> list[SessionResponse]:
     registry = _get_run_registry(request)
     clauses: list[str] = []
     params: list[object] = []
     if subject_id is not None:
-        clauses.append("subject_id = ?")
+        clauses.append("s.subject_id = ?")
         params.append(subject_id)
     if session_status is not None:
-        clauses.append("status = ?")
+        clauses.append("s.status = ?")
         params.append(session_status)
+    if exclude_empty:
+        clauses.append(session_is_non_empty_sql("s"))
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    now_iso = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         rows = con.execute(
-            f"SELECT * FROM sessions {where_sql} ORDER BY started_at DESC, id DESC",
+            f"{_SESSION_SELECT_SQL} {where_sql} ORDER BY s.started_at DESC, s.id DESC",
             params,
         ).fetchall()
-        return [_row_to_session(row, registry) for row in rows]
+        return [_row_to_session(row, registry, now_iso=now_iso) for row in rows]
 
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
@@ -196,8 +317,9 @@ def create_session(
                         now_iso,
                     ),
                 )
-                row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-                return _row_to_session(row)
+                row = _fetch_session_row(con, session_id)
+                assert row is not None
+                return _row_to_session(row, now_iso=now_iso)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -213,7 +335,7 @@ def get_session(
 ) -> SessionResponse:
     registry = _get_run_registry(request)
     with closing(connect_db(db_path)) as con:
-        row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        row = _fetch_session_row(con, session_id)
         if row is None:
             raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
         return _row_to_session(row, registry)
@@ -267,8 +389,9 @@ def update_session(
                     session_id,
                 ),
             )
-            updated = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            return _row_to_session(updated)
+            updated = _fetch_session_row(con, session_id)
+            assert updated is not None
+            return _row_to_session(updated, now_iso=now_iso)
 
 
 @router.get("/{session_id}/turns", response_model=SessionTurnsResponse)
@@ -474,7 +597,7 @@ async def close_session(
     )
     if summary is not None:
         with closing(connect_db(db_path)) as con:
-            row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            row = _fetch_session_row(con, session_id)
             if row is not None:
                 closed = _row_to_session(row)
     return SessionCloseResponse(**closed.model_dump(), session_summary=summary)
