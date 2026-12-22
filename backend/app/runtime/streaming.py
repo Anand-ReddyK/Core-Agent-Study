@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import closing
 from datetime import date, datetime
 import json
@@ -16,6 +16,7 @@ import httpx
 from app.db import connect_db, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
+from app.runtime._llm_json import extract_text_content
 
 OPEN_THINK_TAG = "<think>"
 CLOSE_THINK_TAG = "</think>"
@@ -377,21 +378,50 @@ def _collect_tool_calls(
     return items
 
 
+def _extract_trailing_ai_text(
+    state_snapshot: Any,
+    pre_msg_count: int,
+) -> str:
+    """Return text of a newly appended trailing AIMessage (e.g. from a non-LLM node)."""
+    values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        return ""
+    messages = values.get("messages")
+    if not isinstance(messages, list) or len(messages) <= pre_msg_count:
+        return ""
+    last = messages[-1]
+    msg_type = str(getattr(last, "type", "") or "").lower()
+    role = str(getattr(last, "role", "") or "").lower() if not msg_type else ""
+    if msg_type != "ai" and role != "assistant":
+        return ""
+    return extract_text_content(last).strip()
+
+
 async def stream_graph_events(
     graph: Any,
     graph_input: Any,
     config: dict[str, Any],
     *,
-    db_path: Path,
-    session_id: str,
+    db_path: Path | None = None,
+    session_id: str | None = None,
     thread_id: str,
     provider_id: str | None,
     model_id: str | None,
     turn_id: str | None = None,
     secrets: Iterable[str | None] = (),
+    final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
+    done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
 ) -> AsyncIterator[str]:
-    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
+    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
+
+    When session_id is None (non-session workflows such as onboarding), turn persistence
+    is skipped and SSE frames carry thread_id instead of turn_id.
+    """
+    persist_turns = bool(session_id and db_path is not None)
     assistant_turn_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    frame_scope = (
+        {"turn_id": assistant_turn_id} if session_id is not None else {"thread_id": thread_id}
+    )
     sanitizer = ThinkTagSanitizer()
     content_parts: list[str] = []
     thinking_parts: list[str] = []
@@ -400,19 +430,28 @@ async def stream_graph_events(
     artifacts: list[dict[str, Any]] = []
     streamed_run_ids: set[str] = set()
 
+    pre_msg_count = 0
+    try:
+        pre_snapshot = await graph.aget_state(config)
+        pre_values = getattr(pre_snapshot, "values", None)
+        if isinstance(pre_values, dict) and isinstance(pre_values.get("messages"), list):
+            pre_msg_count = len(pre_values["messages"])
+    except Exception:
+        pre_msg_count = 0
+
     def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[str]:
         frames: list[str] = []
         if think_raw:
             thinking_parts.append(think_raw)
-            frames.append(format_sse("thinking", {"text": think_raw, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("thinking", {"text": think_raw, **frame_scope}))
         if text_raw:
             clean_text, inline_think = sanitizer.feed(text_raw)
             if inline_think:
                 thinking_parts.append(inline_think)
-                frames.append(format_sse("thinking", {"text": inline_think, "turn_id": assistant_turn_id}))
+                frames.append(format_sse("thinking", {"text": inline_think, **frame_scope}))
             if clean_text:
                 content_parts.append(clean_text)
-                frames.append(format_sse("token", {"text": clean_text, "turn_id": assistant_turn_id}))
+                frames.append(format_sse("token", {"text": clean_text, **frame_scope}))
         return frames
 
     def _flush_sanitizer() -> list[str]:
@@ -420,10 +459,10 @@ async def stream_graph_events(
         clean_tail, think_tail = sanitizer.flush()
         if think_tail:
             thinking_parts.append(think_tail)
-            frames.append(format_sse("thinking", {"text": think_tail, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("thinking", {"text": think_tail, **frame_scope}))
         if clean_tail:
             content_parts.append(clean_tail)
-            frames.append(format_sse("token", {"text": clean_tail, "turn_id": assistant_turn_id}))
+            frames.append(format_sse("token", {"text": clean_tail, **frame_scope}))
         return frames
 
     completed = False
@@ -436,6 +475,8 @@ async def stream_graph_events(
         return meta
 
     async def _persist_aborted_turn(**extra_metadata: Any) -> None:
+        if not persist_turns or db_path is None or session_id is None:
+            return
         _flush_sanitizer()
         partial_content = "".join(content_parts)
         partial_thinking = "".join(thinking_parts) or None
@@ -456,6 +497,18 @@ async def stream_graph_events(
                     turn_id=assistant_turn_id,
                 )
             )
+
+    def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> str:
+        payload: dict[str, Any] = {
+            "thread_id": thread_id,
+            "interrupted": interrupted,
+            "aborted": aborted,
+        }
+        if session_id is not None:
+            payload["session_id"] = session_id
+        if done_extra_builder is not None:
+            payload.update(done_extra_builder(state_snapshot, interrupted))
+        return format_sse("done", payload)
 
     try:
         async for event in graph.astream_events(graph_input, config=config, version="v2"):
@@ -497,7 +550,7 @@ async def stream_graph_events(
                         "call_id": call_id,
                         "name": name,
                         "input": safe_input,
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
 
@@ -525,13 +578,13 @@ async def stream_graph_events(
                         "name": name,
                         "output": safe_output,
                         "status": status,
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
                 artifact = _extract_artifact(raw_output)
-                if artifact is not None:
+                if artifact is not None and session_id is not None:
                     artifacts.append(artifact)
-                    yield format_sse("artifact", {**artifact, "turn_id": assistant_turn_id})
+                    yield format_sse("artifact", {**artifact, **frame_scope})
 
             elif kind == "on_tool_error":
                 call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
@@ -554,7 +607,7 @@ async def stream_graph_events(
                         "name": name,
                         "output": safe_err,
                         "status": "error",
-                        "turn_id": assistant_turn_id,
+                        **frame_scope,
                     },
                 )
 
@@ -568,64 +621,60 @@ async def stream_graph_events(
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
 
         if pending is not None:
-            if final_content or final_thinking or final_tools or artifacts:
-                await asyncio.to_thread(
-                    append_session_turn,
-                    db_path,
-                    session_id=session_id,
-                    role="assistant",
-                    content=final_content,
-                    thinking=final_thinking,
-                    tool_calls=final_tools,
-                    provider_id=provider_id,
-                    model_id=model_id,
-                    metadata=_build_metadata(interrupted=True, interrupt=pending),
-                    turn_id=assistant_turn_id,
-                )
-            yield format_sse("interrupt", {**pending, "turn_id": assistant_turn_id})
-            yield format_sse(
-                "done",
-                {
-                    "session_id": session_id,
-                    "thread_id": thread_id,
-                    "interrupted": True,
-                    "aborted": False,
-                },
-            )
+            if persist_turns and db_path is not None and session_id is not None:
+                if final_content or final_thinking or final_tools or artifacts:
+                    await asyncio.to_thread(
+                        append_session_turn,
+                        db_path,
+                        session_id=session_id,
+                        role="assistant",
+                        content=final_content,
+                        thinking=final_thinking,
+                        tool_calls=final_tools,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        metadata=_build_metadata(interrupted=True, interrupt=pending),
+                        turn_id=assistant_turn_id,
+                    )
+            yield format_sse("interrupt", {**pending, **frame_scope})
+            yield _done_frame(state_snapshot, interrupted=True)
             completed = True
             return
 
-        turn_out = await asyncio.to_thread(
-            append_session_turn,
-            db_path,
-            session_id=session_id,
-            role="assistant",
-            content=final_content,
-            thinking=final_thinking,
-            tool_calls=final_tools,
-            provider_id=provider_id,
-            model_id=model_id,
-            metadata=_build_metadata(),
-            turn_id=assistant_turn_id,
-        )
-        yield format_sse(
-            "final",
-            {
-                "turn": turn_out,
-                "provider_id": provider_id,
-                "model_id": model_id,
-                "thread_id": thread_id,
-            },
-        )
-        yield format_sse(
-            "done",
-            {
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "interrupted": False,
-                "aborted": False,
-            },
-        )
+        if not final_content:
+            trailing_text = _extract_trailing_ai_text(state_snapshot, pre_msg_count)
+            if trailing_text:
+                content_parts.append(trailing_text)
+                final_content = trailing_text
+                yield format_sse("token", {"text": trailing_text, **frame_scope})
+
+        if final_payload_builder is not None:
+            yield format_sse("final", final_payload_builder(state_snapshot))
+        elif persist_turns and db_path is not None and session_id is not None:
+            turn_out = await asyncio.to_thread(
+                append_session_turn,
+                db_path,
+                session_id=session_id,
+                role="assistant",
+                content=final_content,
+                thinking=final_thinking,
+                tool_calls=final_tools,
+                provider_id=provider_id,
+                model_id=model_id,
+                metadata=_build_metadata(),
+                turn_id=assistant_turn_id,
+            )
+            yield format_sse(
+                "final",
+                {
+                    "turn": turn_out,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "thread_id": thread_id,
+                },
+            )
+
+        yield _done_frame(state_snapshot, interrupted=False)
         completed = True
 
     except Exception as exc:
@@ -636,15 +685,7 @@ async def stream_graph_events(
             "error",
             {"code": code, "message": message, "detail": message},
         )
-        yield format_sse(
-            "done",
-            {
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "interrupted": False,
-                "aborted": False,
-            },
-        )
+        yield _done_frame(None, interrupted=False)
 
     finally:
         if not completed:

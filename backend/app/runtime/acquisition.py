@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from html.parser import HTMLParser
-import json
+import ipaddress
 from pathlib import Path
 import re
+import socket
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
-from langchain_core.tools import BaseTool, tool
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
@@ -24,18 +24,21 @@ from app.domain.providers import (
 )
 from app.errors import ApiProblem
 from app.runtime.model_discovery import extract_upstream_error_detail
-from app.runtime.search_test import (
-    DEFAULT_BRAVE_BASE_URL,
-    DEFAULT_EXA_BASE_URL,
-    DEFAULT_SERPER_BASE_URL,
-    DEFAULT_TAVILY_BASE_URL,
-)
+
+DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com"
+DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
+DEFAULT_SERPER_BASE_URL = "https://google.serper.dev"
+DEFAULT_EXA_BASE_URL = "https://api.exa.ai"
 
 SEARCH_ERROR_CODES: frozenset[str] = frozenset(
     {"auth_error", "quota_exceeded", "network_error", "missing_key"}
 )
 SETTINGS_SEARCH_URL = "#/settings/search"
 DEFAULT_MAX_CHARS = 24_000
+MAX_HTTP_RESPONSE_BYTES = 2_000_000
+MAX_LOCAL_FILE_BYTES = 10_000_000
+MAX_REDIRECT_HOPS = 5
+_REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DUCKDUCKGO_HTML_URL = "https://html.duckduckgo.com/html/"
 _SUPPORTED_TEXT_EXTS: frozenset[str] = frozenset({".txt", ".md", ".markdown"})
@@ -279,81 +282,211 @@ def _truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
     return text, False
 
 
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_loopback
+        or ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_public_fetch_url(url: str) -> str:
+    """Validate an HTTP(S) URL and reject loopback, private, link-local, multicast, and reserved IPs."""
+    try:
+        validated_url = validate_http_url(url)
+    except ValueError as exc:
+        raise AcquisitionError("network_error", f"Invalid URL '{url}': {exc}") from exc
+
+    parsed = urlparse(validated_url)
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise AcquisitionError("network_error", f"Invalid URL '{url}': missing hostname.")
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        raise AcquisitionError(
+            "auth_error",
+            f"Blocked fetch to restricted host '{hostname}'.",
+        )
+
+    # Check literal IP first before DNS resolution.
+    try:
+        literal_ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if _is_blocked_ip(literal_ip):
+            raise AcquisitionError(
+                "auth_error",
+                f"Blocked fetch to non-public IP address '{literal_ip}'.",
+            )
+        return validated_url
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise AcquisitionError(
+            "network_error",
+            f"Could not resolve hostname '{hostname}': {exc}",
+        ) from exc
+
+    if not infos:
+        raise AcquisitionError(
+            "network_error",
+            f"Could not resolve hostname '{hostname}'.",
+        )
+
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0]
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise AcquisitionError(
+                "auth_error",
+                f"Blocked fetch to invalid resolved address '{raw_ip}'.",
+            ) from exc
+        if _is_blocked_ip(ip_obj):
+            raise AcquisitionError(
+                "auth_error",
+                f"Blocked fetch to non-public IP address '{ip_obj}' for host '{hostname}'.",
+            )
+
+    return validated_url
+
+
+def _validate_target_url(url: str, *, enforce_public_ip: bool) -> str:
+    if enforce_public_ip:
+        return validate_public_fetch_url(url)
+    try:
+        return validate_http_url(url)
+    except ValueError as exc:
+        raise AcquisitionError("network_error", f"Invalid URL '{url}': {exc}") from exc
+
+
 async def fetch_url_markdown(
     url: str,
     *,
     http_transport: httpx.AsyncBaseTransport | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
+    max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
+    max_redirects: int = MAX_REDIRECT_HOPS,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Fetch an http/https URL and return cleaned markdown with truncation metadata."""
-    try:
-        validated_url = validate_http_url(url)
-    except ValueError as exc:
-        raise AcquisitionError(
-            "network_error",
-            f"Invalid URL '{url}': {exc}",
-        ) from exc
+    """Fetch an http/https URL safely and return cleaned markdown with truncation metadata."""
+    enforce_public_ip = http_transport is None
+    initial_url = _validate_target_url(url, enforce_public_ip=enforce_public_ip)
+    current_url = initial_url
+    byte_truncated = False
+    raw_ct = ""
+    raw_chunks: list[bytes] = []
+    charset = "utf-8"
 
     try:
         async with httpx.AsyncClient(
             transport=http_transport,
             timeout=timeout,
-            follow_redirects=True,
+            follow_redirects=False,
         ) as client:
-            response = await client.get(
-                validated_url,
-                headers={"User-Agent": "CoreStudyWorkbench/1.0"},
-            )
+            for hop in range(max_redirects + 1):
+                async with client.stream(
+                    "GET",
+                    current_url,
+                    headers={"User-Agent": "CoreStudyWorkbench/1.0"},
+                ) as response:
+                    if response.status_code in _REDIRECT_STATUS_CODES:
+                        location = (response.headers.get("location") or "").strip()
+                        if not location:
+                            raise AcquisitionError(
+                                "network_error",
+                                f"Redirect response (HTTP {response.status_code}) missing Location header.",
+                                status_code=response.status_code,
+                            )
+                        if hop >= max_redirects:
+                            raise AcquisitionError(
+                                "network_error",
+                                f"Too many redirects fetching '{initial_url}' (max {max_redirects}).",
+                                status_code=response.status_code,
+                            )
+                        next_url = urljoin(current_url, location)
+                        current_url = _validate_target_url(
+                            next_url, enforce_public_ip=enforce_public_ip
+                        )
+                        continue
+
+                    if response.status_code in {401, 403}:
+                        raise AcquisitionError(
+                            "auth_error",
+                            f"Access denied fetching '{current_url}' (HTTP {response.status_code}).",
+                            status_code=response.status_code,
+                        )
+                    if response.status_code == 429:
+                        raise AcquisitionError(
+                            "quota_exceeded",
+                            f"Rate limited fetching '{current_url}' (HTTP 429).",
+                            status_code=429,
+                        )
+                    if response.status_code >= 400:
+                        raise AcquisitionError(
+                            "network_error",
+                            f"Failed to fetch '{current_url}' (HTTP {response.status_code}).",
+                            status_code=response.status_code,
+                        )
+
+                    raw_ct = response.headers.get("content-type", "")
+                    charset = response.charset_encoding or "utf-8"
+                    total_bytes = 0
+                    async for chunk in response.aiter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = max_bytes - total_bytes
+                        if remaining <= 0:
+                            byte_truncated = True
+                            break
+                        if len(chunk) > remaining:
+                            raw_chunks.append(chunk[:remaining])
+                            total_bytes += remaining
+                            byte_truncated = True
+                            break
+                        raw_chunks.append(chunk)
+                        total_bytes += len(chunk)
+                    break
     except httpx.TimeoutException as exc:
         raise AcquisitionError(
             "network_error",
-            f"Timed out fetching '{validated_url}': {exc}",
+            f"Timed out fetching '{current_url}': {exc}",
         ) from exc
     except httpx.RequestError as exc:
         raise AcquisitionError(
             "network_error",
-            f"Failed to fetch '{validated_url}': {exc}",
+            f"Failed to fetch '{current_url}': {exc}",
         ) from exc
 
-    if response.status_code in {401, 403}:
-        raise AcquisitionError(
-            "auth_error",
-            f"Access denied fetching '{validated_url}' (HTTP {response.status_code}).",
-            status_code=response.status_code,
-        )
-    if response.status_code == 429:
-        raise AcquisitionError(
-            "quota_exceeded",
-            f"Rate limited fetching '{validated_url}' (HTTP 429).",
-            status_code=429,
-        )
-    if response.status_code >= 400:
-        raise AcquisitionError(
-            "network_error",
-            f"Failed to fetch '{validated_url}' (HTTP {response.status_code}).",
-            status_code=response.status_code,
-        )
-
-    raw_ct = response.headers.get("content-type", "")
     content_type = raw_ct.split(";", 1)[0].strip().lower() or "text/plain"
-    body = response.text
+    raw_bytes = b"".join(raw_chunks)
+    try:
+        body = raw_bytes.decode(charset, errors="replace")
+    except LookupError:
+        body = raw_bytes.decode("utf-8", errors="replace")
 
     if content_type in {"text/html", "application/xhtml+xml"} or (
         not content_type.startswith("text/") and "<html" in body[:500].lower()
     ):
-        title, markdown = html_to_markdown(body, base_url=str(response.url))
+        title, markdown = html_to_markdown(body, base_url=current_url)
     else:
         markdown = body.strip()
         title = _extract_markdown_title(markdown)
 
-    markdown, truncated = _truncate_text(markdown, max_chars)
+    markdown, char_truncated = _truncate_text(markdown, max_chars)
     return {
-        "url": validated_url,
+        "url": current_url,
         "title": title,
         "markdown": markdown,
         "content_type": content_type,
-        "truncated": truncated,
+        "truncated": char_truncated or byte_truncated,
     }
 
 
@@ -386,6 +519,7 @@ def read_local_document(
     *,
     allowed_roots: Sequence[str | Path] | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
+    max_file_bytes: int = MAX_LOCAL_FILE_BYTES,
 ) -> dict[str, Any]:
     """Read a local .txt, .md, .markdown, or .pdf file with optional root confinement."""
     resolved = _resolve_local_path(path, allowed_roots)
@@ -395,6 +529,13 @@ def read_local_document(
         raise AcquisitionError(
             "network_error",
             f"Unsupported document extension '{suffix or '<none>'}'. Supported: {allowed}.",
+        )
+
+    file_size = resolved.stat().st_size
+    if file_size > max_file_bytes:
+        raise AcquisitionError(
+            "network_error",
+            f"Local document '{resolved.name}' exceeds maximum allowed size ({max_file_bytes} bytes).",
         )
 
     page_count: int | None = None
@@ -826,58 +967,3 @@ async def web_search(
         "used_fallback": True,
         "primary_error": primary_error.to_dict(),
     }
-
-
-def _dump_tool_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False)
-
-
-def build_acquisition_tools(
-    *,
-    db_path: Path,
-    http_transport: httpx.AsyncBaseTransport | None = None,
-    allowed_roots: Sequence[str | Path] | None = None,
-) -> list[BaseTool]:
-    """Build LangChain @tool wrappers that serialize acquisition errors without raising."""
-
-    @tool("fetch_url")
-    async def fetch_url(url: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
-        """Fetch an HTTP/HTTPS technical reference URL and return clean markdown."""
-        try:
-            data = await fetch_url_markdown(
-                url,
-                http_transport=http_transport,
-                max_chars=max_chars,
-            )
-            return _dump_tool_json(data)
-        except AcquisitionError as exc:
-            return _dump_tool_json({"error": exc.to_dict()})
-
-    @tool("read_local_doc")
-    def read_local_doc(path: str, max_chars: int = DEFAULT_MAX_CHARS) -> str:
-        """Read a local .txt, .md, .markdown, or .pdf reference document."""
-        try:
-            data = read_local_document(
-                path,
-                allowed_roots=allowed_roots,
-                max_chars=max_chars,
-            )
-            return _dump_tool_json(data)
-        except AcquisitionError as exc:
-            return _dump_tool_json({"error": exc.to_dict()})
-
-    @tool("search_web")
-    async def search_web(query: str, max_results: int = 5) -> str:
-        """Search the web using the configured search provider (with optional fallback)."""
-        try:
-            data = await web_search(
-                query,
-                db_path=db_path,
-                max_results=max_results,
-                http_transport=http_transport,
-            )
-            return _dump_tool_json(data)
-        except AcquisitionError as exc:
-            return _dump_tool_json({"error": exc.to_dict()})
-
-    return [fetch_url, read_local_doc, search_web]

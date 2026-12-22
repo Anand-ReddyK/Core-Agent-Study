@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import closing
-import json
 from pathlib import Path
-import re
+import sqlite3
 from typing import Annotated, Any, TypedDict
 
 import httpx
@@ -23,6 +22,13 @@ from app.domain.knowledge_packs import (
     list_subject_source_ids,
     validate_pack_draft,
 )
+from app.errors import ApiProblem
+from app.runtime._llm_json import (
+    dedupe_strs as _dedupe_strs,
+    extract_json_payload as _extract_json_payload,
+    extract_text_content as _extract_text_content,
+    slugify as _slugify,
+)
 from app.runtime.acquisition import (
     AcquisitionError,
     fetch_url_markdown,
@@ -31,10 +37,20 @@ from app.runtime.acquisition import (
 )
 from app.runtime.chat_graph import ModelResolver
 
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_FETCH_URLS = 3
 _EXCERPT_CHAR_LIMIT = 4_000
+_SUPPORTED_CLAIM_TYPES = (
+    "technical_semantics",
+    "implementation_behavior",
+    "default_value",
+    "exclusivity",
+    "performance",
+    "fact",
+    "definition",
+    "invariant",
+    "tradeoff",
+    "procedure",
+)
 
 
 class ResearchState(TypedDict, total=False):
@@ -45,6 +61,9 @@ class ResearchState(TypedDict, total=False):
     model_id: str
     session_id: str
     subject_id: str
+    subject_title: str | None
+    subject_goal: dict[str, Any]
+    subject_milestones: list[dict[str, Any]]
     topic_id: str | None
     topic_title: str | None
     target_subtopic_ids: list[str]
@@ -57,22 +76,6 @@ class ResearchState(TypedDict, total=False):
     validation_errors: list[str]
     gathered_context: str
     decision: str | None
-
-
-def _slugify(value: str, fallback: str = "source") -> str:
-    slug = _SLUG_RE.sub("-", value.lower()).strip("-")
-    return slug[:64] or fallback
-
-
-def _dedupe_strs(items: Iterable[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw in items:
-        val = str(raw).strip()
-        if val and val not in seen:
-            seen.add(val)
-            out.append(val)
-    return out
 
 
 def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -96,48 +99,6 @@ def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                     merged[key] = val
             by_id[sid] = merged
     return [by_id[sid] for sid in order]
-
-
-def _extract_text_content(message: Any) -> str:
-    content = getattr(message, "content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        return "".join(parts)
-    return str(content or "")
-
-
-def _extract_json_payload(raw_text: str) -> Any:
-    text = raw_text.strip()
-    if not text:
-        return None
-    for match in _JSON_FENCE_RE.finditer(text):
-        candidate = match.group(1).strip()
-        if not candidate:
-            continue
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    for open_ch, close_ch in (("{", "}"), ("[", "]")):
-        start = text.find(open_ch)
-        end = text.rfind(close_ch)
-        if start != -1 and end > start:
-            try:
-                return json.loads(text[start : end + 1])
-            except json.JSONDecodeError:
-                continue
-    return None
 
 
 def _select_topic_subtopics(
@@ -210,12 +171,28 @@ def _resolve_targets_from_db(
 
         topic_id = (state.get("topic_id") or "").strip() or None
         topic_title: str | None = state.get("topic_title")
+        if topic_id and not topic_title:
+            t_row = con.execute(
+                "SELECT title FROM topics WHERE id = ? AND subject_id = ?",
+                (topic_id, subject_id),
+            ).fetchone()
+            if t_row is not None:
+                topic_title = str(t_row["title"])
+
+        subject_row = con.execute(
+            "SELECT title, goal_json, milestones_json FROM subjects WHERE id = ?",
+            (subject_id,),
+        ).fetchone()
+        subject_title = str(subject_row["title"]) if subject_row is not None else subject_id
+        subject_goal = load_json(subject_row["goal_json"], {}) if subject_row is not None else {}
+        subject_milestones = (
+            load_json(subject_row["milestones_json"], []) if subject_row is not None else []
+        )
+
         explicit_subtopics = _dedupe_strs(state.get("target_subtopic_ids") or [])
         resolved: list[dict[str, Any]] = []
 
-        if topic_id:
-            topic_title, resolved = _select_topic_subtopics(con, subject_id, topic_id)
-        else:
+        if explicit_subtopics or (not topic_id and session_targets):
             candidates = explicit_subtopics or session_targets
             seen_ids: set[str] = set()
             for entry in candidates:
@@ -258,6 +235,8 @@ def _resolve_targets_from_db(
                             "outcomes": load_json(sub_row["outcomes_json"], {}),
                         }
                     )
+        elif topic_id:
+            topic_title, resolved = _select_topic_subtopics(con, subject_id, topic_id)
 
         instructions = (state.get("instructions") or "").strip()
         if not instructions:
@@ -268,6 +247,9 @@ def _resolve_targets_from_db(
 
         return {
             "subject_id": subject_id,
+            "subject_title": subject_title,
+            "subject_goal": subject_goal if isinstance(subject_goal, dict) else {},
+            "subject_milestones": subject_milestones if isinstance(subject_milestones, list) else [],
             "topic_id": topic_id,
             "topic_title": topic_title,
             "target_subtopic_ids": [s["id"] for s in resolved],
@@ -366,9 +348,35 @@ def _validate_batch_drafts(
     return errors
 
 
+def _derive_outcome_keys(state: ResearchState) -> list[str]:
+    keys: list[str] = []
+    for target in state.get("target_subtopics") or []:
+        outcomes = target.get("outcomes")
+        if isinstance(outcomes, dict):
+            for k in outcomes.keys():
+                if isinstance(k, str) and k.strip():
+                    keys.append(k.strip())
+    if not keys:
+        for milestone in state.get("subject_milestones") or []:
+            if isinstance(milestone, dict):
+                mid = str(milestone.get("id") or milestone.get("label") or "").strip()
+                if mid:
+                    keys.append(_slugify(mid, "outcome"))
+    if not keys:
+        goal = state.get("subject_goal") or {}
+        if isinstance(goal, dict):
+            depth = str(goal.get("target_depth") or "").strip()
+            if depth:
+                keys.append(_slugify(depth, "core"))
+    return _dedupe_strs(keys) or ["core"]
+
+
 def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
     targets = state.get("target_subtopics") or []
     sources = state.get("sources") or []
+    outcome_keys = _derive_outcome_keys(state)
+    outcomes_example = ", ".join(f'"{k}": "..."' for k in outcome_keys[:4])
+    claim_types_str = "|".join(_SUPPORTED_CLAIM_TYPES)
     target_lines = [
         f"- {t['id']}: {t['title']}"
         + (f" — {t['description']}" if t.get("description") else "")
@@ -381,18 +389,18 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
     system_prompt = (
         "You are a technical CS research agent drafting curated Knowledge Packs. "
         "Return ONLY valid JSON with shape:\n"
-        '{"sources": [{"id": "...", "title": "...", "url": "...", "authority_type": "primary_documentation", "evidence_quality": "primary"}], '
+        '{"sources": [{"id": "...", "title": "...", "url": "...", "authority_type": "reference", "evidence_quality": "reference"}], '
         '"packs": [{"subtopic_id": "...", "title": "...", "version_scope": "...", '
-        '"valid_until": "YYYY-MM-DD", "outcomes": {"interview_ready": "..."}, '
-        '"sources": ["SOURCE_ID"], "claims": [{"claim_id": "C-1", "claim_type": "technical_semantics", '
+        f'"valid_until": "YYYY-MM-DD", "outcomes": {{{outcomes_example}}}, '
+        f'"sources": ["SOURCE_ID"], "claims": [{{"claim_id": "C-1", "claim_type": "{claim_types_str}", '
         '"statement": "...", "scope": {}, "source_ids": ["SOURCE_ID"], '
         '"locators": [{"source_id": "SOURCE_ID", "section": "...", "url": "..."}]}], '
         '"misconceptions": [{"misconception_id": "M-1", "misconception": "...", "correction": "...", '
         '"claim_ids": ["C-1"], "source_ids": ["SOURCE_ID"]}]}]}.\n'
-        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators."
+        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id."
     )
     user_parts = [
-        f"Subject: {state.get('subject_id')}",
+        f"Subject: {state.get('subject_title') or state.get('subject_id')}",
         f"Topic: {state.get('topic_title') or state.get('topic_id') or '(custom batch)'}",
         "Target subtopics:\n" + ("\n".join(target_lines) or "(none)"),
         "Available sources:\n" + ("\n".join(source_lines) or "(none)"),
@@ -407,12 +415,37 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
     ]
 
 
+def _select_fetch_urls(
+    registered_urls: list[str],
+    discovered_urls: list[str],
+    limit: int = _MAX_FETCH_URLS,
+) -> list[str]:
+    """Reserve fetch slots for newly discovered search URLs so registered sources don't starve them."""
+    chosen: list[str] = []
+    reg_quota = 1 if discovered_urls else limit
+    for url in _dedupe_strs(registered_urls)[:reg_quota]:
+        if url not in chosen:
+            chosen.append(url)
+    for url in _dedupe_strs(discovered_urls):
+        if len(chosen) >= limit:
+            break
+        if url not in chosen:
+            chosen.append(url)
+    for url in _dedupe_strs(registered_urls):
+        if len(chosen) >= limit:
+            break
+        if url not in chosen:
+            chosen.append(url)
+    return chosen
+
+
 def build_research_graph(
     checkpointer: BaseCheckpointSaver | None,
     *,
     db_path: Path,
     model_resolver: ModelResolver | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
 ) -> CompiledStateGraph:
     """Build the Topic-batch research LangGraph workflow with human review interrupt()."""
 
@@ -421,19 +454,21 @@ def build_research_graph(
 
     async def gather_sources_node(state: ResearchState) -> dict[str, Any]:
         subject_id = state.get("subject_id") or ""
+        subject_label = (state.get("subject_title") or subject_id).strip()
         sources = _load_registered_sources(db_path, subject_id)
         search_errors: list[dict[str, Any]] = []
         context_sections: list[str] = []
-        urls_to_fetch: list[str] = []
+        registered_urls: list[str] = []
+        discovered_urls: list[str] = []
 
         for src in sources:
             url = src.get("url")
             if isinstance(url, str) and url.startswith(("http://", "https://")):
-                urls_to_fetch.append(url)
+                registered_urls.append(url)
 
         for raw_path in state.get("local_paths") or []:
             try:
-                doc = read_local_document(raw_path)
+                doc = read_local_document(raw_path, allowed_roots=allowed_roots)
                 local_src_id = f"local-{_slugify(Path(doc['path']).stem, 'doc')}"
                 sources.append(
                     {
@@ -454,7 +489,7 @@ def build_research_graph(
 
         topic_label = state.get("topic_title") or ""
         subtopic_labels = [s["title"] for s in (state.get("target_subtopics") or [])]
-        query_terms = " ".join(p for p in [subject_id, topic_label, *subtopic_labels[:2]] if p).strip()
+        query_terms = " ".join(p for p in [subject_label, topic_label, *subtopic_labels[:2]] if p).strip()
         if query_terms:
             try:
                 search_data = await web_search(
@@ -478,17 +513,18 @@ def build_research_graph(
                             "title": title,
                             "url": url,
                             "snippet": snippet,
-                            "authority_type": "primary_documentation",
-                            "evidence_quality": "primary",
-                            "status": "active",
+                            "authority_type": "reference",
+                            "evidence_quality": "reference",
+                            "status": "draft",
                         }
                     )
-                    if url not in urls_to_fetch:
-                        urls_to_fetch.append(url)
+                    if url not in registered_urls and url not in discovered_urls:
+                        discovered_urls.append(url)
             except AcquisitionError as exc:
                 search_errors.append(exc.to_dict())
 
-        for url in urls_to_fetch[:_MAX_FETCH_URLS]:
+        urls_to_fetch = _select_fetch_urls(registered_urls, discovered_urls)
+        for url in urls_to_fetch:
             try:
                 page = await fetch_url_markdown(
                     url,
@@ -498,7 +534,7 @@ def build_research_graph(
                 heading = page.get("title") or url
                 context_sections.append(f"### Web Page: {heading} ({url})\n{page['markdown']}")
             except AcquisitionError as exc:
-                if exc.code in {"auth_error", "quota_exceeded"}:
+                if exc.code in {"auth_error", "quota_exceeded", "network_error"}:
                     search_errors.append(exc.to_dict())
 
         return {
@@ -590,6 +626,14 @@ def build_research_graph(
         submitted_sources = resume_val.get("sources")
         if submitted_sources is None:
             submitted_sources = state.get("sources") or []
+        elif not isinstance(submitted_sources, list):
+            return Command(
+                goto="review_and_commit",
+                update={
+                    "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
+                    "validation_errors": ["'sources' must be a list of source objects."],
+                },
+            )
         merged_sources = _dedupe_sources(submitted_sources)
 
         errors = _validate_batch_drafts(
@@ -608,13 +652,25 @@ def build_research_graph(
                 },
             )
 
-        with closing(connect_db(db_path)) as con:
-            committed = commit_research_batch(
-                con,
-                state.get("subject_id") or "",
-                packs=submitted_packs,
-                sources=merged_sources,
-                author="agent:research",
+        try:
+            with closing(connect_db(db_path)) as con:
+                committed = commit_research_batch(
+                    con,
+                    state.get("subject_id") or "",
+                    packs=submitted_packs,
+                    sources=merged_sources,
+                    author="agent:research",
+                    reviewer_identity="user:workbench",
+                )
+        except (ApiProblem, ValueError, sqlite3.IntegrityError) as exc:
+            err_msg = exc.message if isinstance(exc, ApiProblem) else str(exc)
+            return Command(
+                goto="review_and_commit",
+                update={
+                    "packs": submitted_packs,
+                    "sources": merged_sources,
+                    "validation_errors": [err_msg],
+                },
             )
 
         pack_lines = [

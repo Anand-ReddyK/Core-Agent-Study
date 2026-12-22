@@ -17,7 +17,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
-import { navigate, parseHash, type AppRoute } from './lib/router'
+import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
@@ -27,8 +27,10 @@ export default function App() {
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [creatorOpen, setCreatorOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>('providers')
+  const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>(
+    () => parseSettingsHash(window.location.hash) ?? 'providers',
+  )
   const [providersVersion, setProvidersVersion] = useState(0)
 
   const openSettingsModal = (tab: 'providers' | 'search' = 'providers') => {
@@ -51,7 +53,15 @@ export default function App() {
   const [allCards, setAllCards] = useState<FlashcardResponse[]>([])
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseHash(window.location.hash))
+    const onHashChange = () => {
+      const settingsTab = parseSettingsHash(window.location.hash)
+      if (settingsTab !== null) {
+        setSettingsInitialTab(settingsTab)
+        setSettingsOpen(true)
+        return
+      }
+      setRoute(parseHash(window.location.hash))
+    }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])

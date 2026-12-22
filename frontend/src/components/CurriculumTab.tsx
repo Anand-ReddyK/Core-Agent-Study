@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -33,6 +32,7 @@ import {
   tierBadgeClass,
 } from '../lib/format'
 import { KnowledgePackDrawer } from './KnowledgePackDrawer'
+import { PackMissingBanner } from './PackMissingBanner'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface CurriculumTabProps {
@@ -76,8 +76,9 @@ export function CurriculumTab({
         const res = await api.knowledgePacks.list(subject.id, signal)
         if (signal?.aborted) return
         setPackStatuses(new Map(res.items.map((item) => [item.subtopic_id, item])))
-      } catch {
-        // Non-fatal: curriculum tree remains usable even if pack status fails.
+      } catch (err) {
+        if (signal?.aborted) return
+        setError(`Could not load Knowledge Pack statuses: ${getErrorMessage(err)}`)
       }
     },
     [subject.id],
@@ -420,65 +421,13 @@ export function CurriculumTab({
       )}
 
       {blockedReadiness && (
-        <div
-          role="alert"
-          data-testid="pack-missing-prompt"
-          className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <div className="space-y-1">
-              <p className="font-semibold text-amber-950">
-                Knowledge Pack required before learning
-              </p>
-              <p className="text-amber-900">
-                Topic <strong>{blockedReadiness.topic_title || blockedReadiness.topic_id}</strong>{' '}
-                is missing active Knowledge Packs for:{' '}
-                {[
-                  ...blockedReadiness.missing_subtopics,
-                  ...blockedReadiness.sibling_unpacked.filter(
-                    (sib) =>
-                      !blockedReadiness.missing_subtopics.some((m) => m.id === sib.id),
-                  ),
-                ]
-                  .map((item) => item.title)
-                  .join(', ') || blockedReadiness.subtopic_id}
-                .
-              </p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {onStartResearch && blockedReadiness.topic_id && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sibIds = [
-                    ...blockedReadiness.missing_subtopics.map((s) => s.id),
-                    ...blockedReadiness.sibling_unpacked.map((s) => s.id),
-                  ]
-                  const uniqueIds = Array.from(new Set(sibIds))
-                  void onStartResearch({
-                    topicId: blockedReadiness.topic_id ?? undefined,
-                    topicTitle: blockedReadiness.topic_title ?? undefined,
-                    subtopicIds: uniqueIds.length > 0 ? uniqueIds : undefined,
-                  })
-                  setBlockedReadiness(null)
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Research Topic Batch
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setBlockedReadiness(null)}
-              className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
+        <PackMissingBanner
+          readiness={blockedReadiness}
+          title="Knowledge Pack required before learning"
+          testId="pack-missing-prompt"
+          onLaunchResearch={onStartResearch ? (ctx) => void onStartResearch(ctx) : undefined}
+          onDismiss={() => setBlockedReadiness(null)}
+        />
       )}
 
       {showAddTopic && (

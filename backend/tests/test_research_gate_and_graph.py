@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import closing
 import json
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
+from app.db import connect_db
 from app.main import create_app
 
 
@@ -675,6 +677,7 @@ def test_research_local_document_source_persists_without_url_error(
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
     app.state.http_transport = _make_research_transport(search_status=429)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
 
     with TestClient(app) as client:
         _seed_subject_with_topic(client)
@@ -719,4 +722,182 @@ def test_research_local_document_source_persists_without_url_error(
         sources = client.get("/api/subjects/cn/sources").json()
         saved_local = next(s for s in sources if s["id"] == local_src["id"])
         assert saved_local["url"] is None
+
+
+def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
+    allowed_dir = temp_db_paths["tmp_path"] / "allowed_docs"
+    allowed_dir.mkdir()
+    outside_doc = temp_db_paths["tmp_path"] / "secret-outside.md"
+    outside_doc.write_text("# Secret\nDo not read outside allowed roots.", encoding="utf-8")
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+    app.state.allowed_doc_roots = (allowed_dir,)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        client.post("/api/subjects", json={"id": "os", "title": "Operating Systems"})
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        _seed_source(client, subject_id="os", source_id="OS-BOOK")
+        _seed_provider_and_search(client)
+
+        # 1. Mixed real + hallucinated source_id rejected by PUT
+        mixed_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+        mixed_pack["claims"][0]["source_ids"] = ["CNP3", "FAKE-SRC"]
+        bad_mixed = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=mixed_pack,
+        )
+        assert bad_mixed.status_code == 400
+        assert any("FAKE-SRC" in err for err in bad_mixed.json()["validation_errors"])
+
+        # 2. Invalid candidate source URL scheme returns 400 PACK_VALIDATION_ERROR (not 500)
+        bad_url_pack = _sample_pack("cn.foundations.models", source_id="BAD-URL-SRC")
+        bad_url_pack["candidate_sources"] = [
+            {"id": "BAD-URL-SRC", "title": "Bad", "url": "javascript:alert(1)"}
+        ]
+        bad_url_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=bad_url_pack,
+        )
+        assert bad_url_resp.status_code == 400
+        assert bad_url_resp.json()["error"]["code"] == "PACK_VALIDATION_ERROR"
+
+        # 3. Cross-subject source hijack rejected cleanly
+        hijack_pack = _sample_pack("cn.foundations.models", source_id="OS-BOOK")
+        hijack_pack["candidate_sources"] = [
+            {"id": "OS-BOOK", "title": "Hijack", "url": "https://evil.example.test"}
+        ]
+        hijack_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=hijack_pack,
+        )
+        assert hijack_resp.status_code == 400
+        assert hijack_resp.json()["error"]["code"] == "CROSS_SUBJECT_SOURCE"
+
+        # 4. topic_id + subtopic_ids precedence + local_paths outside allowed_roots blocked
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Regenerate single subtopic only.",
+                "topic_id": "cn.foundations",
+                "subtopic_ids": ["cn.foundations.models"],
+                "local_paths": [str(outside_doc)],
+            },
+        )
+        assert stream_resp.status_code == 200
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["target_subtopic_ids"] == ["cn.foundations.models"]
+        assert any(err["code"] == "auth_error" for err in intr["search_errors"])
+        assert not any("secret-outside" in str(s) for s in intr["sources"])
+
+        # 5. Approve emits non-empty final.turn.content, writes review row, and sets distinct digests
+        approve_resp = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        assert approve_resp.status_code == 200
+        approve_events = _parse_sse(approve_resp.text)
+        final_ev = next(data for name, data in approve_events if name == "final")
+        assert "Approved and saved" in final_ev["turn"]["content"]
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            rev = con.execute(
+                "SELECT digest, content_digest, author, source_checksums_json FROM knowledge_pack_revisions WHERE subtopic_id = ?",
+                ("cn.foundations.models",),
+            ).fetchone()
+            review = con.execute(
+                "SELECT reviewer_identity, content_digest, decision FROM knowledge_pack_reviews WHERE pack_id = ?",
+                ("cn.foundations.models",),
+            ).fetchone()
+            assert rev is not None
+            assert review is not None
+            assert rev["digest"] != rev["content_digest"]
+            assert review["content_digest"] == rev["content_digest"]
+            assert review["reviewer_identity"] != rev["author"]
+            assert review["decision"] == "approved"
+            assert json.loads(rev["source_checksums_json"])
+
+        # 6. pack_id collision with another subtopic rejected cleanly
+        collide_pack = _sample_pack("cn.foundations.switching", source_id="CNP3")
+        collide_pack["pack_id"] = "cn.foundations.models"
+        collide_resp = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.switching",
+            json=collide_pack,
+        )
+        assert collide_resp.status_code == 400
+        assert collide_resp.json()["error"]["code"] == "PACK_VALIDATION_ERROR"
+
+        # 7. Reject resume also emits non-empty final.turn.content
+        sid_reject = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.switching"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        client.post("/api/chat/stream", json={"session_id": sid_reject, "message": "Draft switching."})
+        reject_resp = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid_reject, "value": {"decision": "reject"}},
+        )
+        assert reject_resp.status_code == 200
+        rej_final = next(data for name, data in _parse_sse(reject_resp.text) if name == "final")
+        assert "rejected" in rej_final["turn"]["content"].lower()
+
+        # 8. PATCH /api/sessions/{id} enforces 409 pack_missing when switching to learn
+        study_sid = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "study", "targets": ["cn.foundations.switching"]},
+        ).json()["id"]
+        patch_blocked = client.patch(
+            f"/api/sessions/{study_sid}",
+            json={"mode": "learn"},
+        )
+        assert patch_blocked.status_code == 409
+        assert patch_blocked.json()["error"]["code"] == "pack_missing"
+
+        # 9. Expired valid_until blocks learn readiness
+        expired_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
+        expired_pack["valid_until"] = "2020-01-01"
+        exp_put = client.put(
+            "/api/subjects/cn/knowledge-packs/cn.foundations.models",
+            json=expired_pack,
+        )
+        assert exp_put.status_code == 200
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        ).json()
+        assert readiness["ready"] is False
+        assert readiness["code"] == "pack_missing"
+        statuses = {
+            item["subtopic_id"]: item
+            for item in client.get("/api/subjects/cn/knowledge-packs").json()["items"]
+        }
+        assert statuses["cn.foundations.models"]["has_active_pack"] is False
+        assert statuses["cn.foundations.models"]["status"] == "stale"
 

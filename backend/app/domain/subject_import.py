@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.db import connect_db, dump_json, utc_now_iso
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
 from app.routers.common import canonical_term_key, dedupe_preserve_order, replace_list_rows
+from app.runtime._llm_json import slugify as _slugify
 from app.schemas import (
     AuthorityType,
     EvidenceQuality,
@@ -103,7 +104,17 @@ def import_subject_tx(
             existing_src = con.execute(
                 "SELECT id FROM sources WHERE id = ?", (src.id,)
             ).fetchone()
-            if existing_src is None:
+            if existing_src is not None:
+                other_link = con.execute(
+                    "SELECT subject_id FROM source_subjects WHERE source_id = ? AND subject_id <> ? LIMIT 1",
+                    (src.id, subject_id),
+                ).fetchone()
+                if other_link is not None:
+                    raise SubjectImportError(
+                        400,
+                        f"Source ID '{src.id}' already belongs to subject '{other_link['subject_id']}'.",
+                    )
+            else:
                 con.execute(
                     """
                     INSERT INTO sources (
@@ -340,11 +351,6 @@ def import_subject_atomic(db_path: Path, payload: SubjectImportRequest) -> str:
     with closing(connect_db(db_path)) as con:
         with con:
             return import_subject_tx(con, payload)
-
-
-def _slugify(value: str, fallback: str = "item") -> str:
-    cleaned = re.sub(r"[^a-z0-9]+", "-", (value or "").strip().lower()).strip("-")
-    return cleaned[:64] or fallback
 
 
 def _normalize_outcomes(raw: Any) -> dict[str, str]:

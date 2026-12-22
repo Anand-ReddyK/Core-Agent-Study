@@ -6,7 +6,8 @@ import type {
   OnboardingSubjectDraft,
   OnboardingTopicDraft,
 } from '../api/runtimeTypes'
-import { splitCommaList } from '../lib/format'
+import { safeHttpUrl, splitCommaList } from '../lib/format'
+import { OutcomesTextarea } from './KnowledgePackEditors'
 import { SearchErrorBanner } from './SearchErrorBanner'
 
 interface CurriculumOnboardingReviewCardProps {
@@ -112,6 +113,79 @@ export function CurriculumOnboardingReviewCard({
     )
   }
 
+  const addTopic = () => {
+    setTopics((prev) => {
+      const nextIdx = prev.length + 1
+      const prefix = subject.id ? `${subject.id}.` : ''
+      return [
+        ...prev,
+        {
+          id: `${prefix}topic-${nextIdx}`,
+          title: '',
+          description: '',
+          order_index: prev.length,
+          subtopics: [],
+        },
+      ]
+    })
+  }
+
+  const removeTopic = (idx: number) => {
+    setTopics((prev) => prev.filter((_, i) => i !== idx))
+  }
+
+  const addSubtopic = (topicIdx: number) => {
+    setTopics((prev) =>
+      prev.map((t, ti) => {
+        if (ti !== topicIdx) return t
+        const nextIdx = t.subtopics.length + 1
+        return {
+          ...t,
+          subtopics: [
+            ...t.subtopics,
+            {
+              id: `${t.id || 'topic'}.sub-${nextIdx}`,
+              title: '',
+              description: '',
+              order_index: t.subtopics.length,
+              tier: 'core',
+              outcomes: {},
+              prerequisites: [],
+              source_ids: [],
+            },
+          ],
+        }
+      }),
+    )
+  }
+
+  const removeSubtopic = (topicIdx: number, subIdx: number) => {
+    setTopics((prev) =>
+      prev.map((t, ti) =>
+        ti === topicIdx
+          ? { ...t, subtopics: t.subtopics.filter((_, si) => si !== subIdx) }
+          : t,
+      ),
+    )
+  }
+
+  const addSource = () => {
+    setSources((prev) => [
+      ...prev,
+      {
+        id: `SRC-${prev.length + 1}`,
+        title: '',
+        url: '',
+        authority_type: 'reference',
+        evidence_quality: 'reference',
+      },
+    ])
+  }
+
+  const updateSource = (idx: number, patch: Partial<CandidateSource>) => {
+    setSources((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
+  }
+
   return (
     <div
       data-testid="curriculum-onboarding-review-card"
@@ -191,6 +265,41 @@ export function CurriculumOnboardingReviewCard({
               aria-label="Draft Subject Goal Purpose"
               value={subject.goal?.purpose ?? ''}
               onChange={(e) => updateGoal({ purpose: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="font-medium text-slate-700">Urgency</span>
+            <select
+              aria-label="Draft Subject Goal Urgency"
+              value={subject.goal?.urgency ?? 'medium'}
+              onChange={(e) => updateGoal({ urgency: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </label>
+          <label className="block text-xs">
+            <span className="font-medium text-slate-700">Target Depth</span>
+            <select
+              aria-label="Draft Subject Goal Target Depth"
+              value={subject.goal?.target_depth ?? 'practical'}
+              onChange={(e) => updateGoal({ target_depth: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="practical">practical</option>
+              <option value="deep">deep</option>
+            </select>
+          </label>
+          <label className="block text-xs">
+            <span className="font-medium text-slate-700">Target Date</span>
+            <input
+              type="date"
+              aria-label="Draft Subject Goal Target Date"
+              value={subject.goal?.target_date ?? ''}
+              onChange={(e) => updateGoal({ target_date: e.target.value || null })}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
             />
           </label>
@@ -288,56 +397,121 @@ export function CurriculumOnboardingReviewCard({
 
       {/* Topic / Subtopic Tree */}
       <section className="space-y-2.5">
-        <h5 className="text-xs font-semibold text-slate-800">
-          Topics &amp; Subtopics ({topics.length})
-        </h5>
+        <div className="flex items-center justify-between">
+          <h5 className="text-xs font-semibold text-slate-800">
+            Topics &amp; Subtopics ({topics.length})
+          </h5>
+          <button
+            type="button"
+            onClick={addTopic}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Plus className="h-3 w-3" />
+            Add Topic
+          </button>
+        </div>
         {topics.map((topic, tIdx) => (
           <div
-            key={`${topic.id}-${tIdx}`}
+            key={tIdx}
             className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/40 p-3"
           >
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="block text-xs">
-                <span className="font-medium text-slate-700">Topic Title</span>
-                <input
-                  type="text"
-                  aria-label={`Topic title for ${topic.id}`}
-                  value={topic.title ?? ''}
-                  onChange={(e) => updateTopic(tIdx, { title: e.target.value })}
-                  className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium focus:border-indigo-500 focus:outline-none"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="font-medium text-slate-700">Topic Description</span>
-                <input
-                  type="text"
-                  aria-label={`Topic description for ${topic.id}`}
-                  value={topic.description ?? ''}
-                  onChange={(e) => updateTopic(tIdx, { description: e.target.value })}
-                  className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                />
-              </label>
+            <div className="flex items-start justify-between gap-2">
+              <div className="grid flex-1 gap-2 sm:grid-cols-3">
+                <label className="block text-xs">
+                  <span className="font-medium text-slate-700">Topic ID</span>
+                  <input
+                    type="text"
+                    aria-label={`Topic ID ${tIdx + 1}`}
+                    value={topic.id ?? ''}
+                    onChange={(e) => updateTopic(tIdx, { id: e.target.value })}
+                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-medium text-slate-700">Topic Title</span>
+                  <input
+                    type="text"
+                    aria-label={`Topic title for ${topic.id}`}
+                    value={topic.title ?? ''}
+                    onChange={(e) => updateTopic(tIdx, { title: e.target.value })}
+                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-medium text-slate-700">Topic Description</span>
+                  <input
+                    type="text"
+                    aria-label={`Topic description for ${topic.id}`}
+                    value={topic.description ?? ''}
+                    onChange={(e) => updateTopic(tIdx, { description: e.target.value })}
+                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                aria-label={`Remove topic ${topic.id || tIdx + 1}`}
+                onClick={() => removeTopic(tIdx)}
+                className="mt-4 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             <div className="space-y-1.5 pl-2">
               {topic.subtopics.map((sub, sIdx) => (
                 <div
-                  key={`${sub.id}-${sIdx}`}
+                  key={sIdx}
                   className="space-y-1.5 rounded border border-slate-200 bg-white p-2.5"
                 >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="grid flex-1 gap-2 sm:grid-cols-3">
+                      <label className="block text-[11px]">
+                        <span className="font-medium text-slate-600">Subtopic ID</span>
+                        <input
+                          type="text"
+                          aria-label={`Subtopic ID ${tIdx + 1}-${sIdx + 1}`}
+                          value={sub.id ?? ''}
+                          onChange={(e) => updateSubtopic(tIdx, sIdx, { id: e.target.value })}
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-[11px]">
+                        <span className="font-medium text-slate-600">
+                          Subtopic Title ({sub.id})
+                        </span>
+                        <input
+                          type="text"
+                          aria-label={`Subtopic title for ${sub.id}`}
+                          value={sub.title ?? ''}
+                          onChange={(e) => updateSubtopic(tIdx, sIdx, { title: e.target.value })}
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-[11px]">
+                        <span className="font-medium text-slate-600">Tier</span>
+                        <select
+                          aria-label={`Tier for ${sub.id}`}
+                          value={sub.tier ?? 'core'}
+                          onChange={(e) => updateSubtopic(tIdx, sIdx, { tier: e.target.value })}
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-indigo-500 focus:outline-none"
+                        >
+                          <option value="core">core</option>
+                          <option value="prepared">prepared</option>
+                          <option value="expert">expert</option>
+                        </select>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove subtopic ${sub.id || sIdx + 1}`}
+                      onClick={() => removeSubtopic(tIdx, sIdx)}
+                      className="mt-4 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block text-[11px]">
-                      <span className="font-medium text-slate-600">
-                        Subtopic Title ({sub.id})
-                      </span>
-                      <input
-                        type="text"
-                        aria-label={`Subtopic title for ${sub.id}`}
-                        value={sub.title ?? ''}
-                        onChange={(e) => updateSubtopic(tIdx, sIdx, { title: e.target.value })}
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                      />
-                    </label>
                     <label className="block text-[11px]">
                       <span className="font-medium text-slate-600">
                         Prerequisites (comma-separated)
@@ -354,36 +528,42 @@ export function CurriculumOnboardingReviewCard({
                         className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
                       />
                     </label>
+                    <label className="block text-[11px]">
+                      <span className="font-medium text-slate-600">
+                        Source IDs (comma-separated)
+                      </span>
+                      <input
+                        type="text"
+                        aria-label={`Source IDs for ${sub.id}`}
+                        value={(sub.source_ids ?? []).join(', ')}
+                        onChange={(e) =>
+                          updateSubtopic(tIdx, sIdx, {
+                            source_ids: splitCommaList(e.target.value),
+                          })
+                        }
+                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                      />
+                    </label>
                   </div>
                   <label className="block text-[11px]">
                     <span className="font-medium text-slate-600">Outcomes (key: text per line)</span>
-                    <textarea
+                    <OutcomesTextarea
                       rows={1}
-                      aria-label={`Outcomes for ${sub.id}`}
-                      value={Object.entries(sub.outcomes ?? {})
-                        .map(([k, v]) => `${k}: ${v}`)
-                        .join('\n')}
-                      onChange={(e) => {
-                        const outcomes: Record<string, string> = {}
-                        e.target.value
-                          .split('\n')
-                          .map((l) => l.trim())
-                          .filter(Boolean)
-                          .forEach((line, idx) => {
-                            const colon = line.indexOf(':')
-                            if (colon > 0) {
-                              outcomes[line.slice(0, colon).trim()] = line.slice(colon + 1).trim()
-                            } else {
-                              outcomes[`o${idx + 1}`] = line
-                            }
-                          })
-                        updateSubtopic(tIdx, sIdx, { outcomes })
-                      }}
-                      className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-[11px] focus:border-indigo-500 focus:outline-none"
+                      ariaLabel={`Outcomes for ${sub.id}`}
+                      outcomes={sub.outcomes}
+                      onChange={(outcomes) => updateSubtopic(tIdx, sIdx, { outcomes })}
                     />
                   </label>
                 </div>
               ))}
+              <button
+                type="button"
+                onClick={() => addSubtopic(tIdx)}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3 w-3" />
+                Add Subtopic
+              </button>
             </div>
           </div>
         ))}
@@ -391,44 +571,84 @@ export function CurriculumOnboardingReviewCard({
 
       {/* Sources */}
       <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
-        <h5 className="text-xs font-semibold text-slate-800">
-          Candidate Sources ({sources.length})
-        </h5>
+        <div className="flex items-center justify-between">
+          <h5 className="text-xs font-semibold text-slate-800">
+            Candidate Sources ({sources.length})
+          </h5>
+          <button
+            type="button"
+            onClick={addSource}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Plus className="h-3 w-3" />
+            Add Source
+          </button>
+        </div>
         {sources.length === 0 ? (
           <p className="text-xs text-slate-500">No sources attached.</p>
         ) : (
           <ul className="space-y-1.5">
-            {sources.map((src, sIdx) => (
-              <li
-                key={`${src.id}-${sIdx}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono font-semibold text-slate-800">{src.id}</span>
-                    <span className="text-slate-700">{src.title || src.id}</span>
-                  </div>
-                  {src.url && (
-                    <a
-                      href={src.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block truncate font-mono text-[11px] text-indigo-600 hover:underline"
-                    >
-                      {src.url}
-                    </a>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  aria-label={`Remove onboarding source ${src.id}`}
-                  onClick={() => setSources((prev) => prev.filter((_, i) => i !== sIdx))}
-                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            {sources.map((src, sIdx) => {
+              const safeHref = safeHttpUrl(src.url)
+              return (
+                <li
+                  key={sIdx}
+                  className="space-y-1.5 rounded border border-slate-200 bg-white px-2.5 py-2 text-xs"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+                  <div className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto]">
+                    <input
+                      type="text"
+                      aria-label={`Source ID ${sIdx + 1}`}
+                      placeholder="SRC-ID"
+                      value={src.id ?? ''}
+                      onChange={(e) => updateSource(sIdx, { id: e.target.value })}
+                      className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Source title ${sIdx + 1}`}
+                      placeholder="Title"
+                      value={src.title ?? ''}
+                      onChange={(e) => updateSource(sIdx, { title: e.target.value })}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove onboarding source ${src.id}`}
+                      onClick={() => setSources((prev) => prev.filter((_, i) => i !== sIdx))}
+                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label={`Source URL ${sIdx + 1}`}
+                      placeholder="https://..."
+                      value={src.url ?? ''}
+                      onChange={(e) => updateSource(sIdx, { url: e.target.value })}
+                      className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                    />
+                    {src.url &&
+                      (safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="truncate font-mono text-[11px] text-indigo-600 hover:underline"
+                        >
+                          Open
+                        </a>
+                      ) : (
+                        <span className="truncate font-mono text-[11px] text-slate-500">
+                          Unsafe URL
+                        </span>
+                      ))}
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>

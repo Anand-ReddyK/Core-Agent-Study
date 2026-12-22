@@ -182,7 +182,7 @@ def update_session(
     session_id: str,
     payload: SessionUpdate,
     db_path: Path = Depends(get_db_path),
-) -> SessionResponse:
+) -> SessionResponse | JSONResponse:
     now_iso = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
@@ -190,6 +190,25 @@ def update_session(
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
             updates = payload.model_dump(exclude_unset=True)
+            next_mode = updates.get("mode", row["mode"])
+            next_targets = (
+                updates["targets"]
+                if "targets" in updates and payload.targets is not None
+                else load_json(row["targets_json"], [])
+            )
+            if next_mode == "learn" and next_targets:
+                readiness = check_learn_readiness(con, str(row["subject_id"]), next_targets)
+                if not readiness["ready"]:
+                    return api_error_response(
+                        status.HTTP_409_CONFLICT,
+                        "pack_missing",
+                        (
+                            f"Cannot switch session to learn: missing active Knowledge Pack for "
+                            f"'{readiness['subtopic_id']}'. Run research for topic "
+                            f"'{readiness['topic_title']}' first."
+                        ),
+                        extra={"readiness": readiness},
+                    )
             con.execute(
                 """
                 UPDATE sessions
@@ -197,8 +216,8 @@ def update_session(
                 WHERE id = ?
                 """,
                 (
-                    updates.get("mode", row["mode"]),
-                    dump_json(updates["targets"]) if "targets" in updates and payload.targets is not None else row["targets_json"],
+                    next_mode,
+                    dump_json(next_targets),
                     updates["summary"] if "summary" in updates else row["summary"],
                     updates["provider_id"] if "provider_id" in updates else row["provider_id"],
                     updates["model_id"] if "model_id" in updates else row["model_id"],

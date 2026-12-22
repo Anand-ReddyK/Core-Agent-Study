@@ -22,77 +22,6 @@ DEFAULT_SERPER_BASE_URL = "https://google.serper.dev"
 DEFAULT_EXA_BASE_URL = "https://api.exa.ai"
 
 
-def _build_search_test_request(
-    provider: str,
-    api_key: str,
-    base_url: str | None,
-) -> tuple[str, str, dict[str, str], dict[str, str], dict[str, Any] | None]:
-    """Return (method, url, headers, params, json_body) for a minimal search probe."""
-    if provider == "tavily":
-        base = (base_url or DEFAULT_TAVILY_BASE_URL).rstrip("/")
-        url = base if base.endswith("/search") else f"{base}/search"
-        return (
-            "POST",
-            url,
-            {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            {},
-            {"query": "test", "search_depth": "basic", "max_results": 1},
-        )
-
-    if provider == "brave":
-        base = (base_url or DEFAULT_BRAVE_BASE_URL).rstrip("/")
-        url = base if base.endswith("/web/search") else f"{base}/res/v1/web/search"
-        return (
-            "GET",
-            url,
-            {
-                "Accept": "application/json",
-                "X-Subscription-Token": api_key,
-            },
-            {"q": "test", "count": "1"},
-            None,
-        )
-
-    if provider == "serper":
-        base = (base_url or DEFAULT_SERPER_BASE_URL).rstrip("/")
-        url = base if base.endswith("/search") else f"{base}/search"
-        return (
-            "POST",
-            url,
-            {
-                "X-API-KEY": api_key,
-                "Content-Type": "application/json",
-            },
-            {},
-            {"q": "test", "num": 1},
-        )
-
-    if provider == "exa":
-        base = (base_url or DEFAULT_EXA_BASE_URL).rstrip("/")
-        url = base if base.endswith("/search") else f"{base}/search"
-        return (
-            "POST",
-            url,
-            {
-                "x-api-key": api_key,
-                "Content-Type": "application/json",
-            },
-            {},
-            {"query": "test", "type": "auto", "numResults": 1},
-        )
-
-    allowed = ", ".join(SEARCH_PROVIDERS)
-    raise ApiProblem(
-        400,
-        "SEARCH_VALIDATION_ERROR",
-        f"Unsupported search provider. Allowed values: {allowed}.",
-        field="provider",
-    )
-
-
 def _count_search_results(provider: str, payload: Any) -> int | None:
     if not isinstance(payload, dict):
         return None
@@ -174,12 +103,24 @@ async def test_search_connection(
             ),
         )
 
+    from app.runtime.acquisition import AcquisitionError, _build_search_request
+
     secrets = (cleaned_key,)
-    method, url, headers, params, json_body = _build_search_test_request(
-        provider,
-        cleaned_key,
-        validated_url,
-    )
+    try:
+        method, url, headers, params, json_body = _build_search_request(
+            provider,
+            cleaned_key,
+            validated_url,
+            "test",
+            1,
+        )
+    except AcquisitionError as exc:
+        raise ApiProblem(
+            400,
+            "SEARCH_VALIDATION_ERROR",
+            exc.message,
+            field="provider",
+        ) from exc
 
     started = time.monotonic()
     try:

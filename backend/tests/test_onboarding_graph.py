@@ -733,3 +733,56 @@ def test_onboarding_unparseable_model_output_surfaces_validation_error(
         assert intr["payload"]["kind"] == "curriculum_onboarding_review"
         assert any("valid json" in err.lower() for err in intr["payload"]["validation_errors"])
 
+
+def test_onboarding_propagates_primary_error_when_duckduckgo_fallback_succeeds(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    ddg_html = (
+        '<a class="result__a" href="https://docs.python.org/3/">Python Docs</a>'
+        '<a class="result__snippet">Official docs</a>'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(429, json={"error": "rate limited"})
+        if "duckduckgo.com" in request.url.host:
+            return httpx.Response(200, text=ddg_html)
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    fake_model = FakeOnboardingModel(response_text=_sample_draft_json())
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = httpx.MockTransport(handler)
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        assert (
+            client.put(
+                "/api/settings/search",
+                json={
+                    "provider": "tavily",
+                    "api_key": "tvly-fallback-test",
+                    "is_enabled": True,
+                    "fallback_enabled": True,
+                },
+            ).status_code
+            == 200
+        )
+        stream_resp = client.post(
+            "/api/onboarding/stream",
+            json={
+                "prompt": "Learn Python",
+                "goal": "Master Python internals",
+                "milestones": ["Core"],
+                "cadence": "weekly",
+                "use_web_search": True,
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert stream_resp.status_code == 200, stream_resp.text
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")
+        assert len(intr["payload"]["search_errors"]) == 1
+        assert intr["payload"]["search_errors"][0]["code"] == "quota_exceeded"
+        assert any(s["url"] == "https://docs.python.org/3/" for s in intr["payload"]["sources"])
+

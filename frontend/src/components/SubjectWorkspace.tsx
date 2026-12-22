@@ -10,7 +10,7 @@ import {
   Settings,
   Target,
 } from 'lucide-react'
-import { api } from '../api/client'
+import { api, getErrorMessage } from '../api/client'
 import type { ResearchBatchContext } from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
@@ -29,6 +29,7 @@ import { GlossarySourcesTab } from './GlossarySourcesTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
+import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {
   subject: SubjectResponse
@@ -68,6 +69,7 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
   const [researchContextBySession, setResearchContextBySession] = useState<
     Record<string, ResearchBatchContext>
@@ -78,30 +80,47 @@ export function SubjectWorkspace({
   }
 
   const handleStartResearch = async (ctx: ResearchBatchContext) => {
-    const created = await api.sessions.create({
-      subject_id: subject.id,
-      mode: 'research',
-      targets: ctx.subtopicIds ?? [],
-    })
-    setResearchContextBySession((prev) => ({ ...prev, [created.id]: ctx }))
-    setFocusSessionId(created.id)
-    await onRefreshWorkspace()
-    navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    setWorkspaceError(null)
+    try {
+      const created = await api.sessions.create({
+        subject_id: subject.id,
+        mode: 'research',
+        targets: ctx.subtopicIds ?? [],
+      })
+      setResearchContextBySession((prev) => ({ ...prev, [created.id]: ctx }))
+      setFocusSessionId(created.id)
+      await onRefreshWorkspace()
+      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    } catch (err) {
+      setWorkspaceError(getErrorMessage(err))
+    }
   }
 
   const handleStartLearn = async (subtopicId: string) => {
-    const created = await api.sessions.create({
-      subject_id: subject.id,
-      mode: 'learn',
-      targets: [subtopicId],
-    })
-    setFocusSessionId(created.id)
-    await onRefreshWorkspace()
-    navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    setWorkspaceError(null)
+    try {
+      const created = await api.sessions.create({
+        subject_id: subject.id,
+        mode: 'learn',
+        targets: [subtopicId],
+      })
+      setFocusSessionId(created.id)
+      await onRefreshWorkspace()
+      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+    } catch (err) {
+      setWorkspaceError(getErrorMessage(err))
+    }
   }
 
   return (
     <div className="space-y-5">
+      {workspaceError && (
+        <FeedbackBanner
+          tone="error"
+          message={workspaceError}
+          onDismiss={() => setWorkspaceError(null)}
+        />
+      )}
       {/* Subject Header */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">

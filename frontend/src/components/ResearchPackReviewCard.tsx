@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, FileText, Plus, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, FileText, Trash2, XCircle } from 'lucide-react'
 import type {
   CandidateSource,
-  KnowledgePackClaim,
   KnowledgePackDraft,
-  KnowledgePackLocator,
-  KnowledgePackMisconception,
   ResearchPackReviewPayload,
 } from '../api/runtimeTypes'
-import { splitCommaList } from '../lib/format'
+import { safeHttpUrl } from '../lib/format'
+import {
+  cloneLocator,
+  KnowledgePackClaimsEditor,
+  KnowledgePackMisconceptionsEditor,
+  OutcomesTextarea,
+} from './KnowledgePackEditors'
 import { SearchErrorBanner } from './SearchErrorBanner'
 
 interface ResearchPackReviewCardProps {
@@ -25,76 +28,13 @@ function clonePacks(packs: KnowledgePackDraft[]): KnowledgePackDraft[] {
     claims: (pack.claims ?? []).map((claim) => ({
       ...claim,
       source_ids: [...(claim.source_ids ?? [])],
-      locators: (claim.locators ?? []).map((loc) => ({ ...loc })),
+      locators: (claim.locators ?? []).map(cloneLocator) as KnowledgePackDraft['claims'][number]['locators'],
     })),
     misconceptions: (pack.misconceptions ?? []).map((m) => ({ ...m })),
     outcomes: Array.isArray(pack.outcomes)
       ? [...pack.outcomes]
       : { ...(pack.outcomes ?? {}) },
   }))
-}
-
-function outcomesToLines(outcomes: KnowledgePackDraft['outcomes']): string {
-  if (!outcomes) return ''
-  if (Array.isArray(outcomes)) return outcomes.join('\n')
-  return Object.entries(outcomes)
-    .map(([k, v]) => `${k}: ${v}`)
-    .join('\n')
-}
-
-function linesToOutcomes(raw: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .forEach((line, idx) => {
-      const colonIdx = line.indexOf(':')
-      if (colonIdx > 0 && colonIdx < 24) {
-        const key = line.slice(0, colonIdx).trim()
-        const val = line.slice(colonIdx + 1).trim()
-        out[key || `o${idx + 1}`] = val
-      } else {
-        out[`o${idx + 1}`] = line
-      }
-    })
-  return out
-}
-
-function locatorsToText(locators: KnowledgePackLocator[] | undefined): string {
-  if (!locators || locators.length === 0) return ''
-  return locators
-    .map((loc) => {
-      if (typeof loc === 'string') return loc
-      const parts = [loc.source_id, loc.section, loc.url, loc.quote]
-        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      return parts.join(' | ')
-    })
-    .filter(Boolean)
-    .join('\n')
-}
-
-function textToLocators(
-  raw: string,
-  fallbackSourceId?: string,
-): KnowledgePackLocator[] {
-  return raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const parts = line.split('|').map((p) => p.trim())
-      if (parts.length >= 2) {
-        const loc: KnowledgePackLocator = {
-          source_id: parts[0] || fallbackSourceId,
-          section: parts[1],
-        }
-        if (parts[2]) loc.url = parts[2]
-        if (parts[3]) loc.quote = parts[3]
-        return loc
-      }
-      return fallbackSourceId ? { source_id: fallbackSourceId, section: line } : { section: line }
-    })
 }
 
 export function ResearchPackReviewCard({
@@ -116,74 +56,6 @@ export function ResearchPackReviewCard({
 
   const updatePack = (idx: number, updater: (pack: KnowledgePackDraft) => KnowledgePackDraft) => {
     setPacks((prev) => prev.map((p, i) => (i === idx ? updater(p) : p)))
-  }
-
-  const updateClaim = (
-    packIdx: number,
-    claimIdx: number,
-    patch: Partial<KnowledgePackClaim>,
-  ) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      claims: pack.claims.map((c, ci) => (ci === claimIdx ? { ...c, ...patch } : c)),
-    }))
-  }
-
-  const addClaim = (packIdx: number) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      claims: [
-        ...pack.claims,
-        {
-          claim_id: `c${pack.claims.length + 1}`,
-          statement: '',
-          claim_type: 'fact',
-          source_ids: sources[0]?.id ? [sources[0].id] : [],
-          locators: sources[0]?.id ? [{ source_id: sources[0].id, section: 'Section' }] : [],
-        },
-      ],
-    }))
-  }
-
-  const removeClaim = (packIdx: number, claimIdx: number) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      claims: pack.claims.filter((_, ci) => ci !== claimIdx),
-    }))
-  }
-
-  const updateMisconception = (
-    packIdx: number,
-    mIdx: number,
-    patch: Partial<KnowledgePackMisconception>,
-  ) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      misconceptions: (pack.misconceptions ?? []).map((m, i) =>
-        i === mIdx ? { ...m, ...patch } : m,
-      ),
-    }))
-  }
-
-  const addMisconception = (packIdx: number) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      misconceptions: [
-        ...(pack.misconceptions ?? []),
-        {
-          misconception_id: `m${(pack.misconceptions?.length ?? 0) + 1}`,
-          misconception: '',
-          correction: '',
-        },
-      ],
-    }))
-  }
-
-  const removeMisconception = (packIdx: number, mIdx: number) => {
-    updatePack(packIdx, (pack) => ({
-      ...pack,
-      misconceptions: (pack.misconceptions ?? []).filter((_, i) => i !== mIdx),
-    }))
   }
 
   return (
@@ -237,37 +109,45 @@ export function ResearchPackReviewCard({
           <p className="text-xs text-slate-500">No candidate sources attached.</p>
         ) : (
           <ul className="space-y-1.5">
-            {sources.map((src, sIdx) => (
-              <li
-                key={`${src.id}-${sIdx}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono font-semibold text-slate-800">{src.id}</span>
-                    <span className="text-slate-700">{src.title || src.id}</span>
-                  </div>
-                  {src.url && (
-                    <a
-                      href={src.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block truncate font-mono text-[11px] text-indigo-600 hover:underline"
-                    >
-                      {src.url}
-                    </a>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  aria-label={`Remove source ${src.id}`}
-                  onClick={() => setSources((prev) => prev.filter((_, i) => i !== sIdx))}
-                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            {sources.map((src, sIdx) => {
+              const safeHref = safeHttpUrl(src.url)
+              return (
+                <li
+                  key={`${src.id}-${sIdx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-semibold text-slate-800">{src.id}</span>
+                      <span className="text-slate-700">{src.title || src.id}</span>
+                    </div>
+                    {src.url &&
+                      (safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block truncate font-mono text-[11px] text-indigo-600 hover:underline"
+                        >
+                          {src.url}
+                        </a>
+                      ) : (
+                        <span className="block truncate font-mono text-[11px] text-slate-500">
+                          {src.url}
+                        </span>
+                      ))}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Remove source ${src.id}`}
+                    onClick={() => setSources((prev) => prev.filter((_, i) => i !== sIdx))}
+                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -320,174 +200,31 @@ export function ResearchPackReviewCard({
 
               <label className="block text-xs sm:col-span-2">
                 <span className="font-medium text-slate-700">Outcomes (one per line)</span>
-                <textarea
-                  rows={2}
-                  aria-label={`Outcomes for ${pack.subtopic_id}`}
-                  value={outcomesToLines(pack.outcomes)}
-                  onChange={(e) =>
-                    updatePack(packIdx, (prev) => ({
-                      ...prev,
-                      outcomes: linesToOutcomes(e.target.value),
-                    }))
+                <OutcomesTextarea
+                  ariaLabel={`Outcomes for ${pack.subtopic_id}`}
+                  outcomes={pack.outcomes}
+                  onChange={(next) =>
+                    updatePack(packIdx, (prev) => ({ ...prev, outcomes: next }))
                   }
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                 />
               </label>
             </div>
 
-            {/* Claims */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">
-                  Claims ({pack.claims.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => addClaim(packIdx)}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-3 w-3" />
-                  Add Claim
-                </button>
-              </div>
+            <KnowledgePackClaimsEditor
+              claims={pack.claims}
+              defaultSourceId={sources[0]?.id}
+              onChange={(nextClaims) =>
+                updatePack(packIdx, (prev) => ({ ...prev, claims: nextClaims }))
+              }
+            />
 
-              {pack.claims.map((claim, claimIdx) => (
-                <div
-                  key={`${claim.claim_id}-${claimIdx}`}
-                  className="space-y-2 rounded-md border border-slate-200 bg-white p-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-slate-600">
-                      {claim.claim_id}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <select
-                        aria-label={`Claim type for ${claim.claim_id}`}
-                        value={claim.claim_type || 'fact'}
-                        onChange={(e) =>
-                          updateClaim(packIdx, claimIdx, { claim_type: e.target.value })
-                        }
-                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px]"
-                      >
-                        <option value="fact">fact</option>
-                        <option value="definition">definition</option>
-                        <option value="invariant">invariant</option>
-                        <option value="tradeoff">tradeoff</option>
-                        <option value="procedure">procedure</option>
-                      </select>
-                      <button
-                        type="button"
-                        aria-label={`Remove claim ${claim.claim_id}`}
-                        onClick={() => removeClaim(packIdx, claimIdx)}
-                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <label className="block text-[11px]">
-                    <span className="font-medium text-slate-600">Statement</span>
-                    <textarea
-                      rows={2}
-                      aria-label={`Claim statement for ${claim.claim_id}`}
-                      value={claim.statement ?? ''}
-                      onChange={(e) =>
-                        updateClaim(packIdx, claimIdx, { statement: e.target.value })
-                      }
-                      className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                    />
-                  </label>
-
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block text-[11px]">
-                      <span className="font-medium text-slate-600">
-                        Source IDs (comma-separated)
-                      </span>
-                      <input
-                        type="text"
-                        aria-label={`Source IDs for ${claim.claim_id}`}
-                        value={(claim.source_ids ?? []).join(', ')}
-                        onChange={(e) =>
-                          updateClaim(packIdx, claimIdx, {
-                            source_ids: splitCommaList(e.target.value),
-                          })
-                        }
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
-                      />
-                    </label>
-                    <label className="block text-[11px]">
-                      <span className="font-medium text-slate-600">
-                        Locators (source | section | url)
-                      </span>
-                      <textarea
-                        rows={1}
-                        aria-label={`Locators for ${claim.claim_id}`}
-                        value={locatorsToText(claim.locators)}
-                        onChange={(e) =>
-                          updateClaim(packIdx, claimIdx, {
-                            locators: textToLocators(e.target.value, claim.source_ids?.[0]),
-                          })
-                        }
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Misconceptions */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">
-                  Misconceptions ({pack.misconceptions?.length ?? 0})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => addMisconception(packIdx)}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-3 w-3" />
-                  Add Misconception
-                </button>
-              </div>
-              {(pack.misconceptions ?? []).map((m, mIdx) => (
-                <div
-                  key={`${m.misconception_id ?? mIdx}-${mIdx}`}
-                  className="grid gap-2 rounded-md border border-slate-200 bg-white p-2.5 sm:grid-cols-[1fr_1fr_auto]"
-                >
-                  <input
-                    type="text"
-                    aria-label={`Misconception ${mIdx + 1} for ${pack.subtopic_id}`}
-                    placeholder="Misconception"
-                    value={m.misconception ?? ''}
-                    onChange={(e) =>
-                      updateMisconception(packIdx, mIdx, { misconception: e.target.value })
-                    }
-                    className="rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    aria-label={`Correction ${mIdx + 1} for ${pack.subtopic_id}`}
-                    placeholder="Correction"
-                    value={m.correction ?? ''}
-                    onChange={(e) =>
-                      updateMisconception(packIdx, mIdx, { correction: e.target.value })
-                    }
-                    className="rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    aria-label={`Remove misconception ${mIdx + 1}`}
-                    onClick={() => removeMisconception(packIdx, mIdx)}
-                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <KnowledgePackMisconceptionsEditor
+              subtopicId={pack.subtopic_id}
+              misconceptions={pack.misconceptions ?? []}
+              onChange={(nextMisconceptions) =>
+                updatePack(packIdx, (prev) => ({ ...prev, misconceptions: nextMisconceptions }))
+              }
+            />
           </section>
         ))}
       </div>

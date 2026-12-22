@@ -12,7 +12,6 @@ from app.db import init_db, utc_now_iso, connect_db
 from app.runtime.acquisition import (
     SEARCH_ERROR_CODES,
     AcquisitionError,
-    build_acquisition_tools,
     fetch_url_markdown,
     read_local_document,
     web_search,
@@ -466,52 +465,80 @@ async def test_web_search_classifies_errors_redacts_secrets_and_respects_fallbac
 
 
 @pytest.mark.asyncio
-async def test_build_acquisition_tools_wrap_success_and_structured_errors(
+async def test_fetch_url_blocks_ssrf_loopback_private_and_caps_bytes(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db_path = tmp_path / "tools.db"
-    docs = tmp_path / "docs"
-    docs.mkdir()
-    note = docs / "wal.md"
-    note.write_text("# Write-Ahead Logging\n\nDurability before flush.", encoding="utf-8")
+    from app.runtime.acquisition import validate_public_fetch_url
 
-    secret = "tvly-tool-secret-5555"
-    _configure_search(db_path, provider="tavily", api_key=secret, fallback_enabled=False)
+    # Direct loopback and private IP literals blocked
+    for blocked in (
+        "http://127.0.0.1/secret",
+        "http://localhost:8000/api/health",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal",
+        "http://192.168.1.10/admin",
+        "http://[::1]/loopback",
+    ):
+        with pytest.raises(AcquisitionError) as exc_info:
+            validate_public_fetch_url(blocked)
+        assert exc_info.value.code == "auth_error"
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "docs.example.test":
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/html"},
-                text="<html><title>WAL</title><body><h1>WAL</h1><p>Log first.</p></body></html>",
-            )
-        if request.url.host == "api.tavily.com":
-            return httpx.Response(403, json={"error": f"Forbidden {secret}"})
-        raise AssertionError(f"Unexpected host: {request.url.host}")
-
-    tools = build_acquisition_tools(
-        db_path=db_path,
-        http_transport=httpx.MockTransport(handler),
-        allowed_roots=[docs],
+    # DNS resolving to private IP blocked
+    monkeypatch.setattr(
+        "app.runtime.acquisition.socket.getaddrinfo",
+        lambda host, port, type=0: [(2, 1, 6, "", ("10.20.30.40", port))],
     )
-    by_name = {t.name: t for t in tools}
-    assert set(by_name.keys()) == {"fetch_url", "read_local_doc", "search_web"}
+    with pytest.raises(AcquisitionError) as dns_exc:
+        validate_public_fetch_url("https://evil.example.test/data")
+    assert dns_exc.value.code == "auth_error"
 
-    fetched = json.loads(await by_name["fetch_url"].ainvoke({"url": "https://docs.example.test/wal"}))
-    assert fetched["title"] == "WAL"
-    assert "# WAL" in fetched["markdown"]
+    # Redirect loop capped at max_redirects
+    def redirect_handler(request: httpx.Request) -> httpx.Response:
+        hop = int(request.url.path.strip("/") or "0")
+        return httpx.Response(302, headers={"location": f"https://docs.example.test/{hop + 1}"})
 
-    doc = json.loads(by_name["read_local_doc"].invoke({"path": str(note)}))
-    assert doc["title"] == "Write-Ahead Logging"
-    assert "Durability before flush." in doc["text"]
+    with pytest.raises(AcquisitionError) as redir_exc:
+        await fetch_url_markdown(
+            "https://docs.example.test/0",
+            http_transport=httpx.MockTransport(redirect_handler),
+            max_redirects=2,
+        )
+    assert redir_exc.value.code == "network_error"
+    assert "redirect" in redir_exc.value.message.lower()
 
-    # Errors serialize cleanly instead of raising, and secrets are redacted.
-    doc_err = json.loads(by_name["read_local_doc"].invoke({"path": str(tmp_path / "outside.txt")}))
-    assert "error" in doc_err
-    assert doc_err["error"]["code"] == "auth_error"
+    # Byte cap truncates streaming response cleanly
+    def big_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain"},
+            content=b"a" * 5_000,
+        )
 
-    search_err = json.loads(await by_name["search_web"].ainvoke({"query": "postgres wal"}))
-    assert search_err["error"]["code"] == "auth_error"
-    assert search_err["error"]["status_code"] == 403
-    assert search_err["error"]["settings_url"] == "#/settings/search"
-    assert secret not in json.dumps(search_err)
+    capped = await fetch_url_markdown(
+        "https://docs.example.test/big",
+        http_transport=httpx.MockTransport(big_handler),
+        max_bytes=128,
+        max_chars=10_000,
+    )
+    assert capped["truncated"] is True
+    assert len(capped["markdown"]) == 128
+
+    # Redirect to non-HTTP scheme rejected even with mock transport
+    def evil_redir(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": "file:///etc/passwd"})
+
+    with pytest.raises(AcquisitionError) as scheme_exc:
+        await fetch_url_markdown(
+            "https://docs.example.test/start",
+            http_transport=httpx.MockTransport(evil_redir),
+        )
+    assert scheme_exc.value.code == "network_error"
+
+    # Local file size cap enforced before reading
+    large_file = tmp_path / "huge.txt"
+    large_file.write_text("x" * 2048, encoding="utf-8")
+    with pytest.raises(AcquisitionError) as size_exc:
+        read_local_document(large_file, allowed_roots=[tmp_path], max_file_bytes=256)
+    assert size_exc.value.code == "network_error"
+    assert "size" in size_exc.value.message.lower()

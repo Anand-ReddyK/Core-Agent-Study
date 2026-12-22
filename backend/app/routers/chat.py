@@ -13,14 +13,14 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
 from app.db import connect_db, utc_now_iso
-from app.domain.providers import (
-    ProviderRecord,
-    get_provider_record,
-    provider_secrets,
-    validate_usable_provider,
-)
+from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.routers.common import build_request_graph, get_db_path
+from app.routers.common import (
+    build_request_graph,
+    get_db_path,
+    make_model_resolver,
+    resolve_provider_and_model,
+)
 from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
@@ -50,51 +50,6 @@ def _load_open_session(db_path: Path, session_id: str) -> sqlite3.Row:
     return row
 
 
-def _resolve_provider_and_model(
-    db_path: Path,
-    session: sqlite3.Row,
-    *,
-    requested_provider_id: str | None,
-    requested_model_id: str | None,
-) -> tuple[ProviderRecord, str]:
-    session_provider_id = session["provider_id"]
-    provider_id = (
-        requested_provider_id.strip()
-        if requested_provider_id is not None
-        else session_provider_id
-    )
-    if not provider_id:
-        raise ApiProblem(
-            400,
-            "PROVIDER_NOT_FOUND",
-            "No provider is selected for this session. Choose a provider in the Model Picker.",
-            field="provider_id",
-        )
-
-    provider = validate_usable_provider(
-        get_provider_record(db_path, provider_id),
-        provider_id=provider_id,
-    )
-
-    if requested_model_id is not None:
-        model_id = requested_model_id.strip()
-    elif requested_provider_id is not None and provider_id != session_provider_id:
-        model_id = (provider.default_model or "").strip()
-    else:
-        model_id = (session["model_id"] or provider.default_model or "").strip()
-
-    if not model_id:
-        raise ApiProblem(
-            400,
-            "MODEL_NOT_SPECIFIED",
-            f"No model specified for provider '{provider_id}'. Select a model in the Model Picker.",
-            provider_id=provider_id,
-            field="model_id",
-        )
-
-    return provider, model_id
-
-
 def _persist_session_selection(
     db_path: Path,
     session_id: str,
@@ -116,26 +71,10 @@ def _persist_session_selection(
             )
 
 
-def _make_model_resolver(request: Request, db_path: Path):
-    def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
-        provider = validate_usable_provider(
-            get_provider_record(db_path, provider_id),
-            provider_id=provider_id,
-        )
-        factory = getattr(request.app.state, "model_factory", None)
-        if factory is not None:
-            return factory(provider, model_id, session_id=session_id)
-        from app.runtime.model_factory import build_chat_model
-
-        return build_chat_model(provider, model_id, session_id=session_id)
-
-    return resolve
-
-
 def _build_graph(request: Request, db_path: Path, *, mode: str | None = None):
     return build_request_graph(
         request,
-        model_resolver=_make_model_resolver(request, db_path),
+        model_resolver=make_model_resolver(request, db_path),
         require_checkpointer=True,
         mode=mode,
         db_path=db_path,
@@ -149,11 +88,12 @@ async def chat_stream(
     db_path: Path = Depends(get_db_path),
 ) -> StreamingResponse:
     session = _load_open_session(db_path, body.session_id)
-    provider, model_id = _resolve_provider_and_model(
+    provider, model_id = resolve_provider_and_model(
         db_path,
-        session,
         requested_provider_id=body.provider_id,
         requested_model_id=body.model_id,
+        fallback_provider_id=session["provider_id"],
+        fallback_model_id=session["model_id"],
     )
     thread_id = str(session["thread_id"] or session["id"])
     config = {"configurable": {"thread_id": thread_id}}
@@ -237,11 +177,12 @@ async def chat_resume(
             f"Session '{body.session_id}' has no pending interrupt to resume.",
         )
 
-    provider, model_id = _resolve_provider_and_model(
+    provider, model_id = resolve_provider_and_model(
         db_path,
-        session,
         requested_provider_id=body.provider_id,
         requested_model_id=body.model_id,
+        fallback_provider_id=session["provider_id"],
+        fallback_model_id=session["model_id"],
     )
     if body.provider_id is not None or body.model_id is not None:
         _persist_session_selection(

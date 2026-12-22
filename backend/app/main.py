@@ -47,6 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
     app.state.model_factory = None
     app.state.http_transport = None
+    app.state.allowed_doc_roots = None
     app.state.chat_tools = None
     app.state.chat_graph_builder = None
     app.state.onboarding_graph_builder = None

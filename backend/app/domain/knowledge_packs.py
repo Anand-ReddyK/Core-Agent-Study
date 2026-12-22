@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from contextlib import nullcontext
+from datetime import date
 import hashlib
 import json
 import sqlite3
@@ -13,17 +14,20 @@ import uuid
 from app.db import dump_json, load_json, utc_now_iso
 from app.domain.providers import validate_http_url
 from app.errors import ApiProblem
+from app.runtime._llm_json import dedupe_strs as _dedupe
 
 
-def _dedupe(items: Iterable[str]) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for raw in items:
-        item = str(raw).strip()
-        if item and item not in seen:
-            seen.add(item)
-            result.append(item)
-    return result
+def _is_expired(valid_until: str | None, *, today: date | None = None) -> bool:
+    if not valid_until or not isinstance(valid_until, str):
+        return False
+    raw = valid_until.strip()
+    if not raw:
+        return False
+    try:
+        expiry = date.fromisoformat(raw[:10])
+    except ValueError:
+        return False
+    return expiry < (today or date.today())
 
 
 def _canonical_digest(payload: dict[str, Any]) -> str:
@@ -158,20 +162,6 @@ def _build_pack_payload(
     return result
 
 
-def get_active_pack(con: sqlite3.Connection, subtopic_id: str) -> dict[str, Any] | None:
-    """Return active Knowledge Pack metadata, revision JSON, claims, and dependencies."""
-    row = con.execute(
-        """
-        SELECT * FROM knowledge_packs
-        WHERE subtopic_id = ? AND status = 'active' AND active_revision IS NOT NULL AND active_revision >= 1
-        """,
-        (subtopic_id,),
-    ).fetchone()
-    if row is None:
-        return None
-    return _build_pack_payload(con, row, int(row["active_revision"]))
-
-
 def get_pack_detail(
     con: sqlite3.Connection,
     subject_id: str,
@@ -207,6 +197,7 @@ def list_subject_pack_statuses(con: sqlite3.Connection, subject_id: str) -> list
             kp.active_revision AS active_revision,
             kp.latest_revision AS latest_revision,
             kp.updated_at AS updated_at,
+            r.status AS rev_status,
             r.valid_until AS valid_until,
             (
                 SELECT COUNT(*)
@@ -232,7 +223,18 @@ def list_subject_pack_statuses(con: sqlite3.Connection, subject_id: str) -> list
         active_rev = int(row["active_revision"]) if row["active_revision"] is not None else None
         latest_rev = int(row["latest_revision"]) if row["latest_revision"] is not None else 0
         kp_status = str(row["kp_status"]) if row["kp_status"] is not None else "missing"
-        has_active = bool(pack_id and kp_status == "active" and active_rev is not None and active_rev >= 1)
+        rev_status = str(row["rev_status"]) if row["rev_status"] is not None else None
+        valid_until = str(row["valid_until"]) if row["valid_until"] is not None else None
+        expired = _is_expired(valid_until)
+        has_active = bool(
+            pack_id
+            and kp_status == "active"
+            and rev_status == "active"
+            and active_rev is not None
+            and active_rev >= 1
+            and not expired
+        )
+        effective_status = "stale" if (kp_status == "active" and expired) else kp_status
         items.append(
             {
                 "subtopic_id": str(row["subtopic_id"]),
@@ -240,13 +242,13 @@ def list_subject_pack_statuses(con: sqlite3.Connection, subject_id: str) -> list
                 "topic_title": str(row["topic_title"]),
                 "subtopic_title": str(row["subtopic_title"]),
                 "has_active_pack": has_active,
-                "status": kp_status,
+                "status": effective_status,
                 "pack_id": str(pack_id) if pack_id is not None else None,
                 "active_revision": active_rev,
                 "latest_revision": latest_rev,
                 "updated_at": str(row["updated_at"]) if row["updated_at"] is not None else None,
                 "claim_count": int(row["claim_count"] or 0),
-                "valid_until": str(row["valid_until"]) if row["valid_until"] is not None else None,
+                "valid_until": valid_until,
             }
         )
     return items
@@ -277,15 +279,28 @@ def check_learn_readiness(
             s.topic_id AS topic_id,
             t.title AS topic_title,
             kp.status AS kp_status,
-            kp.active_revision AS active_revision
+            kp.active_revision AS active_revision,
+            r.status AS rev_status,
+            r.valid_until AS valid_until
         FROM subtopics s
         JOIN topics t ON t.id = s.topic_id
         LEFT JOIN knowledge_packs kp ON kp.subtopic_id = s.id AND kp.subject_id = s.subject_id
+        LEFT JOIN knowledge_pack_revisions r
+            ON r.pack_id = kp.pack_id AND r.revision = kp.active_revision
         WHERE s.subject_id = ? AND s.id IN ({placeholders})
         """,
         [subject_id, *unique_targets],
     ).fetchall()
     by_id = {str(r["subtopic_id"]): r for r in rows}
+
+    def _row_is_ready(r: sqlite3.Row) -> bool:
+        return (
+            r["kp_status"] == "active"
+            and r["rev_status"] == "active"
+            and r["active_revision"] is not None
+            and int(r["active_revision"]) >= 1
+            and not _is_expired(r["valid_until"])
+        )
 
     missing_subtopics: list[dict[str, str]] = []
     for target_id in unique_targets:
@@ -297,12 +312,7 @@ def check_learn_readiness(
                 f"Subtopic '{target_id}' not found in subject '{subject_id}'.",
                 field="targets",
             )
-        has_active = (
-            row["kp_status"] == "active"
-            and row["active_revision"] is not None
-            and int(row["active_revision"]) >= 1
-        )
-        if not has_active:
+        if not _row_is_ready(row):
             missing_subtopics.append(
                 {
                     "id": str(row["subtopic_id"]),
@@ -324,9 +334,13 @@ def check_learn_readiness(
     first = missing_subtopics[0]
     sibling_rows = con.execute(
         """
-        SELECT s.id, s.title, kp.status AS kp_status, kp.active_revision AS active_revision
+        SELECT
+            s.id, s.title, kp.status AS kp_status, kp.active_revision AS active_revision,
+            r.status AS rev_status, r.valid_until AS valid_until
         FROM subtopics s
         LEFT JOIN knowledge_packs kp ON kp.subtopic_id = s.id AND kp.subject_id = s.subject_id
+        LEFT JOIN knowledge_pack_revisions r
+            ON r.pack_id = kp.pack_id AND r.revision = kp.active_revision
         WHERE s.subject_id = ? AND s.topic_id = ?
         ORDER BY s.order_index ASC, s.id ASC
         """,
@@ -335,11 +349,7 @@ def check_learn_readiness(
     sibling_unpacked = [
         {"id": str(r["id"]), "title": str(r["title"])}
         for r in sibling_rows
-        if not (
-            r["kp_status"] == "active"
-            and r["active_revision"] is not None
-            and int(r["active_revision"]) >= 1
-        )
+        if not _row_is_ready(r)
     ]
 
     return {
@@ -409,13 +419,15 @@ def validate_pack_draft(
                 errors.append(f"[{label}] {cid_label}.statement must be a non-empty string.")
 
             src_ids = claim.get("source_ids")
+            cleaned_srcs: set[str] = set()
             if not isinstance(src_ids, list) or not src_ids or not all(_non_empty_str(s) for s in src_ids):
                 errors.append(f"[{label}] {cid_label}.source_ids must be a non-empty list of source IDs.")
             else:
                 cleaned_srcs = {s.strip() for s in src_ids}
-                if not cleaned_srcs.intersection(valid_source_ids):
+                unknown_srcs = sorted(cleaned_srcs - valid_source_ids)
+                if unknown_srcs:
                     errors.append(
-                        f"[{label}] {cid_label}.source_ids {sorted(cleaned_srcs)} must include at least one valid registered/candidate source ID."
+                        f"[{label}] {cid_label}.source_ids contains unknown source ID(s): {unknown_srcs}."
                     )
 
             locators = claim.get("locators")
@@ -423,6 +435,30 @@ def validate_pack_draft(
                 errors.append(f"[{label}] {cid_label}.locators must be a non-empty list.")
             elif not all(isinstance(loc, dict) or _non_empty_str(loc) for loc in locators):
                 errors.append(f"[{label}] {cid_label}.locators entries must be objects or non-empty strings.")
+            else:
+                covered_srcs: set[str] = set()
+                has_generic_locator = False
+                for loc in locators:
+                    if isinstance(loc, str):
+                        if loc.strip():
+                            has_generic_locator = True
+                    elif isinstance(loc, dict):
+                        loc_sid = loc.get("source_id")
+                        if _non_empty_str(loc_sid):
+                            sid_clean = loc_sid.strip()
+                            if sid_clean not in valid_source_ids:
+                                errors.append(
+                                    f"[{label}] {cid_label}.locators references unknown source_id '{sid_clean}'."
+                                )
+                            covered_srcs.add(sid_clean)
+                        else:
+                            has_generic_locator = True
+                if cleaned_srcs and not has_generic_locator:
+                    missing_loc_srcs = sorted(cleaned_srcs - covered_srcs)
+                    if missing_loc_srcs:
+                        errors.append(
+                            f"[{label}] {cid_label}.locators must cover every cited source_id; missing locator for {missing_loc_srcs}."
+                        )
 
     misconceptions = draft.get("misconceptions")
     if misconceptions is not None:
@@ -466,8 +502,8 @@ def _normalize_candidate_source_url(raw_source: dict[str, Any]) -> tuple[str | N
         return None, local_ref or url_str
     if url_str.startswith(("http://", "https://")):
         return validate_http_url(url_str), local_ref
-    # Treat bare filesystem paths as local refs when no http scheme is present.
-    if url_str.startswith("/") or "://" not in url_str:
+    # Treat bare filesystem paths as local refs, but reject URI schemes like javascript:, data:, ftp://.
+    if url_str.startswith("/") or (":" not in url_str and "/" in url_str):
         return None, local_ref or url_str
     raise ValueError(f"Unsupported URL scheme in candidate source '{raw_source.get('id')}': {url_str}")
 
@@ -487,7 +523,23 @@ def _upsert_candidate_sources(
             continue
         url, local_ref = _normalize_candidate_source_url(raw)
         existing = con.execute("SELECT id FROM sources WHERE id = ?", (source_id,)).fetchone()
-        if existing is None:
+        if existing is not None:
+            already_linked = con.execute(
+                "SELECT 1 FROM source_subjects WHERE source_id = ? AND subject_id = ?",
+                (source_id, subject_id),
+            ).fetchone()
+            if already_linked is None:
+                other_link = con.execute(
+                    "SELECT subject_id FROM source_subjects WHERE source_id = ? AND subject_id <> ? LIMIT 1",
+                    (source_id, subject_id),
+                ).fetchone()
+                if other_link is not None:
+                    raise ApiProblem(
+                        400,
+                        "CROSS_SUBJECT_SOURCE",
+                        f"Source ID '{source_id}' already belongs to subject '{other_link['subject_id']}'.",
+                    )
+        else:
             data_payload: dict[str, Any] = {}
             if isinstance(raw.get("data"), dict):
                 data_payload.update(raw["data"])
@@ -592,6 +644,26 @@ def _extract_dependencies(draft: dict[str, Any]) -> list[dict[str, Any]]:
     return deps
 
 
+def _compute_source_checksums(
+    con: sqlite3.Connection,
+    source_ids: Sequence[str],
+) -> dict[str, str]:
+    if not source_ids:
+        return {}
+    placeholders = ",".join("?" for _ in source_ids)
+    rows = con.execute(
+        f"SELECT id, url, status, updated_at, data_json FROM sources WHERE id IN ({placeholders})",
+        list(source_ids),
+    ).fetchall()
+    checksums: dict[str, str] = {}
+    for r in rows:
+        data = load_json(r["data_json"], {})
+        local_path = data.get("local_path") if isinstance(data, dict) else ""
+        material = f"{r['id']}|{r['url'] or ''}|{local_path or ''}|{r['status'] or ''}|{r['updated_at'] or ''}"
+        checksums[str(r["id"])] = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return checksums
+
+
 def commit_research_batch(
     con: sqlite3.Connection,
     subject_id: str,
@@ -599,6 +671,9 @@ def commit_research_batch(
     packs: Sequence[dict[str, Any]],
     sources: Sequence[dict[str, Any]] = (),
     author: str = "agent:research",
+    reviewer_identity: str = "user:workbench",
+    reviewer_kind: str = "human",
+    review_note: str | None = None,
 ) -> dict[str, Any]:
     """Atomically validate and persist candidate sources and active Knowledge Packs."""
     if not packs:
@@ -655,6 +730,16 @@ def commit_research_batch(
                     next_rev = int(existing_pack["latest_revision"]) + 1
                 else:
                     pack_id = str(draft.get("pack_id") or subtopic_id).strip()
+                    colliding_pack = con.execute(
+                        "SELECT subject_id, subtopic_id FROM knowledge_packs WHERE pack_id = ?",
+                        (pack_id,),
+                    ).fetchone()
+                    if colliding_pack is not None:
+                        raise ApiProblem(
+                            400,
+                            "PACK_VALIDATION_ERROR",
+                            f"pack_id '{pack_id}' is already used by subtopic '{colliding_pack['subtopic_id']}' in subject '{colliding_pack['subject_id']}'.",
+                        )
                     next_rev = 1
 
                 pack_payload = dict(draft)
@@ -678,7 +763,31 @@ def commit_research_batch(
                 )
                 pack_payload["sources"] = pack_sources
 
-                digest = _canonical_digest(pack_payload)
+                content_payload = {
+                    k: pack_payload.get(k)
+                    for k in (
+                        "schema_version",
+                        "target",
+                        "title",
+                        "version_scope",
+                        "valid_until",
+                        "outcomes",
+                        "sources",
+                        "claims",
+                        "misconceptions",
+                        "dependencies",
+                    )
+                    if k in pack_payload
+                }
+                content_digest = _canonical_digest(content_payload)
+                digest = _canonical_digest(
+                    {
+                        "pack_id": pack_id,
+                        "revision": next_rev,
+                        "content_digest": content_digest,
+                    }
+                )
+                source_checksums = _compute_source_checksums(con, pack_sources)
                 revision_id = f"{pack_id}@r{next_rev}"
                 valid_until = (
                     str(pack_payload["valid_until"]).strip()
@@ -686,6 +795,10 @@ def commit_research_batch(
                     else None
                 )
                 pack_author = str(pack_payload.get("author") or author)
+                effective_reviewer = (reviewer_identity or "user:workbench").strip()
+                if effective_reviewer == pack_author:
+                    pack_author = f"draft:{pack_author}"
+                    pack_payload["author"] = pack_author
 
                 if existing_pack is None:
                     con.execute(
@@ -731,7 +844,7 @@ def commit_research_batch(
                         pack_id, revision, revision_id, schema_version, subtopic_id,
                         digest, content_digest, status, author, valid_until,
                         created_at, reviewed_at, published_at, source_checksums_json, data_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, '{}', ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pack_id,
@@ -740,13 +853,39 @@ def commit_research_batch(
                         int(pack_payload["schema_version"]),
                         subtopic_id,
                         digest,
-                        digest,
+                        content_digest,
                         pack_author,
                         valid_until,
                         now_iso,
                         now_iso,
                         now_iso,
+                        dump_json(source_checksums),
                         dump_json(pack_payload),
+                    ),
+                )
+
+                review_id = f"rev-{uuid.uuid4().hex[:12]}"
+                review_data: dict[str, Any] = {}
+                if review_note:
+                    review_data["note"] = review_note
+                con.execute(
+                    """
+                    INSERT INTO knowledge_pack_reviews (
+                        review_id, pack_id, revision, content_digest,
+                        reviewer_identity, reviewer_kind, fresh_context,
+                        decision, reviewed_at, findings_json, data_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, 'approved', ?, '[]', ?, ?)
+                    """,
+                    (
+                        review_id,
+                        pack_id,
+                        next_rev,
+                        content_digest,
+                        effective_reviewer,
+                        reviewer_kind,
+                        now_iso,
+                        dump_json(review_data),
+                        now_iso,
                     ),
                 )
 
@@ -812,7 +951,8 @@ def commit_research_batch(
                         "subtopic_id": subtopic_id,
                         "revision": next_rev,
                         "revision_id": revision_id,
-                        "content_digest": digest,
+                        "digest": digest,
+                        "content_digest": content_digest,
                         "status": "active",
                         "title": pack_payload["title"],
                         "claim_count": len(pack_payload.get("claims") or []),
@@ -826,6 +966,20 @@ def commit_research_batch(
                 "packs": committed_packs,
                 "sources": committed_sources,
             }
+        except ApiProblem:
+            if use_savepoint:
+                con.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                con.execute(f"RELEASE SAVEPOINT {sp_name}")
+            raise
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            if use_savepoint:
+                con.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                con.execute(f"RELEASE SAVEPOINT {sp_name}")
+            raise ApiProblem(
+                400,
+                "PACK_VALIDATION_ERROR",
+                str(exc),
+            ) from exc
         except Exception:
             if use_savepoint:
                 con.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")

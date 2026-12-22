@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 import json
 from pathlib import Path
-import re
 from typing import Any, TypedDict
 
 import httpx
@@ -21,10 +20,13 @@ from app.domain.subject_import import (
     normalize_onboarding_draft,
     validate_onboarding_draft,
 )
+from app.runtime._llm_json import (
+    extract_json_payload,
+    extract_text_content,
+    slugify,
+)
 from app.runtime.acquisition import AcquisitionError, web_search
 from app.runtime.chat_graph import ModelResolver
-
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
 _QUESTION_MAP: dict[str, str] = {
     "goal": "What is your Subject Goal (why are you learning this, urgency, and target depth)?",
@@ -144,51 +146,9 @@ def _missing_brief_fields(goal: Any, milestones: Any, cadence: Any) -> list[str]
     return missing
 
 
-def _extract_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        return "".join(parts)
-    return str(content or "")
-
-
-def _parse_json_object(raw_text: str) -> dict[str, Any] | None:
-    text = raw_text.strip()
-    if not text:
-        return None
-    fenced = _CODE_FENCE_RE.search(text)
-    if fenced:
-        candidate = fenced.group(1).strip()
-        try:
-            parsed = json.loads(candidate)
-            return parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            pass
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
-        pass
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(text[start : end + 1])
-            return parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            return None
-    return None
-
-
 def _source_slug(title: str, idx: int) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", (title or "").strip()).strip("-").upper()
-    return f"WEB-{cleaned[:32] or idx + 1}"
+    cleaned = slugify(title, str(idx + 1), max_len=32).upper()
+    return f"WEB-{cleaned}"
 
 
 def _build_search_query(prompt: str, goal: Any) -> str:
@@ -321,6 +281,8 @@ def build_onboarding_graph(
                 max_results=5,
                 http_transport=http_transport,
             )
+            if outcome.get("primary_error"):
+                search_errors.append(outcome["primary_error"])
             for idx, item in enumerate(outcome.get("results") or []):
                 url = str(item.get("url") or "").strip()
                 title = str(item.get("title") or url).strip()
@@ -361,7 +323,7 @@ def build_onboarding_graph(
             HumanMessage(content=json.dumps(brief_payload, ensure_ascii=False)),
         ]
         response = await model.ainvoke(messages)
-        parsed = _parse_json_object(_extract_text(getattr(response, "content", "")))
+        parsed = extract_json_payload(extract_text_content(response), expect_dict=True)
 
         validation_errors: list[str] = []
         if parsed is None:

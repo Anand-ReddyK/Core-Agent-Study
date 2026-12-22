@@ -116,10 +116,17 @@ def upsert_knowledge_pack(
             subject_id,
             packs=[draft],
             sources=sources_to_commit,
-            author="user:manual-edit",
+            author=str(draft.get("author") or "agent:manual-draft"),
+            reviewer_identity="user:manual-edit",
+            review_note="manual edit",
         )
         detail = get_pack_detail(con, subject_id, subtopic_id)
-    assert detail is not None
+    if detail is None:
+        raise ApiProblem(
+            500,
+            "PACK_COMMIT_ERROR",
+            f"Knowledge Pack for subtopic '{subtopic_id}' could not be loaded after commit.",
+        )
     return detail
 
 
@@ -130,9 +137,10 @@ def get_subject_readiness(
     target: list[str] = Query(default=[]),
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
+    normalized_mode = mode.strip().lower()
     with closing(connect_db(db_path)) as con:
         ensure_subject_exists(con, subject_id)
-        if mode == "learn":
+        if normalized_mode == "learn":
             return check_learn_readiness(con, subject_id, target)
     return {
         "ready": True,

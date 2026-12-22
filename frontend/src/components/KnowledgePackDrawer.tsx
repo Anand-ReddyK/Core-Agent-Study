@@ -7,7 +7,14 @@ import type {
   KnowledgePackDraft,
   KnowledgePackMisconception,
 } from '../api/runtimeTypes'
-import { splitCommaList } from '../lib/format'
+import { statusBadgeClass } from '../lib/format'
+import {
+  cloneLocator,
+  formatLocatorDisplay,
+  KnowledgePackClaimsEditor,
+  KnowledgePackMisconceptionsEditor,
+  OutcomesTextarea,
+} from './KnowledgePackEditors'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface KnowledgePackDrawerProps {
@@ -30,10 +37,13 @@ function buildEditableDraft(detail: KnowledgePackDetailResponse): KnowledgePackD
     subtopic_id: detail.subtopic_id,
     title: rawPack.title ?? detail.subtopic_id,
     version_scope: rawPack.version_scope ?? '',
+    outcomes: Array.isArray(rawPack.outcomes)
+      ? [...rawPack.outcomes]
+      : { ...(rawPack.outcomes ?? {}) },
     claims: (detail.claims?.length ? detail.claims : rawPack.claims ?? []).map((c) => ({
       ...c,
       source_ids: [...(c.source_ids ?? [])],
-      locators: (c.locators ?? []).map((l) => ({ ...l })),
+      locators: (c.locators ?? []).map(cloneLocator) as KnowledgePackDraft['claims'][number]['locators'],
     })),
     misconceptions: (rawPack.misconceptions ?? []).map((m) => ({ ...m })),
   }
@@ -233,7 +243,11 @@ export function KnowledgePackDrawer({
                   {/* Revision metadata */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium capitalize text-emerald-800">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${statusBadgeClass(
+                          detail.status,
+                        )}`}
+                      >
                         {detail.status}
                       </span>
                       <span>
@@ -308,67 +322,37 @@ export function KnowledgePackDrawer({
                             className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
                           />
                         </label>
+                        <label className="block text-xs sm:col-span-2">
+                          <span className="font-medium text-slate-700">Outcomes (one per line)</span>
+                          <OutcomesTextarea
+                            ariaLabel="Knowledge Pack Outcomes"
+                            outcomes={draft.outcomes}
+                            onChange={(next) =>
+                              setDraft((prev) => (prev ? { ...prev, outcomes: next } : prev))
+                            }
+                          />
+                        </label>
                       </div>
 
-                      <div className="space-y-2">
-                        <h4 className="text-xs font-semibold text-slate-700">
-                          Claims ({draft.claims.length})
-                        </h4>
-                        {draft.claims.map((claim, idx) => (
-                          <div
-                            key={`${claim.claim_id}-${idx}`}
-                            className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3"
-                          >
-                            <span className="font-mono text-[11px] font-semibold text-slate-600">
-                              {claim.claim_id} · {claim.claim_type}
-                            </span>
-                            <textarea
-                              rows={2}
-                              aria-label={`Edit claim ${claim.claim_id}`}
-                              value={claim.statement}
-                              onChange={(e) =>
-                                setDraft((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        claims: prev.claims.map((c, ci) =>
-                                          ci === idx
-                                            ? { ...c, statement: e.target.value }
-                                            : c,
-                                        ),
-                                      }
-                                    : prev,
-                                )
-                              }
-                              className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                            />
-                            <input
-                              type="text"
-                              aria-label={`Edit source IDs for ${claim.claim_id}`}
-                              value={(claim.source_ids ?? []).join(', ')}
-                              onChange={(e) =>
-                                setDraft((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        claims: prev.claims.map((c, ci) =>
-                                          ci === idx
-                                            ? {
-                                                ...c,
-                                                source_ids: splitCommaList(e.target.value),
-                                              }
-                                            : c,
-                                        ),
-                                      }
-                                    : prev,
-                                )
-                              }
-                              placeholder="Source IDs (comma-separated)"
-                              className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
-                            />
-                          </div>
-                        ))}
-                      </div>
+                      <KnowledgePackClaimsEditor
+                        claims={draft.claims}
+                        defaultSourceId={draft.claims[0]?.source_ids?.[0]}
+                        onChange={(nextClaims) =>
+                          setDraft((prev) =>
+                            prev ? { ...prev, claims: nextClaims } : prev,
+                          )
+                        }
+                      />
+
+                      <KnowledgePackMisconceptionsEditor
+                        subtopicId={subtopicId ?? detail.subtopic_id}
+                        misconceptions={(draft.misconceptions ?? []) as KnowledgePackMisconception[]}
+                        onChange={(nextMisconceptions) =>
+                          setDraft((prev) =>
+                            prev ? { ...prev, misconceptions: nextMisconceptions } : prev,
+                          )
+                        }
+                      />
 
                       <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
                         <button
@@ -435,9 +419,7 @@ export function KnowledgePackDrawer({
                               <ul className="space-y-0.5 text-[11px] text-slate-500">
                                 {claim.locators.map((loc, idx) => (
                                   <li key={idx} className="font-mono">
-                                    {[loc.source_id, loc.section, loc.url]
-                                      .filter(Boolean)
-                                      .join(' · ')}
+                                    {formatLocatorDisplay(loc)}
                                   </li>
                                 ))}
                               </ul>

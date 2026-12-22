@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Tabs } from '@base-ui/react/tabs'
-import { Sparkles, Upload, X } from 'lucide-react'
+import { Settings, Sparkles, Upload, X } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
   CandidateSource,
@@ -76,6 +76,7 @@ export function SubjectCreatorModal({
   const [tab, setTab] = useState<'manual' | 'import' | 'ai'>('manual')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
 
   const [id, setId] = useState('')
   const [idTouched, setIdTouched] = useState(false)
@@ -102,6 +103,17 @@ export function SubjectCreatorModal({
   const [aiStatusNote, setAiStatusNote] = useState<string | null>(null)
   const aiAbortRef = useRef<AbortController | null>(null)
 
+  useEffect(() => {
+    if (!open) {
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
+    }
+    return () => {
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
+    }
+  }, [open])
+
   const resetAiState = () => {
     aiAbortRef.current?.abort()
     aiAbortRef.current = null
@@ -122,6 +134,7 @@ export function SubjectCreatorModal({
 
   const resetForm = () => {
     setError(null)
+    setErrorCode(null)
     setId('')
     setIdTouched(false)
     setTitle('')
@@ -134,8 +147,9 @@ export function SubjectCreatorModal({
     setTab('manual')
   }
 
-  const handleAiEvent = async (
+  const handleAiEvent = (
     event: Parameters<Parameters<typeof streamOnboarding>[1]['onEvent']>[0],
+    onCreatedSubjectId: (subjectId: string) => void,
   ) => {
     if (event.type === 'interrupt') {
       setAiThreadId(event.data.thread_id)
@@ -158,6 +172,7 @@ export function SubjectCreatorModal({
       return
     }
     if (event.type === 'error') {
+      setErrorCode(event.data.code ?? null)
       setError(event.data.detail || event.data.message)
       return
     }
@@ -171,14 +186,7 @@ export function SubjectCreatorModal({
         return
       }
       if (event.data.created_subject_id) {
-        try {
-          const created = await api.subjects.get(event.data.created_subject_id)
-          onCreated(created)
-          resetForm()
-          onOpenChange(false)
-        } catch (err) {
-          setError(getErrorMessage(err))
-        }
+        onCreatedSubjectId(event.data.created_subject_id)
       } else if (event.data.summary) {
         setAiStatusNote(event.data.summary)
       }
@@ -193,6 +201,7 @@ export function SubjectCreatorModal({
       return
     }
     setError(null)
+    setErrorCode(null)
     setAiStatusNote(null)
     setAiQuestions(null)
     setAiReview(null)
@@ -200,6 +209,7 @@ export function SubjectCreatorModal({
     setAiStreaming(true)
     const controller = new AbortController()
     aiAbortRef.current = controller
+    let createdSubjectId: string | null = null
     try {
       await streamOnboarding(
         {
@@ -211,13 +221,25 @@ export function SubjectCreatorModal({
         },
         {
           onEvent: (ev) => {
-            void handleAiEvent(ev)
+            handleAiEvent(ev, (sid) => {
+              createdSubjectId = sid
+            })
           },
         },
         controller.signal,
       )
+      if (createdSubjectId && !controller.signal.aborted) {
+        const created = await api.subjects.get(createdSubjectId, controller.signal)
+        if (!controller.signal.aborted) {
+          onCreated(created)
+          resetForm()
+          onOpenChange(false)
+        }
+      }
     } catch (err) {
+      if (controller.signal.aborted) return
       if (err instanceof ApiError) {
+        setErrorCode(err.code ?? null)
         setError(err.detail)
       } else {
         setError(getErrorMessage(err))
@@ -231,10 +253,12 @@ export function SubjectCreatorModal({
   const runAiResume = async (value: unknown) => {
     if (!aiThreadId) return
     setError(null)
+    setErrorCode(null)
     setAiStatusNote(null)
     setAiStreaming(true)
     const controller = new AbortController()
     aiAbortRef.current = controller
+    let createdSubjectId: string | null = null
     try {
       await resumeOnboarding(
         {
@@ -244,13 +268,25 @@ export function SubjectCreatorModal({
         },
         {
           onEvent: (ev) => {
-            void handleAiEvent(ev)
+            handleAiEvent(ev, (sid) => {
+              createdSubjectId = sid
+            })
           },
         },
         controller.signal,
       )
+      if (createdSubjectId && !controller.signal.aborted) {
+        const created = await api.subjects.get(createdSubjectId, controller.signal)
+        if (!controller.signal.aborted) {
+          onCreated(created)
+          resetForm()
+          onOpenChange(false)
+        }
+      }
     } catch (err) {
+      if (controller.signal.aborted) return
       if (err instanceof ApiError) {
+        setErrorCode(err.code ?? null)
         setError(err.detail)
       } else {
         setError(getErrorMessage(err))
@@ -383,7 +419,12 @@ export function SubjectCreatorModal({
     <Dialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (!next) setError(null)
+        if (!next) {
+          aiAbortRef.current?.abort()
+          aiAbortRef.current = null
+          setError(null)
+          setErrorCode(null)
+        }
         onOpenChange(next)
       }}
     >
@@ -440,7 +481,34 @@ export function SubjectCreatorModal({
 
               {error && (
                 <div className="mb-4">
-                  <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
+                  <FeedbackBanner
+                    tone="error"
+                    message={error}
+                    onDismiss={() => {
+                      setError(null)
+                      setErrorCode(null)
+                    }}
+                    action={
+                      onOpenSettings &&
+                      errorCode &&
+                      new Set([
+                        'MODEL_NOT_SPECIFIED',
+                        'PROVIDER_NOT_FOUND',
+                        'PROVIDER_DISABLED',
+                        'MISSING_API_KEY',
+                        'INVALID_API_KEY',
+                      ]).has(errorCode) ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenSettings('providers')}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                          Open Settings
+                        </button>
+                      ) : undefined
+                    }
+                  />
                 </div>
               )}
 

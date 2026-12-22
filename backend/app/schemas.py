@@ -9,6 +9,7 @@ from app.domain.providers import SLUG_PATTERN, validate_http_url
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
 SessionStatus = Literal["active", "paused", "closed"]
+SessionMode = Literal["learn", "research", "revise", "interview", "study"]
 AuthorityType = Literal[
     "primary_documentation",
     "primary_standard",
@@ -531,18 +532,28 @@ class SourceResponse(BaseModel):
 class SessionCreate(BaseModel):
     id: str | None = None
     subject_id: str = Field(min_length=1)
-    mode: str = Field(min_length=1, max_length=64)
+    mode: SessionMode
     targets: list[str] = Field(default_factory=list)
     provider_id: str | None = None
     model_id: str | None = None
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
 
 class SessionUpdate(BaseModel):
-    mode: str | None = Field(default=None, min_length=1, max_length=64)
+    mode: SessionMode | None = None
     targets: list[str] | None = None
     summary: str | None = None
     provider_id: str | None = None
     model_id: str | None = None
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "SessionUpdate":

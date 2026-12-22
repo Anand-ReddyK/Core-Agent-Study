@@ -17,10 +17,7 @@ import {
   type ArtifactItem,
   type CandidateSource,
   type ChatStreamEvent,
-  type CurriculumOnboardingReviewPayload,
   type KnowledgePackDraft,
-  type OnboardingSubjectDraft,
-  type OnboardingTopicDraft,
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
@@ -30,7 +27,6 @@ import {
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat } from '../api/sse'
 import type { SessionResponse } from '../api/types'
-import { CurriculumOnboardingReviewCard } from './CurriculumOnboardingReviewCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
@@ -76,14 +72,6 @@ function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPa
     payload &&
       typeof payload === 'object' &&
       (payload as { kind?: unknown }).kind === 'research_pack_review',
-  )
-}
-
-function isOnboardingReview(payload: unknown): payload is CurriculumOnboardingReviewPayload {
-  return Boolean(
-    payload &&
-      typeof payload === 'object' &&
-      (payload as { kind?: unknown }).kind === 'curriculum_onboarding_review',
   )
 }
 
@@ -368,7 +356,7 @@ export function SessionChatView({
       controller.abort()
       abortRef.current?.abort()
     }
-  }, [session.id])
+  }, [session.id, updateLive])
 
   const effectiveProviderId =
     selectedProviderId ?? providers.find((p) => p.is_enabled)?.id ?? null
@@ -582,7 +570,10 @@ export function SessionChatView({
       turnModel: string | null
       onPreStreamError?: () => void
       onIncomplete?: (sawNewInterrupt: boolean) => void
-      onCompleted?: (selection: { providerId: string | null; modelId: string | null }) => void
+      onCompleted?: (
+        selection: { providerId: string | null; modelId: string | null },
+        sawNewInterrupt: boolean,
+      ) => void
     },
   ) => {
     const controller = new AbortController()
@@ -617,7 +608,10 @@ export function SessionChatView({
       if (isIncomplete) {
         options.onIncomplete?.(sawNewInterrupt)
       } else {
-        options.onCompleted?.({ providerId: finalProviderId, modelId: finalModelId })
+        options.onCompleted?.(
+          { providerId: finalProviderId, modelId: finalModelId },
+          sawNewInterrupt,
+        )
       }
     } catch (err) {
       if (!sawAnyEvent) {
@@ -639,72 +633,81 @@ export function SessionChatView({
     }
   }
 
-  const runSend = async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || streaming || session.status === 'closed' || pendingInterrupt) return
+  const runSend = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed || streaming || session.status === 'closed' || pendingInterrupt) return
 
-    setError(null)
-    setDraft('')
+      setError(null)
+      setDraft('')
 
-    const tempId = `user-${Date.now()}`
-    setTurns((prev) => [
-      ...prev,
-      {
-        id: tempId,
-        session_id: session.id,
-        role: 'user',
-        content: trimmed,
-        thinking: null,
-        tool_calls: [],
-        provider_id: effectiveProviderId,
-        model_id: effectiveModelId,
-        metadata: {},
-        position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
-        created_at: new Date().toISOString(),
-      },
-    ])
+      const tempId = `user-${Date.now()}`
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          session_id: session.id,
+          role: 'user',
+          content: trimmed,
+          thinking: null,
+          tool_calls: [],
+          provider_id: effectiveProviderId,
+          model_id: effectiveModelId,
+          metadata: {},
+          position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
+          created_at: new Date().toISOString(),
+        },
+      ])
 
-    await runStream(
-      (handlers, signal) =>
-        streamChat(
-          {
-            session_id: session.id,
-            message: trimmed,
-            provider_id: effectiveProviderId,
-            model_id: effectiveModelId,
-            ...(session.mode === 'research' && initialResearchContext
-              ? {
-                  topic_id: initialResearchContext.topicId ?? null,
-                  subtopic_ids: initialResearchContext.subtopicIds ?? null,
-                  local_paths: initialResearchContext.localPaths ?? null,
-                }
-              : {}),
+      await runStream(
+        (handlers, signal) =>
+          streamChat(
+            {
+              session_id: session.id,
+              message: trimmed,
+              provider_id: effectiveProviderId,
+              model_id: effectiveModelId,
+              ...(session.mode === 'research' && initialResearchContext
+                ? {
+                    topic_id: initialResearchContext.topicId ?? null,
+                    subtopic_ids: initialResearchContext.subtopicIds ?? null,
+                    local_paths: initialResearchContext.localPaths ?? null,
+                  }
+                : {}),
+            },
+            handlers,
+            signal,
+          ),
+        {
+          turnProvider: effectiveProviderId,
+          turnModel: effectiveModelId,
+          onPreStreamError: () => {
+            setTurns((prev) => prev.filter((t) => t.id !== tempId))
+            setDraft(trimmed)
           },
-          handlers,
-          signal,
-        ),
-      {
-        turnProvider: effectiveProviderId,
-        turnModel: effectiveModelId,
-        onPreStreamError: () => {
-          setTurns((prev) => prev.filter((t) => t.id !== tempId))
-          setDraft(trimmed)
+          onCompleted: ({ providerId, modelId }) => {
+            if (providerId !== session.provider_id || modelId !== session.model_id) {
+              onSessionUpdated?.({
+                ...session,
+                provider_id: providerId,
+                model_id: modelId,
+              })
+            }
+          },
         },
-        onCompleted: ({ providerId, modelId }) => {
-          if (
-            providerId !== session.provider_id ||
-            modelId !== session.model_id
-          ) {
-            onSessionUpdated?.({
-              ...session,
-              provider_id: providerId,
-              model_id: modelId,
-            })
-          }
-        },
-      },
-    )
-  }
+      )
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      streaming,
+      session,
+      pendingInterrupt,
+      effectiveProviderId,
+      effectiveModelId,
+      initialResearchContext,
+      onSessionUpdated,
+    ],
+  )
 
   const resumeWithValue = async (
     value: unknown,
@@ -739,8 +742,8 @@ export function SessionChatView({
             }
           }
         },
-        onCompleted: () => {
-          if (options.isResearchApprove) {
+        onCompleted: (_selection, sawNewInterrupt) => {
+          if (options.isResearchApprove && !sawNewInterrupt) {
             void onResearchApproved?.()
           }
         },
@@ -770,18 +773,6 @@ export function SessionChatView({
     void resumeWithValue({ decision: 'reject' })
   }
 
-  const handleApproveOnboarding = (
-    subject: OnboardingSubjectDraft,
-    topics: OnboardingTopicDraft[],
-    sources: CandidateSource[],
-  ) => {
-    void resumeWithValue({ decision: 'approve', subject, topics, sources })
-  }
-
-  const handleCancelOnboarding = () => {
-    void resumeWithValue({ decision: 'reject' })
-  }
-
   useEffect(() => {
     if (
       session.mode !== 'research' ||
@@ -792,7 +783,8 @@ export function SessionChatView({
       pendingInterrupt ||
       streaming ||
       providers.length === 0 ||
-      !effectiveProviderId
+      !effectiveProviderId ||
+      !effectiveModelId
     ) {
       return
     }
@@ -803,7 +795,6 @@ export function SessionChatView({
       initialResearchContext.topicId ||
       (initialResearchContext.subtopicIds?.join(', ') ?? 'target subtopics')
     void runSend(`Research and draft Knowledge Packs for ${targetLabel}.`)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     session.id,
     session.mode,
@@ -815,6 +806,8 @@ export function SessionChatView({
     streaming,
     providers.length,
     effectiveProviderId,
+    effectiveModelId,
+    runSend,
   ])
 
   const handleStop = () => {
@@ -908,16 +901,6 @@ export function SessionChatView({
               busy={streaming}
               onApprove={handleApproveResearchPacks}
               onReject={handleRejectResearchPacks}
-              onOpenSearchSettings={
-                onOpenSettings ? () => onOpenSettings('search') : undefined
-              }
-            />
-          ) : isOnboardingReview(pendingInterrupt.payload) ? (
-            <CurriculumOnboardingReviewCard
-              payload={pendingInterrupt.payload}
-              busy={streaming}
-              onApprove={handleApproveOnboarding}
-              onCancel={handleCancelOnboarding}
               onOpenSearchSettings={
                 onOpenSettings ? () => onOpenSettings('search') : undefined
               }

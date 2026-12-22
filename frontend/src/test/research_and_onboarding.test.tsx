@@ -8,7 +8,10 @@ import type {
   ResearchPackReviewPayload,
 } from '../api/runtimeTypes'
 import type { SubjectResponse } from '../api/types'
+import { CurriculumOnboardingReviewCard } from '../components/CurriculumOnboardingReviewCard'
 import { KnowledgePackDrawer } from '../components/KnowledgePackDrawer'
+import { ResearchPackReviewCard } from '../components/ResearchPackReviewCard'
+import { SessionChatView } from '../components/SessionChatView'
 import { SubjectCreatorModal } from '../components/SubjectCreatorModal'
 import {
   createChunkedSseResponse,
@@ -589,7 +592,7 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     await screen.findByText('Original TCP claim.')
     await user.click(screen.getByRole('button', { name: /edit pack/i }))
 
-    const sourceInput = screen.getByLabelText('Edit source IDs for c1')
+    const sourceInput = screen.getByLabelText('Source IDs for c1')
     await user.clear(sourceInput)
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
@@ -854,5 +857,305 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
         targets: ['cn.transport.tcp', 'cn.transport.udp'],
       })
     })
+  })
+
+  it('preserves string locators verbatim and blocks javascript: URLs in ResearchPackReviewCard', async () => {
+    const user = userEvent.setup()
+    const onApprove = vi.fn()
+    render(
+      <ResearchPackReviewCard
+        payload={{
+          kind: 'research_pack_review',
+          subject_id: 'cn',
+          target_subtopic_ids: ['cn.transport.tcp'],
+          sources: [
+            { id: 'rfc-9293', title: 'RFC 9293', url: 'javascript:alert(1)' },
+            { id: 'mdn-http', title: 'MDN', url: 'https://developer.mozilla.org/' },
+          ],
+          packs: [
+            {
+              subtopic_id: 'cn.transport.tcp',
+              title: 'TCP Pack',
+              version_scope: 'RFC 9293',
+              outcomes: { core_understanding: 'Explain handshake' },
+              claims: [
+                {
+                  claim_id: 'c1',
+                  statement: 'Three-way handshake establishes state.',
+                  claim_type: 'technical_semantics',
+                  source_ids: ['rfc-9293'],
+                  locators: [
+                    'RFC 9293 Section 3.5' as unknown as Record<string, unknown>,
+                    { source_id: 'mdn-http', url: 'https://developer.mozilla.org/', page: 12 },
+                  ],
+                },
+              ],
+              misconceptions: [],
+            },
+          ],
+          search_errors: [],
+          validation_errors: [],
+        }}
+        onApprove={onApprove}
+        onReject={vi.fn()}
+      />,
+    )
+
+    // Unsafe javascript: URL must NOT render as an anchor href
+    const links = screen.queryAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]).toHaveAttribute('href', 'https://developer.mozilla.org/')
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument()
+
+    // Approve without modifying locators: string locator stays a string, object keeps page & url
+    await user.click(screen.getByRole('button', { name: /approve & save packs/i }))
+    expect(onApprove).toHaveBeenCalledTimes(1)
+    const savedPacks = onApprove.mock.calls[0][0]
+    expect(savedPacks[0].claims[0].locators[0]).toBe('RFC 9293 Section 3.5')
+    expect(savedPacks[0].claims[0].locators[1]).toEqual({
+      source_id: 'mdn-http',
+      url: 'https://developer.mozilla.org/',
+      page: 12,
+    })
+  })
+
+  it('does not fire onResearchApproved when approval resume re-interrupts with validation_errors', async () => {
+    const user = userEvent.setup()
+    const onResearchApproved = vi.fn()
+    const controller = installRuntimeMockFetch()
+    controller.runtime.providers = [
+      {
+        id: 'fake-openai',
+        name: 'Fake OpenAI',
+        kind: 'openai',
+        base_url: null,
+        api_key: 'sk-test-1234',
+        extra_headers: {},
+        default_model: 'gpt-4o-mini',
+        is_enabled: true,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]
+
+    const reviewPayload: ResearchPackReviewPayload = {
+      kind: 'research_pack_review',
+      subject_id: 'cn',
+      target_subtopic_ids: ['cn.transport.tcp'],
+      sources: [{ id: 'rfc-9293', title: 'RFC 9293', url: 'https://www.rfc-editor.org/rfc/rfc9293' }],
+      packs: [
+        {
+          subtopic_id: 'cn.transport.tcp',
+          title: 'TCP Pack',
+          version_scope: 'RFC 9293',
+          outcomes: { o1: 'Explain handshake' },
+          claims: [
+            {
+              claim_id: 'c1',
+              statement: 'Claim text',
+              claim_type: 'fact',
+              source_ids: ['rfc-9293'],
+              locators: [{ source_id: 'rfc-9293', section: '3.5' }],
+            },
+          ],
+        },
+      ],
+      search_errors: [],
+      validation_errors: [],
+    }
+
+    const baseFetch = controller.fetchMock
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      if (parsed.pathname === '/api/sessions/sess-r1/turns') {
+        return makeJsonResponse({
+          session_id: 'sess-r1',
+          thread_id: 'sess-r1',
+          turns: [],
+          has_pending_interrupt: true,
+          pending_interrupt: {
+            interrupt_id: 'int-1',
+            thread_id: 'sess-r1',
+            payload: reviewPayload,
+          },
+        })
+      }
+      if (parsed.pathname === '/api/chat/resume') {
+        return createChunkedSseResponse([
+          sseEvent('interrupt', {
+            interrupt_id: 'int-2',
+            thread_id: 'sess-r1',
+            turn_id: 'turn-2',
+            payload: { ...reviewPayload, validation_errors: ['Missing valid locator'] },
+          }),
+          sseEvent('done', {
+            session_id: 'sess-r1',
+            thread_id: 'sess-r1',
+            interrupted: true,
+            aborted: false,
+          }),
+        ])
+      }
+      return baseFetch(input, init)
+    })
+
+    render(
+      <SessionChatView
+        session={{
+          id: 'sess-r1',
+          subject_id: 'cn',
+          mode: 'research',
+          targets: ['cn.transport.tcp'],
+          status: 'active',
+          provider_id: 'fake-openai',
+          model_id: 'gpt-4o-mini',
+          thread_id: 'sess-r1',
+          started_at: '2026-01-01T00:00:00Z',
+          ended_at: null,
+          closed_at: null,
+          active_seconds: 0,
+          wall_seconds: 0,
+          summary: null,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        }}
+        onResearchApproved={onResearchApproved}
+      />,
+    )
+
+    const approveBtn = await screen.findByRole('button', { name: /approve & save packs/i })
+    await user.click(approveBtn)
+
+    expect(await screen.findByText('Missing valid locator')).toBeInTheDocument()
+    expect(onResearchApproved).not.toHaveBeenCalled()
+  })
+
+  it('KnowledgePackDrawer edits outcomes, locators, claim_type, misconceptions, add/remove claims, and preserves string locators', async () => {
+    const user = userEvent.setup()
+    let savedBody: Record<string, unknown> | null = null
+    const detail: KnowledgePackDetailResponse = {
+      pack_id: 'cn.transport.tcp',
+      subject_id: 'cn',
+      subtopic_id: 'cn.transport.tcp',
+      status: 'draft',
+      active_revision: null,
+      latest_revision: 1,
+      revision: 1,
+      revision_id: 'cn.transport.tcp@r1',
+      content_digest: 'abc123',
+      author: 'agent:research',
+      valid_until: '2027-01-01',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      pack: {
+        subtopic_id: 'cn.transport.tcp',
+        title: 'TCP Reliability',
+        version_scope: 'RFC 9293',
+        outcomes: { core: 'Explain handshake' },
+        claims: [
+          {
+            claim_id: 'c1',
+            statement: 'TCP uses sequence numbers.',
+            claim_type: 'technical_semantics',
+            source_ids: ['rfc-9293'],
+            locators: ['RFC 9293 Section 3.3' as unknown as Record<string, unknown>],
+          },
+        ],
+        misconceptions: [{ misconception: 'UDP is reliable', correction: 'UDP is best-effort' }],
+      },
+      claims: [
+        {
+          claim_id: 'c1',
+          statement: 'TCP uses sequence numbers.',
+          claim_type: 'technical_semantics',
+          source_ids: ['rfc-9293'],
+          locators: ['RFC 9293 Section 3.3' as unknown as Record<string, unknown>],
+        },
+      ],
+      dependencies: [],
+      revisions: [],
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (rawUrl.includes('/knowledge-packs/cn.transport.tcp') && method === 'GET') {
+        return makeJsonResponse(detail)
+      }
+      if (rawUrl.includes('/knowledge-packs/cn.transport.tcp') && method === 'PUT') {
+        savedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        return makeJsonResponse({ ...detail, revision: 2, status: 'active' })
+      }
+      return makeJsonResponse({})
+    })
+
+    render(
+      <KnowledgePackDrawer
+        open
+        onOpenChange={vi.fn()}
+        subjectId="cn"
+        subtopicId="cn.transport.tcp"
+        subtopicTitle="TCP Reliability"
+      />,
+    )
+
+    const statusBadge = await screen.findByText('draft')
+    expect(statusBadge.className).not.toContain('emerald')
+
+    await user.click(screen.getByRole('button', { name: /edit pack/i }))
+    await user.selectOptions(screen.getByLabelText('Claim type for c1'), 'invariant')
+    await user.click(screen.getByRole('button', { name: /add claim/i }))
+    await user.click(screen.getByRole('button', { name: /add misconception/i }))
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() => expect(savedBody).not.toBeNull())
+    const claims = savedBody!.claims as Array<{ claim_type: string; locators: unknown[] }>
+    expect(claims).toHaveLength(2)
+    expect(claims[0].claim_type).toBe('invariant')
+    expect(claims[0].locators[0]).toBe('RFC 9293 Section 3.3')
+    expect((savedBody!.misconceptions as unknown[]).length).toBe(2)
+  })
+
+  it('CurriculumOnboardingReviewCard supports editing IDs, adding/removing Topics/Subtopics/Sources, and blocks unsafe href', async () => {
+    const user = userEvent.setup()
+    const onApprove = vi.fn()
+    render(
+      <CurriculumOnboardingReviewCard
+        payload={{
+          kind: 'curriculum_onboarding_review',
+          subject: { id: 'os', title: 'OS', goal: { purpose: 'Learn OS' } },
+          topics: [
+            {
+              id: 'os.procs',
+              title: 'Processes',
+              subtopics: [{ id: 'os.procs.threads', title: 'Threads', tier: 'core' }],
+            },
+          ],
+          sources: [{ id: 'S1', title: 'Unsafe', url: 'javascript:alert(1)' }],
+          search_errors: [],
+          validation_errors: [],
+        }}
+        onApprove={onApprove}
+        onCancel={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+
+    const topicIdInput = screen.getByLabelText('Topic ID 1')
+    await user.clear(topicIdInput)
+    await user.type(topicIdInput, 'os.processes')
+    await user.click(screen.getByRole('button', { name: /add subtopic/i }))
+    await user.click(screen.getByRole('button', { name: /add topic/i }))
+    await user.click(screen.getByRole('button', { name: /add source/i }))
+    await user.click(screen.getByRole('button', { name: /approve & create subject/i }))
+
+    expect(onApprove).toHaveBeenCalledTimes(1)
+    const [, savedTopics, savedSources] = onApprove.mock.calls[0]
+    expect(savedTopics).toHaveLength(2)
+    expect(savedTopics[0].id).toBe('os.processes')
+    expect(savedTopics[0].subtopics).toHaveLength(2)
+    expect(savedSources).toHaveLength(2)
   })
 })

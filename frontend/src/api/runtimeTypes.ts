@@ -91,7 +91,7 @@ export interface KnowledgePackClaim {
   claim_type: string
   scope?: Record<string, unknown>
   source_ids: string[]
-  locators: KnowledgePackLocator[]
+  locators: Array<KnowledgePackLocator | string>
   outcome?: string
   [key: string]: unknown
 }
