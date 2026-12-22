@@ -132,11 +132,13 @@ def _make_model_resolver(request: Request, db_path: Path):
     return resolve
 
 
-def _build_graph(request: Request, db_path: Path):
+def _build_graph(request: Request, db_path: Path, *, mode: str | None = None):
     return build_request_graph(
         request,
         model_resolver=_make_model_resolver(request, db_path),
         require_checkpointer=True,
+        mode=mode,
+        db_path=db_path,
     )
 
 
@@ -155,7 +157,8 @@ async def chat_stream(
     )
     thread_id = str(session["thread_id"] or session["id"])
     config = {"configurable": {"thread_id": thread_id}}
-    graph = _build_graph(request, db_path)
+    session_mode = str(session["mode"])
+    graph = _build_graph(request, db_path, mode=session_mode)
 
     state_snapshot = await graph.aget_state(config)
     if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
@@ -181,12 +184,21 @@ async def chat_stream(
         model_id=model_id,
     )
 
-    graph_input = {
+    graph_input: dict[str, Any] = {
         "messages": [HumanMessage(content=body.message)],
         "provider_id": provider.id,
         "model_id": model_id,
         "session_id": body.session_id,
     }
+    if session_mode == "research":
+        graph_input["subject_id"] = str(session["subject_id"])
+        graph_input["instructions"] = body.message
+        if body.topic_id is not None:
+            graph_input["topic_id"] = body.topic_id
+        if body.subtopic_ids is not None:
+            graph_input["target_subtopic_ids"] = body.subtopic_ids
+        if body.local_paths is not None:
+            graph_input["local_paths"] = body.local_paths
     event_stream = stream_graph_events(
         graph,
         graph_input,
@@ -214,7 +226,7 @@ async def chat_resume(
     session = _load_open_session(db_path, body.session_id)
     thread_id = str(session["thread_id"] or session["id"])
     config = {"configurable": {"thread_id": thread_id}}
-    graph = _build_graph(request, db_path)
+    graph = _build_graph(request, db_path, mode=str(session["mode"]))
 
     state_snapshot = await graph.aget_state(config)
     pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)

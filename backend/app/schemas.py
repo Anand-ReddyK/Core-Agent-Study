@@ -595,6 +595,9 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(min_length=1)
     provider_id: str | None = None
     model_id: str | None = None
+    topic_id: str | None = None
+    subtopic_ids: list[str] | None = None
+    local_paths: list[str] | None = None
 
 
 class ChatResumeRequest(BaseModel):
