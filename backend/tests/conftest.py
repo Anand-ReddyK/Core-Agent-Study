@@ -11,6 +11,7 @@ def temp_db_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     monkeypatch.setenv("WORKBENCH_DB_PATH", str(workbench_db))
     monkeypatch.setenv("CHECKPOINTS_DB_PATH", str(checkpoints_db))
     monkeypatch.setenv("FRONTEND_DIST_DIR", str(missing_dist))
+    monkeypatch.setenv("WORKBENCH_SEED_FROM_ENV", "0")
     return {
         "workbench_db": workbench_db,
         "checkpoints_db": checkpoints_db,
