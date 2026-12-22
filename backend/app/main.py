@@ -4,12 +4,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import db_health, init_db
+from app.errors import ApiProblem, api_error_response
 from app.routers import (
     curriculum,
     flashcards,
@@ -33,6 +34,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
+    app.state.model_factory = None
+    app.state.http_transport = None
+    app.state.chat_tools = None
+    app.state.chat_graph_builder = None
+
+    @app.exception_handler(ApiProblem)
+    async def handle_api_problem(_request: Request, exc: ApiProblem) -> JSONResponse:
+        return api_error_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            provider_id=exc.provider_id,
+            field=exc.field,
+        )
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:

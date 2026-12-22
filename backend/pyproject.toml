@@ -7,15 +7,21 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
     "pydantic>=2.10",
+    "httpx>=0.28",
     "langgraph>=1.0",
     "langgraph-checkpoint-sqlite>=3.0",
+    "langchain-core>=1.0",
+    "langchain-google-genai>=4.0",
+    "langchain-openai>=1.0",
+    "langchain-anthropic>=1.0",
+    "python-dotenv>=1.0",
     "aiosqlite>=0.20",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.28",
     "pytest>=8.0",
+    "pytest-asyncio>=0.25",
 ]
 
 [build-system]

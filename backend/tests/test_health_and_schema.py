@@ -4,8 +4,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import connect_db
+from app.config import REPO_ROOT, get_settings
+from app.db import connect_db, init_db
+from app.errors import ApiProblem, api_error_response
 from app.main import create_app
+from app.schema import SCHEMA_V1_SQL
 
 EXPECTED_TABLES = {
     "schema_migrations",
@@ -45,6 +48,9 @@ EXPECTED_TABLES = {
     "visual_artifacts",
     "lesson_pages",
     "recommendation_board",
+    "provider_profiles",
+    "provider_models",
+    "search_settings",
 }
 
 
@@ -60,7 +66,7 @@ def test_health_initializes_db_and_checkpointer(temp_db_paths: dict[str, Path]) 
         "ready": True,
         "foreign_keys": True,
         "journal_mode": "wal",
-        "schema_version": 1,
+        "schema_version": 2,
     }
     assert body["checkpointer"] == {"ready": True}
     assert temp_db_paths["workbench_db"].exists()
@@ -103,6 +109,7 @@ def test_schema_creates_all_tables_and_indexes(temp_db_paths: dict[str, Path]) -
     assert "idx_source_subjects_subject" in indexes
     assert "idx_session_turns_session" in indexes
     assert "idx_visual_artifacts_subject_subtopic" in indexes
+    assert "idx_provider_models_provider" in indexes
 
 
 def test_foreign_keys_and_constraints_enforced(temp_db_paths: dict[str, Path]) -> None:
@@ -228,3 +235,159 @@ def test_spa_static_fallback_when_dist_exists(
         assert "console.log" in client.get("/assets/app.js").text
         assert client.get("/api/does-not-exist").status_code == 404
         assert client.get("/api/health").status_code == 200
+
+
+def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    now = "2026-12-21T00:00:00Z"
+
+    with connect_db(db_path) as con:
+        con.executescript(SCHEMA_V1_SQL)
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (1, "initial_multi_subject_schema", now),
+        )
+        con.execute(
+            "INSERT INTO subjects (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("algos", "Algorithms", now, now),
+        )
+        con.execute(
+            """
+            INSERT INTO sessions (id, subject_id, mode, started_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("sess-1", "algos", "learn", now, now, now),
+        )
+        con.commit()
+
+    first = init_db(db_path)
+    second = init_db(db_path)
+
+    assert first["schema_version"] == 2
+    assert second["schema_version"] == 2
+
+    with connect_db(db_path) as con:
+        versions = [
+            row[0]
+            for row in con.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        ]
+        assert versions == [1, 2]
+        assert con.execute("SELECT title FROM subjects WHERE id = 'algos'").fetchone()[0] == "Algorithms"
+        assert con.execute("SELECT mode FROM sessions WHERE id = 'sess-1'").fetchone()[0] == "learn"
+
+        tables = {
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        indexes = {
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        assert {"provider_profiles", "provider_models", "search_settings"}.issubset(tables)
+        assert "idx_provider_models_provider" in indexes
+
+        # Verify v2 constraints: invalid kind rejected, search_settings singleton enforced.
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                """
+                INSERT INTO provider_profiles (id, name, kind, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                ("bad", "Bad", "unknown_kind", now, now),
+            )
+        con.execute(
+            "INSERT INTO search_settings (id, updated_at) VALUES (1, ?)",
+            (now,),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                "INSERT INTO search_settings (id, updated_at) VALUES (2, ?)",
+                (now,),
+            )
+
+
+def test_api_problem_handler_and_di_state_defaults(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    assert app.state.model_factory is None
+    assert app.state.http_transport is None
+    assert app.state.chat_tools is None
+    assert app.state.chat_graph_builder is None
+
+    sentinel = object()
+    app.state.model_factory = sentinel
+
+    @app.get("/api/_test-problem")
+    async def raise_problem() -> None:
+        raise ApiProblem(
+            400,
+            "MISSING_API_KEY",
+            "API key is required for OpenAI.",
+            provider_id="openai",
+            field="api_key",
+        )
+
+    @app.get("/api/_test-extra")
+    async def extra_error():
+        return api_error_response(
+            401,
+            "INVALID_API_KEY",
+            "Rejected by upstream.",
+            extra={"ok": False},
+        )
+
+    with TestClient(app) as client:
+        assert app.state.model_factory is sentinel
+        res = client.get("/api/_test-problem")
+        assert res.status_code == 400
+        assert res.json() == {
+            "detail": "API key is required for OpenAI.",
+            "error": {
+                "code": "MISSING_API_KEY",
+                "message": "API key is required for OpenAI.",
+                "provider_id": "openai",
+                "field": "api_key",
+            },
+        }
+
+        extra_res = client.get("/api/_test-extra")
+        assert extra_res.status_code == 401
+        assert extra_res.json() == {
+            "detail": "Rejected by upstream.",
+            "error": {
+                "code": "INVALID_API_KEY",
+                "message": "Rejected by upstream.",
+            },
+            "ok": False,
+        }
+
+
+def test_settings_env_file_and_seed_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WORKBENCH_ENV_FILE", raising=False)
+    monkeypatch.delenv("WORKBENCH_SEED_FROM_ENV", raising=False)
+    default_cfg = get_settings()
+    assert default_cfg.seed_from_env is True
+    assert default_cfg.env_file == REPO_ROOT / ".env"
+
+    monkeypatch.setenv("WORKBENCH_SEED_FROM_ENV", "0")
+    disabled_cfg = get_settings()
+    assert disabled_cfg.seed_from_env is False
+    assert disabled_cfg.env_file is None
+
+    monkeypatch.setenv("WORKBENCH_SEED_FROM_ENV", "false")
+    assert get_settings().seed_from_env is False
+
+    custom_env = Path("/tmp/custom-study.env")
+    monkeypatch.setenv("WORKBENCH_ENV_FILE", str(custom_env))
+    custom_cfg = get_settings()
+    assert custom_cfg.env_file == custom_env

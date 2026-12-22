@@ -5,7 +5,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
-from app.schema import SCHEMA_V1_SQL, SCHEMA_VERSION
+from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL
+
+MIGRATIONS: tuple[tuple[int, str, str], ...] = (
+    (1, "initial_multi_subject_schema", SCHEMA_V1_SQL),
+    (2, "multi_provider_and_search_settings", SCHEMA_V2_SQL),
+)
 
 
 def utc_now_iso() -> str:
@@ -23,17 +28,28 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
 
 def init_db(db_path: Path) -> dict[str, object]:
     with closing(connect_db(db_path)) as con:
-        con.executescript(SCHEMA_V1_SQL)
-        # executescript commits implicitly; re-verify foreign_keys stays enabled for writes.
-        con.execute("PRAGMA foreign_keys = ON")
-        existing = con.execute(
-            "SELECT version FROM schema_migrations WHERE version = ?",
-            (SCHEMA_VERSION,),
-        ).fetchone()
-        if existing is None:
+        has_migrations_table = (
+            con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+            ).fetchone()
+            is not None
+        )
+        applied: set[int] = set()
+        if has_migrations_table:
+            applied = {
+                int(row[0])
+                for row in con.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+
+        for version, name, sql in MIGRATIONS:
+            if version in applied:
+                continue
+            con.executescript(sql)
+            # executescript commits implicitly; re-verify foreign_keys stays enabled for writes.
+            con.execute("PRAGMA foreign_keys = ON")
             con.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (SCHEMA_VERSION, "initial_multi_subject_schema", utc_now_iso()),
+                (version, name, utc_now_iso()),
             )
             con.commit()
     return db_health(db_path)
