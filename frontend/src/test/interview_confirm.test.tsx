@@ -158,4 +158,53 @@ describe('AssessmentConfirmCard integration in SessionChatView', () => {
       action: 'skip',
     })
   })
+
+  it('normalizes hints > 0 with independent to hinted on mount and disables independent option', async () => {
+    const user = userEvent.setup()
+    let capturedResumeBody: { value: unknown } | null = null
+
+    const controller = installRuntimeMockFetch()
+    controller.baseState.sessions.push(INTERVIEW_SESSION)
+    vi.stubGlobal('fetch', vi.fn(controller.fetchMock))
+    controller.runtime.onChatResume = (body) => {
+      capturedResumeBody = body
+      return createChunkedSseResponse([
+        sseEvent('done', {
+          session_id: 'sess-interview-1',
+          thread_id: 'sess-interview-1',
+          interrupted: false,
+          aborted: false,
+        }),
+      ])
+    }
+    controller.runtime.turnsBySession['sess-interview-1'] = []
+    controller.runtime.pendingInterruptBySession['sess-interview-1'] = {
+      interrupt_id: 'int-3',
+      payload: {
+        ...INTERRUPT_PAYLOAD,
+        proposed: {
+          ...INTERRUPT_PAYLOAD.proposed,
+          hints: 2,
+          independence: 'independent',
+        },
+      },
+      thread_id: 'sess-interview-1',
+    }
+
+    render(<SessionChatView session={INTERVIEW_SESSION} />)
+
+    expect(await screen.findByTestId('assessment-confirm-card')).toBeInTheDocument()
+    const independenceSelect = screen.getByLabelText('Independence') as HTMLSelectElement
+    expect(independenceSelect.value).toBe('hinted')
+    const indepOption = Array.from(independenceSelect.options).find(
+      (opt) => opt.value === 'independent',
+    )
+    expect(indepOption?.disabled).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: /Confirm & Record/i }))
+    await waitFor(() => {
+      expect(capturedResumeBody).not.toBeNull()
+    })
+    expect((capturedResumeBody!.value as { independence: string }).independence).toBe('hinted')
+  })
 })

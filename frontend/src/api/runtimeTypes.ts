@@ -719,7 +719,6 @@ export interface CoachHistoryResponse {
 
 export interface RecommendationBoardUpdatePayload {
   kind: 'recommendation_board_update'
-  type?: 'recommendation_board_update'
   proposed_board: Omit<RecommendationBoard, 'updated_at'> & { updated_at?: string | null }
   current_board?: RecommendationBoard
   reason?: string
@@ -731,9 +730,21 @@ export function isRecommendationBoardUpdate(
   if (!payload || typeof payload !== 'object') return false
   const rec = payload as Record<string, unknown>
   return (
-    (rec.kind === 'recommendation_board_update' || rec.type === 'recommendation_board_update') &&
+    rec.kind === 'recommendation_board_update' &&
     Boolean(rec.proposed_board && typeof rec.proposed_board === 'object')
   )
+}
+
+export interface SessionSummaryOut {
+  id: string
+  session_id: string
+  subject_id: string
+  subtopic_id: string | null
+  covered: string[]
+  understood: string[]
+  struggled: string[]
+  summary_text: string
+  created_at: string
 }
 
 export interface CoachStreamRequest {

@@ -10,8 +10,10 @@ import sqlite3
 from typing import Any
 import uuid
 
-from app.db import dump_json, load_json, utc_now_iso
+from app.db import dump_json, load_json, parse_iso_utc, utc_now_iso
 from app.domain.srs import DEFAULT_REVIEW_POLICY, review_interval
+
+DEFAULT_TARGET_THRESHOLD = 2.0
 
 EVIDENCE_CONTEXTS = (
     "diagnostic",
@@ -117,21 +119,30 @@ def _merge_defaults(defaults: Any, overrides: Any) -> Any:
     return result
 
 
-def _parse_time(raw: str | None) -> datetime | None:
-    if not raw or not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+def threshold_for_subtopic(
+    milestone: dict[str, Any] | None,
+    subtopic_id: str,
+    subtopic_tier: str,
+    *,
+    default: float = DEFAULT_TARGET_THRESHOLD,
+) -> float:
+    """Resolve the mastery target for a subtopic under a milestone definition."""
+    if not milestone:
+        return default
+    sub_raw = milestone.get("subtopic_thresholds")
+    sub_map = sub_raw if isinstance(sub_raw, dict) else {}
+    tier_raw = milestone.get("tier_thresholds")
+    tier_map = tier_raw if isinstance(tier_raw, dict) else {}
+    if subtopic_id in sub_map:
+        return float(sub_map[subtopic_id])
+    if subtopic_tier in tier_map:
+        return float(tier_map[subtopic_tier])
+    if milestone.get("default_level") is not None:
+        return float(milestone["default_level"])
+    return default
+
+
+_parse_time = parse_iso_utc
 
 
 def _parse_aware_time(raw: str | None) -> datetime | None:
@@ -469,7 +480,7 @@ def recompute_entry_metrics(
 
         score = float(record.get("score", 0) or 0)
         hints = max(0, int(record.get("hints", 0) or 0))
-        session_id = str(record.get("session_id") or "_unknown")
+        session_id = str(record.get("session_id") or record.get("evidence_id") or "_unknown")
         mode = str(record.get("session_mode") or session_modes.get(session_id) or "learn")
         base_alpha = float(mode_alpha.get(mode, mode_alpha.get("learn", 0.35)))
         assessments += 1
@@ -753,13 +764,11 @@ def _evaluate_milestones(con: sqlite3.Connection, subject_id: str) -> list[dict[
         if not mid:
             continue
         label = str(mdef.get("label") or mid)
-        default_level = float(mdef.get("default_level", 2.0) or 2.0)
-        tier_thresholds = mdef.get("tier_thresholds") or {}
-        if not isinstance(tier_thresholds, dict):
-            tier_thresholds = {}
-        sub_thresholds = mdef.get("subtopic_thresholds") or {}
-        if not isinstance(sub_thresholds, dict):
-            sub_thresholds = {}
+        default_level = (
+            float(mdef["default_level"])
+            if mdef.get("default_level") is not None
+            else DEFAULT_TARGET_THRESHOLD
+        )
         req_prepared = int(mdef.get("requires_prepared_evidence") or 0)
 
         met = 0
@@ -767,15 +776,7 @@ def _evaluate_milestones(con: sqlite3.Connection, subject_id: str) -> list[dict[
         for srow in active_subs:
             sid = str(srow["id"])
             tier = str(srow["tier"] or "core")
-            if sub_thresholds or tier_thresholds:
-                if sid in sub_thresholds:
-                    target = float(sub_thresholds[sid])
-                elif tier in tier_thresholds:
-                    target = float(tier_thresholds[tier])
-                else:
-                    continue
-            else:
-                target = default_level
+            target = threshold_for_subtopic(mdef, sid, tier)
             total += 1
             mastery = float(srow["mastery"])
             p_data = load_json(srow["p_data_json"], {})
@@ -858,22 +859,32 @@ def _resolve_teaching_provenance(
             source = "current_session"
         return teaching_session_id, teaching_timestamp or assessment_timestamp, source
 
-    # Find the most recent prior session targeting this subtopic.
+    # Find the most recent prior teaching session targeting this subtopic.
+    assessed_dt = _parse_time(assessment_timestamp)
     rows = con.execute(
         """
         SELECT id, started_at, ended_at, closed_at, targets_json
         FROM sessions
-        WHERE subject_id = ? AND id IS NOT ?
-        ORDER BY COALESCE(ended_at, closed_at, started_at) DESC
+        WHERE subject_id = ? AND id IS NOT ? AND mode IN ('learn', 'revise', 'study')
         """,
         (subject_id, session_id or ""),
     ).fetchall()
+    candidates: list[tuple[datetime | None, str, str]] = []
     for row in rows:
         targets = load_json(row["targets_json"], [])
         if isinstance(targets, list) and subtopic_id in targets:
             ended = str(row["ended_at"] or row["closed_at"] or row["started_at"])
-            if ended <= assessment_timestamp:
-                return str(row["id"]), ended, "prior_session"
+            ended_dt = _parse_time(ended)
+            candidates.append((ended_dt, ended, str(row["id"])))
+    candidates.sort(
+        key=lambda item: (item[0] is not None, item[0] or datetime.min.replace(tzinfo=timezone.utc), item[1]),
+        reverse=True,
+    )
+    for ended_dt, ended, cand_id in candidates:
+        if (ended_dt is not None and assessed_dt is not None and ended_dt <= assessed_dt) or (
+            (ended_dt is None or assessed_dt is None) and ended <= assessment_timestamp
+        ):
+            return cand_id, ended, "prior_session"
 
     if session_id:
         srow = con.execute(
@@ -919,7 +930,7 @@ def record_assessment_evidence(
     now_iso = utc_now_iso()
     ts = timestamp or now_iso
 
-    eff_concept = (concept or "").strip() or f"outcome:{subtopic_id}:interview_ready"
+    eff_concept = (concept or "").strip() or f"outcome:{subtopic_id}:mastery"
     if concepts is None:
         eff_concepts = [eff_concept]
     else:
@@ -991,17 +1002,18 @@ def record_assessment_evidence(
     if errors:
         raise ValueError("; ".join(errors))
 
-    pos_row = con.execute(
-        "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM assessment_evidence WHERE subtopic_id = ?",
-        (subtopic_id,),
-    ).fetchone()
-    next_pos = int(pos_row["next_pos"])
-
     extra_data: dict[str, Any] = {}
     if session_mode:
         extra_data["session_mode"] = session_mode
 
-    with con:
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        pos_row = con.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM assessment_evidence WHERE subtopic_id = ?",
+            (subtopic_id,),
+        ).fetchone()
+        next_pos = int(pos_row["next_pos"])
+
         con.execute(
             """
             INSERT INTO assessment_evidence (
@@ -1127,6 +1139,10 @@ def record_assessment_evidence(
             milestone_status = _sync_milestones_table(con, subject_id, now_iso)
         else:
             milestone_status = _evaluate_milestones(con, subject_id)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
 
     updated_prog_row = con.execute(
         "SELECT * FROM progress_subtopics WHERE subtopic_id = ?",

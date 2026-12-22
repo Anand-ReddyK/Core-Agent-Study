@@ -471,6 +471,7 @@ describe('StudyToolCard integration in SessionChatView', () => {
           definition: 'Crisp write skew definition',
           tier: 'recognise',
           aliases: ['disjoint write anomaly'],
+          avoid: [{ term: 'dirty write', why: 'Overwrites uncommitted data' }],
         },
       },
     ])

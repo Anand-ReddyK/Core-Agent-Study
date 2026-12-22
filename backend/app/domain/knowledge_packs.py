@@ -17,7 +17,8 @@ from app.errors import ApiProblem
 from app.runtime._llm_json import dedupe_strs as _dedupe
 
 
-def _is_expired(valid_until: str | None, *, today: date | None = None) -> bool:
+def is_pack_expired(valid_until: str | None, *, today: date | None = None) -> bool:
+    """Return True when a Knowledge Pack's date-only (or ISO) valid_until is strictly before today."""
     if not valid_until or not isinstance(valid_until, str):
         return False
     raw = valid_until.strip()
@@ -225,7 +226,7 @@ def list_subject_pack_statuses(con: sqlite3.Connection, subject_id: str) -> list
         kp_status = str(row["kp_status"]) if row["kp_status"] is not None else "missing"
         rev_status = str(row["rev_status"]) if row["rev_status"] is not None else None
         valid_until = str(row["valid_until"]) if row["valid_until"] is not None else None
-        expired = _is_expired(valid_until)
+        expired = is_pack_expired(valid_until)
         has_active = bool(
             pack_id
             and kp_status == "active"
@@ -299,7 +300,7 @@ def check_learn_readiness(
             and r["rev_status"] == "active"
             and r["active_revision"] is not None
             and int(r["active_revision"]) >= 1
-            and not _is_expired(r["valid_until"])
+            and not is_pack_expired(r["valid_until"])
         )
 
     missing_subtopics: list[dict[str, str]] = []

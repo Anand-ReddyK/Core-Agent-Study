@@ -518,8 +518,8 @@ def test_coach_stream_interrupt_and_resume_commits_in_place(temp_db_paths) -> No
         assert event_names[-1] == "done"
 
         intr_payload = dict(events)["interrupt"]["payload"]
-        assert intr_payload["type"] == "recommendation_board_update"
         assert intr_payload["kind"] == "recommendation_board_update"
+        assert "type" not in intr_payload
         assert intr_payload["proposed_board"]["priority_items"][0]["id"] == "coach-p1"
         assert intr_payload["current_board"]["priority_items"] == []
 
@@ -603,3 +603,61 @@ def test_coach_stream_reject_preserves_previous_board(temp_db_paths) -> None:
         assert after["priority_items"] == original["priority_items"]
         assert after["nudge_items"] == original["nudge_items"]
         assert after["coach_note"] == "Keep me"
+
+
+def test_coach_signals_pack_date_only_expiry_and_mixed_tz_tiebreak(temp_db_paths) -> None:
+    from datetime import date
+    from app.domain.coach_signals import _latest_activity_by_subject, compute_coach_signals
+    from app.domain.knowledge_packs import is_pack_expired
+
+    db_path = temp_db_paths["workbench_db"]
+    _seed_urgent_and_hobby_subjects(db_path)
+
+    with closing(connect_db(db_path)) as con:
+        with con:
+            # Update existing active pack for db-mvcc to expire TODAY (date-only "2026-12-22"):
+            # per is_pack_expired, date-only valid_until == today is NOT expired.
+            con.execute(
+                "UPDATE knowledge_pack_revisions SET valid_until = '2026-12-22' WHERE pack_id = 'pack-db-mvcc'"
+            )
+            # Mixed-timezone activity: 2026-12-20T15:00:00+05:30 == 09:30Z (earlier than 10:00Z!)
+            con.execute(
+                "DELETE FROM notes WHERE subject_id = 'databases'"
+            )
+            con.execute(
+                """
+                INSERT INTO notes (id, subject_id, subtopic_id, title, content_markdown, created_at, updated_at)
+                VALUES ('n-tz', 'databases', 'db-mvcc', 'TZ Note', 'body', '2026-12-01T00:00:00Z', '2026-12-20T15:00:00+05:30')
+                """
+            )
+            con.execute(
+                "UPDATE sessions SET updated_at = '2026-12-20T10:00:00Z' WHERE subject_id = 'databases'"
+            )
+
+        assert is_pack_expired("2026-12-22", today=date(2026, 12, 22)) is False
+        assert is_pack_expired("2026-12-21", today=date(2026, 12, 22)) is True
+
+        signals = compute_coach_signals(con, now_iso="2026-12-22T12:00:00Z")
+        db_sig = next(s for s in signals["subjects"] if s["subject_id"] == "databases")
+        mvcc_item = next(w for w in db_sig["weak_subtopics"] if w["subtopic_id"] == "db-mvcc")
+        assert mvcc_item["has_active_pack"] is True
+
+        latest = _latest_activity_by_subject(con)
+        assert latest["databases"] == "2026-12-20T10:00:00Z"
+
+
+def test_coach_stream_rejects_concurrent_run_with_409(temp_db_paths) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    _seed_urgent_and_hobby_subjects(db_path)
+
+    app = create_app(_make_settings(temp_db_paths))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        app.state.coach_run_active = True
+        try:
+            resp = client.post("/api/coach/stream", json={"message": "Concurrent ping"})
+            assert resp.status_code == 409
+            assert resp.json()["error"]["code"] == "RUN_ALREADY_ACTIVE"
+        finally:
+            app.state.coach_run_active = False
+

@@ -39,21 +39,29 @@ interface AssessmentConfirmCardProps {
   onResume: (value: unknown) => void
 }
 
+function normalizeIndependence(
+  hints: number,
+  independence: AssessmentIndependence,
+): AssessmentIndependence {
+  return hints > 0 && independence === 'independent' ? 'hinted' : independence
+}
+
 export function AssessmentConfirmCard({
   payload,
   busy = false,
   onResume,
 }: AssessmentConfirmCardProps) {
   const proposed = payload.proposed
+  const initialHints = Math.max(0, Number(proposed.hints ?? 0))
   const [score, setScore] = useState<number>(() => Math.max(0, Math.min(4, Number(proposed.score ?? 0))))
   const [context, setContext] = useState<AssessmentEvidenceContext>(
     proposed.context ?? 'interview',
   )
   const [kind, setKind] = useState<AssessmentKind>(proposed.kind ?? 'application')
-  const [independence, setIndependence] = useState<AssessmentIndependence>(
-    proposed.independence ?? 'independent',
+  const [independence, setIndependence] = useState<AssessmentIndependence>(() =>
+    normalizeIndependence(initialHints, proposed.independence ?? 'independent'),
   )
-  const [hints, setHints] = useState<number>(() => Math.max(0, Number(proposed.hints ?? 0)))
+  const [hints, setHints] = useState<number>(initialHints)
   const [followUp, setFollowUp] = useState<AssessmentFollowUp>(proposed.follow_up ?? 'handled')
   const [unseenScenario, setUnseenScenario] = useState<boolean>(
     proposed.unseen_scenario !== false,
@@ -61,11 +69,12 @@ export function AssessmentConfirmCard({
   const [answerSummary, setAnswerSummary] = useState<string>(proposed.answer_summary ?? '')
 
   useEffect(() => {
+    const nextHints = Math.max(0, Number(payload.proposed.hints ?? 0))
     setScore(Math.max(0, Math.min(4, Number(payload.proposed.score ?? 0))))
     setContext(payload.proposed.context ?? 'interview')
     setKind(payload.proposed.kind ?? 'application')
-    setIndependence(payload.proposed.independence ?? 'independent')
-    setHints(Math.max(0, Number(payload.proposed.hints ?? 0)))
+    setIndependence(normalizeIndependence(nextHints, payload.proposed.independence ?? 'independent'))
+    setHints(nextHints)
     setFollowUp(payload.proposed.follow_up ?? 'handled')
     setUnseenScenario(payload.proposed.unseen_scenario !== false)
     setAnswerSummary(payload.proposed.answer_summary ?? '')
@@ -85,7 +94,7 @@ export function AssessmentConfirmCard({
       score,
       context,
       kind,
-      independence,
+      independence: normalizeIndependence(hints, independence),
       hints,
       follow_up: followUp,
       unseen_scenario: unseenScenario,
@@ -95,6 +104,7 @@ export function AssessmentConfirmCard({
   }
 
   const isDiagnostic = context === 'diagnostic'
+  const hasInvalidIndependence = hints > 0 && independence === 'independent'
 
   return (
     <div
@@ -209,11 +219,20 @@ export function AssessmentConfirmCard({
             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
           >
             {INDEPENDENCE_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
+              <option
+                key={opt}
+                value={opt}
+                disabled={opt === 'independent' && hints > 0}
+              >
                 {opt}
               </option>
             ))}
           </select>
+          {hints > 0 && (
+            <span className="mt-0.5 block text-[10px] text-amber-700">
+              Hints &gt; 0 require hinted or assisted independence.
+            </span>
+          )}
         </label>
 
         <label className="block text-xs">
@@ -283,7 +302,7 @@ export function AssessmentConfirmCard({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || hasInvalidIndependence}
           onClick={handleConfirm}
           className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
         >

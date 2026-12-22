@@ -20,6 +20,17 @@ from app.errors import ApiProblem
 from app.routers.common import canonical_term_key, replace_list_rows
 
 
+def format_milestone_lines(milestones: list[Any]) -> str:
+    """Render Subject mastery milestone definitions as bullet lines for agent prompts."""
+    lines = [
+        f"- {m.get('label') or m.get('id')} (target level {m.get('default_level', 2)}/4)"
+        + (f": {m['description']}" if m.get("description") else "")
+        for m in milestones
+        if isinstance(m, dict)
+    ]
+    return "\n".join(lines) if lines else "- No explicit milestones configured."
+
+
 def resolve_session_subject_and_targets(
     con: sqlite3.Connection,
     subject_id: str,
@@ -92,7 +103,7 @@ def propose_and_record_assessment(
         "unseen_scenario": bool(unseen_scenario),
         "follow_up": follow_up,
         "hints": int(hints),
-        "concept": concept.strip() or f"outcome:{subtopic_id}:interview_ready",
+        "concept": concept.strip(),
         "answer_summary": answer_summary,
         "rationale": rationale,
     }
@@ -374,6 +385,8 @@ def build_study_tools(db_path: Path) -> list[Any]:
         with closing(connect_db(db_path)) as con:
             with con:
                 subject_id = _resolve_subject_id(con, state)
+                if not subject_id:
+                    return json.dumps({"error": "No active subject_id available."})
                 if clean_subtopic is not None:
                     sub_row = con.execute(
                         "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
@@ -434,8 +447,11 @@ def build_study_tools(db_path: Path) -> list[Any]:
         normalized_avoid = _normalize_avoid_items(avoid) if avoid is not None else None
 
         with closing(connect_db(db_path)) as con:
-            with con:
-                subject_id = _resolve_subject_id(con, state)
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            try:
+                con.execute("BEGIN IMMEDIATE")
                 con.execute(
                     """
                     INSERT INTO glossaries (subject_id, schema_version, updated_at)
@@ -549,6 +565,10 @@ def build_study_tools(db_path: Path) -> list[Any]:
                             [(term_id, idx, a["term"], a["why"]) for idx, a in enumerate(next_avoid)],
                         )
                     clean_subtopic = intro_sub
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
 
         return json.dumps(
             {

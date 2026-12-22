@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -24,6 +22,7 @@ from app.domain.coach_signals import (
     normalize_board_item,
     save_recommendation_board,
 )
+from app.runtime.chat_graph import ModelResolver
 
 COACH_THREAD_ID = "coach-board"
 
@@ -39,8 +38,6 @@ Rules:
 - Keep responses concise, practical, and encouraging. Never mention internal tool names or implementation details.
 - Each item must have: `id`, `subject_id`, `subject_title`, `action` (`learn`|`revise`|`interview`|`flashcards`|`research`), `title`, `reason`, `urgency`, and optional `subtopic_id`, `subtopic_title`, `estimated_minutes`.
 """
-
-ModelResolver = Callable[[str, str, str], BaseChatModel]
 
 
 class CoachState(TypedDict):
@@ -112,7 +109,6 @@ def build_coach_tools(db_path: Path) -> list[Any]:
         resume_val = interrupt(
             {
                 "kind": "recommendation_board_update",
-                "type": "recommendation_board_update",
                 "proposed_board": proposed_board,
                 "current_board": current_board,
                 "reason": str(reason or "").strip(),

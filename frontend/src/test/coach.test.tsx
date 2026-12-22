@@ -179,7 +179,6 @@ function installCoachFetch() {
         thread_id: 'coach-board',
         payload: {
           kind: 'recommendation_board_update',
-          type: 'recommendation_board_update',
           proposed_board: proposed,
           current_board: board,
           reason: 'Adjusted for a lighter session while keeping urgent prep first.',
@@ -316,5 +315,36 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     const priorityLane = screen.getByTestId('lane-priority')
     expect(within(priorityLane).getByText('Strengthen Dijkstra Shortest Path')).toBeInTheDocument()
     expect(within(priorityLane).queryByText('Light 10m card review')).not.toBeInTheDocument()
+  })
+
+  it('restores approval card when resuming coach fails', async () => {
+    const user = userEvent.setup()
+    installCoachFetch()
+    const origFetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsedUrl = new URL(urlStr, 'http://localhost')
+      if (parsedUrl.pathname === '/api/coach/resume') {
+        return new Response(JSON.stringify({ detail: 'Network hiccup' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return origFetch(input, init)
+    })
+
+    render(<App />)
+
+    await screen.findByTestId('lane-priority')
+    await user.click(screen.getByRole('button', { name: /ask coach/i }))
+    const input = await screen.findByPlaceholderText(/tell the coach about deadlines/i)
+    await user.type(input, 'Keep today light')
+    await user.click(screen.getByRole('button', { name: /send/i }))
+
+    const card = await screen.findByTestId('board-update-card')
+    await user.click(within(card).getByRole('button', { name: /approve changes/i }))
+
+    expect(await screen.findByTestId('board-update-card')).toBeInTheDocument()
+    expect(await screen.findByText(/network hiccup/i)).toBeInTheDocument()
   })
 })

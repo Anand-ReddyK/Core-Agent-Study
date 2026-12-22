@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
-import sqlite3
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.db import connect_db, utc_now_iso
-from app.domain.topic_context import load_topic_context
+from app.domain.topic_context import load_topic_context, row_to_anchor
 from app.errors import ApiProblem
 from app.routers.common import (
     ensure_subject_exists,
@@ -47,19 +46,7 @@ class SessionSummaryGenerateRequest(BaseModel):
     model_id: str | None = None
 
 
-def _row_to_anchor(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "id": str(row["id"]),
-        "subject_id": str(row["subject_id"]),
-        "subtopic_id": str(row["subtopic_id"]),
-        "session_id": str(row["session_id"]) if row["session_id"] is not None else None,
-        "title": str(row["title"]),
-        "scenario": str(row["scenario"] or ""),
-        "explanation_hook": str(row["explanation_hook"] or ""),
-        "mental_model": str(row["mental_model"] or ""),
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
-    }
+_row_to_anchor = row_to_anchor
 
 
 @router.get("/api/subjects/{subject_id}/subtopics/{subtopic_id}/context")
@@ -214,12 +201,15 @@ def update_teaching_anchor(
             return _row_to_anchor(updated)
 
 
-@router.delete("/api/subjects/{subject_id}/teaching-anchors/{anchor_id}")
+@router.delete(
+    "/api/subjects/{subject_id}/teaching-anchors/{anchor_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
 def delete_teaching_anchor(
     subject_id: str,
     anchor_id: str,
     db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
+) -> Response:
     with closing(connect_db(db_path)) as con:
         with con:
             ensure_subject_exists(con, subject_id)
@@ -233,7 +223,7 @@ def delete_teaching_anchor(
                     "TEACHING_ANCHOR_NOT_FOUND",
                     f"Teaching anchor '{anchor_id}' not found in subject '{subject_id}'.",
                 )
-    return {"deleted": True, "id": anchor_id}
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/api/subjects/{subject_id}/session-summaries")

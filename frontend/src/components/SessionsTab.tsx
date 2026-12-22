@@ -12,7 +12,11 @@ import {
   Square,
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
-import type { ReadinessResult, ResearchBatchContext } from '../api/runtimeTypes'
+import type {
+  ReadinessResult,
+  ResearchBatchContext,
+  SessionSummaryOut,
+} from '../api/runtimeTypes'
 import type { SessionResponse, SubjectResponse } from '../api/types'
 import { formatDateTime, splitCommaList, statusBadgeClass } from '../lib/format'
 import { PackMissingBanner } from './PackMissingBanner'
@@ -93,6 +97,7 @@ export function SessionsTab({
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
 
   useEffect(() => {
@@ -138,10 +143,16 @@ export function SessionsTab({
   ) => {
     setBusy(true)
     setError(null)
+    setClosedSummary(null)
     try {
       if (action === 'pause') await api.sessions.pause(sessionId)
       else if (action === 'resume') await api.sessions.resume(sessionId)
-      else await api.sessions.close(sessionId)
+      else {
+        const closed = await api.sessions.close(sessionId)
+        if (closed.session_summary) {
+          setClosedSummary(closed.session_summary)
+        }
+      }
       await onRefresh()
     } catch (err) {
       setError(getErrorMessage(err))
@@ -154,6 +165,14 @@ export function SessionsTab({
     <div className="space-y-3">
       {error && (
         <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
+      )}
+
+      {closedSummary && (
+        <FeedbackBanner
+          tone="success"
+          message={`Session closed — ${closedSummary.summary_text}`}
+          onDismiss={() => setClosedSummary(null)}
+        />
       )}
 
       {blockedReadiness && (

@@ -21,6 +21,7 @@ import type {
   SearchTestRequest,
   SearchTestResult,
   SessionStopResponse,
+  SessionSummaryOut,
   SessionTurnsResponse,
   SubjectMilestoneProgress,
   TeachingAnchorOut,
@@ -465,10 +466,13 @@ export const api = {
         method: 'POST',
       })
     },
-    close(sessionId: string): Promise<SessionResponse> {
-      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/close`, {
-        method: 'POST',
-      })
+    close(sessionId: string): Promise<SessionResponse & { session_summary?: SessionSummaryOut | null }> {
+      return request<SessionResponse & { session_summary?: SessionSummaryOut | null }>(
+        `/api/sessions/${enc(sessionId)}/close`,
+        {
+          method: 'POST',
+        },
+      )
     },
     stop(sessionId: string): Promise<SessionStopResponse> {
       return request<SessionStopResponse>(`/api/sessions/${enc(sessionId)}/stop`, {

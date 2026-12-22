@@ -103,6 +103,9 @@ function BoardUpdateReviewCard({
   )
   const [note, setNote] = useState<string>(() => payload.proposed_board.coach_note ?? '')
   const [edited, setEdited] = useState(false)
+  const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  const [draftTitle, setDraftTitle] = useState('')
+  const [draftReason, setDraftReason] = useState('')
 
   const removePriority = (id: string) => {
     setPriority((prev) => prev.filter((item) => item.id !== id))
@@ -112,6 +115,128 @@ function BoardUpdateReviewCard({
     setNudge((prev) => prev.filter((item) => item.id !== id))
     setEdited(true)
   }
+  const moveToNudge = (item: RecommendationBoardItem) => {
+    setPriority((prev) => prev.filter((i) => i.id !== item.id))
+    setNudge((prev) => [...prev, item])
+    setEdited(true)
+  }
+  const moveToPriority = (item: RecommendationBoardItem) => {
+    setNudge((prev) => prev.filter((i) => i.id !== item.id))
+    setPriority((prev) => [...prev, item])
+    setEdited(true)
+  }
+  const beginEditItem = (item: RecommendationBoardItem) => {
+    setEditingItemId(item.id)
+    setDraftTitle(item.title)
+    setDraftReason(item.reason)
+  }
+  const saveEditItem = (lane: 'priority' | 'nudge', id: string) => {
+    const updater = (prev: RecommendationBoardItem[]) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, title: draftTitle.trim() || item.title, reason: draftReason.trim() }
+          : item,
+      )
+    if (lane === 'priority') setPriority(updater)
+    else setNudge(updater)
+    setEditingItemId(null)
+    setEdited(true)
+  }
+
+  const renderProposedList = (
+    lane: 'priority' | 'nudge',
+    items: RecommendationBoardItem[],
+    emptyLabel: string,
+    rowClass: string,
+  ) =>
+    items.length === 0 ? (
+      <p className="mt-1.5 text-xs text-slate-400">{emptyLabel}</p>
+    ) : (
+      <ul className="mt-1.5 space-y-1.5">
+        {items.map((item) => (
+          <li
+            key={item.id}
+            className={`rounded-md px-2 py-1.5 text-xs ${rowClass}`}
+          >
+            {editingItemId === item.id ? (
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  aria-label="Edit proposed title"
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                />
+                <input
+                  type="text"
+                  aria-label="Edit proposed reason"
+                  value={draftReason}
+                  onChange={(e) => setDraftReason(e.target.value)}
+                  placeholder="Reason"
+                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700"
+                />
+                <div className="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingItemId(null)}
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => saveEditItem(lane, item.id)}
+                    className="rounded bg-indigo-600 px-1.5 py-0.5 text-[11px] text-white"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-900">{item.title}</p>
+                  <p className="text-[11px] text-slate-500">
+                    {item.subject_title}
+                    {item.reason ? ` · ${item.reason}` : ''}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => beginEditItem(item)}
+                    aria-label={`Edit proposed ${item.title}`}
+                    className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-700"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (lane === 'priority' ? moveToNudge(item) : moveToPriority(item))}
+                    aria-label={
+                      lane === 'priority'
+                        ? `Move proposed ${item.title} to gentle nudge`
+                        : `Move proposed ${item.title} to priority`
+                    }
+                    className="rounded px-1 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-white"
+                  >
+                    {lane === 'priority' ? '→ Nudge' : '← Priority'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (lane === 'priority' ? removePriority(item.id) : removeNudge(item.id))}
+                    aria-label={`Remove proposed ${item.title}`}
+                    className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-rose-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    )
 
   return (
     <div
@@ -152,62 +277,14 @@ function BoardUpdateReviewCard({
             <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-700">
               Priority / Must-Do ({priority.length})
             </p>
-            {priority.length === 0 ? (
-              <p className="mt-1.5 text-xs text-slate-400">No priority items</p>
-            ) : (
-              <ul className="mt-1.5 space-y-1.5">
-                {priority.map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex items-start justify-between gap-2 rounded-md bg-rose-50/50 px-2 py-1.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900">{item.title}</p>
-                      <p className="text-[11px] text-slate-500">{item.subject_title}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => removePriority(item.id)}
-                      aria-label={`Remove proposed ${item.title}`}
-                      className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-white hover:text-rose-600"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            {renderProposedList('priority', priority, 'No priority items', 'bg-rose-50/50')}
           </div>
 
           <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
               Been a While / Gentle Nudge ({nudge.length})
             </p>
-            {nudge.length === 0 ? (
-              <p className="mt-1.5 text-xs text-slate-400">No nudge items</p>
-            ) : (
-              <ul className="mt-1.5 space-y-1.5">
-                {nudge.map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex items-start justify-between gap-2 rounded-md bg-emerald-50/50 px-2 py-1.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900">{item.title}</p>
-                      <p className="text-[11px] text-slate-500">{item.subject_title}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => removeNudge(item.id)}
-                      aria-label={`Remove proposed ${item.title}`}
-                      className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-white hover:text-rose-600"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            {renderProposedList('nudge', nudge, 'No nudge items', 'bg-emerald-50/50')}
           </div>
         </div>
 
@@ -253,6 +330,9 @@ export function RecommendationBoard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [editingNote, setEditingNote] = useState(false)
   const [noteDraft, setNoteDraft] = useState('')
+  const [editingBoardItemId, setEditingBoardItemId] = useState<string | null>(null)
+  const [boardItemTitleDraft, setBoardItemTitleDraft] = useState('')
+  const [boardItemReasonDraft, setBoardItemReasonDraft] = useState('')
 
   // Coach chat state
   const [chatOpen, setChatOpen] = useState(false)
@@ -265,6 +345,8 @@ export function RecommendationBoard({
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null)
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
+  const selectedProviderIdRef = useRef<string | null>(null)
+  selectedProviderIdRef.current = selectedProviderId
   const abortRef = useRef<AbortController | null>(null)
 
   const loadBoard = useCallback(async (signal?: AbortSignal) => {
@@ -288,25 +370,37 @@ export function RecommendationBoard({
   }, [])
 
   const loadHistoryAndProviders = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const [hist, provList] = await Promise.all([
-        api.coach.getHistory(signal).catch(() => null),
-        api.providers.list(signal).catch(() => [] as ProviderOut[]),
-      ])
-      if (signal?.aborted) return
-      if (hist) {
-        setMessages(hist.messages)
-        setPendingInterrupt(hist.pending_interrupt)
-        if (hist.has_pending_interrupt) setChatOpen(true)
+    const warnings: string[] = []
+    const [hist, provList] = await Promise.all([
+      api.coach.getHistory(signal).catch((err) => {
+        if (!signal?.aborted) warnings.push(`Coach history unavailable: ${getErrorMessage(err)}`)
+        return null
+      }),
+      api.providers.list(signal).catch((err) => {
+        if (!signal?.aborted) warnings.push(`Providers unavailable: ${getErrorMessage(err)}`)
+        return [] as ProviderOut[]
+      }),
+    ])
+    if (signal?.aborted) return
+    if (warnings.length > 0) {
+      setErrorMsg((prev) => prev ?? warnings.join(' · '))
+    }
+    if (hist) {
+      setMessages(hist.messages)
+      setPendingInterrupt(hist.pending_interrupt)
+      if (hist.has_pending_interrupt) setChatOpen(true)
+    }
+    setProviders(provList)
+    const enabled = provList.filter((p) => p.is_enabled)
+    if (enabled.length > 0) {
+      const current = selectedProviderIdRef.current
+      if (!current || !enabled.some((p) => p.id === current)) {
+        setSelectedProviderId(enabled[0].id)
+        setSelectedModelId(enabled[0].default_model ?? null)
       }
-      setProviders(provList)
-      const enabled = provList.filter((p) => p.is_enabled)
-      if (enabled.length > 0) {
-        setSelectedProviderId((prev) => prev ?? enabled[0].id)
-        setSelectedModelId((prev) => prev ?? enabled[0].default_model ?? null)
-      }
-    } catch {
-      // Keep UI calm when coach history/providers are unavailable.
+    } else {
+      setSelectedProviderId(null)
+      setSelectedModelId(null)
     }
   }, [])
 
@@ -381,6 +475,37 @@ export function RecommendationBoard({
     })
   }
 
+  const handleMoveItemLane = (fromLane: 'priority' | 'nudge', item: RecommendationBoardItem) => {
+    const priority_items =
+      fromLane === 'priority'
+        ? board.priority_items.filter((i) => i.id !== item.id)
+        : [...board.priority_items, item]
+    const nudge_items =
+      fromLane === 'nudge'
+        ? board.nudge_items.filter((i) => i.id !== item.id)
+        : [...board.nudge_items, item]
+    void persistBoard({ priority_items, nudge_items, coach_note: board.coach_note })
+  }
+
+  const handleSaveBoardItemEdit = (lane: 'priority' | 'nudge', itemId: string) => {
+    const updater = (items: RecommendationBoardItem[]) =>
+      items.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              title: boardItemTitleDraft.trim() || item.title,
+              reason: boardItemReasonDraft.trim(),
+            }
+          : item,
+      )
+    setEditingBoardItemId(null)
+    void persistBoard({
+      priority_items: lane === 'priority' ? updater(board.priority_items) : board.priority_items,
+      nudge_items: lane === 'nudge' ? updater(board.nudge_items) : board.nudge_items,
+      coach_note: board.coach_note,
+    })
+  }
+
   const runCoachStream = async (
     kind: 'stream' | 'resume',
     payload: { message?: string; value?: unknown },
@@ -393,7 +518,11 @@ export function RecommendationBoard({
     setActiveToolName(null)
     setErrorMsg(null)
 
+    const prevInterrupt = kind === 'resume' ? pendingInterrupt : null
     let accText = ''
+    let sawError = false
+    let sawInterrupt = false
+    let sawFinal = false
     const handlers = {
       onEvent: (event: Parameters<Parameters<typeof streamCoach>[1]['onEvent']>[0]) => {
         if (event.type === 'tool:start') {
@@ -404,12 +533,15 @@ export function RecommendationBoard({
           accText += event.data.text
           setStreamingText(accText)
         } else if (event.type === 'interrupt') {
+          sawInterrupt = true
           setPendingInterrupt(event.data)
           setChatOpen(true)
         } else if (event.type === 'final') {
+          sawFinal = true
           setBoard(event.data.board)
           setNoteDraft(event.data.board.coach_note)
         } else if (event.type === 'error') {
+          sawError = true
           setErrorMsg(event.data.detail || event.data.message)
         }
       },
@@ -437,8 +569,11 @@ export function RecommendationBoard({
           handlers,
           controller.signal,
         )
+        if (prevInterrupt && !sawInterrupt && !sawFinal) {
+          setPendingInterrupt(prevInterrupt)
+        }
       }
-      if (accText.trim()) {
+      if (!sawError && accText.trim()) {
         setMessages((prev) => [
           ...prev,
           { id: `coach-ai-${Date.now()}`, role: 'assistant', content: accText.trim() },
@@ -446,6 +581,9 @@ export function RecommendationBoard({
       }
       setStreamingText('')
     } catch (err) {
+      if (kind === 'resume' && prevInterrupt && !sawInterrupt && !sawFinal) {
+        setPendingInterrupt(prevInterrupt)
+      }
       if (!controller.signal.aborted) {
         setErrorMsg(getErrorMessage(err))
       }
@@ -509,11 +647,76 @@ export function RecommendationBoard({
                     </span>
                   )}
                 </div>
-                <p className="mt-1.5 text-sm font-medium text-slate-900">{item.title}</p>
-                {item.reason && <p className="mt-0.5 text-xs text-slate-500">{item.reason}</p>}
+                {editingBoardItemId === item.id ? (
+                  <div className="mt-2 space-y-1.5">
+                    <input
+                      type="text"
+                      aria-label="Edit item title"
+                      value={boardItemTitleDraft}
+                      onChange={(e) => setBoardItemTitleDraft(e.target.value)}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Edit item reason"
+                      value={boardItemReasonDraft}
+                      onChange={(e) => setBoardItemReasonDraft(e.target.value)}
+                      placeholder="Reason"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingBoardItemId(null)}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleSaveBoardItemEdit(lane, item.id)}
+                        className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] text-white"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p className="mt-1.5 text-sm font-medium text-slate-900">{item.title}</p>
+                    {item.reason && <p className="mt-0.5 text-xs text-slate-500">{item.reason}</p>}
+                  </>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setEditingBoardItemId(item.id)
+                    setBoardItemTitleDraft(item.title)
+                    setBoardItemReasonDraft(item.reason)
+                  }}
+                  aria-label={`Edit ${item.title}`}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleMoveItemLane(lane, item)}
+                  aria-label={
+                    lane === 'priority'
+                      ? `Move ${item.title} to gentle nudge`
+                      : `Move ${item.title} to priority`
+                  }
+                  className="rounded px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-30"
+                >
+                  {lane === 'priority' ? '→ Nudge' : '← Priority'}
+                </button>
                 <button
                   type="button"
                   disabled={saving || idx === 0}

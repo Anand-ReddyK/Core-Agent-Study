@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from contextlib import closing
 import logging
 from pathlib import Path
@@ -10,12 +10,12 @@ import sqlite3
 from typing import Any
 import uuid
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.errors import ApiProblem
 from app.runtime._llm_json import dedupe_strs, extract_json_payload, extract_text_content
+from app.runtime.chat_graph import ModelResolver
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +23,8 @@ SUMMARIZABLE_MODES = frozenset({"learn", "revise", "interview", "study"})
 _MAX_PROMPT_TURNS = 24
 _MAX_TURN_CHARS = 600
 
-ModelResolver = Callable[[str, str, str], BaseChatModel]
-
 _SUMMARY_SYSTEM_PROMPT = (
-    "You summarize a completed CS study session into a compact JSON object for future revision sessions.\n"
+    "You summarize a completed study session into a compact JSON object for future revision sessions.\n"
     "Respond with ONLY a valid JSON object containing exactly these keys:\n"
     '- "covered": list of short phrases naming concepts covered\n'
     '- "understood": list of short phrases naming what clicked or the learner answered well\n'
@@ -203,7 +201,7 @@ async def generate_and_save_session_summary(
                 """
                 SELECT * FROM session_summaries
                 WHERE session_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid ASC
                 LIMIT 1
                 """,
                 (session_id,),
@@ -222,15 +220,18 @@ async def generate_and_save_session_summary(
         raw_targets = load_json(session["targets_json"], [])
         targets = [str(t) for t in raw_targets if isinstance(t, str) and t.strip()]
 
-        primary_subtopic_id: str | None = None
+        valid_subtopic_ids: list[str] = []
+        seen_subs: set[str] = set()
         for target in targets:
             exists = con.execute(
                 "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
                 (target, subject_id),
             ).fetchone()
             if exists is not None:
-                primary_subtopic_id = str(exists["id"])
-                break
+                sid = str(exists["id"])
+                if sid not in seen_subs:
+                    seen_subs.add(sid)
+                    valid_subtopic_ids.append(sid)
 
         effective_provider = (provider_id or session["provider_id"] or "").strip() or None
         effective_model = (model_id or session["model_id"] or "").strip() or None
@@ -250,38 +251,43 @@ async def generate_and_save_session_summary(
     if summary_payload is None:
         summary_payload = _build_deterministic_summary(mode=mode, targets=targets, turns=turns)
 
-    summary_id = f"sum-{uuid.uuid4().hex[:12]}"
+    target_rows: list[str | None] = list(valid_subtopic_ids) if valid_subtopic_ids else [None]
+    primary_summary_id = ""
     now_iso = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
             if force:
                 con.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
-            con.execute(
-                """
-                INSERT INTO session_summaries (
-                    id, session_id, subject_id, subtopic_id,
-                    covered_json, understood_json, struggled_json,
-                    summary_text, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    summary_id,
-                    session_id,
-                    subject_id,
-                    primary_subtopic_id,
-                    dump_json(summary_payload["covered"]),
-                    dump_json(summary_payload["understood"]),
-                    dump_json(summary_payload["struggled"]),
-                    summary_payload["summary_text"],
-                    now_iso,
-                ),
-            )
+            for idx, subtopic_id in enumerate(target_rows):
+                summary_id = f"sum-{uuid.uuid4().hex[:12]}"
+                if idx == 0:
+                    primary_summary_id = summary_id
+                con.execute(
+                    """
+                    INSERT INTO session_summaries (
+                        id, session_id, subject_id, subtopic_id,
+                        covered_json, understood_json, struggled_json,
+                        summary_text, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        summary_id,
+                        session_id,
+                        subject_id,
+                        subtopic_id,
+                        dump_json(summary_payload["covered"]),
+                        dump_json(summary_payload["understood"]),
+                        dump_json(summary_payload["struggled"]),
+                        summary_payload["summary_text"],
+                        now_iso,
+                    ),
+                )
             con.execute(
                 "UPDATE sessions SET summary = ?, updated_at = ? WHERE id = ?",
                 (summary_payload["summary_text"], now_iso, session_id),
             )
             saved = con.execute(
                 "SELECT * FROM session_summaries WHERE id = ?",
-                (summary_id,),
+                (primary_summary_id,),
             ).fetchone()
             return row_to_session_summary(saved)

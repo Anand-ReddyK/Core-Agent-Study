@@ -184,6 +184,7 @@ export function StudyToolCard({
   const [draftDefinition, setDraftDefinition] = useState('')
   const [draftTier, setDraftTier] = useState<GlossaryTier>('must-know')
   const [draftAliases, setDraftAliases] = useState('')
+  const [draftAvoid, setDraftAvoid] = useState('')
 
   const startEditing = () => {
     setError(null)
@@ -204,6 +205,7 @@ export function StudyToolCard({
       setDraftDefinition(asString(currentState.definition))
       setDraftTier(asGlossaryTier(currentState.tier))
       setDraftAliases(asStringArray(currentState.aliases).join(', '))
+      setDraftAvoid(asAvoidTerms(currentState.avoid).map((a) => a.term).join(', '))
     }
     setEditing(true)
   }
@@ -246,11 +248,23 @@ export function StudyToolCard({
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean)
+        const existingAvoidByTerm = new Map(
+          asAvoidTerms(currentState.avoid).map((a) => [a.term.toLowerCase(), a.why]),
+        )
+        const avoid = draftAvoid
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((term) => ({
+            term,
+            why: existingAvoidByTerm.get(term.toLowerCase()) ?? '',
+          }))
         const payload = {
           term: draftTerm.trim(),
           definition: draftDefinition,
           tier: draftTier,
           aliases,
+          avoid,
         }
         const updated = await api.glossary.updateTerm(
           subjectId,
@@ -538,6 +552,17 @@ export function StudyToolCard({
                   aria-label="Aliases"
                   value={draftAliases}
                   onChange={(e) => setDraftAliases(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Avoid terms (comma-separated)
+                </span>
+                <input
+                  aria-label="Avoid terms"
+                  value={draftAvoid}
+                  onChange={(e) => setDraftAvoid(e.target.value)}
                   className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
                 />
               </label>

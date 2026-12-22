@@ -199,36 +199,55 @@ async def get_coach_history(
     }
 
 
+async def _guarded_stream(request: Request, event_gen: Any):
+    try:
+        async for chunk in event_gen:
+            yield chunk
+    finally:
+        request.app.state.coach_run_active = False
+
+
+def _acquire_coach_lock(request: Request) -> None:
+    if getattr(request.app.state, "coach_run_active", False):
+        raise ApiProblem(
+            409,
+            "RUN_ALREADY_ACTIVE",
+            "A coach conversation turn is already running. Wait for it to finish before starting another.",
+        )
+    request.app.state.coach_run_active = True
+
+
 @router.post("/stream")
 async def coach_stream(
     body: CoachStreamRequest,
     request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> StreamingResponse:
-    config = {"configurable": {"thread_id": COACH_THREAD_ID}}
-    provider, model_id = resolve_provider_and_model(
-        db_path,
-        requested_provider_id=body.provider_id,
-        requested_model_id=body.model_id,
-        allow_first_enabled=True,
-    )
-    graph = _build_graph(request, db_path)
-    state_snapshot = await graph.aget_state(config)
-    if extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID) is not None:
-        raise ApiProblem(
-            409,
-            "PENDING_INTERRUPT",
-            "Approve, edit, or dismiss the pending Recommendation Board update before sending another message.",
+    _acquire_coach_lock(request)
+    try:
+        config = {"configurable": {"thread_id": COACH_THREAD_ID}}
+        provider, model_id = resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body.provider_id,
+            requested_model_id=body.model_id,
+            allow_first_enabled=True,
         )
+        graph = _build_graph(request, db_path)
+        state_snapshot = await graph.aget_state(config)
+        if extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID) is not None:
+            raise ApiProblem(
+                409,
+                "PENDING_INTERRUPT",
+                "Approve, edit, or dismiss the pending Recommendation Board update before sending another message.",
+            )
 
-    graph_input = {
-        "messages": [HumanMessage(content=body.message)],
-        "provider_id": provider.id,
-        "model_id": model_id,
-        "thread_id": COACH_THREAD_ID,
-    }
-    return StreamingResponse(
-        _stream_coach(
+        graph_input = {
+            "messages": [HumanMessage(content=body.message)],
+            "provider_id": provider.id,
+            "model_id": model_id,
+            "thread_id": COACH_THREAD_ID,
+        }
+        event_gen = _stream_coach(
             graph,
             graph_input,
             config,
@@ -236,7 +255,12 @@ async def coach_stream(
             provider_id=provider.id,
             model_id=model_id,
             secrets=provider_secrets(provider),
-        ),
+        )
+    except Exception:
+        request.app.state.coach_run_active = False
+        raise
+    return StreamingResponse(
+        _guarded_stream(request, event_gen),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -248,36 +272,37 @@ async def coach_resume(
     request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> StreamingResponse:
-    config = {"configurable": {"thread_id": COACH_THREAD_ID}}
-    graph = _build_graph(request, db_path)
-    state_snapshot = await graph.aget_state(config)
-    pending = extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID)
-    if pending is None:
-        raise ApiProblem(
-            409,
-            "NO_PENDING_INTERRUPT",
-            "There is no pending Recommendation Board update to resume.",
-        )
+    _acquire_coach_lock(request)
+    try:
+        config = {"configurable": {"thread_id": COACH_THREAD_ID}}
+        graph = _build_graph(request, db_path)
+        state_snapshot = await graph.aget_state(config)
+        pending = extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID)
+        if pending is None:
+            raise ApiProblem(
+                409,
+                "NO_PENDING_INTERRUPT",
+                "There is no pending Recommendation Board update to resume.",
+            )
 
-    values = dict(getattr(state_snapshot, "values", None) or {})
-    provider, model_id = resolve_provider_and_model(
-        db_path,
-        requested_provider_id=body.provider_id,
-        requested_model_id=body.model_id,
-        fallback_provider_id=values.get("provider_id"),
-        fallback_model_id=values.get("model_id"),
-        allow_first_enabled=True,
-    )
-    if body.provider_id is not None or body.model_id is not None:
-        command: Command = Command(
-            resume=body.value,
-            update={"provider_id": provider.id, "model_id": model_id},
+        values = dict(getattr(state_snapshot, "values", None) or {})
+        provider, model_id = resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body.provider_id,
+            requested_model_id=body.model_id,
+            fallback_provider_id=values.get("provider_id"),
+            fallback_model_id=values.get("model_id"),
+            allow_first_enabled=True,
         )
-    else:
-        command = Command(resume=body.value)
+        if body.provider_id is not None or body.model_id is not None:
+            command: Command = Command(
+                resume=body.value,
+                update={"provider_id": provider.id, "model_id": model_id},
+            )
+        else:
+            command = Command(resume=body.value)
 
-    return StreamingResponse(
-        _stream_coach(
+        event_gen = _stream_coach(
             graph,
             command,
             config,
@@ -285,7 +310,12 @@ async def coach_resume(
             provider_id=provider.id,
             model_id=model_id,
             secrets=provider_secrets(provider),
-        ),
+        )
+    except Exception:
+        request.app.state.coach_run_active = False
+        raise
+    return StreamingResponse(
+        _guarded_stream(request, event_gen),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )

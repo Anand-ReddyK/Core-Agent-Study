@@ -8,12 +8,13 @@ import sqlite3
 from typing import Any
 import uuid
 
-from app.db import dump_json, load_json, utc_now_iso
+from app.db import dump_json, load_json, parse_iso_utc, utc_now_iso
+from app.domain.evidence import DEFAULT_TARGET_THRESHOLD, threshold_for_subtopic
+from app.domain.knowledge_packs import is_pack_expired
 
 PRIORITY_URGENCIES = frozenset({"critical", "urgent", "high"})
 LOW_URGENCIES = frozenset({"low", "relaxed", "hobby"})
 VALID_ACTIONS = frozenset({"learn", "revise", "interview", "flashcards", "research"})
-DEFAULT_TARGET_THRESHOLD = 2.0
 DEFAULT_CADENCE_DAYS = 7
 UPCOMING_DEADLINE_DAYS = 21
 HOBBY_DEADLINE_OVERRIDE_DAYS = 14
@@ -21,21 +22,7 @@ MAX_PRIORITY_ITEMS = 6
 MAX_NUDGE_ITEMS = 4
 
 
-def _parse_iso(value: str | None) -> datetime | None:
-    if not value or not isinstance(value, str):
-        return None
-    raw = value.strip()
-    if not raw:
-        return None
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+_parse_iso = parse_iso_utc
 
 
 def _resolve_active_milestone(milestones: list[Any]) -> dict[str, Any] | None:
@@ -51,22 +38,7 @@ def _resolve_active_milestone(milestones: list[Any]) -> dict[str, Any] | None:
     return valid[0]
 
 
-def _threshold_for_subtopic(
-    milestone: dict[str, Any] | None,
-    subtopic_id: str,
-    tier: str,
-) -> float:
-    if not milestone:
-        return DEFAULT_TARGET_THRESHOLD
-    sub_map = milestone.get("subtopic_thresholds") or {}
-    tier_map = milestone.get("tier_thresholds") or {}
-    if subtopic_id in sub_map:
-        return float(sub_map[subtopic_id])
-    if tier in tier_map:
-        return float(tier_map[tier])
-    if milestone.get("default_level") is not None:
-        return float(milestone["default_level"])
-    return DEFAULT_TARGET_THRESHOLD
+_threshold_for_subtopic = threshold_for_subtopic
 
 
 def _is_pack_active(
@@ -80,10 +52,7 @@ def _is_pack_active(
     active_rev = row["active_revision"]
     if active_rev is None or int(active_rev) < 1:
         return False
-    valid_until = _parse_iso(row["valid_until"])
-    if valid_until is not None and valid_until <= now_dt:
-        return False
-    return True
+    return not is_pack_expired(row["valid_until"], today=now_dt.date())
 
 
 def _days_between(later: datetime, earlier: datetime) -> int:
@@ -112,7 +81,7 @@ def _latest_activity_by_subject(con: sqlite3.Connection) -> dict[str, str]:
             else:
                 prev_dt = _parse_iso(prev)
                 ts_dt = _parse_iso(str(ts))
-                if (ts_dt and prev_dt and ts_dt > prev_dt) or str(ts) > prev:
+                if (ts_dt > prev_dt) if (ts_dt and prev_dt) else (str(ts) > prev):
                     latest[sid] = str(ts)
     return latest
 

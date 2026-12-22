@@ -517,3 +517,49 @@ def test_interview_record_assessment_interrupt_override_skip_and_diagnostic(
 
         # Two evidence rows total now (1 retention + 1 diagnostic)
         assert len(client.get("/api/subjects/db-wal/evidence").json()) == 2
+
+
+def test_interview_graph_ignores_expired_knowledge_pack_claims(temp_db_paths: dict[str, Path]) -> None:
+    from app.runtime.interview_graph import _build_interview_system_prompt, _load_interview_context
+
+    db_path = temp_db_paths["workbench_db"]
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_interview_subject(
+            client,
+            subject_id="db-wal",
+            title="DB WAL",
+            description="Recovery",
+            goal={"purpose": "Master WAL", "urgency": "high", "target_depth": "practical"},
+            milestones=[{"id": "foundations", "label": "Foundations", "default_level": 2.0}],
+            subtopic_id="db.wal",
+            subtopic_title="Write-Ahead Logging",
+        )
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO knowledge_packs (pack_id, subject_id, subtopic_id, status, active_revision, latest_revision, created_at, updated_at)
+                VALUES ('kp-exp', 'db-wal', 'db.wal', 'active', 1, 1, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')
+                """
+            )
+            con.execute(
+                """
+                INSERT INTO knowledge_pack_revisions (
+                    revision_id, pack_id, revision, subtopic_id, content_digest, status, valid_until, data_json, created_at
+                ) VALUES ('rev-exp-1', 'kp-exp', 1, 'db.wal', 'deadbeef', 'active', '2020-01-02', ?, '2020-01-01T00:00:00Z')
+                """,
+                (dump_json({"title": "Expired WAL Pack", "version_scope": "old"}),),
+            )
+            con.execute(
+                """
+                INSERT INTO knowledge_pack_claims (
+                    claim_id, pack_id, revision, position, claim_type, statement, scope_json, source_ids_json, locators_json, data_json
+                ) VALUES ('c-exp', 'kp-exp', 1, 0, 'fact', 'EXPIRED_CLAIM_SHOULD_NOT_APPEAR', '{}', '[]', '[]', '{}')
+                """
+            )
+
+    ctx = _load_interview_context(db_path, "db-wal", ["db.wal"], "")
+    prompt = _build_interview_system_prompt(ctx)
+    assert "EXPIRED_CLAIM_SHOULD_NOT_APPEAR" not in prompt
+    assert "NOT ready/expired" in prompt

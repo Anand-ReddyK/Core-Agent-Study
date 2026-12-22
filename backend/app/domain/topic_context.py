@@ -7,9 +7,10 @@ from dataclasses import dataclass
 import sqlite3
 from typing import Any
 
-from app.db import load_json
+from app.db import load_json, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness, get_pack_detail
 from app.errors import ApiProblem
+from app.runtime.session_summary import row_to_session_summary
 
 
 @dataclass(frozen=True)
@@ -151,21 +152,7 @@ class TopicContext:
         return "\n".join(lines)
 
 
-def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "id": str(row["id"]),
-        "session_id": str(row["session_id"]),
-        "subject_id": str(row["subject_id"]),
-        "subtopic_id": str(row["subtopic_id"]) if row["subtopic_id"] is not None else None,
-        "covered": load_json(row["covered_json"], []),
-        "understood": load_json(row["understood_json"], []),
-        "struggled": load_json(row["struggled_json"], []),
-        "summary_text": str(row["summary_text"] or ""),
-        "created_at": str(row["created_at"]),
-    }
-
-
-def _row_to_anchor(row: sqlite3.Row) -> dict[str, Any]:
+def row_to_anchor(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
         "subject_id": str(row["subject_id"]),
@@ -359,7 +346,7 @@ def load_topic_context(
         """,
         (subject_id, subtopic_id),
     ).fetchall()
-    teaching_anchors = [_row_to_anchor(r) for r in anchor_rows]
+    teaching_anchors = [row_to_anchor(r) for r in anchor_rows]
 
     summary_rows = con.execute(
         """
@@ -372,7 +359,7 @@ def load_topic_context(
         """,
         (subject_id, subtopic_id, max(0, int(summary_limit))),
     ).fetchall()
-    session_summaries = [_row_to_summary(r) for r in summary_rows]
+    session_summaries = [row_to_session_summary(r) for r in summary_rows]
 
     note_row = con.execute(
         """
@@ -426,14 +413,16 @@ def load_topic_context(
         for r in misc_rows
     ]
 
+    now_iso = utc_now_iso()
     card_rows = con.execute(
         """
         SELECT id, front, back, interval_days, streak, due_at, last_score, last_reviewed_at
         FROM flashcards
         WHERE subject_id = ? AND subtopic_id = ? AND archived = 0
+          AND (due_at IS NULL OR due_at <= ?)
         ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, id ASC
         """,
-        (subject_id, subtopic_id),
+        (subject_id, subtopic_id, now_iso),
     ).fetchall()
     due_flashcards = [
         {

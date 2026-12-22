@@ -16,8 +16,14 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import InjectedState, ToolNode, tools_condition
 
 from app.db import connect_db, load_json
+from app.domain.topic_context import TopicContext, load_topic_context
+from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.study_tools import propose_and_record_assessment
+from app.runtime.study_tools import (
+    build_study_tools,
+    format_milestone_lines,
+    resolve_session_subject_and_targets,
+)
 
 
 class InterviewState(TypedDict, total=False):
@@ -37,23 +43,14 @@ def _load_interview_context(
     target_subtopic_ids: list[str],
     session_id: str,
 ) -> dict[str, Any]:
-    """Read Subject goal, milestones, and target subtopic context directly from SQLite."""
+    """Load Subject metadata, deterministic TopicContext per target, and current progress."""
     with closing(connect_db(db_path)) as con:
-        resolved_subject_id = (subject_id or "").strip()
-        resolved_targets = [str(t).strip() for t in (target_subtopic_ids or []) if str(t).strip()]
-
-        if session_id and (not resolved_subject_id or not resolved_targets):
-            srow = con.execute(
-                "SELECT subject_id, targets_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if srow is not None:
-                if not resolved_subject_id:
-                    resolved_subject_id = str(srow["subject_id"])
-                if not resolved_targets:
-                    raw_targets = load_json(srow["targets_json"], [])
-                    if isinstance(raw_targets, list):
-                        resolved_targets = [str(t).strip() for t in raw_targets if str(t).strip()]
+        resolved_subject_id, resolved_targets = resolve_session_subject_and_targets(
+            con,
+            subject_id,
+            target_subtopic_ids,
+            session_id,
+        )
 
         subj_row = con.execute(
             "SELECT id, title, description, goal_json, milestones_json FROM subjects WHERE id = ?",
@@ -67,134 +64,153 @@ def _load_interview_context(
             "milestones": load_json(subj_row["milestones_json"], []) if subj_row else [],
         }
 
-        subtopics_info: list[dict[str, Any]] = []
+        contexts: list[dict[str, Any]] = []
         for sid in resolved_targets:
-            row = con.execute(
+            try:
+                tc: TopicContext = load_topic_context(con, resolved_subject_id, sid)
+            except ApiProblem:
+                continue
+            prog_row = con.execute(
                 """
-                SELECT s.id, s.title, s.description, s.tier, s.outcomes_json,
-                       COALESCE(p.mastery, 0.0) AS mastery,
-                       COALESCE(p.confidence, 0.0) AS confidence,
-                       COALESCE(p.assessments, 0) AS assessments,
-                       p.next_review_at
-                FROM subtopics s
-                LEFT JOIN progress_subtopics p ON p.subtopic_id = s.id
-                WHERE s.id = ? AND s.subject_id = ?
+                SELECT COALESCE(mastery, 0.0) AS mastery,
+                       COALESCE(confidence, 0.0) AS confidence,
+                       COALESCE(assessments, 0) AS assessments,
+                       next_review_at
+                FROM progress_subtopics
+                WHERE subtopic_id = ? AND subject_id = ?
                 """,
                 (sid, resolved_subject_id),
             ).fetchone()
-            if row is None:
-                continue
-
-            kp_claims: list[str] = []
-            kp_row = con.execute(
-                """
-                SELECT pack_id, active_revision FROM knowledge_packs
-                WHERE subject_id = ? AND subtopic_id = ? AND status = 'active'
-                """,
-                (resolved_subject_id, sid),
-            ).fetchone()
-            if kp_row is not None and kp_row["active_revision"] is not None:
-                claims = con.execute(
-                    """
-                    SELECT statement FROM knowledge_pack_claims
-                    WHERE pack_id = ? AND revision = ?
-                    ORDER BY position ASC
-                    LIMIT 6
-                    """,
-                    (kp_row["pack_id"], int(kp_row["active_revision"])),
-                ).fetchall()
-                kp_claims = [str(c["statement"]) for c in claims]
-
-            note_row = con.execute(
-                "SELECT title, content_markdown FROM notes WHERE subject_id = ? AND subtopic_id = ?",
-                (resolved_subject_id, sid),
-            ).fetchone()
-            note_excerpt = ""
-            if note_row is not None:
-                body = str(note_row["content_markdown"] or "").strip()
-                note_excerpt = body[:600]
-
-            anchor_rows = con.execute(
-                """
-                SELECT title, explanation_hook, scenario FROM teaching_anchors
-                WHERE subject_id = ? AND subtopic_id = ?
-                ORDER BY updated_at DESC
-                LIMIT 3
-                """,
-                (resolved_subject_id, sid),
-            ).fetchall()
-            anchors = [
+            contexts.append(
                 {
-                    "title": str(a["title"]),
-                    "hook": str(a["explanation_hook"] or a["scenario"] or ""),
-                }
-                for a in anchor_rows
-            ]
-
-            subtopics_info.append(
-                {
-                    "id": str(row["id"]),
-                    "title": str(row["title"]),
-                    "description": str(row["description"] or ""),
-                    "tier": str(row["tier"] or "core"),
-                    "outcomes": load_json(row["outcomes_json"], {}),
-                    "mastery": float(row["mastery"]),
-                    "confidence": float(row["confidence"]),
-                    "assessments": int(row["assessments"]),
-                    "next_review_at": row["next_review_at"],
-                    "knowledge_pack_claims": kp_claims,
-                    "note_excerpt": note_excerpt,
-                    "teaching_anchors": anchors,
+                    "context": tc,
+                    "mastery": float(prog_row["mastery"]) if prog_row else 0.0,
+                    "confidence": float(prog_row["confidence"]) if prog_row else 0.0,
+                    "assessments": int(prog_row["assessments"]) if prog_row else 0,
+                    "next_review_at": prog_row["next_review_at"] if prog_row else None,
                 }
             )
 
-    return {"subject": subject_info, "subtopics": subtopics_info}
+    return {"subject": subject_info, "targets": contexts}
+
+
+def _render_target_block(entry: dict[str, Any]) -> str:
+    tc: TopicContext = entry["context"]
+    st = tc.subtopic
+    lines = [
+        f"### {st['title']} (`{st['id']}`, tier={st['tier']})",
+        (
+            f"Prior mastery: {entry['mastery']:.2f}/4 | "
+            f"confidence: {entry['confidence']:.2f} | "
+            f"assessments: {entry['assessments']}"
+        ),
+    ]
+    if st.get("description"):
+        lines.append(f"Description: {st['description']}")
+    if isinstance(st.get("outcomes"), dict) and st["outcomes"]:
+        lines.append("Outcomes: " + "; ".join(f"{k}: {v}" for k, v in st["outcomes"].items()))
+
+    if tc.prerequisites:
+        prereq_parts = []
+        for p in tc.prerequisites:
+            m = p.get("mastery")
+            m_str = f"{m:.2f}" if isinstance(m, (int, float)) else "unassessed"
+            part = f"{p['title']} ({p['id']}, mastery={m_str})"
+            if p.get("summary_snippet"):
+                part += f" — {p['summary_snippet']}"
+            prereq_parts.append(part)
+        lines.append("Prerequisites:\n" + "\n".join(f"  - {item}" for item in prereq_parts))
+
+    kp = tc.knowledge_pack
+    if kp is not None and kp.get("ready"):
+        lines.append(f"Knowledge Pack: {kp['pack_id']} (rev {kp['revision']}, ready=True)")
+        if kp.get("version_scope"):
+            lines.append(f"Version scope: {kp['version_scope']}")
+        if isinstance(kp.get("outcomes"), dict) and kp["outcomes"]:
+            lines.append(
+                "Pack outcomes: " + "; ".join(f"{k}: {v}" for k, v in kp["outcomes"].items())
+            )
+        claims = kp.get("claims") or []
+        if claims:
+            lines.append(
+                "Knowledge Pack claims:\n"
+                + "\n".join(f"  - [{c.get('claim_id', '')}] {c.get('statement', '')}" for c in claims)
+            )
+        pack_misc = kp.get("misconceptions") or []
+        if pack_misc:
+            lines.append(
+                "Pack misconceptions:\n"
+                + "\n".join(
+                    f"  - Myth: {m.get('misconception', '')} -> Correction: {m.get('correction', '')}"
+                    for m in pack_misc
+                )
+            )
+    elif kp is not None:
+        lines.append(
+            f"Knowledge Pack: {kp['pack_id']} is NOT ready/expired (status={kp['status']}, "
+            f"valid_until={kp.get('valid_until')}) — do NOT rely on its claims as active ground truth."
+        )
+
+    if tc.teaching_anchors:
+        lines.append(
+            "Teaching Anchors:\n"
+            + "\n".join(
+                f"  - {a['title']}: scenario={a['scenario']!r}; "
+                f"hook={a['explanation_hook']!r}; model={a['mental_model']!r}"
+                for a in tc.teaching_anchors
+            )
+        )
+
+    if tc.session_summaries:
+        lines.append(
+            "Recent Session Summaries:\n"
+            + "\n".join(
+                f"  - ({s['created_at']}) {s['summary_text']} "
+                f"[covered={s['covered']}, understood={s['understood']}, struggled={s['struggled']}]"
+                for s in tc.session_summaries
+            )
+        )
+
+    if tc.misconceptions:
+        lines.append(
+            "Open Misconceptions:\n"
+            + "\n".join(
+                f"  - {m['text']}"
+                + (f" (remediation: {m['remediation']})" if m.get("remediation") else "")
+                for m in tc.misconceptions
+            )
+        )
+
+    if tc.note is not None and tc.note.get("content_markdown"):
+        lines.append(f"Notes ({tc.note.get('title') or 'untitled'}):\n{tc.note['content_markdown']}")
+
+    if tc.glossary_terms:
+        gloss_lines = []
+        for term in tc.glossary_terms:
+            aliases = f" [aliases: {', '.join(term['aliases'])}]" if term.get("aliases") else ""
+            gloss_lines.append(f"  - {term['term']}{aliases}: {term['definition']}")
+        lines.append("Glossary Terms:\n" + "\n".join(gloss_lines))
+
+    return "\n".join(lines)
 
 
 def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
     subject = ctx["subject"]
     goal = subject.get("goal") if isinstance(subject.get("goal"), dict) else {}
     milestones = subject.get("milestones") if isinstance(subject.get("milestones"), list) else []
-    subtopics = ctx.get("subtopics") or []
+    targets = ctx.get("targets") or []
 
     purpose = str(goal.get("purpose") or "General mastery assessment").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
     target_depth = str(goal.get("target_depth") or "practical").strip()
     coaching_profile = str(goal.get("coaching_profile") or "").strip()
 
-    milestone_lines = []
-    for m in milestones:
-        if not isinstance(m, dict):
-            continue
-        label = str(m.get("label") or m.get("id") or "")
-        level = m.get("default_level", 2)
-        desc = str(m.get("description") or "").strip()
-        suffix = f" — {desc}" if desc else ""
-        milestone_lines.append(f"- {label} (target level {level}/4){suffix}")
-    milestones_block = "\n".join(milestone_lines) if milestone_lines else "- No explicit milestones configured."
-
-    subtopic_blocks = []
-    for st in subtopics:
-        lines = [
-            f"### {st['title']} (`{st['id']}`, tier={st['tier']})",
-            f"Prior mastery: {st['mastery']:.2f}/4 | confidence: {st['confidence']:.2f} | assessments: {st['assessments']}",
-        ]
-        if st["description"]:
-            lines.append(f"Description: {st['description']}")
-        if isinstance(st["outcomes"], dict) and st["outcomes"]:
-            lines.append("Outcomes: " + "; ".join(f"{k}: {v}" for k, v in st["outcomes"].items()))
-        if st["knowledge_pack_claims"]:
-            lines.append("Knowledge Pack key claims:\n" + "\n".join(f"  - {c}" for c in st["knowledge_pack_claims"]))
-        if st["teaching_anchors"]:
-            lines.append(
-                "Teaching Anchors:\n"
-                + "\n".join(f"  - {a['title']}: {a['hook']}" for a in st["teaching_anchors"])
-            )
-        if st["note_excerpt"]:
-            lines.append(f"Notes excerpt: {st['note_excerpt']}")
-        subtopic_blocks.append("\n".join(lines))
-    subtopics_section = "\n\n".join(subtopic_blocks) if subtopic_blocks else "No specific subtopics targeted yet."
-
+    milestones_block = format_milestone_lines(milestones)
+    subtopics_section = (
+        "\n\n".join(_render_target_block(entry) for entry in targets)
+        if targets
+        else "No specific subtopics targeted yet."
+    )
     profile_line = f"Coaching tone/profile: {coaching_profile}\n" if coaching_profile else ""
 
     return (
@@ -232,6 +248,8 @@ def build_interview_graph(
     model_resolver: ModelResolver | None = None,
 ) -> CompiledStateGraph:
     """Compile the Subject-adaptive `interview` LangGraph agent."""
+    shared_tools = {t.name: t for t in build_study_tools(db_path)}
+    record_assessment_tool = shared_tools["record_assessment"]
 
     @tool
     def get_subtopic_status(
@@ -294,43 +312,7 @@ def build_interview_graph(
             }
         )
 
-    @tool
-    def record_assessment(
-        subtopic_id: str,
-        score: float,
-        context: str = "interview",
-        kind: str = "application",
-        independence: str = "independent",
-        unseen_scenario: bool = True,
-        follow_up: str = "handled",
-        hints: int = 0,
-        concept: str = "",
-        answer_summary: str = "",
-        rationale: str = "",
-        subject_id: str = "",
-        session_id: str = "",
-        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
-    ) -> str:
-        """Propose an assessment evidence record; pauses via interrupt() for learner confirmation."""
-        return propose_and_record_assessment(
-            db_path,
-            subtopic_id=subtopic_id,
-            score=score,
-            context=context,
-            kind=kind,
-            independence=independence,
-            unseen_scenario=unseen_scenario,
-            follow_up=follow_up,
-            hints=hints,
-            concept=concept,
-            answer_summary=answer_summary,
-            rationale=rationale,
-            subject_id=subject_id,
-            session_id=session_id,
-            state=state,
-        )
-
-    tools = [get_subtopic_status, record_assessment]
+    tools = [get_subtopic_status, record_assessment_tool]
 
     async def call_model(state: InterviewState) -> dict[str, Any]:
         if model_resolver is None:

@@ -503,7 +503,7 @@ async def test_session_summary_generation_idempotency_force_and_fallback(
     assert second == first
     assert fake.call_count == 1
 
-    # force=True regenerates and keeps only one row for the session
+    # force=True regenerates and keeps exactly one row per valid target subtopic
     regen = await generate_and_save_session_summary(
         db_path,
         "sess-llm",
@@ -515,13 +515,16 @@ async def test_session_summary_generation_idempotency_force_and_fallback(
     assert fake.call_count == 2
 
     with closing(connect_db(db_path)) as con:
-        count = con.execute(
-            "SELECT COUNT(*) FROM session_summaries WHERE session_id = 'sess-llm'"
-        ).fetchone()[0]
+        sub_ids = [
+            r[0]
+            for r in con.execute(
+                "SELECT subtopic_id FROM session_summaries WHERE session_id = 'sess-llm' ORDER BY subtopic_id ASC"
+            ).fetchall()
+        ]
         sess_summary = con.execute(
             "SELECT summary FROM sessions WHERE id = 'sess-llm'"
         ).fetchone()[0]
-    assert count == 1
+    assert sub_ids == ["cn.foundations.layers", "cn.transport.tcp"]
     assert sess_summary == "Regenerated concise summary."
 
     # Invalid target falls back to NULL subtopic_id, and LLM error falls back deterministically
@@ -647,8 +650,7 @@ def test_continuity_context_anchors_and_summaries_http_api(
         assert client.delete(f"/api/subjects/music/teaching-anchors/{anchor_id}").status_code == 404
 
         deleted = client.delete(f"/api/subjects/cn/teaching-anchors/{anchor_id}")
-        assert deleted.status_code == 200
-        assert deleted.json()["deleted"] is True
+        assert deleted.status_code == 204
         assert client.delete(f"/api/subjects/cn/teaching-anchors/{anchor_id}").status_code == 404
 
         # Session summaries list
@@ -795,3 +797,56 @@ def test_close_session_generates_summary_with_llm_and_fallback(
         assert closed_empty.status_code == 200, closed_empty.text
         assert closed_empty.json()["status"] == "closed"
         assert closed_empty.json()["session_summary"] is None
+
+
+def test_topic_context_excludes_future_flashcards_and_multi_target_summary(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.db import utc_now_iso
+    from app.domain.topic_context import load_topic_context
+
+    db_path = temp_db_paths["workbench_db"]
+    init_db(db_path)
+    _seed_subject_curriculum(db_path)
+    now = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO subtopics (id, subject_id, topic_id, title, description, order_index, tier, outcomes_json, source_ids_json, data_json, created_at, updated_at)
+                VALUES ('cn.transport.udp', 'cn', 'cn.transport', 'UDP', 'Datagrams', 1, 'core', '{}', '[]', '{}', ?, ?)
+                """,
+                (now, now),
+            )
+            con.execute(
+                """
+                INSERT INTO flashcards (id, subject_id, subtopic_id, front, back, interval_days, streak, due_at, archived, created_at, updated_at)
+                VALUES ('fc-future', 'cn', 'cn.transport.tcp', 'Future card?', 'Later.', 10, 3, '2099-01-01T00:00:00Z', 0, ?, ?)
+                """,
+                (now, now),
+            )
+        ctx = load_topic_context(con, "cn", "cn.transport.tcp")
+        card_ids = [c["id"] for c in ctx.due_flashcards]
+        assert "fc-future" not in card_ids
+
+    _insert_session_with_turns(
+        db_path,
+        session_id="sess-multi-target",
+        mode="learn",
+        targets=["cn.transport.tcp", "cn.transport.udp"],
+        provider_id=None,
+        model_id=None,
+        turns=[
+            ("user", "Compare TCP and UDP."),
+            ("assistant", "TCP is reliable stream; UDP is unreliable datagrams."),
+        ],
+    )
+    app = create_app()
+    with TestClient(app) as client:
+        closed = client.post("/api/sessions/sess-multi-target/close")
+        assert closed.status_code == 200
+        tcp_sums = client.get("/api/subjects/cn/session-summaries?subtopic_id=cn.transport.tcp&session_id=sess-multi-target").json()
+        udp_sums = client.get("/api/subjects/cn/session-summaries?subtopic_id=cn.transport.udp&session_id=sess-multi-target").json()
+        assert len(tcp_sums) == 1
+        assert len(udp_sums) == 1
+

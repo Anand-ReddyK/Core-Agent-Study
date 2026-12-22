@@ -20,7 +20,11 @@ from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.streaming import emit_stage, emit_tool_activity
-from app.runtime.study_tools import build_study_tools, resolve_session_subject_and_targets
+from app.runtime.study_tools import (
+    build_study_tools,
+    format_milestone_lines,
+    resolve_session_subject_and_targets,
+)
 
 
 class LearnState(TypedDict, total=False):
@@ -39,13 +43,7 @@ def _build_learn_system_prompt(contexts_text: str, *, subject_title: str, goal: 
     purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
     target_depth = str(goal.get("target_depth") or "practical").strip()
-    milestone_lines = [
-        f"- {m.get('label') or m.get('id')} (target level {m.get('default_level', 2)}/4)"
-        + (f": {m['description']}" if m.get("description") else "")
-        for m in milestones
-        if isinstance(m, dict)
-    ]
-    milestones_block = "\n".join(milestone_lines) if milestone_lines else "- No explicit milestones configured."
+    milestones_block = format_milestone_lines(milestones)
 
     return (
         f"You are the `learn` interactive teaching agent for the Subject **{subject_title}**.\n"

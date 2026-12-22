@@ -665,3 +665,94 @@ def test_validation_rejects_bad_inputs_and_cross_subject(tmp_path: Path) -> None
         {"evidence": {}},
     )
     assert any("Prepared evidence" in e for e in errs)
+
+
+def test_sessionless_multiday_assessments_do_not_collapse(temp_db_paths: dict[str, Path]) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    init_db(db_path)
+    _seed_subject(db_path, "db")
+
+    with closing(connect_db(db_path)) as con:
+        r1 = record_assessment_evidence(
+            con,
+            subject_id="db",
+            subtopic_id="db.s1",
+            score=3.0,
+            context="interview",
+            kind="application",
+            independence="independent",
+            unseen_scenario=True,
+            follow_up="handled",
+            hints=0,
+            session_id=None,
+            timestamp="2026-04-01T10:00:00Z",
+        )
+        r2 = record_assessment_evidence(
+            con,
+            subject_id="db",
+            subtopic_id="db.s1",
+            score=4.0,
+            context="interview",
+            kind="application",
+            independence="independent",
+            unseen_scenario=True,
+            follow_up="handled",
+            hints=0,
+            session_id=None,
+            timestamp="2026-04-04T10:00:00Z",
+        )
+        assert r1["evidence"]["concept"] == "outcome:db.s1:mastery"
+        assert r2["progress"]["independent_sessions"] == 2
+        assert r2["progress"]["independent_days"] == 2
+        assert r2["progress"]["confidence"] > r1["progress"]["confidence"]
+
+
+def test_prior_research_session_does_not_grant_retention_credit(temp_db_paths: dict[str, Path]) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    init_db(db_path)
+    _seed_subject(db_path, "db")
+
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO sessions (id, subject_id, mode, targets_json, status, started_at, ended_at, created_at, updated_at)
+                VALUES ('res-old', 'db', 'research', ?, 'closed', ?, ?, ?, ?)
+                """,
+                (
+                    dump_json(["db.s1"]),
+                    "2026-04-01T08:00:00Z",
+                    "2026-04-01T09:00:00Z",
+                    "2026-04-01T08:00:00Z",
+                    "2026-04-01T09:00:00Z",
+                ),
+            )
+            con.execute(
+                """
+                INSERT INTO sessions (id, subject_id, mode, targets_json, status, started_at, created_at, updated_at)
+                VALUES ('rev-now', 'db', 'revise', ?, 'active', ?, ?, ?)
+                """,
+                (
+                    dump_json(["db.s1"]),
+                    "2026-04-05T10:00:00Z",
+                    "2026-04-05T10:00:00Z",
+                    "2026-04-05T10:00:00Z",
+                ),
+            )
+        rec = record_assessment_evidence(
+            con,
+            subject_id="db",
+            subtopic_id="db.s1",
+            score=3.0,
+            context="retention",
+            kind="retention",
+            independence="independent",
+            hints=0,
+            session_id="rev-now",
+            timestamp="2026-04-05T10:05:00Z",
+        )
+        assert rec["evidence"]["teaching_session_id"] == "rev-now"
+        assert rec["evidence"]["delayed"] is False
+        assert rec["evidence"]["retention_credit"] is False
+        assert rec["progress"]["confidence"] == 0.0
+
