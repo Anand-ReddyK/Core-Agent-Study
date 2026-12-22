@@ -105,9 +105,9 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     const composer = await screen.findByLabelText(/chat message/i)
     await user.type(composer, 'Research Raft{Enter}')
 
-    // Pre-first-token state: spinner + Starting agent… + Stop button immediately visible
+    // Pre-first-token state: spinner + playful working keyword + Stop button immediately visible
     const progressCard = await screen.findByTestId('live-progress-card')
-    expect(progressCard).toHaveTextContent('Starting agent…')
+    expect(progressCard).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
     expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
 
     // Stage and tool events arrive
@@ -199,7 +199,8 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
 
     await screen.findByText('Draft complete.')
     const archived = await screen.findByTestId('agent-steps-history')
-    expect(archived).toHaveTextContent('Agent steps (1)')
+    expect(archived).toHaveTextContent(/Worked/i)
+    expect(archived).toHaveTextContent(/1 step/i)
   })
 
   it('calls POST /api/sessions/{id}/stop when Stop is clicked and persists paused/stopped state', async () => {
@@ -474,17 +475,18 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
       is_running: true,
       active_stage: 'draft_packs',
     })
-    const sPaused = makeSession({ id: 's-paused', status: 'paused', is_running: false })
-    const sClosed = makeSession({ id: 's-closed', status: 'closed', is_running: false })
-    const sActive = makeSession({ id: 's-active', status: 'active', is_running: false })
+    const sPaused = makeSession({ id: 's-paused', status: 'paused', is_running: false, turn_count: 1 })
+    const sClosed = makeSession({ id: 's-closed', status: 'closed', is_running: false, turn_count: 2 })
+    const sActive = makeSession({ id: 's-active', status: 'active', is_running: false, turn_count: 1 })
+    const sEmpty = makeSession({ id: 's-empty', status: 'active', is_running: false, turn_count: 0, active_seconds: 0 })
     server.baseState.subjects = [SUBJECT]
-    server.baseState.sessions = [sRunning, sPaused, sClosed, sActive]
+    server.baseState.sessions = [sRunning, sPaused, sClosed, sActive, sEmpty]
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
 
     render(
       <SessionsTab
         subject={SUBJECT}
-        sessions={[sRunning, sPaused, sClosed, sActive]}
+        sessions={[sRunning, sPaused, sClosed, sActive, sEmpty]}
         onRefresh={async () => {}}
       />,
     )
@@ -493,6 +495,8 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     expect(screen.getByTestId('session-status-s-paused')).toHaveTextContent('paused')
     expect(screen.getByTestId('session-status-s-closed')).toHaveTextContent('closed')
     expect(screen.getByTestId('session-status-s-active')).toHaveTextContent('active')
+    expect(screen.queryByTestId('session-row-s-empty')).not.toBeInTheDocument()
+    expect(screen.getByText(/4 sessions/)).toBeInTheDocument()
   })
 
   it('hides Open Search Settings button for fetch-only errors and shows it when a search provider error is present', () => {
@@ -565,7 +569,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
 
     const card = await screen.findByTestId('live-progress-card')
-    expect(card).toHaveTextContent('Starting agent…')
+    expect(card).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
 
     pushRef!(
       sseEvent('stage', {

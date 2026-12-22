@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, load_json, utc_now_iso
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.routers.common import (
@@ -172,6 +172,13 @@ async def chat_stream(
                 graph_input["target_subtopic_ids"] = body.subtopic_ids
             if body.local_paths is not None:
                 graph_input["local_paths"] = body.local_paths
+        elif session_mode in {"interview", "learn", "revise"}:
+            graph_input["subject_id"] = str(session["subject_id"])
+            raw_targets = load_json(session["targets_json"], [])
+            if body.subtopic_ids is not None:
+                graph_input["target_subtopic_ids"] = body.subtopic_ids
+            elif isinstance(raw_targets, list):
+                graph_input["target_subtopic_ids"] = [str(x) for x in raw_targets if str(x).strip()]
 
     secrets = provider_secrets(provider)
     run = await registry.start_run(

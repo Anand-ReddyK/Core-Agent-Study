@@ -59,6 +59,7 @@ const COMPAT_PRESETS = [
   { label: 'Groq', url: 'https://api.groq.com/openai/v1' },
   { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
   { label: 'Ollama', url: 'http://localhost:11434/v1' },
+  { label: 'Command Code', url: 'https://api.commandcode.ai/provider/v1' },
 ]
 
 const SEARCH_PROVIDER_OPTIONS: Array<{ value: SearchProvider; label: string }> = [

@@ -15,6 +15,17 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (3, "search_settings_fallback_enabled", SCHEMA_V3_SQL),
 )
 
+ACTIVE_SEGMENT_KEY = "active_segment_started_at"
+
+
+def session_is_non_empty_sql(alias: str = "sessions") -> str:
+    """SQL predicate matching sessions with chat turns, active time, or summary."""
+    return (
+        f"(EXISTS (SELECT 1 FROM session_turns st WHERE st.session_id = {alias}.id) "
+        f"OR {alias}.active_seconds > 0 "
+        f"OR COALESCE(TRIM({alias}.summary), '') <> '')"
+    )
+
 if MIGRATIONS[-1][0] != SCHEMA_VERSION:
     raise RuntimeError(
         f"MIGRATIONS latest version ({MIGRATIONS[-1][0]}) does not match SCHEMA_VERSION ({SCHEMA_VERSION})"
@@ -23,6 +34,24 @@ if MIGRATIONS[-1][0] != SCHEMA_VERSION:
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def parse_iso_utc(value: str | None) -> datetime | None:
+    """Parse an ISO-8601 string into a UTC-aware datetime, or None if invalid."""
+    if not value or not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def load_json(raw: str | None, default: Any) -> Any:

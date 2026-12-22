@@ -321,6 +321,7 @@ export interface OnboardingDoneEventData {
   interrupted: boolean
   aborted: boolean
   created_subject_id: string | null
+  duration_ms?: number
 }
 
 export type OnboardingStreamEvent =
@@ -458,6 +459,8 @@ export interface ToolCallSummary {
   input?: unknown
   output?: unknown
   status: 'running' | 'ok' | 'error' | 'aborted'
+  undone?: boolean
+  undone_message?: string | null
 }
 
 export interface ArtifactItem {
@@ -570,6 +573,7 @@ export interface ChatDoneEventData {
   thread_id: string
   interrupted: boolean
   aborted: boolean
+  duration_ms?: number
 }
 
 export interface ChatErrorEventData {
@@ -589,3 +593,239 @@ export type ChatStreamEvent =
   | { type: 'final'; data: ChatFinalEventData }
   | { type: 'done'; data: ChatDoneEventData }
   | { type: 'error'; data: ChatErrorEventData }
+
+export type AssessmentEvidenceContext =
+  | 'diagnostic'
+  | 'formative'
+  | 'immediate_correction'
+  | 'interview'
+  | 'retention'
+
+export type AssessmentKind = 'recall' | 'application' | 'retention'
+export type AssessmentIndependence = 'independent' | 'hinted' | 'assisted'
+export type AssessmentFollowUp = 'handled' | 'partial' | 'missed' | 'not_assessed'
+
+export interface AssessmentProposedFields {
+  score: number
+  context: AssessmentEvidenceContext
+  kind: AssessmentKind
+  independence: AssessmentIndependence
+  unseen_scenario: boolean | null
+  follow_up: AssessmentFollowUp
+  hints: number
+  concept?: string
+  answer_summary?: string
+  rationale?: string
+}
+
+export interface AssessmentConfirmPayload {
+  type: 'assessment_confirmation'
+  subject_id: string
+  subtopic_id: string
+  subtopic_title: string
+  session_id: string
+  proposed: AssessmentProposedFields
+}
+
+export interface AssessmentEvidenceRecord {
+  evidence_id: string
+  subject_id: string
+  subtopic_id: string
+  position: number
+  session_id: string | null
+  timestamp: string
+  score: number
+  kind: AssessmentKind | string
+  context: AssessmentEvidenceContext | string
+  concept: string | null
+  concepts: string[]
+  independence: AssessmentIndependence | string | null
+  unseen_scenario: boolean | null
+  follow_up: AssessmentFollowUp | string | null
+  hints: number
+  answer_summary: string
+  delayed: boolean
+  retention_credit: boolean
+  prepared_eligible: boolean
+}
+
+export interface SubjectMilestoneProgress {
+  id: string
+  label: string
+  description: string
+  position: number
+  default_level: number
+  requires_prepared_evidence: number | null
+  met: number
+  total: number
+  passed: boolean
+}
+
+export type BoardItemAction = 'learn' | 'revise' | 'interview' | 'flashcards' | 'research'
+
+export interface RecommendationBoardItem {
+  id: string
+  subject_id: string
+  subject_title: string
+  subtopic_id?: string
+  subtopic_title?: string
+  action: BoardItemAction | string
+  title: string
+  reason: string
+  urgency: string
+  estimated_minutes?: number
+}
+
+export interface RecommendationBoard {
+  id: number
+  priority_items: RecommendationBoardItem[]
+  nudge_items: RecommendationBoardItem[]
+  coach_note: string
+  updated_at: string | null
+}
+
+export interface CoachSignalsSummary {
+  generated_at: string
+  subjects: Array<Record<string, unknown>>
+  priority_candidates: Array<Record<string, unknown>>
+  nudge_candidates: Array<Record<string, unknown>>
+  totals: {
+    subject_count: number
+    priority_subject_count: number
+    nudge_subject_count: number
+    total_overdue_flashcards: number
+  }
+}
+
+export interface CoachBoardResponse {
+  board: RecommendationBoard
+  signals: CoachSignalsSummary
+}
+
+export interface CoachBoardUpdateRequest {
+  priority_items: RecommendationBoardItem[]
+  nudge_items: RecommendationBoardItem[]
+  coach_note: string
+}
+
+export interface CoachHistoryMessage {
+  id: string
+  role: 'user' | 'assistant' | 'event'
+  content: string
+  thinking?: string | null
+  tool_calls?: ToolCallSummary[]
+  duration_ms?: number | null
+  event_kind?: 'accepted' | 'declined' | 'info'
+}
+
+export interface CoachHistoryResponse {
+  thread_id: string
+  messages: CoachHistoryMessage[]
+  has_pending_interrupt: boolean
+  pending_interrupt: PendingInterrupt | null
+}
+
+export interface RecommendationBoardUpdatePayload {
+  kind: 'recommendation_board_update'
+  proposed_board: Omit<RecommendationBoard, 'updated_at'> & { updated_at?: string | null }
+  current_board?: RecommendationBoard
+  reason?: string
+}
+
+export function isRecommendationBoardUpdate(
+  payload: unknown,
+): payload is RecommendationBoardUpdatePayload {
+  if (!payload || typeof payload !== 'object') return false
+  const rec = payload as Record<string, unknown>
+  return (
+    rec.kind === 'recommendation_board_update' &&
+    Boolean(rec.proposed_board && typeof rec.proposed_board === 'object')
+  )
+}
+
+export interface SessionSummaryOut {
+  id: string
+  session_id: string
+  subject_id: string
+  subtopic_id: string | null
+  covered: string[]
+  understood: string[]
+  struggled: string[]
+  summary_text: string
+  created_at: string
+}
+
+export interface CoachStreamRequest {
+  message: string
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface CoachResumeRequest {
+  value: unknown
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface CoachFinalEventData {
+  thread_id: string
+  board: RecommendationBoard
+  signals: CoachSignalsSummary
+  provider_id: string
+  model_id: string
+}
+
+export type CoachStreamEvent =
+  | { type: 'stage'; data: StageEvent }
+  | { type: 'token'; data: { text: string; thread_id: string } }
+  | { type: 'thinking'; data: { text: string; thread_id: string } }
+  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
+  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
+  | { type: 'interrupt'; data: PendingInterrupt }
+  | { type: 'final'; data: CoachFinalEventData }
+  | {
+      type: 'done'
+      data: {
+        thread_id: string
+        interrupted: boolean
+        aborted: boolean
+        duration_ms?: number
+      }
+    }
+  | { type: 'error'; data: ChatErrorEventData }
+
+export interface TeachingAnchorOut {
+  id: string
+  subject_id: string
+  subtopic_id: string
+  session_id: string | null
+  title: string
+  scenario: string
+  explanation_hook: string
+  mental_model: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TeachingAnchorUpdate {
+  title?: string
+  scenario?: string
+  explanation_hook?: string
+  mental_model?: string
+}
+
+export type StudyToolEntityType =
+  | 'teaching_anchor'
+  | 'note'
+  | 'flashcard'
+  | 'glossary_term'
+
+export interface StudyToolResult {
+  entity_type: StudyToolEntityType
+  entity_id: string | number
+  action: 'created' | 'updated'
+  subject_id: string
+  subtopic_id: string | null
+  previous_state: Record<string, unknown> | null
+  current_state: Record<string, unknown>
+}

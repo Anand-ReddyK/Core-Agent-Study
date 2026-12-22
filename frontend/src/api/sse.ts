@@ -3,6 +3,9 @@ import type {
   ChatResumeRequest,
   ChatStreamEvent,
   ChatStreamRequest,
+  CoachResumeRequest,
+  CoachStreamEvent,
+  CoachStreamRequest,
   OnboardingResumeRequest,
   OnboardingStreamEvent,
   OnboardingStreamRequest,
@@ -209,4 +212,20 @@ export function resumeOnboarding(
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
   return postSse<OnboardingStreamEvent>('/api/onboarding/resume', req, handlers, signal)
+}
+
+export function streamCoach(
+  req: CoachStreamRequest,
+  handlers: SseStreamHandlers<CoachStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<CoachStreamEvent>('/api/coach/stream', req, handlers, signal)
+}
+
+export function resumeCoach(
+  req: CoachResumeRequest,
+  handlers: SseStreamHandlers<CoachStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<CoachStreamEvent>('/api/coach/resume', req, handlers, signal)
 }

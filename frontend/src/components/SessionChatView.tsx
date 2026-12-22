@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Collapsible } from '@base-ui/react/collapsible'
 import {
   AlertTriangle,
-  Brain,
   ChevronRight,
   FileCode2,
   Send,
@@ -29,9 +28,13 @@ import {
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
-import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
+import { SessionActiveTime } from './SessionActiveTime'
+import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
+import { AgentWorkTrace } from './AgentWorkTrace'
+import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
+import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SessionChatViewProps {
@@ -107,6 +110,8 @@ function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
           : item.status === 'aborted'
             ? 'aborted'
             : 'ok',
+    undone: typeof item.undone === 'boolean' ? item.undone : undefined,
+    undone_message: typeof item.undone_message === 'string' ? item.undone_message : undefined,
   }))
 }
 
@@ -149,22 +154,30 @@ function readStages(metadata: Record<string, unknown>): StageEvent[] {
     }))
 }
 
-function ThinkingBlock({ text }: { text: string }) {
-  return (
-    <Collapsible.Root className="rounded-lg border border-slate-200 bg-slate-50/80">
-      <Collapsible.Trigger className="group flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs font-medium text-slate-600 hover:text-slate-900">
-        <ChevronRight className="h-3.5 w-3.5 transition-transform group-data-[panel-open]:rotate-90" />
-        <Brain className="h-3.5 w-3.5 text-indigo-500" />
-        <span>Thinking</span>
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="border-t border-slate-200 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap text-slate-600">
-        {text}
-      </Collapsible.Panel>
-    </Collapsible.Root>
-  )
-}
+function ToolCallCard({
+  tool,
+  subjectId,
+  sessionId,
+  turnId,
+}: {
+  tool: ToolCallSummary
+  subjectId?: string
+  sessionId?: string
+  turnId?: string
+}) {
+  const studyResult = parseStudyToolResult(tool)
+  if (studyResult) {
+    return (
+      <StudyToolCard
+        tool={tool}
+        result={studyResult}
+        fallbackSubjectId={subjectId}
+        sessionId={sessionId}
+        turnId={turnId}
+      />
+    )
+  }
 
-function ToolCallCard({ tool }: { tool: ToolCallSummary }) {
   const statusClass =
     tool.status === 'error'
       ? 'bg-rose-100 text-rose-800'
@@ -231,23 +244,43 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
   )
 }
 
+function readDurationMs(metadata: Record<string, unknown>): number | null {
+  return typeof metadata.duration_ms === 'number' && Number.isFinite(metadata.duration_ms)
+    ? metadata.duration_ms
+    : null
+}
+
 function AssistantMessageBody({
+  subjectId,
+  sessionId,
+  turnId,
   content,
   thinking,
   toolCalls,
   artifacts,
   stages = [],
+  durationMs = null,
+  active = false,
+  currentStage = null,
+  startedAt = null,
   providerId,
   modelId,
   aborted,
   errorCode,
   stoppedAtStage,
 }: {
+  subjectId?: string
+  sessionId?: string
+  turnId?: string
   content: string
   thinking: string | null
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
   stages?: StageEvent[]
+  durationMs?: number | null
+  active?: boolean
+  currentStage?: StageEvent | null
+  startedAt?: string | null
   providerId: string | null
   modelId: string | null
   aborted: boolean
@@ -259,55 +292,70 @@ function AssistantMessageBody({
       ? `${providerId} · ${modelId}`
       : modelId || providerId || null
 
+  const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
+  const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
+
   return (
     <div className="flex min-w-0 justify-start">
       <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-        <span className="font-semibold text-slate-700">Assistant</span>
-        <div className="flex items-center gap-1.5">
-          {aborted && (
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-              {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
-            </span>
-          )}
-          {errorCode && (
-            <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-800">
-              {errorCode}
-            </span>
-          )}
-          {modelBadge && (
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">
-              {modelBadge}
-            </span>
-          )}
+          <span className="font-semibold text-slate-700">Assistant</span>
+          <div className="flex items-center gap-1.5">
+            {aborted && (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
+              </span>
+            )}
+            {errorCode && (
+              <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-800">
+                {errorCode}
+              </span>
+            )}
+            {modelBadge && (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">
+                {modelBadge}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
 
-      {stages.length > 0 && <LiveProgressCard active={false} stages={stages} />}
+        <AgentWorkTrace
+          active={active}
+          thinking={thinking}
+          toolCalls={traceToolCalls}
+          stages={stages}
+          currentStage={currentStage}
+          startedAt={startedAt}
+          durationMs={durationMs}
+        />
 
-      {thinking && <ThinkingBlock text={thinking} />}
+        {studyToolCalls.length > 0 && (
+          <div className="space-y-1.5">
+            {studyToolCalls.map((tool) => (
+              <ToolCallCard
+                key={tool.call_id}
+                tool={tool}
+                subjectId={subjectId}
+                sessionId={sessionId}
+                turnId={turnId}
+              />
+            ))}
+          </div>
+        )}
 
-      {toolCalls.length > 0 && (
-        <div className="space-y-1.5">
-          {toolCalls.map((tool) => (
-            <ToolCallCard key={tool.call_id} tool={tool} />
-          ))}
-        </div>
-      )}
+        {content && (
+          <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
+            <ReactMarkdown>{content}</ReactMarkdown>
+          </div>
+        )}
 
-      {content && (
-        <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
-          <ReactMarkdown>{content}</ReactMarkdown>
-        </div>
-      )}
-
-      {artifacts.length > 0 && (
-        <div className="space-y-2">
-          {artifacts.map((art) => (
-            <ArtifactCard key={art.artifact_id} artifact={art} />
-          ))}
-        </div>
-      )}
+        {artifacts.length > 0 && (
+          <div className="space-y-2">
+            {artifacts.map((art) => (
+              <ArtifactCard key={art.artifact_id} artifact={art} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1168,10 +1216,11 @@ export function SessionChatView({
     Boolean(onOpenSettings) &&
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+  const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' })
+    const el = transcriptRef.current
+    if (el) el.scrollTop = el.scrollHeight
   }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, streaming])
 
   return (
@@ -1205,6 +1254,15 @@ export function SessionChatView({
                   {effectiveStatus === 'closed' ? 'Closed (read-only)' : effectiveStatus}
                 </span>
               )}
+              <SessionActiveTime
+                session={{
+                  ...session,
+                  turn_count: Math.max(turns.length, session.turn_count ?? 0),
+                }}
+                effectiveStatus={effectiveStatus}
+                testId="session-active-duration"
+                className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+              />
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
               <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
@@ -1226,6 +1284,7 @@ export function SessionChatView({
 
       {/* Transcript */}
       <div
+        ref={transcriptRef}
         className={
           fullHeight
             ? 'max-h-[440px] min-h-[240px] min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-4 py-3 md:max-h-none md:min-h-0'
@@ -1253,11 +1312,15 @@ export function SessionChatView({
             ) : (
               <AssistantMessageBody
                 key={turn.id}
+                subjectId={session.subject_id}
+                sessionId={session.id}
+                turnId={turn.id}
                 content={turn.content}
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
                 artifacts={readArtifacts(turn.metadata)}
                 stages={readStages(turn.metadata)}
+                durationMs={readDurationMs(turn.metadata)}
                 providerId={turn.provider_id}
                 modelId={turn.model_id}
                 aborted={Boolean(turn.metadata?.aborted)}
@@ -1276,30 +1339,27 @@ export function SessionChatView({
           )
         )}
 
-        {streaming && (
-          <LiveProgressCard
-            active
+        {(streaming ||
+          (live &&
+            (live.content ||
+              live.thinking ||
+              live.toolCalls.length > 0 ||
+              live.artifacts.length > 0))) && (
+          <AssistantMessageBody
+            subjectId={session.subject_id}
+            content={live?.content ?? ''}
+            thinking={live?.thinking || null}
+            toolCalls={live?.toolCalls ?? []}
+            artifacts={live?.artifacts ?? []}
             stages={live?.stages ?? []}
             currentStage={live?.currentStage ?? null}
             startedAt={runStartedAt}
+            active={streaming}
+            providerId={live?.providerId ?? selectedProviderId}
+            modelId={live?.modelId ?? selectedModelId}
+            aborted={Boolean(live?.aborted)}
           />
         )}
-
-        {live &&
-          (live.content ||
-            live.thinking ||
-            live.toolCalls.length > 0 ||
-            live.artifacts.length > 0) && (
-            <AssistantMessageBody
-              content={live.content}
-              thinking={live.thinking || null}
-              toolCalls={live.toolCalls}
-              artifacts={live.artifacts}
-              providerId={live.providerId}
-              modelId={live.modelId}
-              aborted={live.aborted}
-            />
-          )}
 
         {!streaming &&
           !pendingInterrupt &&
@@ -1341,6 +1401,12 @@ export function SessionChatView({
                 onOpenSettings ? () => onOpenSettings('search') : undefined
               }
             />
+          ) : isAssessmentConfirmation(pendingInterrupt.payload) ? (
+            <AssessmentConfirmCard
+              payload={pendingInterrupt.payload}
+              busy={streaming}
+              onResume={(val) => void resumeWithValue(val)}
+            />
           ) : (
             <form
               onSubmit={(e) => void handleResumeInterrupt(e)}
@@ -1372,7 +1438,6 @@ export function SessionChatView({
               </div>
             </form>
           ))}
-        <div ref={transcriptEndRef} />
       </div>
 
       {/* Inline error banner */}

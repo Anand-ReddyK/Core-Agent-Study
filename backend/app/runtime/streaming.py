@@ -8,13 +8,14 @@ from contextlib import closing
 from datetime import date, datetime
 import json
 from pathlib import Path
+import time
 from typing import Any
 import uuid
 
 import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
 
-from app.db import connect_db, utc_now_iso
+from app.db import ACTIVE_SEGMENT_KEY, connect_db, load_json, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
 from app.runtime._llm_json import extract_text_content
@@ -391,6 +392,30 @@ def append_session_turn(
                     created_at,
                 ),
             )
+            if next_pos == 0:
+                srow = con.execute(
+                    "SELECT status, data_json FROM sessions WHERE id = ?",
+                    (session_id,),
+                ).fetchone()
+                if srow is not None and str(srow["status"]) == "active":
+                    data = load_json(srow["data_json"], {})
+                    if not isinstance(data, dict):
+                        data = {}
+                    data.setdefault(ACTIVE_SEGMENT_KEY, created_at)
+                    con.execute(
+                        "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(data, ensure_ascii=False), created_at, session_id),
+                    )
+                else:
+                    con.execute(
+                        "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                        (created_at, session_id),
+                    )
+            else:
+                con.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                    (created_at, session_id),
+                )
             con.commit()
         except Exception:
             if con.in_transaction:
@@ -481,6 +506,7 @@ async def stream_graph_events(
     stage_index_by_key: dict[str, int] = {}
     current_stage: dict[str, Any] | None = None
     streamed_run_ids: set[str] = set()
+    stream_started_mono = time.monotonic()
 
     pre_msg_count = 0
     try:
@@ -528,7 +554,9 @@ async def stream_graph_events(
         return current_stage or (stages[-1] if stages else None)
 
     def _build_metadata(**extra: Any) -> dict[str, Any]:
-        meta: dict[str, Any] = {}
+        meta: dict[str, Any] = {
+            "duration_ms": max(0, int((time.monotonic() - stream_started_mono) * 1000)),
+        }
         if artifacts:
             meta["artifacts"] = artifacts
         if stages:
@@ -574,6 +602,7 @@ async def stream_graph_events(
             "thread_id": thread_id,
             "interrupted": interrupted,
             "aborted": aborted,
+            "duration_ms": max(0, int((time.monotonic() - stream_started_mono) * 1000)),
         }
         if session_id is not None:
             payload["session_id"] = session_id

@@ -1,4 +1,8 @@
 import type {
+  AssessmentEvidenceRecord,
+  CoachBoardResponse,
+  CoachBoardUpdateRequest,
+  CoachHistoryResponse,
   KnowledgePackDetailResponse,
   KnowledgePackDraft,
   KnowledgePackListResponse,
@@ -17,7 +21,11 @@ import type {
   SearchTestRequest,
   SearchTestResult,
   SessionStopResponse,
+  SessionSummaryOut,
   SessionTurnsResponse,
+  SubjectMilestoneProgress,
+  TeachingAnchorOut,
+  TeachingAnchorUpdate,
 } from './runtimeTypes'
 import type {
   CurriculumTreeResponse,
@@ -366,6 +374,30 @@ export const api = {
     },
   },
 
+  teachingAnchors: {
+    update(
+      subjectId: string,
+      anchorId: string,
+      payload: TeachingAnchorUpdate,
+    ): Promise<TeachingAnchorOut> {
+      return request<TeachingAnchorOut>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors/${enc(anchorId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, anchorId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors/${enc(anchorId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
+    },
+  },
+
   sources: {
     list(subjectId: string, signal?: AbortSignal): Promise<SourceResponse[]> {
       return request<SourceResponse[]>(`/api/subjects/${enc(subjectId)}/sources`, { signal })
@@ -434,10 +466,13 @@ export const api = {
         method: 'POST',
       })
     },
-    close(sessionId: string): Promise<SessionResponse> {
-      return request<SessionResponse>(`/api/sessions/${enc(sessionId)}/close`, {
-        method: 'POST',
-      })
+    close(sessionId: string): Promise<SessionResponse & { session_summary?: SessionSummaryOut | null }> {
+      return request<SessionResponse & { session_summary?: SessionSummaryOut | null }>(
+        `/api/sessions/${enc(sessionId)}/close`,
+        {
+          method: 'POST',
+        },
+      )
     },
     stop(sessionId: string): Promise<SessionStopResponse> {
       return request<SessionStopResponse>(`/api/sessions/${enc(sessionId)}/stop`, {
@@ -448,6 +483,20 @@ export const api = {
       return request<SessionTurnsResponse>(`/api/sessions/${enc(sessionId)}/turns`, {
         signal,
       })
+    },
+    updateToolCall(
+      sessionId: string,
+      turnId: string,
+      callId: string,
+      payload: { undone: boolean; undone_message?: string | null },
+    ): Promise<Record<string, unknown>> {
+      return request<Record<string, unknown>>(
+        `/api/sessions/${enc(sessionId)}/turns/${enc(turnId)}/tool-calls/${enc(callId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
     },
   },
 
@@ -587,6 +636,54 @@ export const api = {
   onboarding: {
     getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
       return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
+    },
+  },
+
+  getSubjectEvidence(
+    subjectId: string,
+    subtopicId?: string,
+    signal?: AbortSignal,
+  ): Promise<AssessmentEvidenceRecord[]> {
+    const qs = subtopicId ? `?subtopic_id=${enc(subtopicId)}` : ''
+    return request<AssessmentEvidenceRecord[]>(
+      `/api/subjects/${enc(subjectId)}/evidence${qs}`,
+      { signal },
+    )
+  },
+
+  getSubjectMilestones(
+    subjectId: string,
+    signal?: AbortSignal,
+  ): Promise<SubjectMilestoneProgress[]> {
+    return request<SubjectMilestoneProgress[]>(
+      `/api/subjects/${enc(subjectId)}/milestones`,
+      { signal },
+    )
+  },
+
+  coach: {
+    getBoard(signal?: AbortSignal): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/board', { signal })
+    },
+    updateBoard(payload: CoachBoardUpdateRequest): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/board', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+    refresh(constraintNote = ''): Promise<CoachBoardResponse> {
+      return request<CoachBoardResponse>('/api/coach/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ constraint_note: constraintNote }),
+      })
+    },
+    getHistory(signal?: AbortSignal): Promise<CoachHistoryResponse> {
+      return request<CoachHistoryResponse>('/api/coach/history', { signal })
+    },
+    reset(): Promise<CoachHistoryResponse> {
+      return request<CoachHistoryResponse>('/api/coach/reset', {
+        method: 'POST',
+      })
     },
   },
 }

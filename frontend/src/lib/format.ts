@@ -7,6 +7,29 @@ export function slugify(input: string): string {
     .slice(0, 64)
 }
 
+export function isEmptySession(session: {
+  turn_count?: number
+  active_seconds?: number
+  summary?: string | null
+  is_running?: boolean
+}): boolean {
+  if (session.is_running) return false
+  if ((session.turn_count ?? 0) > 0) return false
+  if ((session.active_seconds ?? 0) > 0) return false
+  if (session.summary && session.summary.trim().length > 0) return false
+  return true
+}
+
+export function formatSessionDuration(totalSeconds: number | null | undefined): string {
+  const secs = Math.max(0, Math.floor(totalSeconds ?? 0))
+  if (secs < 60) return `${secs}s`
+  const hours = Math.floor(secs / 3600)
+  const mins = Math.floor((secs % 3600) / 60)
+  const remSecs = secs % 60
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  return remSecs > 0 && mins < 10 ? `${mins}m ${remSecs}s` : `${mins}m`
+}
+
 export function formatRelativeDate(iso: string | null | undefined): string {
   if (!iso) return 'No activity yet'
   const date = new Date(iso)

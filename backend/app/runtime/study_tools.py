@@ -1,0 +1,636 @@
+"""Shared direct-Python LangGraph study tools with structured undo/edit metadata."""
+
+from __future__ import annotations
+
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from typing import Annotated, Any
+import uuid
+
+from langchain_core.tools import tool
+from langgraph.prebuilt import InjectedState
+from langgraph.types import interrupt
+
+from app.db import connect_db, load_json, utc_now_iso
+from app.domain.evidence import record_assessment_evidence
+from app.domain.topic_context import load_topic_context
+from app.errors import ApiProblem
+from app.routers.common import canonical_term_key, replace_list_rows
+
+
+def format_milestone_lines(milestones: list[Any]) -> str:
+    """Render Subject mastery milestone definitions as bullet lines for agent prompts."""
+    lines = [
+        f"- {m.get('label') or m.get('id')} (target level {m.get('default_level', 2)}/4)"
+        + (f": {m['description']}" if m.get("description") else "")
+        for m in milestones
+        if isinstance(m, dict)
+    ]
+    return "\n".join(lines) if lines else "- No explicit milestones configured."
+
+
+def resolve_session_subject_and_targets(
+    con: sqlite3.Connection,
+    subject_id: str,
+    target_subtopic_ids: list[str] | None,
+    session_id: str,
+) -> tuple[str, list[str]]:
+    """Resolve (subject_id, target_subtopic_ids) from state or the sessions row."""
+    resolved_subject_id = (subject_id or "").strip()
+    resolved_targets = [str(t).strip() for t in (target_subtopic_ids or []) if str(t).strip()]
+
+    if session_id and (not resolved_subject_id or not resolved_targets):
+        srow = con.execute(
+            "SELECT subject_id, targets_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if srow is not None:
+            if not resolved_subject_id:
+                resolved_subject_id = str(srow["subject_id"])
+            if not resolved_targets:
+                raw_targets = load_json(srow["targets_json"], [])
+                if isinstance(raw_targets, list):
+                    resolved_targets = [str(t).strip() for t in raw_targets if str(t).strip()]
+
+    return resolved_subject_id, resolved_targets
+
+
+def propose_and_record_assessment(
+    db_path: Path,
+    *,
+    subtopic_id: str,
+    score: float,
+    context: str = "interview",
+    kind: str = "application",
+    independence: str = "independent",
+    unseen_scenario: bool = True,
+    follow_up: str = "handled",
+    hints: int = 0,
+    concept: str = "",
+    answer_summary: str = "",
+    rationale: str = "",
+    subject_id: str = "",
+    session_id: str = "",
+    state: dict[str, Any] | None = None,
+) -> str:
+    """Shared interrupt-gated assessment evidence helper for learn, revise, and interview."""
+    state_dict = state or {}
+    with closing(connect_db(db_path)) as con:
+        resolved_subject_id = subject_id.strip() or str(state_dict.get("subject_id") or "").strip()
+        resolved_session_id = session_id.strip() or str(state_dict.get("session_id") or "").strip() or None
+        if resolved_subject_id:
+            sub_row = con.execute(
+                "SELECT id, subject_id, title FROM subtopics WHERE id = ? AND subject_id = ?",
+                (subtopic_id, resolved_subject_id),
+            ).fetchone()
+        else:
+            sub_row = con.execute(
+                "SELECT id, subject_id, title FROM subtopics WHERE id = ?",
+                (subtopic_id,),
+            ).fetchone()
+        if sub_row is None:
+            return json.dumps({"error": f"Subtopic '{subtopic_id}' not found."})
+        resolved_subject_id = str(sub_row["subject_id"])
+        subtopic_title = str(sub_row["title"])
+
+    proposed: dict[str, Any] = {
+        "score": float(score),
+        "context": context,
+        "kind": kind,
+        "independence": independence,
+        "unseen_scenario": bool(unseen_scenario),
+        "follow_up": follow_up,
+        "hints": int(hints),
+        "concept": concept.strip(),
+        "answer_summary": answer_summary,
+        "rationale": rationale,
+    }
+
+    decision = interrupt(
+        {
+            "type": "assessment_confirmation",
+            "subject_id": resolved_subject_id,
+            "subtopic_id": subtopic_id,
+            "subtopic_title": subtopic_title,
+            "session_id": resolved_session_id or "",
+            "proposed": proposed,
+        }
+    )
+
+    if isinstance(decision, dict):
+        if decision.get("action") == "skip" or decision.get("approved") is False:
+            return json.dumps(
+                {
+                    "status": "skipped",
+                    "subtopic_id": subtopic_id,
+                    "message": "Assessment skipped by learner; nothing was recorded.",
+                }
+            )
+        final_score = decision.get("score", proposed["score"])
+        final_context = decision.get("context", proposed["context"])
+        final_kind = decision.get("kind", proposed["kind"])
+        final_independence = decision.get("independence", proposed["independence"])
+        final_unseen = decision.get("unseen_scenario", proposed["unseen_scenario"])
+        final_follow_up = decision.get("follow_up", proposed["follow_up"])
+        final_hints = int(decision.get("hints", proposed["hints"]))
+        final_concept = decision.get("concept", proposed["concept"])
+        final_summary = decision.get("answer_summary", proposed["answer_summary"])
+        final_session_id = decision.get("session_id") or resolved_session_id
+    else:
+        final_score = proposed["score"]
+        final_context = proposed["context"]
+        final_kind = proposed["kind"]
+        final_independence = proposed["independence"]
+        final_unseen = proposed["unseen_scenario"]
+        final_follow_up = proposed["follow_up"]
+        final_hints = proposed["hints"]
+        final_concept = proposed["concept"]
+        final_summary = proposed["answer_summary"]
+        final_session_id = resolved_session_id
+
+    with closing(connect_db(db_path)) as con:
+        try:
+            result = record_assessment_evidence(
+                con,
+                subject_id=resolved_subject_id,
+                subtopic_id=subtopic_id,
+                score=float(final_score),
+                context=str(final_context),
+                kind=str(final_kind),
+                independence=str(final_independence),
+                unseen_scenario=final_unseen,
+                follow_up=str(final_follow_up),
+                hints=final_hints,
+                concept=str(final_concept) if final_concept else None,
+                answer_summary=str(final_summary),
+                session_id=final_session_id,
+            )
+        except ValueError as exc:
+            return json.dumps({"status": "error", "error": str(exc)})
+
+    return json.dumps({"status": "recorded", **result})
+
+
+def _normalize_avoid_items(avoid: list[Any] | None) -> list[dict[str, str]]:
+    if not avoid:
+        return []
+    normalized: list[dict[str, str]] = []
+    for item in avoid:
+        if isinstance(item, dict):
+            term = str(item.get("term") or "").strip()
+            if term:
+                normalized.append({"term": term, "why": str(item.get("why") or "")})
+        elif isinstance(item, str) and item.strip():
+            normalized.append({"term": item.strip(), "why": ""})
+    return normalized
+
+
+def _resolve_subject_id(con: sqlite3.Connection, state: dict[str, Any]) -> str:
+    subject_id = str(state.get("subject_id") or "").strip()
+    if subject_id:
+        return subject_id
+    session_id = str(state.get("session_id") or "").strip()
+    if session_id:
+        row = con.execute("SELECT subject_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is not None:
+            return str(row["subject_id"])
+    return ""
+
+
+def _resolve_optional_session_id(
+    con: sqlite3.Connection,
+    subject_id: str,
+    state: dict[str, Any],
+) -> str | None:
+    session_id = str(state.get("session_id") or "").strip()
+    if not session_id:
+        return None
+    row = con.execute(
+        "SELECT id FROM sessions WHERE id = ? AND subject_id = ?",
+        (session_id, subject_id),
+    ).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def build_study_tools(db_path: Path) -> list[Any]:
+    """Create direct-Python LangGraph study tools bound to db_path."""
+
+    @tool
+    def get_topic_context(
+        subtopic_id: str,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Load the deterministic Topic Context for a subtopic in the active subject."""
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            try:
+                ctx = load_topic_context(con, subject_id, subtopic_id)
+            except ApiProblem as exc:
+                return json.dumps({"error": exc.message, "code": exc.code})
+            return json.dumps(ctx.to_dict(), ensure_ascii=False)
+
+    @tool
+    def save_teaching_anchor(
+        subtopic_id: str,
+        title: str,
+        scenario: str = "",
+        explanation_hook: str = "",
+        mental_model: str = "",
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Persist a concrete Teaching Anchor (example/analogy/mental model) for future revision."""
+        clean_title = (title or "").strip()
+        if not clean_title:
+            return json.dumps({"error": "Teaching anchor title is required."})
+        now_iso = utc_now_iso()
+        anchor_id = f"anc-{uuid.uuid4().hex[:12]}"
+        with closing(connect_db(db_path)) as con:
+            with con:
+                subject_id = _resolve_subject_id(con, state)
+                sub_row = con.execute(
+                    "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                    (subtopic_id, subject_id),
+                ).fetchone()
+                if sub_row is None:
+                    return json.dumps(
+                        {"error": f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'."}
+                    )
+                session_id = _resolve_optional_session_id(con, subject_id, state)
+                con.execute(
+                    """
+                    INSERT INTO teaching_anchors (
+                        id, subject_id, subtopic_id, session_id,
+                        title, scenario, explanation_hook, mental_model,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        anchor_id,
+                        subject_id,
+                        subtopic_id,
+                        session_id,
+                        clean_title,
+                        scenario,
+                        explanation_hook,
+                        mental_model,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+        return json.dumps(
+            {
+                "entity_type": "teaching_anchor",
+                "entity_id": anchor_id,
+                "action": "created",
+                "subject_id": subject_id,
+                "subtopic_id": subtopic_id,
+                "previous_state": None,
+                "current_state": {
+                    "id": anchor_id,
+                    "title": clean_title,
+                    "scenario": scenario,
+                    "explanation_hook": explanation_hook,
+                    "mental_model": mental_model,
+                    "subtopic_id": subtopic_id,
+                    "session_id": session_id,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    @tool
+    def upsert_note(
+        subtopic_id: str,
+        title: str,
+        content_markdown: str,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create or update the concise markdown note for a subtopic, returning undo metadata."""
+        now_iso = utc_now_iso()
+        with closing(connect_db(db_path)) as con:
+            with con:
+                subject_id = _resolve_subject_id(con, state)
+                sub_row = con.execute(
+                    "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                    (subtopic_id, subject_id),
+                ).fetchone()
+                if sub_row is None:
+                    return json.dumps(
+                        {"error": f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'."}
+                    )
+                existing = con.execute(
+                    "SELECT id, title, content_markdown FROM notes WHERE subject_id = ? AND subtopic_id = ?",
+                    (subject_id, subtopic_id),
+                ).fetchone()
+                previous_state: dict[str, Any] | None = None
+                action = "created"
+                note_id = f"note-{uuid.uuid4().hex[:12]}"
+                if existing is not None:
+                    action = "updated"
+                    note_id = str(existing["id"])
+                    previous_state = {
+                        "title": str(existing["title"] or ""),
+                        "content_markdown": str(existing["content_markdown"] or ""),
+                    }
+                    con.execute(
+                        """
+                        UPDATE notes
+                        SET title = ?, content_markdown = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (title, content_markdown, now_iso, note_id),
+                    )
+                else:
+                    con.execute(
+                        """
+                        INSERT INTO notes (
+                            id, subject_id, subtopic_id, title, content_markdown, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (note_id, subject_id, subtopic_id, title, content_markdown, now_iso, now_iso),
+                    )
+        return json.dumps(
+            {
+                "entity_type": "note",
+                "entity_id": note_id,
+                "action": action,
+                "subject_id": subject_id,
+                "subtopic_id": subtopic_id,
+                "previous_state": previous_state,
+                "current_state": {
+                    "id": note_id,
+                    "title": title,
+                    "content_markdown": content_markdown,
+                    "subtopic_id": subtopic_id,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    @tool
+    def create_flashcard(
+        front: str,
+        back: str,
+        subtopic_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create a flashcard due immediately with default interval_days=1 and streak=0."""
+        now_iso = utc_now_iso()
+        card_id = f"card-{uuid.uuid4().hex[:12]}"
+        clean_subtopic = (subtopic_id or "").strip() or None
+        with closing(connect_db(db_path)) as con:
+            with con:
+                subject_id = _resolve_subject_id(con, state)
+                if not subject_id:
+                    return json.dumps({"error": "No active subject_id available."})
+                if clean_subtopic is not None:
+                    sub_row = con.execute(
+                        "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                        (clean_subtopic, subject_id),
+                    ).fetchone()
+                    if sub_row is None:
+                        return json.dumps(
+                            {"error": f"Subtopic '{clean_subtopic}' not found in subject '{subject_id}'."}
+                        )
+                con.execute(
+                    """
+                    INSERT INTO flashcards (
+                        id, subject_id, subtopic_id, front, back,
+                        interval_days, streak, due_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?)
+                    """,
+                    (card_id, subject_id, clean_subtopic, front, back, now_iso, now_iso, now_iso),
+                )
+        return json.dumps(
+            {
+                "entity_type": "flashcard",
+                "entity_id": card_id,
+                "action": "created",
+                "subject_id": subject_id,
+                "subtopic_id": clean_subtopic,
+                "previous_state": None,
+                "current_state": {
+                    "id": card_id,
+                    "front": front,
+                    "back": back,
+                    "subtopic_id": clean_subtopic,
+                    "interval_days": 1,
+                    "streak": 0,
+                    "due_at": now_iso,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    @tool
+    def add_glossary_term(
+        term: str,
+        definition: str,
+        tier: str = "must-know",
+        aliases: list[str] | None = None,
+        avoid: list[dict[str, str]] | list[str] | None = None,
+        subtopic_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create or update a subject-scoped glossary term, returning undo metadata."""
+        clean_term = (term or "").strip()
+        if not clean_term:
+            return json.dumps({"error": "Glossary term is required."})
+        clean_tier = tier if tier in {"must-know", "recognise", "incidental"} else "must-know"
+        term_key = canonical_term_key(clean_term)
+        now_iso = utc_now_iso()
+        clean_subtopic = (subtopic_id or "").strip() or None
+        normalized_avoid = _normalize_avoid_items(avoid) if avoid is not None else None
+
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    """
+                    INSERT INTO glossaries (subject_id, schema_version, updated_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(subject_id) DO UPDATE SET updated_at = excluded.updated_at
+                    """,
+                    (subject_id, now_iso),
+                )
+                existing = con.execute(
+                    "SELECT * FROM glossary_terms WHERE subject_id = ? AND term_key = ?",
+                    (subject_id, term_key),
+                ).fetchone()
+
+                if clean_subtopic is None:
+                    targets = state.get("target_subtopic_ids") or []
+                    if isinstance(targets, list) and len(targets) == 1:
+                        clean_subtopic = str(targets[0]).strip() or None
+
+                if existing is not None:
+                    term_id = int(existing["id"])
+                    prev_aliases = [
+                        str(r["alias"])
+                        for r in con.execute(
+                            "SELECT alias FROM glossary_aliases WHERE term_id = ? ORDER BY position ASC",
+                            (term_id,),
+                        ).fetchall()
+                    ]
+                    prev_avoid = [
+                        {"term": str(r["term"]), "why": str(r["why"] or "")}
+                        for r in con.execute(
+                            "SELECT term, why FROM glossary_avoid WHERE term_id = ? ORDER BY position ASC",
+                            (term_id,),
+                        ).fetchall()
+                    ]
+                    previous_state: dict[str, Any] | None = {
+                        "term": str(existing["term"]),
+                        "definition": str(existing["definition"]),
+                        "tier": str(existing["tier"]),
+                        "aliases": prev_aliases,
+                        "avoid": prev_avoid,
+                    }
+                    action = "updated"
+                    con.execute(
+                        """
+                        UPDATE glossary_terms
+                        SET term = ?, definition = ?, tier = ?, updated_at = ?
+                        WHERE id = ? AND subject_id = ?
+                        """,
+                        (clean_term, definition, clean_tier, now_iso, term_id, subject_id),
+                    )
+                    next_aliases = list(aliases) if aliases is not None else prev_aliases
+                    next_avoid = normalized_avoid if normalized_avoid is not None else prev_avoid
+                    if aliases is not None:
+                        replace_list_rows(con, "glossary_aliases", "term_id", term_id, "alias", next_aliases)
+                    if normalized_avoid is not None:
+                        con.execute("DELETE FROM glossary_avoid WHERE term_id = ?", (term_id,))
+                        con.executemany(
+                            "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, ?, ?, ?)",
+                            [(term_id, idx, a["term"], a["why"]) for idx, a in enumerate(next_avoid)],
+                        )
+                    if clean_subtopic is None and existing["introduced_subtopic_id"] is not None:
+                        clean_subtopic = str(existing["introduced_subtopic_id"])
+                else:
+                    previous_state = None
+                    action = "created"
+                    session_id = _resolve_optional_session_id(con, subject_id, state)
+                    intro_sub = clean_subtopic
+                    if intro_sub is not None:
+                        exists_sub = con.execute(
+                            "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                            (intro_sub, subject_id),
+                        ).fetchone()
+                        if exists_sub is None:
+                            intro_sub = None
+                    next_pos = int(
+                        con.execute(
+                            "SELECT COALESCE(MAX(position), -1) + 1 FROM glossary_terms WHERE subject_id = ?",
+                            (subject_id,),
+                        ).fetchone()[0]
+                    )
+                    cur = con.execute(
+                        """
+                        INSERT INTO glossary_terms (
+                            subject_id, position, term_key, term, definition, tier,
+                            introduced_subtopic_id, introduced_session_id, introduced_timestamp,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            subject_id,
+                            next_pos,
+                            term_key,
+                            clean_term,
+                            definition,
+                            clean_tier,
+                            intro_sub,
+                            session_id,
+                            now_iso if session_id else None,
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                    term_id = int(cur.lastrowid)
+                    next_aliases = list(aliases) if aliases is not None else []
+                    next_avoid = normalized_avoid if normalized_avoid is not None else []
+                    if next_aliases:
+                        replace_list_rows(con, "glossary_aliases", "term_id", term_id, "alias", next_aliases)
+                    if next_avoid:
+                        con.executemany(
+                            "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, ?, ?, ?)",
+                            [(term_id, idx, a["term"], a["why"]) for idx, a in enumerate(next_avoid)],
+                        )
+                    clean_subtopic = intro_sub
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+
+        return json.dumps(
+            {
+                "entity_type": "glossary_term",
+                "entity_id": term_id,
+                "action": action,
+                "subject_id": subject_id,
+                "subtopic_id": clean_subtopic,
+                "previous_state": previous_state,
+                "current_state": {
+                    "id": term_id,
+                    "term": clean_term,
+                    "definition": definition,
+                    "tier": clean_tier,
+                    "aliases": next_aliases,
+                    "avoid": next_avoid,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    @tool
+    def record_assessment(
+        subtopic_id: str,
+        score: float,
+        context: str = "interview",
+        kind: str = "application",
+        independence: str = "independent",
+        unseen_scenario: bool = True,
+        follow_up: str = "handled",
+        hints: int = 0,
+        concept: str = "",
+        answer_summary: str = "",
+        rationale: str = "",
+        subject_id: str = "",
+        session_id: str = "",
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Propose an assessment evidence record; pauses via interrupt() for learner confirmation."""
+        return propose_and_record_assessment(
+            db_path,
+            subtopic_id=subtopic_id,
+            score=score,
+            context=context,
+            kind=kind,
+            independence=independence,
+            unseen_scenario=unseen_scenario,
+            follow_up=follow_up,
+            hints=hints,
+            concept=concept,
+            answer_summary=answer_summary,
+            rationale=rationale,
+            subject_id=subject_id,
+            session_id=session_id,
+            state=state,
+        )
+
+    return [
+        get_topic_context,
+        save_teaching_anchor,
+        upsert_note,
+        create_flashcard,
+        add_glossary_term,
+        record_assessment,
+    ]
