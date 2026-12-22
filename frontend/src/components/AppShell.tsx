@@ -8,6 +8,7 @@ import {
   Layers,
   Pause,
   Play,
+  Settings,
   Square,
 } from 'lucide-react'
 import type { HealthResponse, SessionResponse, SubjectResponse } from '../api/types'
@@ -27,6 +28,7 @@ interface AppShellProps {
   onPauseSession: (sessionId: string) => void
   onResumeSession: (sessionId: string) => void
   onCloseSession: (sessionId: string) => void
+  onOpenSettings: () => void
   children: ReactNode
 }
 
@@ -43,6 +45,7 @@ export function AppShell({
   onPauseSession,
   onResumeSession,
   onCloseSession,
+  onOpenSettings,
   children,
 }: AppShellProps) {
   const isHealthy = health?.status === 'ok'
@@ -241,6 +244,16 @@ export function AppShell({
                 {healthError ? 'Offline' : isHealthy ? 'Ready' : 'Checking'}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Settings"
+              title="Settings"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </header>

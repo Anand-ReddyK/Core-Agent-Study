@@ -39,6 +39,8 @@ interface SubjectWorkspaceProps {
   sources: SourceResponse[]
   sessions: SessionResponse[]
   loading: boolean
+  providersVersion?: number
+  onOpenSettings?: () => void
   onRefreshWorkspace: () => Promise<void>
   onSubjectUpdated: (subject: SubjectResponse) => void
   onSubjectDeleted: (subjectId: string) => void
@@ -55,6 +57,8 @@ export function SubjectWorkspace({
   sources,
   sessions,
   loading,
+  providersVersion,
+  onOpenSettings,
   onRefreshWorkspace,
   onSubjectUpdated,
   onSubjectDeleted,
@@ -120,7 +124,7 @@ export function SubjectWorkspace({
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
             <Settings className="h-4 w-4 text-slate-500" />
-            Settings
+            Subject Settings
           </button>
         </div>
       </section>
@@ -212,6 +216,8 @@ export function SubjectWorkspace({
           <SessionsTab
             subject={subject}
             sessions={sessions}
+            providersVersion={providersVersion}
+            onOpenSettings={onOpenSettings}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>
