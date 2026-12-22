@@ -590,6 +590,73 @@ export type ChatStreamEvent =
   | { type: 'done'; data: ChatDoneEventData }
   | { type: 'error'; data: ChatErrorEventData }
 
+export type AssessmentEvidenceContext =
+  | 'diagnostic'
+  | 'formative'
+  | 'immediate_correction'
+  | 'interview'
+  | 'retention'
+
+export type AssessmentKind = 'recall' | 'application' | 'retention'
+export type AssessmentIndependence = 'independent' | 'hinted' | 'assisted'
+export type AssessmentFollowUp = 'handled' | 'partial' | 'missed' | 'not_assessed'
+
+export interface AssessmentProposedFields {
+  score: number
+  context: AssessmentEvidenceContext
+  kind: AssessmentKind
+  independence: AssessmentIndependence
+  unseen_scenario: boolean | null
+  follow_up: AssessmentFollowUp
+  hints: number
+  concept?: string
+  answer_summary?: string
+  rationale?: string
+}
+
+export interface AssessmentConfirmPayload {
+  type: 'assessment_confirmation'
+  subject_id: string
+  subtopic_id: string
+  subtopic_title: string
+  session_id: string
+  proposed: AssessmentProposedFields
+}
+
+export interface AssessmentEvidenceRecord {
+  evidence_id: string
+  subject_id: string
+  subtopic_id: string
+  position: number
+  session_id: string | null
+  timestamp: string
+  score: number
+  kind: AssessmentKind | string
+  context: AssessmentEvidenceContext | string
+  concept: string | null
+  concepts: string[]
+  independence: AssessmentIndependence | string | null
+  unseen_scenario: boolean | null
+  follow_up: AssessmentFollowUp | string | null
+  hints: number
+  answer_summary: string
+  delayed: boolean
+  retention_credit: boolean
+  prepared_eligible: boolean
+}
+
+export interface SubjectMilestoneProgress {
+  id: string
+  label: string
+  description: string
+  position: number
+  default_level: number
+  requires_prepared_evidence: number | null
+  met: number
+  total: number
+  passed: boolean
+}
+
 export type BoardItemAction = 'learn' | 'revise' | 'interview' | 'flashcards' | 'research'
 
 export interface RecommendationBoardItem {

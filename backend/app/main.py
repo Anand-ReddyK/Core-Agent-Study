@@ -17,6 +17,7 @@ from app.routers import (
     coach,
     continuity,
     curriculum,
+    evidence,
     flashcards,
     glossaries,
     knowledge_packs,
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(glossaries.router)
     app.include_router(sources.router)
     app.include_router(knowledge_packs.router)
+    app.include_router(evidence.router)
     app.include_router(sessions.router)
     app.include_router(continuity.router)
     app.include_router(providers.router)

@@ -29,6 +29,7 @@ import {
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
+import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
 import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
@@ -1340,6 +1341,12 @@ export function SessionChatView({
               onOpenSearchSettings={
                 onOpenSettings ? () => onOpenSettings('search') : undefined
               }
+            />
+          ) : isAssessmentConfirmation(pendingInterrupt.payload) ? (
+            <AssessmentConfirmCard
+              payload={pendingInterrupt.payload}
+              busy={streaming}
+              onResume={(val) => void resumeWithValue(val)}
             />
           ) : (
             <form

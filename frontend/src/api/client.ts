@@ -1,4 +1,5 @@
 import type {
+  AssessmentEvidenceRecord,
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
@@ -21,6 +22,7 @@ import type {
   SearchTestResult,
   SessionStopResponse,
   SessionTurnsResponse,
+  SubjectMilestoneProgress,
 } from './runtimeTypes'
 import type {
   CurriculumTreeResponse,
@@ -591,6 +593,28 @@ export const api = {
     getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
       return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
     },
+  },
+
+  getSubjectEvidence(
+    subjectId: string,
+    subtopicId?: string,
+    signal?: AbortSignal,
+  ): Promise<AssessmentEvidenceRecord[]> {
+    const qs = subtopicId ? `?subtopic_id=${enc(subtopicId)}` : ''
+    return request<AssessmentEvidenceRecord[]>(
+      `/api/subjects/${enc(subjectId)}/evidence${qs}`,
+      { signal },
+    )
+  },
+
+  getSubjectMilestones(
+    subjectId: string,
+    signal?: AbortSignal,
+  ): Promise<SubjectMilestoneProgress[]> {
+    return request<SubjectMilestoneProgress[]>(
+      `/api/subjects/${enc(subjectId)}/milestones`,
+      { signal },
+    )
   },
 
   coach: {
