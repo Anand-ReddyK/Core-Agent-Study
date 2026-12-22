@@ -41,6 +41,7 @@ interface SubjectWorkspaceProps {
   loading: boolean
   providersVersion?: number
   onOpenSettings?: () => void
+  onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
   onSubjectUpdated: (subject: SubjectResponse) => void
   onSubjectDeleted: (subjectId: string) => void
@@ -59,6 +60,7 @@ export function SubjectWorkspace({
   loading,
   providersVersion,
   onOpenSettings,
+  onSessionUpdated,
   onRefreshWorkspace,
   onSubjectUpdated,
   onSubjectDeleted,
@@ -218,6 +220,7 @@ export function SubjectWorkspace({
             sessions={sessions}
             providersVersion={providersVersion}
             onOpenSettings={onOpenSettings}
+            onSessionUpdated={onSessionUpdated}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>

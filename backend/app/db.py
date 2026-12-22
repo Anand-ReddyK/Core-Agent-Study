@@ -2,19 +2,39 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
+from typing import Any
 
-from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL
+from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_VERSION
 
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "initial_multi_subject_schema", SCHEMA_V1_SQL),
     (2, "multi_provider_and_search_settings", SCHEMA_V2_SQL),
 )
 
+if MIGRATIONS[-1][0] != SCHEMA_VERSION:
+    raise RuntimeError(
+        f"MIGRATIONS latest version ({MIGRATIONS[-1][0]}) does not match SCHEMA_VERSION ({SCHEMA_VERSION})"
+    )
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def load_json(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return default
+
+
+def dump_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def connect_db(db_path: Path) -> sqlite3.Connection:

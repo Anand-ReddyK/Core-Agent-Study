@@ -702,4 +702,261 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
     expect(alert).toHaveTextContent(/OpenAI rejected the saved key/)
     expect(within(alert).getByRole('button', { name: /open settings/i })).toBeInTheDocument()
   })
+
+  it('invalidates ModelPickerPopover cache on providersVersion bump and deduplicates manual override of a discovered model', async () => {
+    const server = installRuntimeMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    const providers = server.runtime.providers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      base_url: p.base_url,
+      has_key: Boolean(p.api_key),
+      api_key_masked: '••••9999',
+      extra_headers: {},
+      default_model: p.default_model,
+      is_enabled: p.is_enabled,
+      created_at: p.created_at,
+      updated_at: p.updated_at,
+    }))
+
+    const { rerender } = render(
+      <ModelPickerPopover
+        providers={providers}
+        providersVersion={0}
+        selectedProviderId="openai"
+        selectedModelId="gpt-4o-mini"
+        onSelect={vi.fn()}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: /select model/i }))
+    const popover = await screen.findByRole('dialog')
+    expect(await within(popover).findByText('GPT-4o mini')).toBeInTheDocument()
+    const initialCalls = server.calls.filter(
+      (c) => c.method === 'GET' && c.url.startsWith('/api/providers/openai/models'),
+    ).length
+    expect(initialCalls).toBe(1)
+
+    // Add manual model matching discovered model_id -> must replace (1 row, no duplicate).
+    await user.type(within(popover).getByLabelText(/custom model id/i), 'gpt-4o-mini')
+    await user.click(within(popover).getByRole('button', { name: /^add$/i }))
+    await waitFor(() => {
+      const matches = within(popover).getAllByRole('button', { name: /^gpt-4o-mini/i })
+      expect(matches).toHaveLength(1)
+      expect(within(popover).getByRole('button', { name: /remove gpt-4o-mini/i })).toBeInTheDocument()
+    })
+
+    // Bumping providersVersion invalidates cache and re-fetches models.
+    rerender(
+      <ModelPickerPopover
+        providers={providers}
+        providersVersion={1}
+        selectedProviderId="openai"
+        selectedModelId="gpt-4o-mini"
+        onSelect={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      const updatedCalls = server.calls.filter(
+        (c) => c.method === 'GET' && c.url.startsWith('/api/providers/openai/models'),
+      ).length
+      expect(updatedCalls).toBe(2)
+    })
+  })
+
+  it('rolls back phantom user turn and restores draft on pre-stream error', async () => {
+    const server = installRuntimeMockFetch()
+    server.baseState.sessions[0].provider_id = 'openai'
+    server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    server.runtime.onChatStream = () =>
+      new Response(
+        JSON.stringify({
+          detail: 'Missing API key',
+          error: { code: 'MISSING_API_KEY', message: 'Missing API key' },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      )
+
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    const composer = await screen.findByLabelText(/chat message/i)
+    await user.type(composer, 'Should rollback{Enter}')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/MISSING_API_KEY/)
+    expect(composer).toHaveValue('Should rollback')
+    expect(screen.queryByText('Should rollback', { selector: 'p' })).not.toBeInTheDocument()
+  })
+
+  it('disables composer when pendingInterrupt exists and restores interrupt card on failed resume', async () => {
+    const server = installRuntimeMockFetch()
+    server.baseState.sessions[0].provider_id = 'openai'
+    server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    server.runtime.turnsBySession['sess-algo-1'] = []
+    server.runtime.pendingInterruptBySession['sess-algo-1'] = {
+      interrupt_id: 'int-lock',
+      payload: { question: 'Confirm lock?' },
+      thread_id: 'sess-algo-1',
+    }
+    server.runtime.onChatResume = () =>
+      new Response(
+        JSON.stringify({
+          detail: 'Bad API key',
+          error: { code: 'INVALID_API_KEY', message: 'Bad API key' },
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      )
+
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    expect(await screen.findByText('Confirm lock?')).toBeInTheDocument()
+    const composer = screen.getByLabelText(/chat message/i)
+    expect(composer).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^send$/i })).toBeDisabled()
+
+    const replyInput = screen.getByLabelText(/interrupt response/i)
+    await user.type(replyInput, 'yes')
+    await user.click(screen.getByRole('button', { name: /resume turn/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/INVALID_API_KEY/)
+    expect(screen.getByText('Confirm lock?')).toBeInTheDocument()
+    expect(screen.getByLabelText(/interrupt response/i)).toHaveValue('yes')
+  })
+
+  it('marks partial live turn aborted on mid-stream error and renders aborted tool call status neutrally', async () => {
+    const server = installRuntimeMockFetch()
+    server.baseState.sessions[0].provider_id = 'openai'
+    server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    server.runtime.turnsBySession['sess-algo-1'] = [
+      {
+        id: 'persisted-aborted',
+        session_id: 'sess-algo-1',
+        role: 'assistant',
+        content: 'Reloaded partial',
+        thinking: null,
+        tool_calls: [
+          {
+            call_id: 'tc-aborted',
+            name: 'slow_lookup',
+            input: {},
+            status: 'aborted',
+          },
+        ],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: { aborted: true, error_code: 'ENDPOINT_UNREACHABLE' },
+        position: 0,
+        created_at: '2026-12-22T06:00:00Z',
+      },
+    ]
+    server.runtime.onChatStream = (body) =>
+      createChunkedSseResponse([
+        sseEvent('token', { text: 'Live partial before error', turn_id: 't-mid-err' }),
+        sseEvent('error', {
+          code: 'STREAM_ERROR',
+          message: 'Upstream reset',
+          detail: 'Upstream reset',
+        }),
+        sseEvent('done', {
+          session_id: body.session_id,
+          thread_id: body.session_id,
+          interrupted: false,
+          aborted: false,
+        }),
+      ])
+
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    expect(await screen.findByText('Reloaded partial')).toBeInTheDocument()
+    const toolBtn = screen.getByRole('button', { name: /slow_lookup/i })
+    expect(toolBtn).toHaveTextContent('aborted')
+    expect(toolBtn).not.toHaveTextContent(/\bok\b/)
+
+    const composer = screen.getByLabelText(/chat message/i)
+    await user.type(composer, 'Trigger mid-stream error{Enter}')
+    expect(await screen.findByText('Live partial before error')).toBeInTheDocument()
+    expect(await screen.findByText('STREAM_ERROR')).toBeInTheDocument()
+    expect(screen.getAllByText('Stopped').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('reverts optimistic model selection when PATCH /api/sessions/{id} fails', async () => {
+    const server = installRuntimeMockFetch()
+    server.baseState.sessions[0].provider_id = 'openai'
+    server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    const baseFetch = server.fetchMock
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (init?.method === 'PATCH' && url === '/api/sessions/sess-algo-1') {
+          return new Response(
+            JSON.stringify({
+              detail: 'Update rejected',
+              error: { code: 'SESSION_UPDATE_FAILED', message: 'Update rejected' },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return baseFetch(input, init)
+      }),
+    )
+    const user = userEvent.setup()
+
+    render(<App />)
+    const trigger = await screen.findByRole('button', { name: /select model/i })
+    expect(trigger).toHaveTextContent(/gpt-4o-mini/)
+
+    await user.click(trigger)
+    const popover = await screen.findByRole('dialog')
+    await user.click(within(popover).getByRole('button', { name: /anthropic/i }))
+    await user.click(await within(popover).findByRole('button', { name: /claude sonnet 4/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/SESSION_UPDATE_FAILED/)
+    expect(screen.getByRole('button', { name: /select model/i })).toHaveTextContent(/gpt-4o-mini/)
+  })
+
+  it('clears stale provider test result on edit and delete in SettingsModal', async () => {
+    const server = installRuntimeMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog')
+    const card = await within(dialog).findByTestId('provider-card-openai')
+
+    await user.click(within(card).getByRole('button', { name: /test/i }))
+    expect(await within(card).findByText(/42 ms/i)).toBeInTheDocument()
+
+    // Editing clears stale test result
+    await user.click(within(card).getByRole('button', { name: /edit/i }))
+    const nameInput = within(dialog).getByLabelText(/display name/i)
+    await user.clear(nameInput)
+    await user.type(nameInput, 'OpenAI Updated')
+    await user.click(within(dialog).getByRole('button', { name: /save provider/i }))
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('provider-card-openai')).toHaveTextContent('OpenAI Updated')
+      expect(within(dialog).queryByText(/42 ms/i)).not.toBeInTheDocument()
+    })
+
+    // Test again then delete -> banner cleared
+    const updatedCard = within(dialog).getByTestId('provider-card-openai')
+    await user.click(within(updatedCard).getByRole('button', { name: /test/i }))
+    expect(await within(updatedCard).findByText(/42 ms/i)).toBeInTheDocument()
+    await user.click(within(updatedCard).getByRole('button', { name: /delete/i }))
+    await user.click(within(updatedCard).getByRole('button', { name: /confirm delete/i }))
+    await waitFor(() => {
+      expect(within(dialog).queryByTestId('provider-card-openai')).not.toBeInTheDocument()
+      expect(within(dialog).queryByText(/42 ms/i)).not.toBeInTheDocument()
+    })
+  })
 })

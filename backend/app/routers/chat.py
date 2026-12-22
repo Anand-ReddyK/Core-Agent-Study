@@ -14,14 +14,13 @@ from langgraph.types import Command
 
 from app.db import connect_db, utc_now_iso
 from app.domain.providers import (
-    KEY_REQUIRED_KINDS,
     ProviderRecord,
     get_provider_record,
-    is_sensitive_header,
+    provider_secrets,
+    validate_usable_provider,
 )
 from app.errors import ApiProblem
-from app.routers.common import get_db_path
-from app.runtime.chat_graph import build_chat_graph
+from app.routers.common import build_request_graph, get_db_path
 from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
@@ -72,31 +71,10 @@ def _resolve_provider_and_model(
             field="provider_id",
         )
 
-    provider = get_provider_record(db_path, provider_id)
-    if provider is None:
-        raise ApiProblem(
-            400,
-            "PROVIDER_NOT_FOUND",
-            f"Provider '{provider_id}' was not found.",
-            provider_id=provider_id,
-            field="provider_id",
-        )
-    if not provider.is_enabled:
-        raise ApiProblem(
-            400,
-            "PROVIDER_DISABLED",
-            f"Provider '{provider_id}' is disabled. Enable it in Settings or pick another provider.",
-            provider_id=provider_id,
-            field="provider_id",
-        )
-    if provider.kind in KEY_REQUIRED_KINDS and not (provider.api_key and provider.api_key.strip()):
-        raise ApiProblem(
-            400,
-            "MISSING_API_KEY",
-            f"Provider '{provider_id}' is missing an API key. Add one in Settings before chatting.",
-            provider_id=provider_id,
-            field="api_key",
-        )
+    provider = validate_usable_provider(
+        get_provider_record(db_path, provider_id),
+        provider_id=provider_id,
+    )
 
     if requested_model_id is not None:
         model_id = requested_model_id.strip()
@@ -115,16 +93,6 @@ def _resolve_provider_and_model(
         )
 
     return provider, model_id
-
-
-def _provider_secrets(provider: ProviderRecord) -> tuple[str, ...]:
-    values: list[str] = []
-    if provider.api_key:
-        values.append(provider.api_key)
-    for key, value in provider.extra_headers.items():
-        if is_sensitive_header(key) and value:
-            values.append(value)
-    return tuple(values)
 
 
 def _persist_session_selection(
@@ -150,23 +118,10 @@ def _persist_session_selection(
 
 def _make_model_resolver(request: Request, db_path: Path):
     def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
-        provider = get_provider_record(db_path, provider_id)
-        if provider is None:
-            raise ApiProblem(
-                400,
-                "PROVIDER_NOT_FOUND",
-                f"Provider '{provider_id}' was not found.",
-                provider_id=provider_id,
-                field="provider_id",
-            )
-        if not provider.is_enabled:
-            raise ApiProblem(
-                400,
-                "PROVIDER_DISABLED",
-                f"Provider '{provider_id}' is disabled.",
-                provider_id=provider_id,
-                field="provider_id",
-            )
+        provider = validate_usable_provider(
+            get_provider_record(db_path, provider_id),
+            provider_id=provider_id,
+        )
         factory = getattr(request.app.state, "model_factory", None)
         if factory is not None:
             return factory(provider, model_id, session_id=session_id)
@@ -178,15 +133,10 @@ def _make_model_resolver(request: Request, db_path: Path):
 
 
 def _build_graph(request: Request, db_path: Path):
-    checkpointer = getattr(request.app.state, "checkpointer", None)
-    if checkpointer is None:
-        raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
-    graph_builder = getattr(request.app.state, "chat_graph_builder", None) or build_chat_graph
-    tools = getattr(request.app.state, "chat_tools", None) or []
-    return graph_builder(
-        checkpointer,
+    return build_request_graph(
+        request,
         model_resolver=_make_model_resolver(request, db_path),
-        tools=tools,
+        require_checkpointer=True,
     )
 
 
@@ -204,7 +154,16 @@ async def chat_stream(
         requested_model_id=body.model_id,
     )
     thread_id = str(session["thread_id"] or session["id"])
+    config = {"configurable": {"thread_id": thread_id}}
     graph = _build_graph(request, db_path)
+
+    state_snapshot = await graph.aget_state(config)
+    if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
+        raise ApiProblem(
+            409,
+            "PENDING_INTERRUPT",
+            "Resolve the pending interrupt before sending a new message.",
+        )
 
     _persist_session_selection(
         db_path,
@@ -228,7 +187,6 @@ async def chat_stream(
         "model_id": model_id,
         "session_id": body.session_id,
     }
-    config = {"configurable": {"thread_id": thread_id}}
     event_stream = stream_graph_events(
         graph,
         graph_input,
@@ -238,7 +196,7 @@ async def chat_stream(
         thread_id=thread_id,
         provider_id=provider.id,
         model_id=model_id,
-        secrets=_provider_secrets(provider),
+        secrets=provider_secrets(provider),
     )
     return StreamingResponse(
         event_stream,
@@ -297,7 +255,7 @@ async def chat_resume(
         thread_id=thread_id,
         provider_id=provider.id,
         model_id=model_id,
-        secrets=_provider_secrets(provider),
+        secrets=provider_secrets(provider),
     )
     return StreamingResponse(
         event_stream,

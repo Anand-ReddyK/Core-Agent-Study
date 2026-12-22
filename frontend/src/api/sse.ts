@@ -111,6 +111,10 @@ async function postSse(
         lineBuffer += decoder.decode(value, { stream: true })
         let newlineIdx = lineBuffer.indexOf('\n')
         while (newlineIdx !== -1) {
+          if (signal?.aborted) {
+            await reader.cancel().catch(() => {})
+            return { aborted: true }
+          }
           const line = lineBuffer.slice(0, newlineIdx)
           lineBuffer = lineBuffer.slice(newlineIdx + 1)
           processLine(line)

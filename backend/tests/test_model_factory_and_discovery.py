@@ -785,13 +785,16 @@ def test_provider_test_endpoint_success_and_failure_statuses(
         assert obody["error"] is None
         assert "1 models discovered" in obody["detail"]
 
-        # Unsupported /models still confirms reachability with HTTP 200.
+        # Unsupported /models returns 502 MODEL_DISCOVERY_UNSUPPORTED on /test.
         mode = "404"
         unsupported = client.post("/api/providers/google/test")
-        assert unsupported.status_code == 200
-        assert unsupported.json()["ok"] is True
-        assert unsupported.json()["model_count"] == 0
-        assert unsupported.json()["error"] is None
+        assert unsupported.status_code == 502
+        ubody = unsupported.json()
+        assert ubody["ok"] is False
+        assert ubody["model_count"] is None
+        assert ubody["error"]["code"] == "MODEL_DISCOVERY_UNSUPPORTED"
+        assert ubody["error"]["field"] == "base_url"
+        assert "base_url" in ubody["detail"]
 
         for current_mode, expected_status, expected_code in (
             ("401", 401, "INVALID_API_KEY"),
@@ -867,3 +870,140 @@ def test_provider_test_endpoint_success_and_failure_statuses(
         assert mk_test.status_code == 400
         assert mk_test.json()["ok"] is False
         assert mk_test.json()["error"]["code"] == "MISSING_API_KEY"
+
+
+def test_openai_compatible_reasoning_keeps_chat_completions_mode() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    compat = build_chat_model(
+        _make_provider(
+            id="groq",
+            kind="openai_compatible",
+            base_url="https://api.groq.com/openai/v1",
+            api_key="sk-groq-test",
+        ),
+        "llama-3.3-70b-versatile",
+        thinking={"effort": "high"},
+    )
+    assert isinstance(compat, ChatOpenAI)
+    assert compat.reasoning_effort == "high"
+    assert compat.reasoning is None
+    assert compat._use_responses_api({}) is False
+
+    compat_bool = build_chat_model(
+        _make_provider(
+            id="openrouter",
+            kind="openai_compatible",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-or-test",
+        ),
+        "deepseek/deepseek-r1",
+        thinking=True,
+    )
+    assert compat_bool.reasoning_effort == "medium"
+    assert compat_bool._use_responses_api({}) is False
+
+
+def test_patch_provider_invalidates_discovered_cache_on_endpoint_or_kind_change(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        return httpx.Response(200, json={"data": [{"id": f"model-from-{host}"}]})
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "compat",
+                    "name": "Compat",
+                    "kind": "openai_compatible",
+                    "base_url": "https://old.example.test/v1",
+                    "api_key": "sk-compat-1234",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers/compat/models",
+                json={"model_id": "pinned-manual"},
+            ).status_code
+            == 201
+        )
+
+        # Populate discovered cache from old host.
+        first = client.get("/api/providers/compat/models?refresh=true")
+        assert first.status_code == 200
+        assert {m["model_id"] for m in first.json()["models"]} == {
+            "model-from-old.example.test",
+            "pinned-manual",
+        }
+
+        # Changing display name preserves discovered cache.
+        client.patch("/api/providers/compat", json={"name": "Compat Renamed"})
+        kept = client.get("/api/providers/compat/models?refresh=false")
+        assert kept.json()["discovery_status"] == "cached"
+        assert "model-from-old.example.test" in {m["model_id"] for m in kept.json()["models"]}
+
+        # Changing base_url clears discovered cache while preserving manual rows,
+        # so the next refresh=false re-discovers from the new host.
+        client.patch("/api/providers/compat", json={"base_url": "https://new.example.test/v1"})
+        reloaded = client.get("/api/providers/compat/models?refresh=false")
+        assert reloaded.json()["discovery_status"] == "ok"
+        assert {m["model_id"] for m in reloaded.json()["models"]} == {
+            "model-from-new.example.test",
+            "pinned-manual",
+        }
+
+        # Changing kind also clears discovered rows while preserving manual rows.
+        client.patch("/api/providers/compat", json={"kind": "anthropic_compatible"})
+        after_kind = client.get("/api/providers/compat/models?refresh=false")
+        assert after_kind.json()["discovery_status"] == "ok"
+        assert "pinned-manual" in {m["model_id"] for m in after_kind.json()["models"]}
+
+
+def test_discovery_redacts_sensitive_extra_headers_and_short_secrets(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.domain.providers import redact_secrets
+
+    # Shared redactor catches raw, URL-encoded, ?key=, Bearer, and short keys (< 4 chars).
+    raw = "abc"
+    sample = "url=https://x?key=AIza%2BTest%2FKey%3D9&hdr=Bearer sk-tok-999&short=abc"
+    cleaned = redact_secrets(sample, [raw, "AIza+Test/Key=9"])
+    assert "AIza%2BTest%2FKey%3D9" not in cleaned
+    assert "sk-tok-999" not in cleaned
+    assert "short=abc" not in cleaned
+
+    extra_secret = "my-non-bearer-extra-secret-9876"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={"error": {"message": f"Rejected X-Api-Key {extra_secret}"}},
+        )
+
+    with TestClient(_make_app_with_transport(httpx.MockTransport(handler))) as client:
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "hdr-compat",
+                    "name": "Header Compat",
+                    "kind": "openai_compatible",
+                    "base_url": "https://hdr.example.test/v1",
+                    "extra_headers": {"X-Api-Key": extra_secret},
+                },
+            ).status_code
+            == 201
+        )
+        res = client.get("/api/providers/hdr-compat/models?refresh=true")
+        assert res.status_code == 200
+        assert res.json()["error"]["code"] == "INVALID_API_KEY"
+        assert extra_secret not in res.text
+
+        test_res = client.post("/api/providers/hdr-compat/test")
+        assert test_res.status_code == 401
+        assert extra_secret not in test_res.text

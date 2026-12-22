@@ -25,7 +25,8 @@ from app.domain.providers import (
     validate_provider_config,
 )
 from app.errors import ApiProblem
-from app.routers.common import dump_json, get_db_path
+from app.routers.common import dump_json, get_db_path, require_provider
+from app.schemas import _reject_explicit_nulls
 
 router = APIRouter(tags=["providers"])
 
@@ -52,10 +53,7 @@ class ProviderUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_nulls(self) -> "ProviderUpdate":
-        for field_name in ("name", "kind", "extra_headers", "is_enabled"):
-            if field_name in self.model_fields_set and getattr(self, field_name) is None:
-                raise ValueError(f"Field '{field_name}' cannot be null")
-        return self
+        return _reject_explicit_nulls(self, ("name", "kind", "extra_headers", "is_enabled"))
 
 
 class ProviderOut(BaseModel):
@@ -81,10 +79,7 @@ class SearchSettingsUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_nulls(self) -> "SearchSettingsUpdate":
-        for field_name in ("provider", "is_enabled"):
-            if field_name in self.model_fields_set and getattr(self, field_name) is None:
-                raise ValueError(f"Field '{field_name}' cannot be null")
-        return self
+        return _reject_explicit_nulls(self, ("provider", "is_enabled"))
 
 
 class SearchSettingsOut(BaseModel):
@@ -119,13 +114,6 @@ def _search_row_to_out(row: sqlite3.Row | None) -> dict[str, Any]:
         "is_enabled": bool(row["is_enabled"]),
         "updated_at": row["updated_at"],
     }
-
-
-def _normalize_optional_text(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped or None
 
 
 @router.get("/api/providers", response_model=list[ProviderOut])
@@ -164,7 +152,7 @@ def create_provider(
         provider_id=provider_id,
         keep_empty=False,
     )
-    default_model = _normalize_optional_text(payload.default_model)
+    default_model = normalize_api_key(payload.default_model)
     now_iso = utc_now_iso()
 
     try:
@@ -209,15 +197,7 @@ def get_provider(
     provider_id: str,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
-    rec = get_provider_record(db_path, provider_id)
-    if rec is None:
-        raise ApiProblem(
-            404,
-            "PROVIDER_NOT_FOUND",
-            f"Provider '{provider_id}' not found.",
-            provider_id=provider_id,
-        )
-    return provider_record_to_out(rec)
+    return provider_record_to_out(require_provider(db_path, provider_id))
 
 
 @router.patch("/api/providers/{provider_id}", response_model=ProviderOut)
@@ -226,14 +206,7 @@ def update_provider(
     payload: ProviderUpdate,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
-    existing = get_provider_record(db_path, provider_id)
-    if existing is None:
-        raise ApiProblem(
-            404,
-            "PROVIDER_NOT_FOUND",
-            f"Provider '{provider_id}' not found.",
-            provider_id=provider_id,
-        )
+    existing = require_provider(db_path, provider_id)
 
     fields = payload.model_fields_set
     if "name" in fields:
@@ -283,10 +256,11 @@ def update_provider(
         extra_headers = existing.extra_headers
 
     default_model = (
-        _normalize_optional_text(payload.default_model)
+        normalize_api_key(payload.default_model)
         if "default_model" in fields
         else existing.default_model
     )
+    endpoint_changed = base_url != existing.base_url or kind != existing.kind
     now_iso = utc_now_iso()
 
     with closing(connect_db(db_path)) as con:
@@ -311,6 +285,12 @@ def update_provider(
                     provider_id,
                 ),
             )
+            if endpoint_changed:
+                # Preserve manual models while clearing stale discovered rows from the old endpoint.
+                con.execute(
+                    "DELETE FROM provider_models WHERE provider_id = ? AND source = 'discovered'",
+                    (provider_id,),
+                )
 
     updated = get_provider_record(db_path, provider_id)
     assert updated is not None

@@ -1,11 +1,10 @@
 """Pydantic request and response contracts for the Workbench REST API."""
 
 from typing import Any, Literal
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+from app.domain.providers import SLUG_PATTERN, validate_http_url
 
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
@@ -27,15 +26,9 @@ SourceStatus = Literal["draft", "active", "quarantined", "deprecated", "supersed
 
 
 def _validate_http_url(value: str | None) -> str | None:
-    if value is None:
+    if value is None or not value.strip():
         return None
-    stripped = value.strip()
-    if not stripped:
-        return None
-    parsed = urlparse(stripped)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("URL must use http or https scheme with a valid host")
-    return stripped
+    return validate_http_url(value)
 
 
 def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...]) -> BaseModel:

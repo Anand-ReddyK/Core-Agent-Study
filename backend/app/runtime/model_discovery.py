@@ -1,23 +1,24 @@
 """Provider /models discovery, SQLite caching, manual model management, and connection testing."""
 
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
-import re
 import time
 from typing import Any, Literal
-from urllib.parse import quote, quote_plus
 
 import httpx
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.providers import (
-    BASE_URL_REQUIRED_KINDS,
-    KEY_REQUIRED_KINDS,
+    COMPATIBLE_KINDS,
     ProviderRecord,
+    normalize_api_key,
+    provider_secrets,
+    redact_secrets,
     validate_base_url,
+    validate_usable_provider,
 )
 from app.errors import ApiProblem
-from app.routers.common import dump_json, load_json
 
 DiscoveryStatus = Literal["ok", "cached", "unsupported", "error"]
 
@@ -28,22 +29,11 @@ ANTHROPIC_VERSION = "2023-06-01"
 DISCOVERY_TIMEOUT_SECONDS = 15.0
 UNSUPPORTED_STATUS_CODES: frozenset[int] = frozenset({404, 405, 501})
 
-_QUERY_KEY_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
-_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-~+/=]+", re.IGNORECASE)
 
-
-def sanitize_upstream_text(text: str, secret: str | None) -> str:
-    """Strip raw/encoded API keys and key query params from upstream error messages."""
-    sanitized = _QUERY_KEY_RE.sub(r"\1[REDACTED]", text)
-    if secret:
-        for variant in (secret, quote(secret, safe=""), quote_plus(secret)):
-            if variant:
-                sanitized = sanitized.replace(variant, "[REDACTED]")
-    sanitized = _BEARER_RE.sub(r"\1[REDACTED]", sanitized)
-    return sanitized.strip()
-
-
-def _extract_upstream_error_detail(response: httpx.Response, secret: str | None) -> str:
+def _extract_upstream_error_detail(
+    response: httpx.Response,
+    secrets: Iterable[str | None],
+) -> str:
     detail = ""
     try:
         payload = response.json()
@@ -62,18 +52,17 @@ def _extract_upstream_error_detail(response: httpx.Response, secret: str | None)
             detail = str(payload["detail"])
     if not detail:
         detail = response.text[:300]
-    sanitized = sanitize_upstream_text(detail, secret)
-    return sanitized[:240]
+    return redact_secrets(detail, secrets).strip()[:240]
 
 
 def _build_discovery_request(
     provider: ProviderRecord,
 ) -> tuple[str, dict[str, str], dict[str, str]]:
     """Build (url, headers, params) for a provider's /models endpoint."""
-    api_key = (provider.api_key or "").strip() or None
+    api_key = normalize_api_key(provider.api_key)
     base_url = validate_base_url(
         provider.base_url,
-        required=(provider.kind in BASE_URL_REQUIRED_KINDS),
+        required=(provider.kind in COMPATIBLE_KINDS),
         provider_id=provider.id,
     )
     extra = dict(provider.extra_headers)
@@ -353,32 +342,9 @@ async def _fetch_upstream_models(
 
     Returns (status, parsed_models_or_none, failure_http_status_or_none, error_dict_or_none).
     """
-    api_key = (provider.api_key or "").strip() or None
-    if not provider.is_enabled:
-        return (
-            "error",
-            None,
-            400,
-            {
-                "code": "PROVIDER_DISABLED",
-                "message": f"Provider '{provider.id}' is disabled.",
-                "provider_id": provider.id,
-            },
-        )
-    if provider.kind in KEY_REQUIRED_KINDS and not api_key:
-        return (
-            "error",
-            None,
-            400,
-            {
-                "code": "MISSING_API_KEY",
-                "message": f"Provider '{provider.id}' requires an API key.",
-                "provider_id": provider.id,
-                "field": "api_key",
-            },
-        )
-
+    secrets = provider_secrets(provider)
     try:
+        validate_usable_provider(provider)
         url, headers, params = _build_discovery_request(provider)
     except ApiProblem as exc:
         err: dict[str, Any] = {
@@ -397,7 +363,7 @@ async def _fetch_upstream_models(
         ) as client:
             response = await client.get(url, headers=headers, params=params)
     except httpx.TimeoutException as exc:
-        detail = sanitize_upstream_text(str(exc), api_key)
+        detail = redact_secrets(str(exc), secrets).strip()
         return (
             "error",
             None,
@@ -409,7 +375,7 @@ async def _fetch_upstream_models(
             },
         )
     except httpx.RequestError as exc:
-        detail = sanitize_upstream_text(str(exc), api_key)
+        detail = redact_secrets(str(exc), secrets).strip()
         return (
             "error",
             None,
@@ -422,10 +388,10 @@ async def _fetch_upstream_models(
         )
 
     if response.status_code in UNSUPPORTED_STATUS_CODES:
-        return "unsupported", None, None, None
+        return "unsupported", None, response.status_code, None
 
     if response.status_code in {401, 403}:
-        detail = _extract_upstream_error_detail(response, api_key)
+        detail = _extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -440,7 +406,7 @@ async def _fetch_upstream_models(
         )
 
     if response.status_code == 429:
-        detail = _extract_upstream_error_detail(response, api_key)
+        detail = _extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -454,7 +420,7 @@ async def _fetch_upstream_models(
         )
 
     if response.status_code >= 400:
-        detail = _extract_upstream_error_detail(response, api_key)
+        detail = _extract_upstream_error_detail(response, secrets)
         suffix = f" ({detail})" if detail else ""
         return (
             "error",
@@ -470,7 +436,7 @@ async def _fetch_upstream_models(
     try:
         parsed = _parse_models_payload(provider.kind, response.json())
     except (ValueError, TypeError) as exc:
-        detail = sanitize_upstream_text(str(exc), api_key)
+        detail = redact_secrets(str(exc), secrets).strip()
         return (
             "error",
             None,
@@ -556,15 +522,25 @@ async def test_provider_connection(
         )
 
     if status == "unsupported":
+        status_label = f"HTTP {failure_status}" if failure_status else "unsupported status"
+        message = (
+            f"Provider '{provider.id}' returned {status_label} for /models discovery. "
+            "Verify base_url in Settings or add models manually."
+        )
         return (
-            200,
+            502,
             {
-                "ok": True,
+                "ok": False,
                 "provider_id": provider.id,
                 "latency_ms": latency_ms,
-                "model_count": 0,
-                "detail": "Endpoint responded, though /models discovery is unsupported by this provider.",
-                "error": None,
+                "model_count": None,
+                "detail": message,
+                "error": {
+                    "code": "MODEL_DISCOVERY_UNSUPPORTED",
+                    "message": message,
+                    "provider_id": provider.id,
+                    "field": "base_url",
+                },
             },
         )
 

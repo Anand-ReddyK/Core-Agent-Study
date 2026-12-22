@@ -20,6 +20,7 @@ import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface ModelPickerPopoverProps {
   providers: ProviderOut[]
+  providersVersion?: number
   selectedProviderId: string | null
   selectedModelId: string | null
   disabled?: boolean
@@ -42,6 +43,7 @@ function discoveryBadgeClass(status: DiscoveryStatus): string {
 
 export function ModelPickerPopover({
   providers,
+  providersVersion = 0,
   selectedProviderId,
   selectedModelId,
   disabled = false,
@@ -100,6 +102,10 @@ export function ModelPickerPopover({
   )
 
   useEffect(() => {
+    setModelsByProvider({})
+  }, [providersVersion])
+
+  useEffect(() => {
     if (!open) return
     const nextProviderId =
       enabledProviders.find((p) => p.id === selectedProviderId)?.id ??
@@ -150,9 +156,7 @@ export function ModelPickerPopover({
         const curr = prev[activeProviderId]
         const nextModels = curr
           ? [
-              ...curr.models.filter(
-                (m) => !(m.model_id === added.model_id && m.source === 'manual'),
-              ),
+              ...curr.models.filter((m) => m.model_id !== added.model_id),
               added,
             ]
           : [added]

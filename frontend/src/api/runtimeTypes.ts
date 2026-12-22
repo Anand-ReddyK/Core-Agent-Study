@@ -110,7 +110,7 @@ export interface ToolCallSummary {
   name: string
   input?: unknown
   output?: unknown
-  status: 'running' | 'ok' | 'error'
+  status: 'running' | 'ok' | 'error' | 'aborted'
 }
 
 export interface ArtifactItem {

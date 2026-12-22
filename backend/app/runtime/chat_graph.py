@@ -30,13 +30,15 @@ ModelResolver = Callable[[str, str, str], BaseChatModel]
 def build_chat_graph(
     checkpointer: BaseCheckpointSaver | None,
     *,
-    model_resolver: ModelResolver,
+    model_resolver: ModelResolver | None = None,
     tools: Sequence[BaseTool] | None = None,
 ) -> CompiledStateGraph:
     """Build a compiled chat graph that resolves the LLM dynamically per node call."""
     tool_list = list(tools) if tools else []
 
     async def call_model(state: AgentState) -> dict[str, Any]:
+        if model_resolver is None:
+            raise RuntimeError("Model resolver is required to execute chat graph.")
         model = model_resolver(
             state["provider_id"],
             state["model_id"],

@@ -73,7 +73,14 @@ function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
     name: typeof item.name === 'string' ? item.name : 'tool',
     input: item.input,
     output: item.output,
-    status: item.status === 'error' ? 'error' : item.status === 'running' ? 'running' : 'ok',
+    status:
+      item.status === 'error'
+        ? 'error'
+        : item.status === 'running'
+          ? 'running'
+          : item.status === 'aborted'
+            ? 'aborted'
+            : 'ok',
   }))
 }
 
@@ -111,7 +118,9 @@ function ToolCallCard({ tool }: { tool: ToolCallSummary }) {
       ? 'bg-rose-100 text-rose-800'
       : tool.status === 'running'
         ? 'bg-amber-100 text-amber-800'
-        : 'bg-emerald-100 text-emerald-800'
+        : tool.status === 'aborted'
+          ? 'bg-slate-200 text-slate-700'
+          : 'bg-emerald-100 text-emerald-800'
 
   return (
     <Collapsible.Root className="rounded-lg border border-slate-200 bg-slate-50/60">
@@ -178,6 +187,7 @@ function AssistantMessageBody({
   providerId,
   modelId,
   aborted,
+  errorCode,
 }: {
   content: string
   thinking: string | null
@@ -186,6 +196,7 @@ function AssistantMessageBody({
   providerId: string | null
   modelId: string | null
   aborted: boolean
+  errorCode?: string | null
 }) {
   const modelBadge =
     providerId && modelId
@@ -200,6 +211,11 @@ function AssistantMessageBody({
           {aborted && (
             <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
               Stopped
+            </span>
+          )}
+          {errorCode && (
+            <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-800">
+              {errorCode}
             </span>
           )}
           {modelBadge && (
@@ -329,6 +345,8 @@ export function SessionChatView({
     null
 
   const handleModelSelect = async (providerId: string, modelId: string) => {
+    const prevProviderId = selectedProviderId
+    const prevModelId = selectedModelId
     setSelectedProviderId(providerId)
     setSelectedModelId(modelId)
     setError(null)
@@ -339,6 +357,8 @@ export function SessionChatView({
       })
       onSessionUpdated?.(updated)
     } catch (err) {
+      setSelectedProviderId(prevProviderId)
+      setSelectedModelId(prevModelId)
       if (err instanceof ApiError) {
         setError({ code: err.code, message: err.detail })
       } else {
@@ -478,7 +498,7 @@ export function SessionChatView({
     [updateLive],
   )
 
-  const commitLiveTurnIfNeeded = (aborted: boolean) => {
+  const commitLiveTurnIfNeeded = (aborted: boolean, errorCode?: string) => {
     const curr = liveRef.current
     updateLive(() => null)
     if (!curr) return
@@ -490,70 +510,89 @@ export function SessionChatView({
     ) {
       return
     }
-    const synthesized: SessionTurnOut = {
-      id: curr.turnId || `local-${Date.now()}`,
-      session_id: session.id,
-      role: 'assistant',
-      content: curr.content,
-      thinking: curr.thinking || null,
-      tool_calls: curr.toolCalls.map((t) => ({ ...t })),
-      provider_id: curr.providerId,
-      model_id: curr.modelId,
-      metadata: {
-        ...(aborted ? { aborted: true } : {}),
-        ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
-      },
-      position: Date.now(),
-      created_at: new Date().toISOString(),
-    }
-    setTurns((prev) =>
-      prev.some((t) => t.id === synthesized.id) ? prev : [...prev, synthesized],
-    )
+    const committedTools = curr.toolCalls.map((t) => ({
+      ...t,
+      status: aborted && t.status === 'running' ? 'aborted' : t.status,
+    }))
+    setTurns((prev) => {
+      const id = curr.turnId || `local-${Date.now()}`
+      if (prev.some((t) => t.id === id)) return prev
+      const nextPos = prev.reduce((max, t) => Math.max(max, t.position), -1) + 1
+      const synthesized: SessionTurnOut = {
+        id,
+        session_id: session.id,
+        role: 'assistant',
+        content: curr.content,
+        thinking: curr.thinking || null,
+        tool_calls: committedTools,
+        provider_id: curr.providerId,
+        model_id: curr.modelId,
+        metadata: {
+          ...(aborted ? { aborted: true } : {}),
+          ...(errorCode ? { error_code: errorCode } : {}),
+          ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
+        },
+        position: nextPos,
+        created_at: new Date().toISOString(),
+      }
+      return [...prev, synthesized]
+    })
   }
 
-  const runSend = async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || streaming || session.status === 'closed') return
-
-    setError(null)
-    setDraft('')
-
-    const tempUserTurn: SessionTurnOut = {
-      id: `user-${Date.now()}`,
-      session_id: session.id,
-      role: 'user',
-      content: trimmed,
-      thinking: null,
-      tool_calls: [],
-      provider_id: effectiveProviderId,
-      model_id: effectiveModelId,
-      metadata: {},
-      position: turns.length,
-      created_at: new Date().toISOString(),
-    }
-    setTurns((prev) => [...prev, tempUserTurn])
-
+  const runStream = async (
+    start: (
+      handlers: { onEvent: (ev: ChatStreamEvent) => void },
+      signal: AbortSignal,
+    ) => Promise<{ aborted: boolean }>,
+    options: {
+      turnProvider: string | null
+      turnModel: string | null
+      onPreStreamError?: () => void
+      onIncomplete?: (sawNewInterrupt: boolean) => void
+      onCompleted?: (selection: { providerId: string | null; modelId: string | null }) => void
+    },
+  ) => {
     const controller = new AbortController()
     abortRef.current = controller
     setStreaming(true)
     updateLive(() => null)
 
+    let sawAnyEvent = false
+    let streamErrorCode: string | undefined
+    let sawNewInterrupt = false
+    let finalProviderId = options.turnProvider
+    let finalModelId = options.turnModel
+
     try {
-      const result = await streamChat(
+      const result = await start(
         {
-          session_id: session.id,
-          message: trimmed,
-          provider_id: effectiveProviderId,
-          model_id: effectiveModelId,
-        },
-        {
-          onEvent: (ev) => handleStreamEvent(ev, effectiveProviderId, effectiveModelId),
+          onEvent: (ev) => {
+            sawAnyEvent = true
+            if (ev.type === 'error') streamErrorCode = ev.data.code
+            if (ev.type === 'interrupt') sawNewInterrupt = true
+            if (ev.type === 'final') {
+              finalProviderId = ev.data.provider_id
+              finalModelId = ev.data.model_id
+            }
+            handleStreamEvent(ev, options.turnProvider, options.turnModel)
+          },
         },
         controller.signal,
       )
-      commitLiveTurnIfNeeded(result.aborted)
+      const isIncomplete = result.aborted || Boolean(streamErrorCode)
+      commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
+      if (isIncomplete) {
+        options.onIncomplete?.(sawNewInterrupt)
+      } else {
+        options.onCompleted?.({ providerId: finalProviderId, modelId: finalModelId })
+      }
     } catch (err) {
-      commitLiveTurnIfNeeded(false)
+      if (!sawAnyEvent) {
+        options.onPreStreamError?.()
+      } else {
+        commitLiveTurnIfNeeded(true, streamErrorCode)
+      }
+      options.onIncomplete?.(sawNewInterrupt)
       if (err instanceof ApiError) {
         setError({ code: err.code, message: err.detail })
       } else {
@@ -565,6 +604,66 @@ export function SessionChatView({
       }
       setStreaming(false)
     }
+  }
+
+  const runSend = async (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed || streaming || session.status === 'closed' || pendingInterrupt) return
+
+    setError(null)
+    setDraft('')
+
+    const tempId = `user-${Date.now()}`
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: tempId,
+        session_id: session.id,
+        role: 'user',
+        content: trimmed,
+        thinking: null,
+        tool_calls: [],
+        provider_id: effectiveProviderId,
+        model_id: effectiveModelId,
+        metadata: {},
+        position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
+        created_at: new Date().toISOString(),
+      },
+    ])
+
+    await runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: trimmed,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+        onPreStreamError: () => {
+          setTurns((prev) => prev.filter((t) => t.id !== tempId))
+          setDraft(trimmed)
+        },
+        onCompleted: ({ providerId, modelId }) => {
+          if (
+            providerId !== session.provider_id ||
+            modelId !== session.model_id
+          ) {
+            onSessionUpdated?.({
+              ...session,
+              provider_id: providerId,
+              model_id: modelId,
+            })
+          }
+        },
+      },
+    )
   }
 
   const handleResumeInterrupt = async (e: React.FormEvent) => {
@@ -573,42 +672,34 @@ export function SessionChatView({
     const value = interruptReply.trim()
     if (!value) return
 
+    const prevInterrupt = pendingInterrupt
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
 
-    const controller = new AbortController()
-    abortRef.current = controller
-    setStreaming(true)
-    updateLive(() => null)
-
-    try {
-      const result = await resumeChat(
-        {
-          session_id: session.id,
-          value,
-          provider_id: effectiveProviderId,
-          model_id: effectiveModelId,
+    await runStream(
+      (handlers, signal) =>
+        resumeChat(
+          {
+            session_id: session.id,
+            value,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+        onIncomplete: (sawNewInterrupt) => {
+          if (!sawNewInterrupt) {
+            setPendingInterrupt(prevInterrupt)
+            setInterruptReply(value)
+          }
         },
-        {
-          onEvent: (ev) => handleStreamEvent(ev, effectiveProviderId, effectiveModelId),
-        },
-        controller.signal,
-      )
-      commitLiveTurnIfNeeded(result.aborted)
-    } catch (err) {
-      commitLiveTurnIfNeeded(false)
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.detail })
-      } else {
-        setError({ message: getErrorMessage(err) })
-      }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null
-      }
-      setStreaming(false)
-    }
+      },
+    )
   }
 
   const handleStop = () => {
@@ -671,6 +762,11 @@ export function SessionChatView({
                 providerId={turn.provider_id}
                 modelId={turn.model_id}
                 aborted={Boolean(turn.metadata?.aborted)}
+                errorCode={
+                  typeof turn.metadata?.error_code === 'string'
+                    ? turn.metadata.error_code
+                    : null
+                }
               />
             ),
           )
@@ -755,7 +851,7 @@ export function SessionChatView({
         <textarea
           aria-label="Chat message"
           rows={2}
-          disabled={session.status === 'closed' || streaming}
+          disabled={session.status === 'closed' || streaming || Boolean(pendingInterrupt)}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -767,7 +863,9 @@ export function SessionChatView({
           placeholder={
             session.status === 'closed'
               ? 'This session is closed.'
-              : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
+              : pendingInterrupt
+                ? 'Resolve the pending interrupt above before sending a new message.'
+                : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
           }
           className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
         />
@@ -775,6 +873,7 @@ export function SessionChatView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <ModelPickerPopover
             providers={providers}
+            providersVersion={providersVersion}
             selectedProviderId={effectiveProviderId}
             selectedModelId={effectiveModelId}
             disabled={session.status === 'closed' || streaming}
@@ -794,7 +893,7 @@ export function SessionChatView({
           ) : (
             <button
               type="submit"
-              disabled={session.status === 'closed' || !draft.trim()}
+              disabled={session.status === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />

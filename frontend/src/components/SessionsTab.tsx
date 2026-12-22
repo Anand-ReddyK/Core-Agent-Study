@@ -11,6 +11,7 @@ interface SessionsTabProps {
   sessions: SessionResponse[]
   providersVersion?: number
   onOpenSettings?: () => void
+  onSessionUpdated?: (session: SessionResponse) => void
   onRefresh: () => Promise<void>
 }
 
@@ -19,6 +20,7 @@ export function SessionsTab({
   sessions,
   providersVersion,
   onOpenSettings,
+  onSessionUpdated,
   onRefresh,
 }: SessionsTabProps) {
   const [mode, setMode] = useState('learn')
@@ -237,10 +239,11 @@ export function SessionsTab({
 
       {selectedSession && (
         <SessionChatView
+          key={selectedSession.id}
           session={selectedSession}
           providersVersion={providersVersion}
           onOpenSettings={onOpenSettings}
-          onSessionUpdated={() => void onRefresh()}
+          onSessionUpdated={onSessionUpdated}
         />
       )}
     </div>

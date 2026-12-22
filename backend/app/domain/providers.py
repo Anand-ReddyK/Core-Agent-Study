@@ -1,6 +1,6 @@
 """Domain helpers for LLM provider profiles, secret masking, and validation."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 import json
@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 from dotenv import dotenv_values
 
@@ -34,9 +34,11 @@ PROVIDER_KINDS: tuple[ProviderKind, ...] = (
 )
 SEARCH_PROVIDERS: tuple[SearchProvider, ...] = ("tavily", "brave", "serper", "exa")
 
-BASE_URL_REQUIRED_KINDS: frozenset[str] = frozenset(
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+COMPATIBLE_KINDS: frozenset[str] = frozenset(
     {"openai_compatible", "anthropic_compatible"}
 )
+BASE_URL_REQUIRED_KINDS: frozenset[str] = COMPATIBLE_KINDS
 KEY_REQUIRED_KINDS: frozenset[str] = frozenset(
     {"google", "openai", "anthropic", "anthropic_compatible"}
 )
@@ -50,7 +52,9 @@ SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
         "proxy-authorization",
     }
 )
-PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PROVIDER_ID_RE = re.compile(SLUG_PATTERN)
+_QUERY_KEY_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-~+/=]+", re.IGNORECASE)
 SEED_META_KEY = "providers_env_seeded_v1"
 DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -92,6 +96,44 @@ def mask_secret(secret: str | None) -> str | None:
 
 def is_sensitive_header(name: str) -> bool:
     return name.strip().lower() in SENSITIVE_HEADER_NAMES
+
+
+def provider_secrets(provider: ProviderRecord | None) -> tuple[str, ...]:
+    """Collect non-empty API key and sensitive extra header values for redaction."""
+    if provider is None:
+        return ()
+    values: list[str] = []
+    seen: set[str] = set()
+    for candidate in (
+        provider.api_key,
+        *(v for k, v in provider.extra_headers.items() if is_sensitive_header(k)),
+    ):
+        cleaned = (candidate or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            values.append(cleaned)
+    return tuple(values)
+
+
+def redact_secrets(text: str, secrets: Iterable[str | None] = ()) -> str:
+    """Redact raw/URL-encoded secrets (even short keys), ?key=, and Bearer tokens."""
+    variants: list[str] = []
+    seen: set[str] = set()
+    for secret in secrets:
+        if not secret:
+            continue
+        for candidate in (secret, quote(secret, safe=""), quote_plus(secret)):
+            if candidate and candidate not in seen:
+                seen.add(candidate)
+                variants.append(candidate)
+    # Replace longest variants first so encoded forms are redacted before shorter substrings.
+    variants.sort(key=len, reverse=True)
+    redacted = text
+    for variant in variants:
+        redacted = redacted.replace(variant, "[REDACTED]")
+    redacted = _QUERY_KEY_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _BEARER_RE.sub(r"\1[REDACTED]", redacted)
+    return redacted
 
 
 def mask_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -150,42 +192,11 @@ def normalize_provider_id(provider_id: str | None, name: str) -> str:
     return cleaned
 
 
-def validate_base_url(
-    base_url: str | None,
-    *,
-    required: bool = False,
-    error_code: str = "PROVIDER_VALIDATION_ERROR",
-    provider_id: str | None = None,
-) -> str | None:
-    if base_url is None:
-        if required:
-            raise ApiProblem(
-                400,
-                error_code,
-                "base_url is required for this provider kind.",
-                provider_id=provider_id,
-                field="base_url",
-            )
-        return None
-    if any(ch in base_url for ch in ("\r", "\n", "\x00")):
-        raise ApiProblem(
-            400,
-            error_code,
-            "base_url must be a valid http:// or https:// URL.",
-            provider_id=provider_id,
-            field="base_url",
-        )
-    stripped = base_url.strip()
-    if not stripped:
-        if required:
-            raise ApiProblem(
-                400,
-                error_code,
-                "base_url is required for this provider kind.",
-                provider_id=provider_id,
-                field="base_url",
-            )
-        return None
+def validate_http_url(url: str) -> str:
+    """Validate that url is a single-line http:// or https:// URL with a hostname."""
+    if any(ch in url for ch in ("\r", "\n", "\x00")):
+        raise ValueError("URL must be a valid http:// or https:// URL.")
+    stripped = url.strip()
     parsed = urlparse(stripped)
     if (
         parsed.scheme.lower() not in {"http", "https"}
@@ -193,14 +204,37 @@ def validate_base_url(
         or not parsed.hostname
         or any(ch.isspace() for ch in stripped)
     ):
+        raise ValueError("URL must be a valid http:// or https:// URL.")
+    return stripped
+
+
+def validate_base_url(
+    base_url: str | None,
+    *,
+    required: bool = False,
+    error_code: str = "PROVIDER_VALIDATION_ERROR",
+    provider_id: str | None = None,
+) -> str | None:
+    if base_url is None or not base_url.strip():
+        if required:
+            raise ApiProblem(
+                400,
+                error_code,
+                "base_url is required for this provider kind.",
+                provider_id=provider_id,
+                field="base_url",
+            )
+        return None
+    try:
+        return validate_http_url(base_url)
+    except ValueError as exc:
         raise ApiProblem(
             400,
             error_code,
             "base_url must be a valid http:// or https:// URL.",
             provider_id=provider_id,
             field="base_url",
-        )
-    return stripped
+        ) from exc
 
 
 def validate_extra_headers(
@@ -255,6 +289,39 @@ def validate_extra_headers(
     return cleaned
 
 
+def validate_usable_provider(
+    provider: ProviderRecord | None,
+    provider_id: str | None = None,
+) -> ProviderRecord:
+    """Verify a provider exists, is enabled, and has an API key when required."""
+    if provider is None:
+        missing_id = provider_id or "unknown"
+        raise ApiProblem(
+            400,
+            "PROVIDER_NOT_FOUND",
+            f"Provider '{missing_id}' was not found.",
+            provider_id=provider_id,
+            field="provider_id",
+        )
+    if not provider.is_enabled:
+        raise ApiProblem(
+            400,
+            "PROVIDER_DISABLED",
+            f"Provider '{provider.id}' is disabled. Enable it in Settings or pick another provider.",
+            provider_id=provider.id,
+            field="provider_id",
+        )
+    if provider.kind in KEY_REQUIRED_KINDS and not normalize_api_key(provider.api_key):
+        raise ApiProblem(
+            400,
+            "MISSING_API_KEY",
+            f"Provider '{provider.id}' requires an API key. Add one in Settings before using it.",
+            provider_id=provider.id,
+            field="api_key",
+        )
+    return provider
+
+
 def validate_provider_config(
     *,
     kind: ProviderKind,
@@ -265,10 +332,10 @@ def validate_provider_config(
 ) -> str | None:
     normalized_url = validate_base_url(
         base_url,
-        required=(kind in BASE_URL_REQUIRED_KINDS),
+        required=(kind in COMPATIBLE_KINDS),
         provider_id=provider_id,
     )
-    if is_enabled and kind in KEY_REQUIRED_KINDS and not (api_key and api_key.strip()):
+    if is_enabled and kind in KEY_REQUIRED_KINDS and not normalize_api_key(api_key):
         raise ApiProblem(
             400,
             "MISSING_API_KEY",

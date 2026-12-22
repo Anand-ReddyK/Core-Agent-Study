@@ -551,6 +551,16 @@ def test_chat_interrupt_and_resume_lifecycle(
             "question": "Ready to quiz?",
             "options": ["yes", "no"],
         }
+        turns_before = len(state["turns"])
+
+        # Sending a new message while an interrupt is pending must return 409 without appending a turn.
+        blocked = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Ignore interrupt"},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "PENDING_INTERRUPT"
+        assert len(client.get(f"/api/sessions/{session_id}/turns").json()["turns"]) == turns_before
 
         resumed = client.post(
             "/api/chat/resume",
@@ -784,3 +794,149 @@ def test_chat_validation_and_runtime_errors_never_leak_secrets(
         r = client.post("/api/chat/stream", json={"session_id": session_id, "message": "hi"})
         assert r.status_code == 409
         assert r.json()["error"]["code"] == "SESSION_CLOSED"
+
+
+def test_mid_stream_exception_persists_partial_turn_and_redacts_tool_errors(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from langchain_core.messages import ToolMessage
+
+    secret_hdr = "non-bearer-hdr-secret-7777"
+
+    @tool
+    def failing_tool(q: str) -> ToolMessage:
+        """Return a ToolMessage with status='error' containing a secret."""
+        return ToolMessage(
+            content=f"Upstream rejected {secret_hdr} for {q}",
+            tool_call_id="tc-err-1",
+            status="error",
+        )
+
+    class MidStreamFailModel(BaseChatModel):
+        step: int = 0
+
+        @property
+        def _llm_type(self) -> str:
+            return "mid-stream-fail"
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> "MidStreamFailModel":
+            return self
+
+        def _generate(self, messages: list[BaseMessage], **kwargs: Any) -> ChatResult:
+            raise NotImplementedError
+
+        async def _astream(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: AsyncCallbackManagerForLLMRun | None = None,
+            **kwargs: Any,
+        ) -> AsyncIterator[ChatGenerationChunk]:
+            self.step += 1
+            if self.step == 1:
+                tc_chunk = AIMessageChunk(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "failing_tool",
+                            "args": {"q": "paging"},
+                            "id": "tc-err-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+                yield ChatGenerationChunk(message=tc_chunk)
+                return
+            first = AIMessageChunk(content="Partial before crash ")
+            if run_manager:
+                await run_manager.on_llm_new_token("Partial before crash ", chunk=ChatGenerationChunk(message=first))
+            yield ChatGenerationChunk(message=first)
+            raise httpx.ConnectError(f"Connection dropped using {secret_hdr}")
+
+    model = MidStreamFailModel()
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, *, session_id: model
+    app.state.chat_tools = [failing_tool]
+
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/api/subjects",
+                json={"id": "systems", "title": "Systems", "description": ""},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/providers",
+                json={
+                    "id": "hdr-prov",
+                    "name": "Header Prov",
+                    "kind": "openai_compatible",
+                    "base_url": "http://localhost:11434/v1",
+                    "extra_headers": {"X-Api-Key": secret_hdr},
+                    "default_model": "test-model",
+                    "is_enabled": True,
+                },
+            ).status_code
+            == 201
+        )
+        session_id = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "systems",
+                "mode": "learn",
+                "provider_id": "hdr-prov",
+                "model_id": "test-model",
+            },
+        ).json()["id"]
+
+        resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Trigger tool then fail"},
+        )
+        assert resp.status_code == 200
+        assert secret_hdr not in resp.text
+        events = parse_sse(resp.text)
+        assert [name for name, _ in events][-2:] == ["error", "done"]
+        err_ev = next(data for name, data in events if name == "error")
+        done_ev = next(data for name, data in events if name == "done")
+        assert err_ev["code"] == "ENDPOINT_UNREACHABLE"
+        assert done_ev["interrupted"] is False
+        assert done_ev["aborted"] is False
+
+        turns = client.get(f"/api/sessions/{session_id}/turns").json()["turns"]
+        assert len(turns) == 2
+        assistant = turns[1]
+        assert assistant["content"] == "Partial before crash "
+        assert assistant["metadata"]["aborted"] is True
+        assert assistant["metadata"]["error_code"] == "ENDPOINT_UNREACHABLE"
+        assert assistant["tool_calls"][0]["status"] == "error"
+        assert secret_hdr not in json.dumps(assistant)
+
+
+def test_real_build_chat_model_unreachable_endpoint_emits_unreachable_without_leak(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    secret_key = "sk-real-factory-unreachable-9999"
+    app = create_app()
+    # Intentionally do NOT override app.state.model_factory so real build_chat_model runs.
+
+    with TestClient(app) as client:
+        session_id = _seed_subject_provider_and_session(
+            client,
+            provider_id="unreachable-local",
+            provider_kind="openai_compatible",
+            base_url="http://127.0.0.1:1/v1",
+            api_key=secret_key,
+            model_id="local-test-model",
+        )
+        resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "ping unreachable"},
+        )
+        assert resp.status_code == 200
+        assert secret_key not in resp.text
+        events = parse_sse(resp.text)
+        assert [name for name, _ in events] == ["error", "done"]
+        assert events[0][1]["code"] == "ENDPOINT_UNREACHABLE"

@@ -254,6 +254,12 @@ export function SettingsModal({
 
         const updated = await api.providers.update(editingId, payload)
         setProviders((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+        setTestResults((prev) => {
+          if (!(editingId in prev)) return prev
+          const next = { ...prev }
+          delete next[editingId]
+          return next
+        })
         setProviderNotice(`Updated provider “${updated.name}”.`)
       }
       setApiKeyInput('')
@@ -295,6 +301,7 @@ export function SettingsModal({
     try {
       const res = await api.providers.test(provider.id)
       setTestResults((prev) => ({ ...prev, [provider.id]: res }))
+      if (res.ok) onProvidersChanged?.()
     } catch (err) {
       if (err instanceof ApiError) {
         setTestResults((prev) => ({
@@ -336,6 +343,12 @@ export function SettingsModal({
     try {
       await api.providers.delete(id)
       setProviders((prev) => prev.filter((p) => p.id !== id))
+      setTestResults((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
       setConfirmDeleteId(null)
       if (editingId === id) {
         setFormMode('closed')

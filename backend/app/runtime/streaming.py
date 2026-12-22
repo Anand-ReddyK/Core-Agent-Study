@@ -14,6 +14,7 @@ import uuid
 import httpx
 
 from app.db import connect_db, utc_now_iso
+from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
 
 OPEN_THINK_TAG = "<think>"
@@ -231,12 +232,14 @@ def extract_pending_interrupt(state_snapshot: Any, thread_id: str | None = None)
     }
 
 
-def _redact_secrets(text: str, secrets: Iterable[str | None]) -> str:
-    redacted = text
-    for secret in secrets:
-        if secret and len(secret) >= 4 and secret in redacted:
-            redacted = redacted.replace(secret, "[REDACTED]")
-    return redacted
+def _redact_value(value: Any, secrets: Iterable[str | None]) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value, secrets)
+    if isinstance(value, dict):
+        return {k: _redact_value(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v, secrets) for v in value]
+    return value
 
 
 def map_stream_error(
@@ -246,7 +249,7 @@ def map_stream_error(
 ) -> tuple[str, str]:
     """Map provider/runtime exceptions to actionable error codes without leaking keys."""
     if isinstance(exc, ApiProblem):
-        return exc.code, _redact_secrets(exc.message, secrets)
+        return exc.code, redact_secrets(exc.message, secrets)
 
     status_code = getattr(exc, "status_code", None)
     if status_code is None:
@@ -254,7 +257,7 @@ def map_stream_error(
         status_code = getattr(response, "status_code", None)
 
     raw_msg = str(exc) or exc.__class__.__name__
-    safe_msg = _redact_secrets(raw_msg, secrets)
+    safe_msg = redact_secrets(raw_msg, secrets)
     lowered = safe_msg.lower()
 
     if status_code in {401, 403} or any(
@@ -267,8 +270,20 @@ def map_stream_error(
     ):
         return "RATE_LIMITED", f"Provider rate limit reached. Wait a moment or switch models. ({safe_msg})"
 
-    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, TimeoutError, ConnectionError)) or any(
-        hint in lowered for hint in ("timed out", "connection refused", "unreachable", "connecterror", "name or service not known")
+    if (
+        isinstance(exc, (httpx.RequestError, TimeoutError, ConnectionError))
+        or exc.__class__.__name__ in {"APIConnectionError", "APITimeoutError"}
+        or any(
+            hint in lowered
+            for hint in (
+                "timed out",
+                "connection error",
+                "connection refused",
+                "unreachable",
+                "connecterror",
+                "name or service not known",
+            )
+        )
     ):
         return "ENDPOINT_UNREACHABLE", f"Could not reach provider endpoint. Verify base_url and network access. ({safe_msg})"
 
@@ -420,7 +435,7 @@ async def stream_graph_events(
         meta.update(extra)
         return meta
 
-    async def _persist_aborted_turn() -> None:
+    async def _persist_aborted_turn(**extra_metadata: Any) -> None:
         _flush_sanitizer()
         partial_content = "".join(content_parts)
         partial_thinking = "".join(thinking_parts) or None
@@ -437,7 +452,7 @@ async def stream_graph_events(
                     tool_calls=partial_tools,
                     provider_id=provider_id,
                     model_id=model_id,
-                    metadata=_build_metadata(aborted=True),
+                    metadata=_build_metadata(aborted=True, **extra_metadata),
                     turn_id=assistant_turn_id,
                 )
             )
@@ -492,6 +507,8 @@ async def stream_graph_events(
                 raw_output = data.get("output")
                 safe_output = _serialize_tool_output(raw_output)
                 status = "error" if getattr(raw_output, "status", None) == "error" else "ok"
+                if status == "error":
+                    safe_output = _redact_value(safe_output, secrets)
                 if call_id not in tool_calls_by_id:
                     tool_calls_by_id[call_id] = {
                         "call_id": call_id,
@@ -520,7 +537,7 @@ async def stream_graph_events(
                 call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
                 name = str(event.get("name") or "tool")
                 err_obj = data.get("error")
-                safe_err = _redact_secrets(str(err_obj or "Tool execution failed"), secrets)
+                safe_err = redact_secrets(str(err_obj or "Tool execution failed"), secrets)
                 if call_id not in tool_calls_by_id:
                     tool_calls_by_id[call_id] = {
                         "call_id": call_id,
@@ -614,6 +631,7 @@ async def stream_graph_events(
     except Exception as exc:
         completed = True
         code, message = map_stream_error(exc, secrets=secrets)
+        await _persist_aborted_turn(error_code=code)
         yield format_sse(
             "error",
             {"code": code, "message": message, "detail": message},

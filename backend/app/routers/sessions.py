@@ -9,8 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.db import connect_db, utc_now_iso
 from app.errors import ApiProblem
-from app.routers.common import dump_json, ensure_subject_exists, get_db_path, load_json
-from app.runtime.chat_graph import build_chat_graph
+from app.routers.common import (
+    build_request_graph,
+    dump_json,
+    ensure_subject_exists,
+    get_db_path,
+    load_json,
+)
 from app.runtime.streaming import extract_pending_interrupt
 from app.schemas import (
     SessionCreate,
@@ -58,12 +63,13 @@ def _transition(
         with con:
             row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if row is None:
-                raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+                raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
             current = str(row["status"])
             if current not in allowed_from:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
+                raise ApiProblem(
+                    status.HTTP_409_CONFLICT,
+                    "INVALID_SESSION_TRANSITION",
+                    f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
                 )
             if close:
                 con.execute(
@@ -219,11 +225,8 @@ async def list_session_turns(
     ]
     thread_id = session["thread_id"] or session["id"]
     pending_interrupt = None
-    checkpointer = getattr(request.app.state, "checkpointer", None)
-    if checkpointer is not None and thread_id:
-        graph_builder = getattr(request.app.state, "chat_graph_builder", None) or build_chat_graph
-        tools = getattr(request.app.state, "chat_tools", None) or []
-        graph = graph_builder(checkpointer, model_resolver=_unused_model_resolver, tools=tools)
+    graph = build_request_graph(request, require_checkpointer=False) if thread_id else None
+    if graph is not None:
         state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
         pending_interrupt = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
 
@@ -234,10 +237,6 @@ async def list_session_turns(
         has_pending_interrupt=pending_interrupt is not None,
         pending_interrupt=pending_interrupt,
     )
-
-
-def _unused_model_resolver(provider_id: str, model_id: str, session_id: str) -> object:
-    raise ApiProblem(500, "STREAM_ERROR", "Model resolver cannot be invoked while reading checkpoint state.")
 
 
 @router.post("/{session_id}/pause", response_model=SessionResponse)

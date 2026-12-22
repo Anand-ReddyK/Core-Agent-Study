@@ -8,21 +8,19 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 
 from app.domain.providers import (
-    KEY_REQUIRED_KINDS,
+    COMPATIBLE_KINDS,
     ProviderRecord,
+    normalize_api_key,
+    provider_secrets,
+    redact_secrets,
     validate_base_url,
+    validate_usable_provider,
 )
 from app.errors import ApiProblem
 
 _DEFAULT_ANTHROPIC_THINKING_BUDGET = 1024
 _DEFAULT_OPENAI_REASONING_EFFORT = "medium"
 _KEYLESS_PLACEHOLDER = "not-needed"
-
-
-def _sanitize_error_text(text: str, secret: str | None) -> str:
-    if secret:
-        return text.replace(secret, "[REDACTED]")
-    return text
 
 
 def _is_opencode_provider(provider: ProviderRecord, base_url: str | None) -> bool:
@@ -36,8 +34,6 @@ def _google_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[str,
         return {"include_thoughts": True}
     if thinking is False:
         return {"include_thoughts": False, "thinking_budget": 0}
-    if "thinking_config" in thinking and thinking["thinking_config"] is not None:
-        return {"thinking_config": thinking["thinking_config"]}
 
     kwargs: dict[str, Any] = {}
     if thinking.get("enabled") is False:
@@ -45,9 +41,6 @@ def _google_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[str,
         kwargs["thinking_budget"] = 0
     elif thinking.get("enabled") is True:
         kwargs["include_thoughts"] = True
-
-    if "include_thoughts" in thinking and thinking["include_thoughts"] is not None:
-        kwargs["include_thoughts"] = bool(thinking["include_thoughts"])
 
     budget = (
         thinking["thinking_budget"]
@@ -57,33 +50,39 @@ def _google_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[str,
     if budget is not None:
         kwargs["thinking_budget"] = int(budget)
 
-    level = (
-        thinking.get("thinking_level")
-        or thinking.get("reasoning_effort")
-        or thinking.get("effort")
-    )
+    level = thinking.get("thinking_level") or thinking.get("effort")
     if level is not None:
         kwargs["reasoning_effort"] = str(level)
-
     return kwargs
 
 
-def _openai_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[str, Any]:
-    if thinking is None or thinking is False:
+def _openai_thinking_kwargs(
+    thinking: bool | dict[str, Any] | None,
+    *,
+    compatible: bool = False,
+) -> dict[str, Any]:
+    if not thinking:
         return {}
     if thinking is True:
-        return {"reasoning": {"effort": _DEFAULT_OPENAI_REASONING_EFFORT}}
+        return (
+            {"reasoning_effort": _DEFAULT_OPENAI_REASONING_EFFORT}
+            if compatible
+            else {"reasoning": {"effort": _DEFAULT_OPENAI_REASONING_EFFORT}}
+        )
     if thinking.get("enabled") is False:
         return {}
-    if isinstance(thinking.get("reasoning"), dict):
-        return {"reasoning": dict(thinking["reasoning"])}
+
+    effort = thinking.get("effort") or thinking.get("reasoning_effort")
+    if compatible:
+        # ChatOpenAI flips use_responses_api=True when passed reasoning={...};
+        # OpenAI-compatible /chat/completions endpoints require reasoning_effort.
+        if effort is not None:
+            return {"reasoning_effort": str(effort)}
+        if thinking.get("enabled") is True:
+            return {"reasoning_effort": _DEFAULT_OPENAI_REASONING_EFFORT}
+        return {}
 
     reasoning: dict[str, Any] = {}
-    effort = (
-        thinking.get("effort")
-        or thinking.get("reasoning_effort")
-        or thinking.get("thinking_level")
-    )
     if effort is not None:
         reasoning["effort"] = str(effort)
     if thinking.get("summary") is not None:
@@ -105,32 +104,20 @@ def _anthropic_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[s
                 "budget_tokens": _DEFAULT_ANTHROPIC_THINKING_BUDGET,
             }
         }
-    if thinking is False:
-        return {"thinking": {"type": "disabled"}}
-    if "type" in thinking:
-        return {"thinking": dict(thinking)}
-    if thinking.get("enabled") is False:
+    if thinking is False or thinking.get("enabled") is False:
         return {"thinking": {"type": "disabled"}}
 
-    kwargs: dict[str, Any] = {}
-    budget = (
-        thinking["budget_tokens"]
-        if thinking.get("budget_tokens") is not None
-        else thinking.get("thinking_budget")
-    )
+    budget = thinking.get("budget_tokens")
     if budget is not None:
-        kwargs["thinking"] = {"type": "enabled", "budget_tokens": int(budget)}
-    elif thinking.get("enabled") is True:
-        kwargs["thinking"] = {
-            "type": "enabled",
-            "budget_tokens": _DEFAULT_ANTHROPIC_THINKING_BUDGET,
+        return {"thinking": {"type": "enabled", "budget_tokens": int(budget)}}
+    if thinking.get("enabled") is True:
+        return {
+            "thinking": {
+                "type": "enabled",
+                "budget_tokens": _DEFAULT_ANTHROPIC_THINKING_BUDGET,
+            }
         }
-
-    effort = thinking.get("effort") or thinking.get("reasoning_effort")
-    if effort is not None:
-        kwargs["reasoning_effort"] = str(effort)
-
-    return kwargs
+    return {}
 
 
 def _build_headers(
@@ -138,10 +125,9 @@ def _build_headers(
     base_url: str | None,
     *,
     session_id: str | None,
-    inject_opencode_session: bool,
 ) -> dict[str, str]:
     headers = dict(provider.extra_headers)
-    if inject_opencode_session and session_id and _is_opencode_provider(provider, base_url):
+    if session_id and _is_opencode_provider(provider, base_url):
         headers = {k: v for k, v in headers.items() if k.lower() != "x-opencode-session"}
         headers["x-opencode-session"] = session_id
     return headers
@@ -157,13 +143,7 @@ def build_chat_model(
     streaming: bool = True,
 ) -> BaseChatModel:
     """Instantiate a LangChain chat model for the given provider profile and model ID."""
-    if not provider.is_enabled:
-        raise ApiProblem(
-            400,
-            "PROVIDER_DISABLED",
-            f"Provider '{provider.id}' is disabled. Enable it in Settings before starting a turn.",
-            provider_id=provider.id,
-        )
+    validate_usable_provider(provider)
 
     cleaned_model = (model_id or "").strip()
     if not cleaned_model:
@@ -175,19 +155,10 @@ def build_chat_model(
             field="model_id",
         )
 
-    api_key = (provider.api_key or "").strip() or None
-    if provider.kind in KEY_REQUIRED_KINDS and not api_key:
-        raise ApiProblem(
-            400,
-            "MISSING_API_KEY",
-            f"Provider '{provider.id}' requires an API key.",
-            provider_id=provider.id,
-            field="api_key",
-        )
-
+    api_key = normalize_api_key(provider.api_key)
     base_url = validate_base_url(
         provider.base_url,
-        required=(provider.kind in {"openai_compatible", "anthropic_compatible"}),
+        required=(provider.kind in COMPATIBLE_KINDS),
         provider_id=provider.id,
     )
 
@@ -207,42 +178,28 @@ def build_chat_model(
                 kwargs["additional_headers"] = dict(provider.extra_headers)
             return ChatGoogleGenerativeAI(**kwargs)
 
-        if provider.kind == "openai":
-            kwargs = {
-                "model": cleaned_model,
-                "api_key": api_key,
-                "streaming": streaming,
-                **_openai_thinking_kwargs(thinking),
-            }
-            if base_url is not None:
-                kwargs["base_url"] = base_url
-            if temperature is not None:
-                kwargs["temperature"] = temperature
-            if provider.extra_headers:
-                kwargs["default_headers"] = dict(provider.extra_headers)
-            return ChatOpenAI(**kwargs)
-
-        if provider.kind == "openai_compatible":
-            headers = _build_headers(
-                provider,
-                base_url,
-                session_id=session_id,
-                inject_opencode_session=True,
+        if provider.kind in {"openai", "openai_compatible"}:
+            is_compat = provider.kind == "openai_compatible"
+            headers = (
+                _build_headers(provider, base_url, session_id=session_id)
+                if is_compat
+                else dict(provider.extra_headers)
             )
             kwargs = {
                 "model": cleaned_model,
-                "api_key": api_key or _KEYLESS_PLACEHOLDER,
-                "base_url": base_url,
+                "api_key": (api_key or _KEYLESS_PLACEHOLDER) if is_compat else api_key,
                 "streaming": streaming,
-                **_openai_thinking_kwargs(thinking),
+                **_openai_thinking_kwargs(thinking, compatible=is_compat),
             }
+            if base_url is not None:
+                kwargs["base_url"] = base_url
             if temperature is not None:
                 kwargs["temperature"] = temperature
             if headers:
                 kwargs["default_headers"] = headers
             return ChatOpenAI(**kwargs)
 
-        if provider.kind == "anthropic":
+        if provider.kind in {"anthropic", "anthropic_compatible"}:
             kwargs = {
                 "model": cleaned_model,
                 "api_key": api_key,
@@ -251,20 +208,6 @@ def build_chat_model(
             }
             if base_url is not None:
                 kwargs["base_url"] = base_url
-            if temperature is not None:
-                kwargs["temperature"] = temperature
-            if provider.extra_headers:
-                kwargs["default_headers"] = dict(provider.extra_headers)
-            return ChatAnthropic(**kwargs)
-
-        if provider.kind == "anthropic_compatible":
-            kwargs = {
-                "model": cleaned_model,
-                "api_key": api_key,
-                "base_url": base_url,
-                "streaming": streaming,
-                **_anthropic_thinking_kwargs(thinking),
-            }
             if temperature is not None:
                 kwargs["temperature"] = temperature
             if provider.extra_headers:
@@ -273,7 +216,7 @@ def build_chat_model(
     except ApiProblem:
         raise
     except Exception as exc:
-        safe_msg = _sanitize_error_text(str(exc), api_key)
+        safe_msg = redact_secrets(str(exc), provider_secrets(provider))
         raise ApiProblem(
             400,
             "PROVIDER_VALIDATION_ERROR",

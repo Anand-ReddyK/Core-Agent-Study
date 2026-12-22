@@ -272,6 +272,11 @@ export default function App() {
             loading={workspaceLoading}
             providersVersion={providersVersion}
             onOpenSettings={() => setSettingsOpen(true)}
+            onSessionUpdated={(updated) =>
+              setSessions((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
             onRefreshWorkspace={refreshWorkspaceAndSubjects}
             onSubjectUpdated={(updated) =>
               setSubjects((prev) =>
