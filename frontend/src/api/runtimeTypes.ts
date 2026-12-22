@@ -766,3 +766,39 @@ export type CoachStreamEvent =
   | { type: 'final'; data: CoachFinalEventData }
   | { type: 'done'; data: { thread_id: string; interrupted: boolean; aborted: boolean } }
   | { type: 'error'; data: ChatErrorEventData }
+
+export interface TeachingAnchorOut {
+  id: string
+  subject_id: string
+  subtopic_id: string
+  session_id: string | null
+  title: string
+  scenario: string
+  explanation_hook: string
+  mental_model: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TeachingAnchorUpdate {
+  title?: string
+  scenario?: string
+  explanation_hook?: string
+  mental_model?: string
+}
+
+export type StudyToolEntityType =
+  | 'teaching_anchor'
+  | 'note'
+  | 'flashcard'
+  | 'glossary_term'
+
+export interface StudyToolResult {
+  entity_type: StudyToolEntityType
+  entity_id: string | number
+  action: 'created' | 'updated'
+  subject_id: string
+  subtopic_id: string | null
+  previous_state: Record<string, unknown> | null
+  current_state: Record<string, unknown>
+}

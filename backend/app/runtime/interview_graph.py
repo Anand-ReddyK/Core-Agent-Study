@@ -14,11 +14,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import InjectedState, ToolNode, tools_condition
-from langgraph.types import interrupt
 
 from app.db import connect_db, load_json
-from app.domain.evidence import record_assessment_evidence
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.study_tools import propose_and_record_assessment
 
 
 class InterviewState(TypedDict, total=False):
@@ -313,100 +312,23 @@ def build_interview_graph(
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
     ) -> str:
         """Propose an assessment evidence record; pauses via interrupt() for learner confirmation."""
-        with closing(connect_db(db_path)) as con:
-            resolved_subject_id = subject_id.strip() or str(state.get("subject_id") or "").strip()
-            resolved_session_id = session_id.strip() or str(state.get("session_id") or "").strip() or None
-            if resolved_subject_id:
-                sub_row = con.execute(
-                    "SELECT id, subject_id, title FROM subtopics WHERE id = ? AND subject_id = ?",
-                    (subtopic_id, resolved_subject_id),
-                ).fetchone()
-            else:
-                sub_row = con.execute(
-                    "SELECT id, subject_id, title FROM subtopics WHERE id = ?",
-                    (subtopic_id,),
-                ).fetchone()
-            if sub_row is None:
-                return json.dumps({"error": f"Subtopic '{subtopic_id}' not found."})
-            resolved_subject_id = str(sub_row["subject_id"])
-            subtopic_title = str(sub_row["title"])
-
-        proposed: dict[str, Any] = {
-            "score": float(score),
-            "context": context,
-            "kind": kind,
-            "independence": independence,
-            "unseen_scenario": bool(unseen_scenario),
-            "follow_up": follow_up,
-            "hints": int(hints),
-            "concept": concept.strip() or f"outcome:{subtopic_id}:interview_ready",
-            "answer_summary": answer_summary,
-            "rationale": rationale,
-        }
-
-        decision = interrupt(
-            {
-                "type": "assessment_confirmation",
-                "subject_id": resolved_subject_id,
-                "subtopic_id": subtopic_id,
-                "subtopic_title": subtopic_title,
-                "session_id": resolved_session_id or "",
-                "proposed": proposed,
-            }
+        return propose_and_record_assessment(
+            db_path,
+            subtopic_id=subtopic_id,
+            score=score,
+            context=context,
+            kind=kind,
+            independence=independence,
+            unseen_scenario=unseen_scenario,
+            follow_up=follow_up,
+            hints=hints,
+            concept=concept,
+            answer_summary=answer_summary,
+            rationale=rationale,
+            subject_id=subject_id,
+            session_id=session_id,
+            state=state,
         )
-
-        if isinstance(decision, dict):
-            if decision.get("action") == "skip" or decision.get("approved") is False:
-                return json.dumps(
-                    {
-                        "status": "skipped",
-                        "subtopic_id": subtopic_id,
-                        "message": "Assessment skipped by learner; nothing was recorded.",
-                    }
-                )
-            final_score = decision.get("score", proposed["score"])
-            final_context = decision.get("context", proposed["context"])
-            final_kind = decision.get("kind", proposed["kind"])
-            final_independence = decision.get("independence", proposed["independence"])
-            final_unseen = decision.get("unseen_scenario", proposed["unseen_scenario"])
-            final_follow_up = decision.get("follow_up", proposed["follow_up"])
-            final_hints = int(decision.get("hints", proposed["hints"]))
-            final_concept = decision.get("concept", proposed["concept"])
-            final_summary = decision.get("answer_summary", proposed["answer_summary"])
-            final_session_id = decision.get("session_id") or resolved_session_id
-        else:
-            final_score = proposed["score"]
-            final_context = proposed["context"]
-            final_kind = proposed["kind"]
-            final_independence = proposed["independence"]
-            final_unseen = proposed["unseen_scenario"]
-            final_follow_up = proposed["follow_up"]
-            final_hints = proposed["hints"]
-            final_concept = proposed["concept"]
-            final_summary = proposed["answer_summary"]
-            final_session_id = resolved_session_id
-
-        with closing(connect_db(db_path)) as con:
-            try:
-                result = record_assessment_evidence(
-                    con,
-                    subject_id=resolved_subject_id,
-                    subtopic_id=subtopic_id,
-                    score=float(final_score),
-                    context=str(final_context),
-                    kind=str(final_kind),
-                    independence=str(final_independence),
-                    unseen_scenario=final_unseen,
-                    follow_up=str(final_follow_up),
-                    hints=final_hints,
-                    concept=str(final_concept) if final_concept else None,
-                    answer_summary=str(final_summary),
-                    session_id=final_session_id,
-                )
-            except ValueError as exc:
-                return json.dumps({"status": "error", "error": str(exc)})
-
-        return json.dumps({"status": "recorded", **result})
 
     tools = [get_subtopic_status, record_assessment]
 

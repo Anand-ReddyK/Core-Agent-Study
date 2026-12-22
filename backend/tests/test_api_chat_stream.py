@@ -134,7 +134,7 @@ def _seed_subject_provider_and_session(
         "/api/sessions",
         json={
             "subject_id": "systems",
-            "mode": "learn",
+            "mode": "study",
             "provider_id": provider_id,
             "model_id": model_id,
         },
@@ -885,7 +885,7 @@ def test_mid_stream_exception_persists_partial_turn_and_redacts_tool_errors(
             "/api/sessions",
             json={
                 "subject_id": "systems",
-                "mode": "learn",
+                "mode": "study",
                 "provider_id": "hdr-prov",
                 "model_id": "test-model",
             },

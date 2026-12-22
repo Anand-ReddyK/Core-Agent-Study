@@ -1,0 +1,644 @@
+import { useState } from 'react'
+import {
+  Anchor,
+  BookOpen,
+  Check,
+  FileText,
+  Layers,
+  Pencil,
+  RotateCcw,
+  X,
+} from 'lucide-react'
+import { api, getErrorMessage } from '../api/client'
+import type {
+  StudyToolEntityType,
+  StudyToolResult,
+  ToolCallSummary,
+} from '../api/runtimeTypes'
+import type { AvoidTerm, GlossaryTier } from '../api/types'
+
+const STUDY_TOOL_NAMES = new Set([
+  'save_teaching_anchor',
+  'upsert_note',
+  'create_flashcard',
+  'add_glossary_term',
+])
+
+const ENTITY_TYPES = new Set<StudyToolEntityType>([
+  'teaching_anchor',
+  'note',
+  'flashcard',
+  'glossary_term',
+])
+
+const ENTITY_META: Record<
+  StudyToolEntityType,
+  { label: string; badgeClass: string; borderClass: string; bgClass: string }
+> = {
+  teaching_anchor: {
+    label: 'Teaching Anchor',
+    badgeClass: 'bg-amber-100 text-amber-800',
+    borderClass: 'border-amber-200',
+    bgClass: 'bg-amber-50/50',
+  },
+  note: {
+    label: 'Note',
+    badgeClass: 'bg-sky-100 text-sky-800',
+    borderClass: 'border-sky-200',
+    bgClass: 'bg-sky-50/50',
+  },
+  flashcard: {
+    label: 'Flashcard',
+    badgeClass: 'bg-violet-100 text-violet-800',
+    borderClass: 'border-violet-200',
+    bgClass: 'bg-violet-50/50',
+  },
+  glossary_term: {
+    label: 'Glossary Term',
+    badgeClass: 'bg-emerald-100 text-emerald-800',
+    borderClass: 'border-emerald-200',
+    bgClass: 'bg-emerald-50/50',
+  },
+}
+
+const GLOSSARY_TIERS: GlossaryTier[] = ['must-know', 'recognise', 'incidental']
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
+}
+
+function asAvoidTerms(value: unknown): AvoidTerm[] {
+  if (!Array.isArray(value)) return []
+  const items: AvoidTerm[] = []
+  for (const raw of value) {
+    if (raw && typeof raw === 'object' && typeof (raw as { term?: unknown }).term === 'string') {
+      items.push({
+        term: (raw as { term: string }).term,
+        why: typeof (raw as { why?: unknown }).why === 'string' ? (raw as { why: string }).why : '',
+      })
+    }
+  }
+  return items
+}
+
+function asGlossaryTier(value: unknown): GlossaryTier {
+  if (value === 'must-know' || value === 'recognise' || value === 'incidental') {
+    return value
+  }
+  return 'must-know'
+}
+
+export function parseStudyToolResult(tool: ToolCallSummary): StudyToolResult | null {
+  if (!STUDY_TOOL_NAMES.has(tool.name) || tool.status === 'error' || tool.output === undefined) {
+    return null
+  }
+  let raw: unknown = tool.output
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed.startsWith('{')) return null
+    try {
+      raw = JSON.parse(trimmed) as unknown
+    } catch {
+      return null
+    }
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (rec.error) return null
+  const entityType = rec.entity_type
+  if (typeof entityType !== 'string' || !ENTITY_TYPES.has(entityType as StudyToolEntityType)) {
+    return null
+  }
+  const entityId = rec.entity_id
+  if (typeof entityId !== 'string' && typeof entityId !== 'number') {
+    return null
+  }
+  const action = rec.action
+  if (action !== 'created' && action !== 'updated') {
+    return null
+  }
+  if (!rec.current_state || typeof rec.current_state !== 'object') {
+    return null
+  }
+  return {
+    entity_type: entityType as StudyToolEntityType,
+    entity_id: entityId,
+    action,
+    subject_id: typeof rec.subject_id === 'string' ? rec.subject_id : '',
+    subtopic_id: typeof rec.subtopic_id === 'string' ? rec.subtopic_id : null,
+    previous_state:
+      rec.previous_state && typeof rec.previous_state === 'object'
+        ? (rec.previous_state as Record<string, unknown>)
+        : null,
+    current_state: rec.current_state as Record<string, unknown>,
+  }
+}
+
+function EntityIcon({ entityType }: { entityType: StudyToolEntityType }) {
+  switch (entityType) {
+    case 'teaching_anchor':
+      return <Anchor className="h-3.5 w-3.5 text-amber-700" />
+    case 'note':
+      return <FileText className="h-3.5 w-3.5 text-sky-700" />
+    case 'flashcard':
+      return <Layers className="h-3.5 w-3.5 text-violet-700" />
+    case 'glossary_term':
+      return <BookOpen className="h-3.5 w-3.5 text-emerald-700" />
+  }
+}
+
+interface StudyToolCardProps {
+  tool: ToolCallSummary
+  result: StudyToolResult
+  fallbackSubjectId?: string
+}
+
+export function StudyToolCard({
+  tool,
+  result,
+  fallbackSubjectId = '',
+}: StudyToolCardProps) {
+  const subjectId = result.subject_id || fallbackSubjectId
+  const meta = ENTITY_META[result.entity_type]
+  const [currentState, setCurrentState] = useState<Record<string, unknown>>(result.current_state)
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [undoneMessage, setUndoneMessage] = useState<string | null>(null)
+  const [savedNotice, setSavedNotice] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Editable draft fields (initialized on entering edit mode)
+  const [draftTitle, setDraftTitle] = useState('')
+  const [draftScenario, setDraftScenario] = useState('')
+  const [draftHook, setDraftHook] = useState('')
+  const [draftMentalModel, setDraftMentalModel] = useState('')
+  const [draftContent, setDraftContent] = useState('')
+  const [draftFront, setDraftFront] = useState('')
+  const [draftBack, setDraftBack] = useState('')
+  const [draftTerm, setDraftTerm] = useState('')
+  const [draftDefinition, setDraftDefinition] = useState('')
+  const [draftTier, setDraftTier] = useState<GlossaryTier>('must-know')
+  const [draftAliases, setDraftAliases] = useState('')
+
+  const startEditing = () => {
+    setError(null)
+    setSavedNotice(false)
+    if (result.entity_type === 'teaching_anchor') {
+      setDraftTitle(asString(currentState.title))
+      setDraftScenario(asString(currentState.scenario))
+      setDraftHook(asString(currentState.explanation_hook))
+      setDraftMentalModel(asString(currentState.mental_model))
+    } else if (result.entity_type === 'note') {
+      setDraftTitle(asString(currentState.title))
+      setDraftContent(asString(currentState.content_markdown))
+    } else if (result.entity_type === 'flashcard') {
+      setDraftFront(asString(currentState.front))
+      setDraftBack(asString(currentState.back))
+    } else if (result.entity_type === 'glossary_term') {
+      setDraftTerm(asString(currentState.term))
+      setDraftDefinition(asString(currentState.definition))
+      setDraftTier(asGlossaryTier(currentState.tier))
+      setDraftAliases(asStringArray(currentState.aliases).join(', '))
+    }
+    setEditing(true)
+  }
+
+  const handleSave = async () => {
+    setBusy(true)
+    setError(null)
+    setSavedNotice(false)
+    try {
+      if (result.entity_type === 'teaching_anchor') {
+        const payload = {
+          title: draftTitle.trim(),
+          scenario: draftScenario,
+          explanation_hook: draftHook,
+          mental_model: draftMentalModel,
+        }
+        const updated = await api.teachingAnchors.update(
+          subjectId,
+          String(result.entity_id),
+          payload,
+        )
+        setCurrentState({ ...currentState, ...updated })
+      } else if (result.entity_type === 'note') {
+        const subtopicId = result.subtopic_id || asString(currentState.subtopic_id)
+        const payload = {
+          title: draftTitle.trim(),
+          content_markdown: draftContent,
+        }
+        const updated = await api.notes.upsert(subjectId, subtopicId, payload)
+        setCurrentState({ ...currentState, ...updated })
+      } else if (result.entity_type === 'flashcard') {
+        const payload = {
+          front: draftFront,
+          back: draftBack,
+        }
+        const updated = await api.flashcards.update(String(result.entity_id), payload)
+        setCurrentState({ ...currentState, ...updated })
+      } else if (result.entity_type === 'glossary_term') {
+        const aliases = draftAliases
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+        const payload = {
+          term: draftTerm.trim(),
+          definition: draftDefinition,
+          tier: draftTier,
+          aliases,
+        }
+        const updated = await api.glossary.updateTerm(
+          subjectId,
+          Number(result.entity_id),
+          payload,
+        )
+        setCurrentState({ ...currentState, ...updated })
+      }
+      setEditing(false)
+      setSavedNotice(true)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleUndo = async () => {
+    setBusy(true)
+    setError(null)
+    setSavedNotice(false)
+    try {
+      const prev = result.previous_state
+      const shouldDelete = result.action === 'created' || prev === null
+      if (shouldDelete) {
+        if (result.entity_type === 'teaching_anchor') {
+          await api.teachingAnchors.delete(subjectId, String(result.entity_id))
+        } else if (result.entity_type === 'note') {
+          const subtopicId = result.subtopic_id || asString(currentState.subtopic_id)
+          await api.notes.delete(subjectId, subtopicId)
+        } else if (result.entity_type === 'flashcard') {
+          await api.flashcards.delete(String(result.entity_id))
+        } else if (result.entity_type === 'glossary_term') {
+          await api.glossary.deleteTerm(subjectId, Number(result.entity_id))
+        }
+        setUndoneMessage(`Removed ${meta.label.toLowerCase()}.`)
+      } else {
+        if (result.entity_type === 'teaching_anchor') {
+          const updated = await api.teachingAnchors.update(subjectId, String(result.entity_id), {
+            title: asString(prev.title),
+            scenario: asString(prev.scenario),
+            explanation_hook: asString(prev.explanation_hook),
+            mental_model: asString(prev.mental_model),
+          })
+          setCurrentState({ ...currentState, ...updated })
+        } else if (result.entity_type === 'note') {
+          const subtopicId = result.subtopic_id || asString(currentState.subtopic_id)
+          const updated = await api.notes.upsert(subjectId, subtopicId, {
+            title: asString(prev.title),
+            content_markdown: asString(prev.content_markdown),
+          })
+          setCurrentState({ ...currentState, ...updated })
+        } else if (result.entity_type === 'flashcard') {
+          const updated = await api.flashcards.update(String(result.entity_id), {
+            front: asString(prev.front),
+            back: asString(prev.back),
+          })
+          setCurrentState({ ...currentState, ...updated })
+        } else if (result.entity_type === 'glossary_term') {
+          const updated = await api.glossary.updateTerm(subjectId, Number(result.entity_id), {
+            term: asString(prev.term),
+            definition: asString(prev.definition),
+            tier: asGlossaryTier(prev.tier),
+            aliases: asStringArray(prev.aliases),
+            avoid: asAvoidTerms(prev.avoid),
+          })
+          setCurrentState({ ...currentState, ...updated })
+        }
+        setUndoneMessage(`Restored previous ${meta.label.toLowerCase()}.`)
+      }
+      setEditing(false)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const isUndone = undoneMessage !== null
+  const aliases = asStringArray(currentState.aliases)
+  const avoidTerms = asAvoidTerms(currentState.avoid)
+
+  return (
+    <div
+      data-testid={`study-tool-card-${tool.name}`}
+      data-entity-type={result.entity_type}
+      className={`rounded-lg border p-3 text-xs ${
+        isUndone ? 'border-slate-200 bg-slate-50 opacity-80' : `${meta.borderClass} ${meta.bgClass}`
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <EntityIcon entityType={result.entity_type} />
+          <span className="font-semibold text-slate-800">{meta.label}</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium capitalize ${
+              isUndone ? 'bg-slate-200 text-slate-700' : meta.badgeClass
+            }`}
+          >
+            {isUndone ? 'undone' : result.action}
+          </span>
+          {result.subtopic_id && (
+            <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200">
+              {result.subtopic_id}
+            </span>
+          )}
+          {savedNotice && !editing && !isUndone && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+              <Check className="h-3 w-3" />
+              Saved
+            </span>
+          )}
+        </div>
+
+        {!isUndone && !editing && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={startEditing}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Pencil className="h-3 w-3" />
+              Edit
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleUndo}
+              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Undo
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <p role="alert" className="mt-2 rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700 ring-1 ring-rose-200">
+          {error}
+        </p>
+      )}
+
+      {isUndone ? (
+        <p className="mt-2 text-[11px] italic text-slate-600">{undoneMessage}</p>
+      ) : editing ? (
+        <div className="mt-2.5 space-y-2 rounded bg-white p-2.5 ring-1 ring-slate-200">
+          {result.entity_type === 'teaching_anchor' && (
+            <>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Title</span>
+                <input
+                  aria-label="Title"
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Scenario</span>
+                <textarea
+                  aria-label="Scenario"
+                  rows={2}
+                  value={draftScenario}
+                  onChange={(e) => setDraftScenario(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Explanation Hook</span>
+                <textarea
+                  aria-label="Explanation Hook"
+                  rows={2}
+                  value={draftHook}
+                  onChange={(e) => setDraftHook(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Mental Model</span>
+                <textarea
+                  aria-label="Mental Model"
+                  rows={2}
+                  value={draftMentalModel}
+                  onChange={(e) => setDraftMentalModel(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+            </>
+          )}
+
+          {result.entity_type === 'note' && (
+            <>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Title</span>
+                <input
+                  aria-label="Title"
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Content</span>
+                <textarea
+                  aria-label="Content"
+                  rows={4}
+                  value={draftContent}
+                  onChange={(e) => setDraftContent(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-800"
+                />
+              </label>
+            </>
+          )}
+
+          {result.entity_type === 'flashcard' && (
+            <>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Front</span>
+                <textarea
+                  aria-label="Front"
+                  rows={2}
+                  value={draftFront}
+                  onChange={(e) => setDraftFront(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Back</span>
+                <textarea
+                  aria-label="Back"
+                  rows={2}
+                  value={draftBack}
+                  onChange={(e) => setDraftBack(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+            </>
+          )}
+
+          {result.entity_type === 'glossary_term' && (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="block sm:col-span-2">
+                  <span className="text-[10px] font-semibold text-slate-500">Term</span>
+                  <input
+                    aria-label="Term"
+                    value={draftTerm}
+                    onChange={(e) => setDraftTerm(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] font-semibold text-slate-500">Tier</span>
+                  <select
+                    aria-label="Tier"
+                    value={draftTier}
+                    onChange={(e) => setDraftTier(asGlossaryTier(e.target.value))}
+                    className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  >
+                    {GLOSSARY_TIERS.map((tier) => (
+                      <option key={tier} value={tier}>
+                        {tier}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">Definition</span>
+                <textarea
+                  aria-label="Definition"
+                  rows={2}
+                  value={draftDefinition}
+                  onChange={(e) => setDraftDefinition(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Aliases (comma-separated)
+                </span>
+                <input
+                  aria-label="Aliases"
+                  value={draftAliases}
+                  onChange={(e) => setDraftAliases(e.target.value)}
+                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+            </>
+          )}
+
+          <div className="flex justify-end gap-1.5 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setEditing(false)
+                setError(null)
+              }}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <X className="h-3 w-3" />
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSave}
+              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Check className="h-3 w-3" />
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2 space-y-1 text-slate-700">
+          {result.entity_type === 'teaching_anchor' && (
+            <>
+              <p className="font-semibold text-slate-900">{asString(currentState.title)}</p>
+              {asString(currentState.scenario) && (
+                <p>
+                  <span className="font-medium text-slate-500">Scenario:</span>{' '}
+                  {asString(currentState.scenario)}
+                </p>
+              )}
+              {asString(currentState.explanation_hook) && (
+                <p>
+                  <span className="font-medium text-slate-500">Hook:</span>{' '}
+                  {asString(currentState.explanation_hook)}
+                </p>
+              )}
+              {asString(currentState.mental_model) && (
+                <p>
+                  <span className="font-medium text-slate-500">Mental model:</span>{' '}
+                  {asString(currentState.mental_model)}
+                </p>
+              )}
+            </>
+          )}
+
+          {result.entity_type === 'note' && (
+            <>
+              <p className="font-semibold text-slate-900">{asString(currentState.title)}</p>
+              {asString(currentState.content_markdown) && (
+                <pre className="whitespace-pre-wrap rounded bg-white/80 p-2 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200/70">
+                  {asString(currentState.content_markdown)}
+                </pre>
+              )}
+            </>
+          )}
+
+          {result.entity_type === 'flashcard' && (
+            <>
+              <p>
+                <span className="font-medium text-slate-500">Front:</span>{' '}
+                <span className="font-medium text-slate-900">{asString(currentState.front)}</span>
+              </p>
+              <p>
+                <span className="font-medium text-slate-500">Back:</span>{' '}
+                {asString(currentState.back)}
+              </p>
+            </>
+          )}
+
+          {result.entity_type === 'glossary_term' && (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-900">{asString(currentState.term)}</span>
+                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 ring-1 ring-slate-200">
+                  {asGlossaryTier(currentState.tier)}
+                </span>
+              </div>
+              <p>{asString(currentState.definition)}</p>
+              {aliases.length > 0 && (
+                <p className="text-[11px] text-slate-500">Aliases: {aliases.join(', ')}</p>
+              )}
+              {avoidTerms.length > 0 && (
+                <p className="text-[11px] text-slate-500">
+                  Avoid: {avoidTerms.map((item) => item.term).join(', ')}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -145,6 +145,24 @@ def build_request_graph(
             http_transport=http_transport,
             allowed_roots=allowed_roots,
         )
+    if mode == "learn":
+        from app.runtime.learn_graph import build_learn_graph
+
+        resolved_db = db_path or get_db_path(request)
+        return build_learn_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+        )
+    if mode == "revise":
+        from app.runtime.revise_graph import build_revise_graph
+
+        resolved_db = db_path or get_db_path(request)
+        return build_revise_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+        )
     if mode == "interview":
         from app.runtime.interview_graph import build_interview_graph
 
