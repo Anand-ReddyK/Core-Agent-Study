@@ -6,9 +6,11 @@ import sqlite3
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 
 from app.db import connect_db, utc_now_iso
-from app.errors import ApiProblem
+from app.domain.knowledge_packs import check_learn_readiness
+from app.errors import ApiProblem, api_error_response
 from app.routers.common import (
     build_request_graph,
     dump_json,
@@ -113,13 +115,29 @@ def list_sessions(
 
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
-def create_session(payload: SessionCreate, db_path: Path = Depends(get_db_path)) -> SessionResponse:
+def create_session(
+    payload: SessionCreate,
+    db_path: Path = Depends(get_db_path),
+) -> SessionResponse | JSONResponse:
     now_iso = utc_now_iso()
     session_id = payload.id or f"sess-{uuid.uuid4().hex[:12]}"
     try:
         with closing(connect_db(db_path)) as con:
             with con:
                 ensure_subject_exists(con, payload.subject_id)
+                if payload.mode == "learn" and payload.targets:
+                    readiness = check_learn_readiness(con, payload.subject_id, payload.targets)
+                    if not readiness["ready"]:
+                        return api_error_response(
+                            status.HTTP_409_CONFLICT,
+                            "pack_missing",
+                            (
+                                f"Cannot start learn session: missing active Knowledge Pack for "
+                                f"'{readiness['subtopic_id']}'. Run research for topic "
+                                f"'{readiness['topic_title']}' first."
+                            ),
+                            extra={"readiness": readiness},
+                        )
                 con.execute(
                     """
                     INSERT INTO sessions (
@@ -199,7 +217,7 @@ async def list_session_turns(
     db_path: Path = Depends(get_db_path),
 ) -> SessionTurnsResponse:
     with closing(connect_db(db_path)) as con:
-        session = con.execute("SELECT id, thread_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        session = con.execute("SELECT id, mode, thread_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if session is None:
             raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
         rows = con.execute(
@@ -225,7 +243,16 @@ async def list_session_turns(
     ]
     thread_id = session["thread_id"] or session["id"]
     pending_interrupt = None
-    graph = build_request_graph(request, require_checkpointer=False) if thread_id else None
+    graph = (
+        build_request_graph(
+            request,
+            require_checkpointer=False,
+            mode=str(session["mode"]),
+            db_path=db_path,
+        )
+        if thread_id
+        else None
+    )
     if graph is not None:
         state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
         pending_interrupt = extract_pending_interrupt(state_snapshot, thread_id=thread_id)

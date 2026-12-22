@@ -33,15 +33,31 @@ def build_request_graph(
     *,
     model_resolver: ModelResolver | None = None,
     require_checkpointer: bool = True,
+    mode: str | None = None,
+    db_path: Path | None = None,
 ) -> Any | None:
     checkpointer = getattr(request.app.state, "checkpointer", None)
     if checkpointer is None:
         if require_checkpointer:
             raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
         return None
-    graph_builder = getattr(request.app.state, "chat_graph_builder", None) or build_chat_graph
+    override_builder = getattr(request.app.state, "chat_graph_builder", None)
+    if override_builder is not None:
+        tools = getattr(request.app.state, "chat_tools", None) or []
+        return override_builder(checkpointer, model_resolver=model_resolver, tools=tools)
+    if mode == "research":
+        from app.runtime.research_graph import build_research_graph
+
+        resolved_db = db_path or get_db_path(request)
+        http_transport = getattr(request.app.state, "http_transport", None)
+        return build_research_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+            http_transport=http_transport,
+        )
     tools = getattr(request.app.state, "chat_tools", None) or []
-    return graph_builder(checkpointer, model_resolver=model_resolver, tools=tools)
+    return build_chat_graph(checkpointer, model_resolver=model_resolver, tools=tools)
 
 
 def canonical_term_key(term: str) -> str:
