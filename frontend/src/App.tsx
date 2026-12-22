@@ -258,6 +258,8 @@ export default function App() {
           subjects={subjects}
           loading={subjectsLoading}
           totalDueFlashcards={totalDueFlashcards}
+          providersVersion={providersVersion}
+          onOpenSettings={openSettingsModal}
           onOpenCreator={() => setCreatorOpen(true)}
         />
       )}
