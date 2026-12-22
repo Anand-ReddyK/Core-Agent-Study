@@ -10,6 +10,8 @@ import {
   Settings,
   Target,
 } from 'lucide-react'
+import { api } from '../api/client'
+import type { ResearchBatchContext } from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -40,7 +42,7 @@ interface SubjectWorkspaceProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
-  onOpenSettings?: () => void
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
   onSubjectUpdated: (subject: SubjectResponse) => void
@@ -66,9 +68,36 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
+  const [researchContextBySession, setResearchContextBySession] = useState<
+    Record<string, ResearchBatchContext>
+  >({})
 
   const handleTabChange = (nextTab: WorkspaceTab) => {
     navigate({ view: 'subject', subjectId: subject.id, tab: nextTab })
+  }
+
+  const handleStartResearch = async (ctx: ResearchBatchContext) => {
+    const created = await api.sessions.create({
+      subject_id: subject.id,
+      mode: 'research',
+      targets: ctx.subtopicIds ?? [],
+    })
+    setResearchContextBySession((prev) => ({ ...prev, [created.id]: ctx }))
+    setFocusSessionId(created.id)
+    await onRefreshWorkspace()
+    navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+  }
+
+  const handleStartLearn = async (subtopicId: string) => {
+    const created = await api.sessions.create({
+      subject_id: subject.id,
+      mode: 'learn',
+      targets: [subtopicId],
+    })
+    setFocusSessionId(created.id)
+    await onRefreshWorkspace()
+    navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
   }
 
   return (
@@ -181,6 +210,8 @@ export function SubjectWorkspace({
                 subtopicId,
               })
             }
+            onStartResearch={handleStartResearch}
+            onStartLearn={handleStartLearn}
           />
         </Tabs.Panel>
 
@@ -219,8 +250,11 @@ export function SubjectWorkspace({
             subject={subject}
             sessions={sessions}
             providersVersion={providersVersion}
+            focusSessionId={focusSessionId}
+            researchContextBySession={researchContextBySession}
             onOpenSettings={onOpenSettings}
             onSessionUpdated={onSessionUpdated}
+            onLaunchResearchBatch={handleStartResearch}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>

@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { MessageSquare, Pause, Play, Plus, Square } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { useEffect, useState } from 'react'
+import { AlertTriangle, MessageSquare, Pause, Play, Plus, Sparkles, Square } from 'lucide-react'
+import { ApiError, api, getErrorMessage } from '../api/client'
+import type { ReadinessResult, ResearchBatchContext } from '../api/runtimeTypes'
 import type { SessionResponse, SubjectResponse } from '../api/types'
 import { formatDateTime, splitCommaList, statusBadgeClass } from '../lib/format'
 import { SessionChatView } from './SessionChatView'
@@ -10,8 +11,11 @@ interface SessionsTabProps {
   subject: SubjectResponse
   sessions: SessionResponse[]
   providersVersion?: number
-  onOpenSettings?: () => void
+  focusSessionId?: string | null
+  researchContextBySession?: Record<string, ResearchBatchContext>
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
+  onLaunchResearchBatch?: (ctx: ResearchBatchContext) => Promise<void> | void
   onRefresh: () => Promise<void>
 }
 
@@ -19,15 +23,25 @@ export function SessionsTab({
   subject,
   sessions,
   providersVersion,
+  focusSessionId = null,
+  researchContextBySession = {},
   onOpenSettings,
   onSessionUpdated,
+  onLaunchResearchBatch,
   onRefresh,
 }: SessionsTabProps) {
   const [mode, setMode] = useState('learn')
   const [targetsText, setTargetsText] = useState('')
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(focusSessionId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+
+  useEffect(() => {
+    if (focusSessionId) {
+      setSelectedSessionId(focusSessionId)
+    }
+  }, [focusSessionId])
 
   const selectedSession =
     sessions.find((s) => s.id === selectedSessionId) ??
@@ -39,16 +53,22 @@ export function SessionsTab({
     e.preventDefault()
     setBusy(true)
     setError(null)
+    setBlockedReadiness(null)
     try {
-      await api.sessions.create({
+      const created = await api.sessions.create({
         subject_id: subject.id,
         mode: mode.trim() || 'study',
         targets: splitCommaList(targetsText),
       })
       setTargetsText('')
+      setSelectedSessionId(created.id)
       await onRefresh()
     } catch (err) {
-      setError(getErrorMessage(err))
+      if (err instanceof ApiError && err.code === 'pack_missing' && err.readiness) {
+        setBlockedReadiness(err.readiness)
+      } else {
+        setError(getErrorMessage(err))
+      }
     } finally {
       setBusy(false)
     }
@@ -93,6 +113,7 @@ export function SessionsTab({
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
           >
             <option value="learn">learn</option>
+            <option value="research">research</option>
             <option value="revise">revise</option>
             <option value="interview">interview</option>
             <option value="study">study</option>
@@ -117,6 +138,66 @@ export function SessionsTab({
 
       {error && (
         <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
+      )}
+
+      {blockedReadiness && (
+        <div
+          role="alert"
+          data-testid="session-pack-missing-prompt"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div className="space-y-1">
+              <p className="font-semibold text-amber-950">
+                Cannot start learn session: Knowledge Pack missing
+              </p>
+              <p className="text-amber-900">
+                Topic <strong>{blockedReadiness.topic_title || blockedReadiness.topic_id}</strong>{' '}
+                needs Knowledge Packs for:{' '}
+                {Array.from(
+                  new Set([
+                    ...blockedReadiness.missing_subtopics.map((s) => s.title),
+                    ...blockedReadiness.sibling_unpacked.map((s) => s.title),
+                  ]),
+                ).join(', ') || blockedReadiness.subtopic_id}
+                .
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {onLaunchResearchBatch && (
+              <button
+                type="button"
+                onClick={() => {
+                  const uniqueIds = Array.from(
+                    new Set([
+                      ...blockedReadiness.missing_subtopics.map((s) => s.id),
+                      ...blockedReadiness.sibling_unpacked.map((s) => s.id),
+                    ]),
+                  )
+                  void onLaunchResearchBatch({
+                    topicId: blockedReadiness.topic_id ?? undefined,
+                    topicTitle: blockedReadiness.topic_title ?? undefined,
+                    subtopicIds: uniqueIds.length > 0 ? uniqueIds : undefined,
+                  })
+                  setBlockedReadiness(null)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Research Topic Batch
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBlockedReadiness(null)}
+              className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
       )}
 
       {sessions.length === 0 ? (
@@ -242,8 +323,10 @@ export function SessionsTab({
           key={selectedSession.id}
           session={selectedSession}
           providersVersion={providersVersion}
+          initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
           onOpenSettings={onOpenSettings}
           onSessionUpdated={onSessionUpdated}
+          onResearchApproved={onRefresh}
         />
       )}
     </div>

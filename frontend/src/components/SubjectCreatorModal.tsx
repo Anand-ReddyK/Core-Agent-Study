@@ -1,8 +1,17 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Tabs } from '@base-ui/react/tabs'
-import { Upload, X } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { Sparkles, Upload, X } from 'lucide-react'
+import { ApiError, api, getErrorMessage } from '../api/client'
+import type {
+  CandidateSource,
+  CurriculumOnboardingReviewPayload,
+  OnboardingQuestionsPayload,
+  OnboardingSubjectDraft,
+  OnboardingTopicDraft,
+  SearchErrorPayload,
+} from '../api/runtimeTypes'
+import { resumeOnboarding, streamOnboarding } from '../api/sse'
 import type {
   MasteryMilestoneDef,
   StudyCadence,
@@ -11,6 +20,8 @@ import type {
   SubjectResponse,
 } from '../api/types'
 import { slugify } from '../lib/format'
+import { CurriculumOnboardingReviewCard } from './CurriculumOnboardingReviewCard'
+import { SearchErrorBanner } from './SearchErrorBanner'
 import {
   emptyMilestone,
   SubjectConfigFields,
@@ -22,6 +33,23 @@ interface SubjectCreatorModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: (subject: SubjectResponse) => void
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
+}
+
+function isOnboardingQuestions(payload: unknown): payload is OnboardingQuestionsPayload {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      (payload as { kind?: unknown }).kind === 'curriculum_onboarding_questions',
+  )
+}
+
+function isOnboardingReview(payload: unknown): payload is CurriculumOnboardingReviewPayload {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      (payload as { kind?: unknown }).kind === 'curriculum_onboarding_review',
+  )
 }
 
 const DEFAULT_GOAL: SubjectGoal = {
@@ -43,8 +71,9 @@ export function SubjectCreatorModal({
   open,
   onOpenChange,
   onCreated,
+  onOpenSettings,
 }: SubjectCreatorModalProps) {
-  const [tab, setTab] = useState<'manual' | 'import'>('manual')
+  const [tab, setTab] = useState<'manual' | 'import' | 'ai'>('manual')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -57,6 +86,40 @@ export function SubjectCreatorModal({
   const [milestones, setMilestones] = useState<MasteryMilestoneDef[]>([emptyMilestone(0)])
   const [jsonText, setJsonText] = useState('')
 
+  // AI Builder state
+  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiGoal, setAiGoal] = useState('')
+  const [aiMilestones, setAiMilestones] = useState('')
+  const [aiCadence, setAiCadence] = useState('')
+  const [aiUseWebSearch, setAiUseWebSearch] = useState(true)
+  const [aiStreaming, setAiStreaming] = useState(false)
+  const [aiThreadId, setAiThreadId] = useState<string | null>(null)
+  const [aiInterruptId, setAiInterruptId] = useState<string | null>(null)
+  const [aiQuestions, setAiQuestions] = useState<OnboardingQuestionsPayload | null>(null)
+  const [aiQuestionAnswers, setAiQuestionAnswers] = useState<Record<string, string>>({})
+  const [aiReview, setAiReview] = useState<CurriculumOnboardingReviewPayload | null>(null)
+  const [aiSearchErrors, setAiSearchErrors] = useState<SearchErrorPayload[]>([])
+  const [aiStatusNote, setAiStatusNote] = useState<string | null>(null)
+  const aiAbortRef = useRef<AbortController | null>(null)
+
+  const resetAiState = () => {
+    aiAbortRef.current?.abort()
+    aiAbortRef.current = null
+    setAiPrompt('')
+    setAiGoal('')
+    setAiMilestones('')
+    setAiCadence('')
+    setAiUseWebSearch(true)
+    setAiStreaming(false)
+    setAiThreadId(null)
+    setAiInterruptId(null)
+    setAiQuestions(null)
+    setAiQuestionAnswers({})
+    setAiReview(null)
+    setAiSearchErrors([])
+    setAiStatusNote(null)
+  }
+
   const resetForm = () => {
     setError(null)
     setId('')
@@ -67,7 +130,162 @@ export function SubjectCreatorModal({
     setCadence({ ...DEFAULT_CADENCE })
     setMilestones([emptyMilestone(0)])
     setJsonText('')
+    resetAiState()
     setTab('manual')
+  }
+
+  const handleAiEvent = async (
+    event: Parameters<Parameters<typeof streamOnboarding>[1]['onEvent']>[0],
+  ) => {
+    if (event.type === 'interrupt') {
+      setAiThreadId(event.data.thread_id)
+      setAiInterruptId(event.data.interrupt_id)
+      if (isOnboardingQuestions(event.data.payload)) {
+        setAiQuestions(event.data.payload)
+        setAiReview(null)
+        setAiStatusNote(null)
+        const initial: Record<string, string> = {}
+        for (const q of event.data.payload.questions) {
+          initial[q.field] = ''
+        }
+        setAiQuestionAnswers(initial)
+      } else if (isOnboardingReview(event.data.payload)) {
+        setAiReview(event.data.payload)
+        setAiQuestions(null)
+        setAiSearchErrors(event.data.payload.search_errors ?? [])
+        setAiStatusNote(null)
+      }
+      return
+    }
+    if (event.type === 'error') {
+      setError(event.data.detail || event.data.message)
+      return
+    }
+    if (event.type === 'final') {
+      setAiThreadId(event.data.thread_id)
+      setAiSearchErrors(event.data.search_errors ?? [])
+      if (event.data.cancelled) {
+        setAiQuestions(null)
+        setAiReview(null)
+        setAiStatusNote(event.data.summary ?? 'Curriculum onboarding cancelled.')
+        return
+      }
+      if (event.data.created_subject_id) {
+        try {
+          const created = await api.subjects.get(event.data.created_subject_id)
+          onCreated(created)
+          resetForm()
+          onOpenChange(false)
+        } catch (err) {
+          setError(getErrorMessage(err))
+        }
+      } else if (event.data.summary) {
+        setAiStatusNote(event.data.summary)
+      }
+    }
+  }
+
+  const runAiStart = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmed = aiPrompt.trim()
+    if (!trimmed) {
+      setError('Enter a prompt describing the Subject you want to learn.')
+      return
+    }
+    setError(null)
+    setAiStatusNote(null)
+    setAiQuestions(null)
+    setAiReview(null)
+    setAiSearchErrors([])
+    setAiStreaming(true)
+    const controller = new AbortController()
+    aiAbortRef.current = controller
+    try {
+      await streamOnboarding(
+        {
+          prompt: trimmed,
+          goal: aiGoal.trim() || null,
+          milestones: aiMilestones.trim() || null,
+          cadence: aiCadence.trim() || null,
+          use_web_search: aiUseWebSearch,
+        },
+        {
+          onEvent: (ev) => {
+            void handleAiEvent(ev)
+          },
+        },
+        controller.signal,
+      )
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.detail)
+      } else {
+        setError(getErrorMessage(err))
+      }
+    } finally {
+      if (aiAbortRef.current === controller) aiAbortRef.current = null
+      setAiStreaming(false)
+    }
+  }
+
+  const runAiResume = async (value: unknown) => {
+    if (!aiThreadId) return
+    setError(null)
+    setAiStatusNote(null)
+    setAiStreaming(true)
+    const controller = new AbortController()
+    aiAbortRef.current = controller
+    try {
+      await resumeOnboarding(
+        {
+          thread_id: aiThreadId,
+          interrupt_id: aiInterruptId,
+          value,
+        },
+        {
+          onEvent: (ev) => {
+            void handleAiEvent(ev)
+          },
+        },
+        controller.signal,
+      )
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.detail)
+      } else {
+        setError(getErrorMessage(err))
+      }
+    } finally {
+      if (aiAbortRef.current === controller) aiAbortRef.current = null
+      setAiStreaming(false)
+    }
+  }
+
+  const handleSubmitAiQuestions = (e: React.FormEvent) => {
+    e.preventDefault()
+    const payload: Record<string, string> = {}
+    for (const q of aiQuestions?.questions ?? []) {
+      const val = (aiQuestionAnswers[q.field] ?? '').trim()
+      if (val) payload[q.field] = val
+    }
+    void runAiResume(payload)
+  }
+
+  const handleApproveAiReview = (
+    subjectDraft: OnboardingSubjectDraft,
+    topicsDraft: OnboardingTopicDraft[],
+    sourcesDraft: CandidateSource[],
+  ) => {
+    void runAiResume({
+      decision: 'approve',
+      subject: subjectDraft,
+      topics: topicsDraft,
+      sources: sourcesDraft,
+    })
+  }
+
+  const handleCancelAiReview = () => {
+    void runAiResume({ decision: 'reject' })
   }
 
   const handleTitleChange = (val: string) => {
@@ -193,7 +411,7 @@ export function SubjectCreatorModal({
             <Tabs.Root
               value={tab}
               onValueChange={(v) => {
-                setTab(v as 'manual' | 'import')
+                setTab(v as 'manual' | 'import' | 'ai')
                 setError(null)
               }}
               className="px-5 pt-4 pb-5"
@@ -210,6 +428,13 @@ export function SubjectCreatorModal({
                   className="rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-slate-900 data-[active]:shadow-xs"
                 >
                   JSON Import
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="ai"
+                  className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-indigo-700 data-[active]:shadow-xs"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  AI Builder
                 </Tabs.Tab>
               </Tabs.List>
 
@@ -332,6 +557,170 @@ export function SubjectCreatorModal({
                     </button>
                   </div>
                 </form>
+              </Tabs.Panel>
+
+              <Tabs.Panel value="ai" className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+                {aiSearchErrors.length > 0 && !aiReview && (
+                  <SearchErrorBanner
+                    errors={aiSearchErrors}
+                    onOpenSearchSettings={
+                      onOpenSettings ? () => onOpenSettings('search') : undefined
+                    }
+                  />
+                )}
+
+                {aiStatusNote && (
+                  <FeedbackBanner
+                    tone="info"
+                    message={aiStatusNote}
+                    onDismiss={() => setAiStatusNote(null)}
+                  />
+                )}
+
+                {aiReview ? (
+                  <CurriculumOnboardingReviewCard
+                    payload={aiReview}
+                    busy={aiStreaming}
+                    onApprove={handleApproveAiReview}
+                    onCancel={handleCancelAiReview}
+                    onOpenSearchSettings={
+                      onOpenSettings ? () => onOpenSettings('search') : undefined
+                    }
+                  />
+                ) : aiQuestions ? (
+                  <form
+                    onSubmit={handleSubmitAiQuestions}
+                    data-testid="onboarding-questions-form"
+                    className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/60 p-4"
+                  >
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm font-semibold text-amber-950">
+                        A few quick details before drafting
+                      </h3>
+                      <p className="text-xs text-amber-800">
+                        Answer these questions to complete your Subject brief.
+                      </p>
+                    </div>
+                    {aiQuestions.questions.map((q) => (
+                      <label key={q.field} className="block text-xs">
+                        <span className="font-medium text-slate-800">{q.question}</span>
+                        <input
+                          required
+                          type="text"
+                          aria-label={q.question}
+                          value={aiQuestionAnswers[q.field] ?? ''}
+                          onChange={(e) =>
+                            setAiQuestionAnswers((prev) => ({
+                              ...prev,
+                              [q.field]: e.target.value,
+                            }))
+                          }
+                          className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                    ))}
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={aiStreaming}
+                        onClick={() => void runAiResume({ decision: 'reject' })}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={aiStreaming}
+                        className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {aiStreaming ? 'Drafting…' : 'Continue to Draft'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={(e) => void runAiStart(e)} className="space-y-3.5">
+                    <label className="block text-sm">
+                      <span className="font-medium text-slate-700">
+                        What Subject do you want to learn? *
+                      </span>
+                      <textarea
+                        required
+                        rows={3}
+                        aria-label="Curriculum prompt"
+                        value={aiPrompt}
+                        onChange={(e) => setAiPrompt(e.target.value)}
+                        placeholder="e.g., Distributed Systems for backend engineering interviews covering consensus, replication, and partitioning."
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </label>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block text-xs sm:col-span-2">
+                        <span className="font-medium text-slate-700">
+                          Subject Goal <span className="font-normal text-slate-400">(optional)</span>
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="AI Builder Subject Goal"
+                          value={aiGoal}
+                          onChange={(e) => setAiGoal(e.target.value)}
+                          placeholder="e.g., Pass staff-level system design interviews"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-xs">
+                        <span className="font-medium text-slate-700">
+                          Mastery Milestones <span className="font-normal text-slate-400">(optional)</span>
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="AI Builder Mastery Milestones"
+                          value={aiMilestones}
+                          onChange={(e) => setAiMilestones(e.target.value)}
+                          placeholder="e.g., Core, Interview-ready"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                      <label className="block text-xs">
+                        <span className="font-medium text-slate-700">
+                          Study Cadence <span className="font-normal text-slate-400">(optional)</span>
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="AI Builder Study Cadence"
+                          value={aiCadence}
+                          onChange={(e) => setAiCadence(e.target.value)}
+                          placeholder="e.g., 4x weekly, 45 min"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={aiUseWebSearch}
+                        onChange={(e) => setAiUseWebSearch(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      Use Web Search to discover canonical primary sources
+                    </label>
+
+                    <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                      <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                        Cancel
+                      </Dialog.Close>
+                      <button
+                        type="submit"
+                        disabled={aiStreaming}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        {aiStreaming ? 'Drafting Curriculum…' : 'Draft Subject Curriculum'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </Tabs.Panel>
             </Tabs.Root>
           </Dialog.Popup>
