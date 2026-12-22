@@ -16,11 +16,14 @@ import {
   urgencyBadgeClass,
 } from '../lib/format'
 import { navigate } from '../lib/router'
+import { RecommendationBoard } from './RecommendationBoard'
 
 interface HomeHubProps {
   subjects: SubjectResponse[]
   loading: boolean
   totalDueFlashcards: number
+  providersVersion?: number
+  onOpenSettings?: (tab?: 'providers' | 'search') => void
   onOpenCreator: () => void
 }
 
@@ -28,6 +31,8 @@ export function HomeHub({
   subjects,
   loading,
   totalDueFlashcards,
+  providersVersion = 0,
+  onOpenSettings,
   onOpenCreator,
 }: HomeHubProps) {
   const activeSessionCount = subjects.filter((s) => s.stats.has_active_session).length
@@ -100,6 +105,12 @@ export function HomeHub({
           </p>
         </div>
       </section>
+
+      {/* Two-Lane Recommendation Board & Coach Chat */}
+      <RecommendationBoard
+        providersVersion={providersVersion}
+        onOpenSettings={onOpenSettings}
+      />
 
       {/* Subject Cards Grid */}
       {loading && subjects.length === 0 ? (
