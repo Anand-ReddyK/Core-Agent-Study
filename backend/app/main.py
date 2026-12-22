@@ -10,12 +10,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import db_health, init_db
+from app.domain.providers import seed_providers_from_env
 from app.errors import ApiProblem, api_error_response
 from app.routers import (
     curriculum,
     flashcards,
     glossaries,
     notes,
+    providers,
     sessions,
     sources,
     subjects,
@@ -28,6 +30,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         init_db(cfg.workbench_db_path)
+        seed_providers_from_env(
+            cfg.workbench_db_path,
+            env_file=cfg.env_file,
+            seed_from_env=cfg.seed_from_env,
+        )
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
@@ -67,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(glossaries.router)
     app.include_router(sources.router)
     app.include_router(sessions.router)
+    app.include_router(providers.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
 

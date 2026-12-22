@@ -1,0 +1,422 @@
+"""REST endpoints for LLM provider profiles and web search API settings."""
+
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+from fastapi import APIRouter, Depends, Response, status
+from pydantic import BaseModel, Field, model_validator
+
+from app.db import connect_db, utc_now_iso
+from app.domain.providers import (
+    SEARCH_PROVIDERS,
+    ProviderKind,
+    SearchProvider,
+    get_provider_record,
+    list_provider_records,
+    mask_secret,
+    merge_headers_for_update,
+    normalize_api_key,
+    normalize_provider_id,
+    provider_record_to_out,
+    validate_base_url,
+    validate_extra_headers,
+    validate_provider_config,
+)
+from app.errors import ApiProblem
+from app.routers.common import dump_json, get_db_path
+
+router = APIRouter(tags=["providers"])
+
+
+class ProviderCreate(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=160)
+    kind: ProviderKind
+    base_url: str | None = None
+    api_key: str | None = None
+    extra_headers: dict[str, Any] = Field(default_factory=dict)
+    default_model: str | None = None
+    is_enabled: bool = True
+
+
+class ProviderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    kind: ProviderKind | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    extra_headers: dict[str, Any] | None = None
+    default_model: str | None = None
+    is_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _reject_nulls(self) -> "ProviderUpdate":
+        for field_name in ("name", "kind", "extra_headers", "is_enabled"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Field '{field_name}' cannot be null")
+        return self
+
+
+class ProviderOut(BaseModel):
+    id: str
+    name: str
+    kind: ProviderKind
+    base_url: str | None
+    has_key: bool
+    api_key_masked: str | None
+    extra_headers: dict[str, str]
+    default_model: str | None
+    is_enabled: bool
+    created_at: str
+    updated_at: str
+
+
+class SearchSettingsUpdate(BaseModel):
+    # Accept raw str so invalid providers return structured 400 SEARCH_VALIDATION_ERROR.
+    provider: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    is_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _reject_nulls(self) -> "SearchSettingsUpdate":
+        for field_name in ("provider", "is_enabled"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Field '{field_name}' cannot be null")
+        return self
+
+
+class SearchSettingsOut(BaseModel):
+    provider: SearchProvider
+    base_url: str | None
+    has_key: bool
+    api_key_masked: str | None
+    is_enabled: bool
+    updated_at: str
+
+
+def _default_search_out() -> dict[str, Any]:
+    return {
+        "provider": "tavily",
+        "base_url": None,
+        "has_key": False,
+        "api_key_masked": None,
+        "is_enabled": True,
+        "updated_at": utc_now_iso(),
+    }
+
+
+def _search_row_to_out(row: sqlite3.Row | None) -> dict[str, Any]:
+    if row is None:
+        return _default_search_out()
+    raw_key = row["api_key"]
+    return {
+        "provider": row["provider"],
+        "base_url": row["base_url"],
+        "has_key": bool(raw_key),
+        "api_key_masked": mask_secret(raw_key),
+        "is_enabled": bool(row["is_enabled"]),
+        "updated_at": row["updated_at"],
+    }
+
+
+def _normalize_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+@router.get("/api/providers", response_model=list[ProviderOut])
+def list_providers(db_path: Path = Depends(get_db_path)) -> list[dict[str, Any]]:
+    return [provider_record_to_out(rec) for rec in list_provider_records(db_path)]
+
+
+@router.post(
+    "/api/providers",
+    response_model=ProviderOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_provider(
+    payload: ProviderCreate,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    name = payload.name.strip()
+    if not name:
+        raise ApiProblem(
+            400,
+            "PROVIDER_VALIDATION_ERROR",
+            "Provider name must not be blank.",
+            field="name",
+        )
+    provider_id = normalize_provider_id(payload.id, name)
+    api_key = normalize_api_key(payload.api_key)
+    base_url = validate_provider_config(
+        kind=payload.kind,
+        base_url=payload.base_url,
+        api_key=api_key,
+        is_enabled=payload.is_enabled,
+        provider_id=provider_id,
+    )
+    extra_headers = validate_extra_headers(
+        payload.extra_headers,
+        provider_id=provider_id,
+        keep_empty=False,
+    )
+    default_model = _normalize_optional_text(payload.default_model)
+    now_iso = utc_now_iso()
+
+    try:
+        with closing(connect_db(db_path)) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO provider_profiles (
+                        id, name, kind, base_url, api_key, extra_headers_json,
+                        default_model, is_enabled, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        provider_id,
+                        name,
+                        payload.kind,
+                        base_url,
+                        api_key,
+                        dump_json(extra_headers),
+                        default_model,
+                        1 if payload.is_enabled else 0,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+    except sqlite3.IntegrityError as exc:
+        raise ApiProblem(
+            409,
+            "PROVIDER_DUPLICATE",
+            f"Provider '{provider_id}' already exists.",
+            provider_id=provider_id,
+            field="id",
+        ) from exc
+
+    rec = get_provider_record(db_path, provider_id)
+    assert rec is not None
+    return provider_record_to_out(rec)
+
+
+@router.get("/api/providers/{provider_id}", response_model=ProviderOut)
+def get_provider(
+    provider_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    rec = get_provider_record(db_path, provider_id)
+    if rec is None:
+        raise ApiProblem(
+            404,
+            "PROVIDER_NOT_FOUND",
+            f"Provider '{provider_id}' not found.",
+            provider_id=provider_id,
+        )
+    return provider_record_to_out(rec)
+
+
+@router.patch("/api/providers/{provider_id}", response_model=ProviderOut)
+def update_provider(
+    provider_id: str,
+    payload: ProviderUpdate,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    existing = get_provider_record(db_path, provider_id)
+    if existing is None:
+        raise ApiProblem(
+            404,
+            "PROVIDER_NOT_FOUND",
+            f"Provider '{provider_id}' not found.",
+            provider_id=provider_id,
+        )
+
+    fields = payload.model_fields_set
+    if "name" in fields:
+        name = (payload.name or "").strip()
+        if not name:
+            raise ApiProblem(
+                400,
+                "PROVIDER_VALIDATION_ERROR",
+                "Provider name must not be blank.",
+                provider_id=provider_id,
+                field="name",
+            )
+    else:
+        name = existing.name
+
+    kind = payload.kind if "kind" in fields and payload.kind is not None else existing.kind
+    raw_base_url = payload.base_url if "base_url" in fields else existing.base_url
+
+    # api_key: omitted or null preserves existing key; "" clears it; non-empty trimmed replaces it.
+    if "api_key" in fields and payload.api_key is not None:
+        api_key = normalize_api_key(payload.api_key)
+    else:
+        api_key = existing.api_key
+
+    is_enabled = (
+        bool(payload.is_enabled)
+        if "is_enabled" in fields and payload.is_enabled is not None
+        else existing.is_enabled
+    )
+
+    base_url = validate_provider_config(
+        kind=kind,
+        base_url=raw_base_url,
+        api_key=api_key,
+        is_enabled=is_enabled,
+        provider_id=provider_id,
+    )
+
+    if "extra_headers" in fields and payload.extra_headers is not None:
+        validated_incoming = validate_extra_headers(
+            payload.extra_headers,
+            provider_id=provider_id,
+            keep_empty=True,
+        )
+        extra_headers = merge_headers_for_update(existing.extra_headers, validated_incoming)
+    else:
+        extra_headers = existing.extra_headers
+
+    default_model = (
+        _normalize_optional_text(payload.default_model)
+        if "default_model" in fields
+        else existing.default_model
+    )
+    now_iso = utc_now_iso()
+
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                UPDATE provider_profiles
+                SET name = ?, kind = ?, base_url = ?, api_key = ?,
+                    extra_headers_json = ?, default_model = ?, is_enabled = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    kind,
+                    base_url,
+                    api_key,
+                    dump_json(extra_headers),
+                    default_model,
+                    1 if is_enabled else 0,
+                    now_iso,
+                    provider_id,
+                ),
+            )
+
+    updated = get_provider_record(db_path, provider_id)
+    assert updated is not None
+    return provider_record_to_out(updated)
+
+
+@router.delete("/api/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_provider(
+    provider_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> Response:
+    with closing(connect_db(db_path)) as con:
+        with con:
+            cur = con.execute(
+                "DELETE FROM provider_profiles WHERE id = ?",
+                (provider_id,),
+            )
+            if cur.rowcount == 0:
+                raise ApiProblem(
+                    404,
+                    "PROVIDER_NOT_FOUND",
+                    f"Provider '{provider_id}' not found.",
+                    provider_id=provider_id,
+                )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/api/settings/search", response_model=SearchSettingsOut)
+def get_search_settings(db_path: Path = Depends(get_db_path)) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con:
+        row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+    return _search_row_to_out(row)
+
+
+@router.put("/api/settings/search", response_model=SearchSettingsOut)
+def upsert_search_settings(
+    payload: SearchSettingsUpdate,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    fields = payload.model_fields_set
+    if "provider" in fields and payload.provider not in SEARCH_PROVIDERS:
+        allowed = ", ".join(SEARCH_PROVIDERS)
+        raise ApiProblem(
+            400,
+            "SEARCH_VALIDATION_ERROR",
+            f"Unsupported search provider. Allowed values: {allowed}.",
+            field="provider",
+        )
+
+    now_iso = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            existing = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+            provider = (
+                payload.provider
+                if "provider" in fields and payload.provider is not None
+                else (existing["provider"] if existing is not None else "tavily")
+            )
+            raw_base_url = (
+                payload.base_url
+                if "base_url" in fields
+                else (existing["base_url"] if existing is not None else None)
+            )
+            base_url = validate_base_url(
+                raw_base_url,
+                required=False,
+                error_code="SEARCH_VALIDATION_ERROR",
+            )
+            if "api_key" in fields and payload.api_key is not None:
+                api_key = normalize_api_key(payload.api_key)
+            else:
+                api_key = existing["api_key"] if existing is not None else None
+            is_enabled = (
+                bool(payload.is_enabled)
+                if "is_enabled" in fields and payload.is_enabled is not None
+                else (bool(existing["is_enabled"]) if existing is not None else True)
+            )
+            con.execute(
+                """
+                INSERT INTO search_settings (
+                    id, provider, base_url, api_key, is_enabled, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    provider = excluded.provider,
+                    base_url = excluded.base_url,
+                    api_key = excluded.api_key,
+                    is_enabled = excluded.is_enabled,
+                    updated_at = excluded.updated_at
+                """,
+                (provider, base_url, api_key, 1 if is_enabled else 0, now_iso),
+            )
+            row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+    return _search_row_to_out(row)
+
+
+@router.delete("/api/settings/search", response_model=SearchSettingsOut)
+def clear_search_settings_key(db_path: Path = Depends(get_db_path)) -> dict[str, Any]:
+    now_iso = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            existing = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+            if existing is None:
+                return _default_search_out()
+            con.execute(
+                "UPDATE search_settings SET api_key = NULL, updated_at = ? WHERE id = 1",
+                (now_iso,),
+            )
+            row = con.execute("SELECT * FROM search_settings WHERE id = 1").fetchone()
+    return _search_row_to_out(row)
