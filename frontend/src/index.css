@@ -78,11 +78,18 @@
   border-radius: 0.25rem;
 }
 
+.markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .markdown-body pre {
   background-color: #0f172a;
   color: #e2e8f0;
-  padding: 0.875rem 1rem;
+  padding: 0.75rem 0.875rem;
   border-radius: 0.5rem;
+  max-width: 100%;
   overflow-x: auto;
   margin-bottom: 0.75rem;
 }

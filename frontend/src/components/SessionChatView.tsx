@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Collapsible } from '@base-ui/react/collapsible'
 import {
   AlertTriangle,
@@ -39,6 +39,7 @@ interface SessionChatViewProps {
   providersVersion?: number
   initialResearchContext?: ResearchBatchContext | null
   fullHeight?: boolean
+  headerLeading?: ReactNode
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
@@ -259,8 +260,8 @@ function AssistantMessageBody({
       : modelId || providerId || null
 
   return (
-    <div className="flex justify-start">
-      <div className="w-full max-w-[92%] space-y-2 rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
+    <div className="flex min-w-0 justify-start">
+      <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
         <span className="font-semibold text-slate-700">Assistant</span>
         <div className="flex items-center gap-1.5">
@@ -295,7 +296,7 @@ function AssistantMessageBody({
       )}
 
       {content && (
-        <div className="markdown-body text-sm">
+        <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
           <ReactMarkdown>{content}</ReactMarkdown>
         </div>
       )}
@@ -317,6 +318,7 @@ export function SessionChatView({
   providersVersion = 0,
   initialResearchContext = null,
   fullHeight = false,
+  headerLeading,
   onOpenSettings,
   onSessionUpdated,
   onRefreshSessions,
@@ -1177,44 +1179,47 @@ export function SessionChatView({
       aria-label={`Session chat for ${session.id}`}
       className={
         fullHeight
-          ? 'flex h-full min-h-0 flex-col bg-[#eef2f6]'
-          : 'flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#eef2f6] shadow-xs'
+          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[#eef2f6]'
+          : 'flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#eef2f6] shadow-xs'
       }
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold capitalize text-slate-900">
-              {session.mode} Chat
-            </h3>
-            {streaming ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
-                {live?.currentStage?.label ?? 'Running'}
-              </span>
-            ) : (
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${statusBadgeClass(
-                  effectiveStatus,
-                )}`}
-              >
-                {effectiveStatus === 'closed' ? 'Closed (read-only)' : effectiveStatus}
-              </span>
-            )}
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
-            {session.targets.length > 0 && (
-              <span className="text-[11px] text-slate-300">·</span>
-            )}
-            {session.targets.map((t) => (
-              <span
-                key={t}
-                className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
-              >
-                {t}
-              </span>
-            ))}
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          {headerLeading}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold capitalize text-slate-900">
+                {session.mode} Chat
+              </h3>
+              {streaming ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+                  {live?.currentStage?.label ?? 'Running'}
+                </span>
+              ) : (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${statusBadgeClass(
+                    effectiveStatus,
+                  )}`}
+                >
+                  {effectiveStatus === 'closed' ? 'Closed (read-only)' : effectiveStatus}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+              <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
+              {session.targets.length > 0 && (
+                <span className="text-[11px] text-slate-300">·</span>
+              )}
+              {session.targets.map((t) => (
+                <span
+                  key={t}
+                  className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -1223,8 +1228,8 @@ export function SessionChatView({
       <div
         className={
           fullHeight
-            ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4'
-            : 'max-h-[480px] min-h-[220px] space-y-3 overflow-y-auto p-4'
+            ? 'max-h-[440px] min-h-[240px] min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-4 py-3 md:max-h-none md:min-h-0'
+            : 'max-h-[480px] min-h-[220px] min-w-0 space-y-3 overflow-x-hidden overflow-y-auto p-4'
         }
         style={{
           backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
