@@ -19,6 +19,7 @@ from app.routers import (
     glossaries,
     models,
     notes,
+    onboarding,
     providers,
     sessions,
     sources,
@@ -47,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.http_transport = None
     app.state.chat_tools = None
     app.state.chat_graph_builder = None
+    app.state.onboarding_graph_builder = None
 
     @app.exception_handler(ApiProblem)
     async def handle_api_problem(_request: Request, exc: ApiProblem) -> JSONResponse:
@@ -79,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(providers.router)
     app.include_router(models.router)
     app.include_router(chat.router)
+    app.include_router(onboarding.router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)
     return app
 

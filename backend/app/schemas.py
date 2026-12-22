@@ -602,3 +602,35 @@ class ChatResumeRequest(BaseModel):
     value: Any
     provider_id: str | None = None
     model_id: str | None = None
+
+
+# --- Onboarding ---
+
+class OnboardingStreamRequest(BaseModel):
+    thread_id: str | None = None
+    prompt: str = Field(min_length=1)
+    goal: str | dict[str, Any] | None = None
+    milestones: str | list[dict[str, Any]] | list[str] | None = None
+    cadence: str | dict[str, Any] | None = None
+    use_web_search: bool = False
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class OnboardingResumeRequest(BaseModel):
+    thread_id: str = Field(min_length=1)
+    interrupt_id: str | None = None
+    value: Any
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class OnboardingStateResponse(BaseModel):
+    thread_id: str
+    has_pending_interrupt: bool = False
+    pending_interrupt: dict[str, Any] | None = None
+    created_subject_id: str | None = None
+    cancelled: bool = False
+    summary: str | None = None
+    search_errors: list[dict[str, Any]] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)
