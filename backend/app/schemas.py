@@ -548,6 +548,8 @@ class SessionUpdate(BaseModel):
     mode: str | None = Field(default=None, min_length=1, max_length=64)
     targets: list[str] | None = None
     summary: str | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "SessionUpdate":
@@ -571,3 +573,39 @@ class SessionResponse(BaseModel):
     summary: str | None
     created_at: str
     updated_at: str
+
+
+class SessionTurnOut(BaseModel):
+    id: str
+    session_id: str
+    role: str
+    content: str
+    thinking: str | None = None
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    provider_id: str | None = None
+    model_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    position: int
+    created_at: str
+
+
+class SessionTurnsResponse(BaseModel):
+    session_id: str
+    thread_id: str | None = None
+    turns: list[SessionTurnOut]
+    has_pending_interrupt: bool = False
+    pending_interrupt: dict[str, Any] | None = None
+
+
+class ChatStreamRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class ChatResumeRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    value: Any
+    provider_id: str | None = None
+    model_id: str | None = None

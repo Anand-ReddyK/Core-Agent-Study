@@ -1,0 +1,633 @@
+"""SSE formatting, chunk normalization, and LangGraph streaming runtime."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Iterable
+from contextlib import closing
+from datetime import date, datetime
+import json
+from pathlib import Path
+from typing import Any
+import uuid
+
+import httpx
+
+from app.db import connect_db, utc_now_iso
+from app.errors import ApiProblem
+
+OPEN_THINK_TAG = "<think>"
+CLOSE_THINK_TAG = "</think>"
+
+
+def format_sse(event: str, data: dict[str, Any]) -> str:
+    """Format a normalized Server-Sent Event frame with UTF-8 JSON payload."""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _split_partial_tag(buffer: str, tag: str) -> tuple[str, str]:
+    """Split buffer into (safe_prefix, held_suffix) for a partial tag boundary."""
+    lower_buf = buffer.lower()
+    lower_tag = tag.lower()
+    start = max(0, len(buffer) - len(tag) + 1)
+    for idx in range(start, len(buffer)):
+        if lower_buf[idx] == "<" and lower_tag.startswith(lower_buf[idx:]):
+            return buffer[:idx], buffer[idx:]
+    return buffer, ""
+
+
+class ThinkTagSanitizer:
+    """Stateful streaming parser splitting inline <think>...</think> blocks from text."""
+
+    def __init__(self) -> None:
+        self.in_think = False
+        self.buffer = ""
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        if not chunk:
+            return "", ""
+        self.buffer += chunk
+        text_parts: list[str] = []
+        think_parts: list[str] = []
+
+        while self.buffer:
+            tag = CLOSE_THINK_TAG if self.in_think else OPEN_THINK_TAG
+            target = think_parts if self.in_think else text_parts
+            lower_buf = self.buffer.lower()
+            idx = lower_buf.find(tag)
+            if idx != -1:
+                if idx > 0:
+                    target.append(self.buffer[:idx])
+                self.buffer = self.buffer[idx + len(tag) :]
+                self.in_think = not self.in_think
+                continue
+            emit, held = _split_partial_tag(self.buffer, tag)
+            if emit:
+                target.append(emit)
+            self.buffer = held
+            break
+
+        return "".join(text_parts), "".join(think_parts)
+
+    def flush(self) -> tuple[str, str]:
+        if not self.buffer:
+            return "", ""
+        remainder = self.buffer
+        self.buffer = ""
+        if self.in_think:
+            return "", remainder
+        return remainder, ""
+
+
+def _extract_reasoning_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("thinking", "reasoning", "reasoning_content", "text"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate:
+                return candidate
+        summary = value.get("summary")
+        if isinstance(summary, list):
+            return "".join(_extract_reasoning_value(item) for item in summary)
+        return ""
+    if isinstance(value, list):
+        return "".join(_extract_reasoning_value(item) for item in value)
+    return ""
+
+
+def _extract_kwargs_reasoning(mapping: Any) -> str:
+    if not isinstance(mapping, dict):
+        return ""
+    primary = _extract_reasoning_value(mapping.get("reasoning_content"))
+    secondary = _extract_reasoning_value(mapping.get("reasoning"))
+    if primary and secondary:
+        return primary if primary == secondary else f"{primary}{secondary}"
+    return primary or secondary
+
+
+def extract_chunk_deltas(chunk: Any) -> tuple[str, str]:
+    """Extract normalized (text_delta, thinking_delta) from a LangChain message/chunk."""
+    if chunk is None:
+        return "", ""
+
+    text_parts: list[str] = []
+    think_parts: list[str] = []
+
+    content = chunk if isinstance(chunk, str) else getattr(chunk, "content", None)
+    if isinstance(content, str):
+        text_parts.append(content)
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, str):
+                text_parts.append(item)
+            elif isinstance(item, dict):
+                block_type = str(item.get("type") or "").lower()
+                if block_type in {"thinking", "reasoning", "reasoning_content"}:
+                    extracted = _extract_reasoning_value(item)
+                    if extracted:
+                        think_parts.append(extracted)
+                elif block_type == "text" or (not block_type and "text" in item):
+                    text_val = item.get("text")
+                    if isinstance(text_val, str):
+                        text_parts.append(text_val)
+
+    block_think = "".join(think_parts)
+    kw_think = _extract_kwargs_reasoning(getattr(chunk, "additional_kwargs", None))
+    if not kw_think:
+        kw_think = _extract_kwargs_reasoning(getattr(chunk, "response_metadata", None))
+    if kw_think and kw_think != block_think:
+        think_parts.append(kw_think)
+
+    return "".join(text_parts), "".join(think_parts)
+
+
+def _to_json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _to_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_to_json_safe(v) for v in value]
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        try:
+            return _to_json_safe(value.model_dump())
+        except Exception:
+            pass
+    if hasattr(value, "content") and not isinstance(value, type):
+        return _to_json_safe(getattr(value, "content"))
+    return str(value)
+
+
+def _serialize_tool_output(output: Any) -> Any:
+    if output is not None and hasattr(output, "content") and not isinstance(output, (str, dict, list)):
+        return _to_json_safe(getattr(output, "content"))
+    return _to_json_safe(output)
+
+
+def _extract_artifact(output: Any) -> dict[str, Any] | None:
+    candidate: Any = output
+    if candidate is not None and hasattr(candidate, "content") and not isinstance(candidate, (str, dict, list)):
+        candidate = getattr(candidate, "content")
+    if isinstance(candidate, str):
+        stripped = candidate.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                candidate = json.loads(stripped)
+            except json.JSONDecodeError:
+                return None
+        else:
+            return None
+    if not isinstance(candidate, dict):
+        return None
+    is_artifact = candidate.get("__artifact__") is True or (
+        "artifact_id" in candidate and "kind" in candidate and "content" in candidate
+    )
+    if not is_artifact:
+        return None
+    raw_content = candidate.get("content", "")
+    content = raw_content if isinstance(raw_content, str) else json.dumps(_to_json_safe(raw_content), ensure_ascii=False)
+    title_raw = candidate.get("title")
+    return {
+        "artifact_id": str(candidate.get("artifact_id") or f"art-{uuid.uuid4().hex[:10]}"),
+        "title": str(title_raw) if title_raw is not None else None,
+        "kind": str(candidate.get("kind") or "html"),
+        "content": content,
+    }
+
+
+def extract_pending_interrupt(state_snapshot: Any, thread_id: str | None = None) -> dict[str, Any] | None:
+    """Extract the first pending LangGraph interrupt from a StateSnapshot."""
+    if state_snapshot is None:
+        return None
+
+    candidates: list[Any] = []
+    top_interrupts = getattr(state_snapshot, "interrupts", None)
+    if top_interrupts:
+        candidates.extend(top_interrupts)
+    else:
+        for task in getattr(state_snapshot, "tasks", None) or ():
+            task_interrupts = getattr(task, "interrupts", None)
+            if task_interrupts:
+                candidates.extend(task_interrupts)
+
+    if not candidates:
+        return None
+
+    intr = candidates[0]
+    if isinstance(intr, dict):
+        interrupt_id = intr.get("id") or intr.get("interrupt_id")
+        payload = intr.get("value", intr.get("payload"))
+    else:
+        interrupt_id = getattr(intr, "id", None)
+        payload = getattr(intr, "value", intr)
+
+    return {
+        "interrupt_id": str(interrupt_id) if interrupt_id is not None else None,
+        "payload": _to_json_safe(payload),
+        "thread_id": thread_id or "",
+    }
+
+
+def _redact_secrets(text: str, secrets: Iterable[str | None]) -> str:
+    redacted = text
+    for secret in secrets:
+        if secret and len(secret) >= 4 and secret in redacted:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
+
+
+def map_stream_error(
+    exc: BaseException,
+    *,
+    secrets: Iterable[str | None] = (),
+) -> tuple[str, str]:
+    """Map provider/runtime exceptions to actionable error codes without leaking keys."""
+    if isinstance(exc, ApiProblem):
+        return exc.code, _redact_secrets(exc.message, secrets)
+
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None:
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+
+    raw_msg = str(exc) or exc.__class__.__name__
+    safe_msg = _redact_secrets(raw_msg, secrets)
+    lowered = safe_msg.lower()
+
+    if status_code in {401, 403} or any(
+        hint in lowered for hint in ("invalid api key", "invalid_api_key", "unauthorized", "authentication failed")
+    ):
+        return "INVALID_API_KEY", f"Authentication failed for provider. Check your API key in Settings. ({safe_msg})"
+
+    if status_code == 429 or any(
+        hint in lowered for hint in ("rate limit", "rate_limit", "too many requests")
+    ):
+        return "RATE_LIMITED", f"Provider rate limit reached. Wait a moment or switch models. ({safe_msg})"
+
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, TimeoutError, ConnectionError)) or any(
+        hint in lowered for hint in ("timed out", "connection refused", "unreachable", "connecterror", "name or service not known")
+    ):
+        return "ENDPOINT_UNREACHABLE", f"Could not reach provider endpoint. Verify base_url and network access. ({safe_msg})"
+
+    return "STREAM_ERROR", safe_msg
+
+
+def append_session_turn(
+    db_path: Path,
+    *,
+    session_id: str,
+    role: str,
+    content: str,
+    thinking: str | None = None,
+    tool_calls: list[dict[str, Any]] | None = None,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+    turn_id: str | None = None,
+) -> dict[str, Any]:
+    """Atomically persist a session turn with the next monotonic position."""
+    resolved_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    created_at = utc_now_iso()
+    safe_tools = _to_json_safe(tool_calls or [])
+    safe_meta = _to_json_safe(metadata or {})
+    tool_calls_json = json.dumps(safe_tools, ensure_ascii=False)
+    metadata_json = json.dumps(safe_meta, ensure_ascii=False)
+
+    with closing(connect_db(db_path)) as con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            next_pos = int(
+                con.execute(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM session_turns WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+            )
+            con.execute(
+                """
+                INSERT INTO session_turns (
+                    id, session_id, role, content, thinking, tool_calls_json,
+                    provider_id, model_id, metadata_json, position, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resolved_id,
+                    session_id,
+                    role,
+                    content,
+                    thinking,
+                    tool_calls_json,
+                    provider_id,
+                    model_id,
+                    metadata_json,
+                    next_pos,
+                    created_at,
+                ),
+            )
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+
+    return {
+        "id": resolved_id,
+        "session_id": session_id,
+        "role": role,
+        "content": content,
+        "thinking": thinking,
+        "tool_calls": safe_tools,
+        "provider_id": provider_id,
+        "model_id": model_id,
+        "metadata": safe_meta,
+        "position": next_pos,
+        "created_at": created_at,
+    }
+
+
+def _collect_tool_calls(
+    tool_order: list[str],
+    tool_calls_by_id: dict[str, dict[str, Any]],
+    *,
+    mark_running_aborted: bool = False,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for call_id in tool_order:
+        record = dict(tool_calls_by_id[call_id])
+        if mark_running_aborted and record.get("status") == "running":
+            record["status"] = "aborted"
+        items.append(record)
+    return items
+
+
+async def stream_graph_events(
+    graph: Any,
+    graph_input: Any,
+    config: dict[str, Any],
+    *,
+    db_path: Path,
+    session_id: str,
+    thread_id: str,
+    provider_id: str | None,
+    model_id: str | None,
+    turn_id: str | None = None,
+    secrets: Iterable[str | None] = (),
+) -> AsyncIterator[str]:
+    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
+    assistant_turn_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    sanitizer = ThinkTagSanitizer()
+    content_parts: list[str] = []
+    thinking_parts: list[str] = []
+    tool_order: list[str] = []
+    tool_calls_by_id: dict[str, dict[str, Any]] = {}
+    artifacts: list[dict[str, Any]] = []
+    streamed_run_ids: set[str] = set()
+
+    def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[str]:
+        frames: list[str] = []
+        if think_raw:
+            thinking_parts.append(think_raw)
+            frames.append(format_sse("thinking", {"text": think_raw, "turn_id": assistant_turn_id}))
+        if text_raw:
+            clean_text, inline_think = sanitizer.feed(text_raw)
+            if inline_think:
+                thinking_parts.append(inline_think)
+                frames.append(format_sse("thinking", {"text": inline_think, "turn_id": assistant_turn_id}))
+            if clean_text:
+                content_parts.append(clean_text)
+                frames.append(format_sse("token", {"text": clean_text, "turn_id": assistant_turn_id}))
+        return frames
+
+    def _flush_sanitizer() -> list[str]:
+        frames: list[str] = []
+        clean_tail, think_tail = sanitizer.flush()
+        if think_tail:
+            thinking_parts.append(think_tail)
+            frames.append(format_sse("thinking", {"text": think_tail, "turn_id": assistant_turn_id}))
+        if clean_tail:
+            content_parts.append(clean_tail)
+            frames.append(format_sse("token", {"text": clean_tail, "turn_id": assistant_turn_id}))
+        return frames
+
+    completed = False
+
+    def _build_metadata(**extra: Any) -> dict[str, Any]:
+        meta: dict[str, Any] = {}
+        if artifacts:
+            meta["artifacts"] = artifacts
+        meta.update(extra)
+        return meta
+
+    async def _persist_aborted_turn() -> None:
+        _flush_sanitizer()
+        partial_content = "".join(content_parts)
+        partial_thinking = "".join(thinking_parts) or None
+        partial_tools = _collect_tool_calls(tool_order, tool_calls_by_id, mark_running_aborted=True)
+        if partial_content or partial_thinking or partial_tools or artifacts:
+            await asyncio.shield(
+                asyncio.to_thread(
+                    append_session_turn,
+                    db_path,
+                    session_id=session_id,
+                    role="assistant",
+                    content=partial_content,
+                    thinking=partial_thinking,
+                    tool_calls=partial_tools,
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    metadata=_build_metadata(aborted=True),
+                    turn_id=assistant_turn_id,
+                )
+            )
+
+    try:
+        async for event in graph.astream_events(graph_input, config=config, version="v2"):
+            kind = event.get("event")
+            run_id = str(event.get("run_id") or "")
+            data = event.get("data") or {}
+
+            if kind == "on_chat_model_stream":
+                chunk = data.get("chunk")
+                text_raw, think_raw = extract_chunk_deltas(chunk)
+                if text_raw or think_raw:
+                    streamed_run_ids.add(run_id)
+                for frame in _emit_normalized_deltas(text_raw, think_raw):
+                    yield frame
+
+            elif kind == "on_chat_model_end":
+                if run_id not in streamed_run_ids:
+                    output = data.get("output")
+                    text_raw, think_raw = extract_chunk_deltas(output)
+                    for frame in _emit_normalized_deltas(text_raw, think_raw):
+                        yield frame
+                for frame in _flush_sanitizer():
+                    yield frame
+
+            elif kind == "on_tool_start":
+                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                name = str(event.get("name") or "tool")
+                safe_input = _to_json_safe(data.get("input"))
+                tool_calls_by_id[call_id] = {
+                    "call_id": call_id,
+                    "name": name,
+                    "input": safe_input,
+                    "status": "running",
+                }
+                tool_order.append(call_id)
+                yield format_sse(
+                    "tool:start",
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "input": safe_input,
+                        "turn_id": assistant_turn_id,
+                    },
+                )
+
+            elif kind == "on_tool_end":
+                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                name = str(event.get("name") or "tool")
+                raw_output = data.get("output")
+                safe_output = _serialize_tool_output(raw_output)
+                status = "error" if getattr(raw_output, "status", None) == "error" else "ok"
+                if call_id not in tool_calls_by_id:
+                    tool_calls_by_id[call_id] = {
+                        "call_id": call_id,
+                        "name": name,
+                        "input": None,
+                    }
+                    tool_order.append(call_id)
+                tool_calls_by_id[call_id]["output"] = safe_output
+                tool_calls_by_id[call_id]["status"] = status
+                yield format_sse(
+                    "tool:end",
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "output": safe_output,
+                        "status": status,
+                        "turn_id": assistant_turn_id,
+                    },
+                )
+                artifact = _extract_artifact(raw_output)
+                if artifact is not None:
+                    artifacts.append(artifact)
+                    yield format_sse("artifact", {**artifact, "turn_id": assistant_turn_id})
+
+            elif kind == "on_tool_error":
+                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                name = str(event.get("name") or "tool")
+                err_obj = data.get("error")
+                safe_err = _redact_secrets(str(err_obj or "Tool execution failed"), secrets)
+                if call_id not in tool_calls_by_id:
+                    tool_calls_by_id[call_id] = {
+                        "call_id": call_id,
+                        "name": name,
+                        "input": None,
+                    }
+                    tool_order.append(call_id)
+                tool_calls_by_id[call_id]["output"] = safe_err
+                tool_calls_by_id[call_id]["status"] = "error"
+                yield format_sse(
+                    "tool:end",
+                    {
+                        "call_id": call_id,
+                        "name": name,
+                        "output": safe_err,
+                        "status": "error",
+                        "turn_id": assistant_turn_id,
+                    },
+                )
+
+        for frame in _flush_sanitizer():
+            yield frame
+
+        state_snapshot = await graph.aget_state(config)
+        pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        final_content = "".join(content_parts)
+        final_thinking = "".join(thinking_parts) or None
+        final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
+
+        if pending is not None:
+            if final_content or final_thinking or final_tools or artifacts:
+                await asyncio.to_thread(
+                    append_session_turn,
+                    db_path,
+                    session_id=session_id,
+                    role="assistant",
+                    content=final_content,
+                    thinking=final_thinking,
+                    tool_calls=final_tools,
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    metadata=_build_metadata(interrupted=True, interrupt=pending),
+                    turn_id=assistant_turn_id,
+                )
+            yield format_sse("interrupt", {**pending, "turn_id": assistant_turn_id})
+            yield format_sse(
+                "done",
+                {
+                    "session_id": session_id,
+                    "thread_id": thread_id,
+                    "interrupted": True,
+                    "aborted": False,
+                },
+            )
+            completed = True
+            return
+
+        turn_out = await asyncio.to_thread(
+            append_session_turn,
+            db_path,
+            session_id=session_id,
+            role="assistant",
+            content=final_content,
+            thinking=final_thinking,
+            tool_calls=final_tools,
+            provider_id=provider_id,
+            model_id=model_id,
+            metadata=_build_metadata(),
+            turn_id=assistant_turn_id,
+        )
+        yield format_sse(
+            "final",
+            {
+                "turn": turn_out,
+                "provider_id": provider_id,
+                "model_id": model_id,
+                "thread_id": thread_id,
+            },
+        )
+        yield format_sse(
+            "done",
+            {
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "interrupted": False,
+                "aborted": False,
+            },
+        )
+        completed = True
+
+    except Exception as exc:
+        completed = True
+        code, message = map_stream_error(exc, secrets=secrets)
+        yield format_sse(
+            "error",
+            {"code": code, "message": message, "detail": message},
+        )
+        yield format_sse(
+            "done",
+            {
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "interrupted": False,
+                "aborted": False,
+            },
+        )
+
+    finally:
+        if not completed:
+            await _persist_aborted_turn()
