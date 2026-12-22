@@ -15,7 +15,7 @@ import pytest
 from app.db import connect_db
 from app.migration import migrate_legacy_data, verify_parity
 
-REAL_LEGACY_ROOT = Path("/home/anand004/Study/Core Study")
+REAL_LEGACY_ROOT = Path(__file__).resolve().parents[2]
 REAL_LEGACY_DB = REAL_LEGACY_ROOT / "state" / "study.db"
 REAL_NOTES_DIR = REAL_LEGACY_ROOT / "notes"
 
