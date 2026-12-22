@@ -23,6 +23,8 @@ import type {
   SessionStopResponse,
   SessionTurnsResponse,
   SubjectMilestoneProgress,
+  TeachingAnchorOut,
+  TeachingAnchorUpdate,
 } from './runtimeTypes'
 import type {
   CurriculumTreeResponse,
@@ -368,6 +370,30 @@ export const api = {
       return request<void>(`/api/subjects/${enc(subjectId)}/glossary/terms/${enc(termId)}`, {
         method: 'DELETE',
       })
+    },
+  },
+
+  teachingAnchors: {
+    update(
+      subjectId: string,
+      anchorId: string,
+      payload: TeachingAnchorUpdate,
+    ): Promise<TeachingAnchorOut> {
+      return request<TeachingAnchorOut>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors/${enc(anchorId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, anchorId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors/${enc(anchorId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
     },
   },
 

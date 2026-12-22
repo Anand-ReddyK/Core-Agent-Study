@@ -33,6 +33,7 @@ import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentCon
 import { LiveProgressCard, upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
+import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SessionChatViewProps {
@@ -165,7 +166,12 @@ function ThinkingBlock({ text }: { text: string }) {
   )
 }
 
-function ToolCallCard({ tool }: { tool: ToolCallSummary }) {
+function ToolCallCard({ tool, subjectId }: { tool: ToolCallSummary; subjectId?: string }) {
+  const studyResult = parseStudyToolResult(tool)
+  if (studyResult) {
+    return <StudyToolCard tool={tool} result={studyResult} fallbackSubjectId={subjectId} />
+  }
+
   const statusClass =
     tool.status === 'error'
       ? 'bg-rose-100 text-rose-800'
@@ -233,6 +239,7 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
 }
 
 function AssistantMessageBody({
+  subjectId,
   content,
   thinking,
   toolCalls,
@@ -244,6 +251,7 @@ function AssistantMessageBody({
   errorCode,
   stoppedAtStage,
 }: {
+  subjectId?: string
   content: string
   thinking: string | null
   toolCalls: ToolCallSummary[]
@@ -291,7 +299,7 @@ function AssistantMessageBody({
       {toolCalls.length > 0 && (
         <div className="space-y-1.5">
           {toolCalls.map((tool) => (
-            <ToolCallCard key={tool.call_id} tool={tool} />
+            <ToolCallCard key={tool.call_id} tool={tool} subjectId={subjectId} />
           ))}
         </div>
       )}
@@ -1254,6 +1262,7 @@ export function SessionChatView({
             ) : (
               <AssistantMessageBody
                 key={turn.id}
+                subjectId={session.subject_id}
                 content={turn.content}
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
@@ -1292,6 +1301,7 @@ export function SessionChatView({
             live.toolCalls.length > 0 ||
             live.artifacts.length > 0) && (
             <AssistantMessageBody
+              subjectId={session.subject_id}
               content={live.content}
               thinking={live.thinking || null}
               toolCalls={live.toolCalls}
