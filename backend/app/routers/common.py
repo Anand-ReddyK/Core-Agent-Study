@@ -145,6 +145,15 @@ def build_request_graph(
             http_transport=http_transport,
             allowed_roots=allowed_roots,
         )
+    if mode == "interview":
+        from app.runtime.interview_graph import build_interview_graph
+
+        resolved_db = db_path or get_db_path(request)
+        return build_interview_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+        )
     tools = getattr(request.app.state, "chat_tools", None) or []
     return build_chat_graph(checkpointer, model_resolver=model_resolver, tools=tools)
 
