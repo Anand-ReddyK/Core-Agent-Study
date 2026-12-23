@@ -34,17 +34,31 @@ def _to_iso_utc(dt: datetime) -> str:
 
 def review_interval(score: float, streak: int, policy: Mapping[str, object] | None = None) -> int:
     review = policy or DEFAULT_REVIEW_POLICY
+    default_buckets = DEFAULT_REVIEW_POLICY["base_interval_days_by_score"]
     buckets = review.get("base_interval_days_by_score")
     if not isinstance(buckets, Mapping):
-        buckets = DEFAULT_REVIEW_POLICY["base_interval_days_by_score"]  # type: ignore[assignment]
+        buckets = default_buckets
     bucket = str(max(0, min(4, int(round(float(score))))))
-    base = float(buckets.get(bucket, 1))
+    base = float(buckets.get(bucket, default_buckets["0"]))
     if float(score) >= 2 and streak > 1:
-        multiplier = float(review.get("streak_multiplier", 1.8))
-        max_streak = max(1, int(review.get("maximum_streak_for_interval", 10) or 10))
+        multiplier = float(
+            review.get("streak_multiplier", DEFAULT_REVIEW_POLICY["streak_multiplier"])
+        )
+        max_streak = max(
+            1,
+            int(
+                review.get(
+                    "maximum_streak_for_interval",
+                    DEFAULT_REVIEW_POLICY["maximum_streak_for_interval"],
+                )
+                or DEFAULT_REVIEW_POLICY["maximum_streak_for_interval"]
+            ),
+        )
         steps = max(0, min(int(streak) - 1, max_streak - 1))
         base *= multiplier**steps
-    maximum = float(review.get("maximum_interval_days", 60))
+    maximum = float(
+        review.get("maximum_interval_days", DEFAULT_REVIEW_POLICY["maximum_interval_days"])
+    )
     return int(min(maximum, max(1, int(round(base)))))
 
 

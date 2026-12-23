@@ -24,13 +24,12 @@ from app.routers import (
     lessons,
     models,
     notes,
-    onboarding,
     providers,
     sessions,
     sources,
-    subjects,
     visual_artifacts,
 )
+from app.features.subject_authoring import onboarding_router, subjects_router
 from app.runtime.runs import SessionRunRegistry
 
 
@@ -83,7 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "checkpointer": {"ready": checkpointer_ready},
         }
 
-    app.include_router(subjects.router)
+    app.include_router(subjects_router)
     app.include_router(curriculum.router)
     app.include_router(notes.router)
     app.include_router(flashcards.router)
@@ -99,7 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lessons.router)
     app.include_router(lessons.subject_router)
     app.include_router(coach.router)
-    app.include_router(onboarding.router)
+    app.include_router(onboarding_router)
     app.include_router(visual_artifacts.subject_router)
     app.include_router(visual_artifacts.global_router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)

@@ -9,6 +9,34 @@ def _make_client() -> TestClient:
     return TestClient(create_app())
 
 
+def test_subject_cadence_defaults_and_partial_overrides(temp_db_paths: dict[str, Path]) -> None:
+    with _make_client() as client:
+        created = client.post("/api/subjects", json={"id": "defaults", "title": "Defaults"})
+        assert created.status_code == 201
+        assert created.json()["cadence"] == {
+            "frequency": "weekly",
+            "target_session_minutes": 30,
+            "days_between_nudges": 7,
+            "preferred_days": [],
+        }
+
+        imported = client.post(
+            "/api/subjects/import",
+            json={"subject": {
+                "id": "custom",
+                "title": "Custom",
+                "cadence": {"target_session_minutes": 50, "preferred_days": ["fri"]},
+            }},
+        )
+        assert imported.status_code == 201
+        assert client.get("/api/subjects/custom").json()["cadence"] == {
+            "frequency": "weekly",
+            "target_session_minutes": 50,
+            "days_between_nudges": 7,
+            "preferred_days": ["fri"],
+        }
+
+
 def test_subjects_crud_and_summary_stats(temp_db_paths: dict[str, Path]) -> None:
     with _make_client() as client:
         # Initially empty

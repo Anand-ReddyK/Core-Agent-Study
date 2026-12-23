@@ -32,7 +32,7 @@ import { GlossarySourcesTab } from './GlossarySourcesTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
-import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
+import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {

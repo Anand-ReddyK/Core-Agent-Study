@@ -211,7 +211,8 @@ def _review_policy(policy: dict[str, Any] | None) -> dict[str, Any]:
 
 def _initial_review_interval(policy: dict[str, Any] | None) -> int:
     review = _review_policy(policy)
-    return max(1, int(round(float(review.get("initial_interval_days", 1) or 1))))
+    fallback = DEFAULT_REVIEW_POLICY["initial_interval_days"]
+    return max(1, int(round(float(review.get("initial_interval_days", fallback) or fallback))))
 
 
 def record_quality(record: dict[str, Any], policy: dict[str, Any] | None) -> float:

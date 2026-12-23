@@ -16,6 +16,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from app.domain.providers import (
+    SEARCH_DEFAULT_BASE_URLS,
     SEARCH_PROVIDERS,
     get_search_settings_record,
     redact_secrets,
@@ -24,11 +25,6 @@ from app.domain.providers import (
 )
 from app.errors import ApiProblem
 from app.runtime.model_discovery import extract_upstream_error_detail
-
-DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com"
-DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
-DEFAULT_SERPER_BASE_URL = "https://google.serper.dev"
-DEFAULT_EXA_BASE_URL = "https://api.exa.ai"
 
 SEARCH_ERROR_CODES: frozenset[str] = frozenset(
     {"auth_error", "quota_exceeded", "network_error", "missing_key"}
@@ -624,7 +620,7 @@ def _build_search_request(
     max_results: int,
 ) -> tuple[str, str, dict[str, str], dict[str, str], dict[str, Any] | None]:
     if provider == "tavily":
-        base = (base_url or DEFAULT_TAVILY_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["tavily"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
@@ -634,7 +630,7 @@ def _build_search_request(
             {"query": query, "search_depth": "basic", "max_results": max_results},
         )
     if provider == "brave":
-        base = (base_url or DEFAULT_BRAVE_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["brave"]).rstrip("/")
         url = base if base.endswith("/web/search") else f"{base}/res/v1/web/search"
         return (
             "GET",
@@ -644,7 +640,7 @@ def _build_search_request(
             None,
         )
     if provider == "serper":
-        base = (base_url or DEFAULT_SERPER_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["serper"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
@@ -654,7 +650,7 @@ def _build_search_request(
             {"q": query, "num": max_results},
         )
     if provider == "exa":
-        base = (base_url or DEFAULT_EXA_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["exa"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
