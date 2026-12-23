@@ -341,25 +341,29 @@ def test_session_lifecycle_transitions(temp_db_paths: dict[str, Path]) -> None:
         assert client.get("/api/subjects/sub-b").json()["stats"]["has_active_session"] is False
         assert client.get("/api/sessions?subject_id=sub-a&exclude_empty=true").json() == []
 
-        # Adding a real chat turn makes the session non-empty and starts active time tracking
+        # An assistant reply becomes visible and starts the bounded credit interval.
         from app.config import get_settings
         from app.db import connect_db
         from app.runtime.streaming import append_session_turn
 
         db_path = get_settings().workbench_db_path
         append_session_turn(db_path, session_id=sid, role="user", content="Teach me graphs")
+        append_session_turn(db_path, session_id=sid, role="assistant", content="Graphs connect nodes.")
         with connect_db(db_path) as con:
             con.execute(
                 "UPDATE sessions SET data_json = ? WHERE id = ?",
-                ('{"active_segment_started_at": "2020-01-01T00:00:00Z"}', sid),
+                (
+                    '{"tutor_credit_started_at": "2020-01-01T00:00:00Z", "tutor_credit_remaining_seconds": 300}',
+                    sid,
+                ),
             )
             con.commit()
 
         assert client.get("/api/subjects/sub-a").json()["stats"]["has_active_session"] is True
         non_empty = client.get("/api/sessions?subject_id=sub-a&exclude_empty=true").json()
         assert len(non_empty) == 1
-        assert non_empty[0]["turn_count"] == 1
-        assert non_empty[0]["active_seconds"] > 0
+        assert non_empty[0]["turn_count"] == 2
+        assert non_empty[0]["active_seconds"] == 300.0
 
         # Cannot resume an active session
         assert client.post(f"/api/sessions/{sid}/resume").status_code == 409

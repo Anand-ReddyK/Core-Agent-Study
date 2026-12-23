@@ -143,7 +143,7 @@ export function AppShell({
 
           {/* Right: Active Session Control, Due Flashcards, Health */}
           <div className="flex shrink-0 items-center gap-2">
-            {activeSubject && (
+            {activeSubject && route.view !== 'live' && (
               <div className="hidden items-center gap-1.5 rounded-lg border border-line bg-surface-subtle px-2 py-1 lg:flex">
                 {activeSession ? (
                   <>
@@ -263,7 +263,15 @@ export function AppShell({
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">{children}</main>
+      <main
+        className={
+          route.view === 'live'
+            ? 'mx-auto flex h-[calc(100dvh-3.5rem)] min-h-0 min-w-0 max-w-none flex-col overflow-hidden px-2 py-2 sm:px-4'
+            : 'mx-auto max-w-[1440px] px-4 py-6 sm:px-6'
+        }
+      >
+        {children}
+      </main>
     </div>
   )
 }

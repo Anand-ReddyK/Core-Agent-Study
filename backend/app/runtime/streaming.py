@@ -1,3 +1,4 @@
+
 """SSE formatting, chunk normalization, and LangGraph streaming runtime."""
 
 from __future__ import annotations
@@ -16,15 +17,23 @@ import uuid
 import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
 
-from app.db import ACTIVE_SEGMENT_KEY, connect_db, load_json, utc_now_iso
+from app.db import connect_db, load_json
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import record_tutor_reply_visible
 from app.runtime._llm_json import extract_text_content
 from app.runtime.model_usage import (
     aggregate_turn_usage,
     begin_usage_tracking,
     end_usage_tracking,
 )
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
+
 
 OPEN_THINK_TAG = "<think>"
 CLOSE_THINK_TAG = "</think>"
@@ -424,35 +433,25 @@ def append_session_turn(
                     created_at,
                 ),
             )
-            if next_pos == 0:
-                srow = con.execute(
-                    "SELECT status, data_json FROM sessions WHERE id = ?",
-                    (session_id,),
-                ).fetchone()
-                if srow is not None and str(srow["status"]) == "active":
-                    data = load_json(srow["data_json"], {})
-                    if not isinstance(data, dict):
-                        data = {}
-                    data.setdefault(ACTIVE_SEGMENT_KEY, created_at)
-                    con.execute(
-                        "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                        (json.dumps(data, ensure_ascii=False), created_at, session_id),
-                    )
-                else:
-                    con.execute(
-                        "UPDATE sessions SET updated_at = ? WHERE id = ?",
-                        (created_at, session_id),
-                    )
-            else:
-                con.execute(
-                    "UPDATE sessions SET updated_at = ? WHERE id = ?",
-                    (created_at, session_id),
-                )
+            con.execute(
+                "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                (created_at, session_id),
+            )
             con.commit()
         except Exception:
             if con.in_transaction:
                 con.rollback()
             raise
+
+    if role == "assistant" and not safe_meta.get("aborted") and not safe_meta.get("error_code"):
+        try:
+            record_tutor_reply_visible(db_path, session_id, at_iso=created_at)
+        except Exception:
+            logger.warning(
+                "Failed to start study-time credit for session %s",
+                session_id,
+                exc_info=True,
+            )
 
     return {
         "id": resolved_id,
