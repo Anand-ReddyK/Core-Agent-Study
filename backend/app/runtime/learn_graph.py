@@ -100,6 +100,7 @@ def _build_learn_system_prompt(
         "- Teach interactively one step at a time: connect to prerequisites, build the mechanism clearly, and check understanding.\n"
         "- When you explain using a concrete example, scenario, or analogy, persist it with `save_teaching_anchor` so future `revise` sessions can reuse the exact mental model.\n"
         "- Update concise study notes with `upsert_note`, create targeted flashcards with `create_flashcard`, and record key terminology with `add_glossary_term`.\n"
+        "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `generate_visual_artifact` with complete self-contained HTML/CSS/JS; to re-show an existing Visual Artifact by ID, call `reference_visual_artifact`. The artifact embeds inline in the live session.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
         "## Deterministic Topic Context\n"

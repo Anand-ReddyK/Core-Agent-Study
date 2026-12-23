@@ -208,13 +208,15 @@ async def chat_stream(
                 graph_input["target_subtopic_ids"] = body.subtopic_ids
             if body.local_paths is not None:
                 graph_input["local_paths"] = body.local_paths
-        elif session_mode in {"interview", "learn", "revise"}:
+        elif session_mode in {"interview", "learn", "revise", "visualize"}:
             graph_input["subject_id"] = str(session["subject_id"])
             raw_targets = load_json(session["targets_json"], [])
             if body.subtopic_ids is not None:
                 graph_input["target_subtopic_ids"] = body.subtopic_ids
             elif isinstance(raw_targets, list):
                 graph_input["target_subtopic_ids"] = [str(x) for x in raw_targets if str(x).strip()]
+            if session_mode == "visualize":
+                graph_input["artifact_id"] = body.artifact_id
 
     secrets = provider_secrets(provider)
     run = await registry.start_run(

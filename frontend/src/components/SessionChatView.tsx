@@ -27,7 +27,7 @@ import {
   type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
-import type { SessionResponse } from '../api/types'
+import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
@@ -43,6 +43,7 @@ interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
   initialResearchContext?: ResearchBatchContext | null
+  visualLabArtifactId?: string | null
   fullHeight?: boolean
   headerLeading?: ReactNode
   onOpenSettings?: (tab?: 'providers' | 'search') => void
@@ -475,6 +476,7 @@ export function SessionChatView({
   session,
   providersVersion = 0,
   initialResearchContext = null,
+  visualLabArtifactId = null,
   fullHeight = false,
   headerLeading,
   onOpenSettings,
@@ -500,6 +502,10 @@ export function SessionChatView({
     session.provider_id,
   )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
+  const [visualArtifacts, setVisualArtifacts] = useState<VisualArtifactResponse[]>([])
+  const [visualArtifactTarget, setVisualArtifactTarget] = useState<string>(
+    visualLabArtifactId ?? '',
+  )
   const abortRef = useRef<AbortController | null>(null)
   const liveRef = useRef<LiveAssistantState | null>(null)
   const stopRequestedRef = useRef(false)
@@ -525,6 +531,27 @@ export function SessionChatView({
   useEffect(() => {
     setSessionStatus(session.status)
   }, [session.id, session.status])
+
+  useEffect(() => {
+    setVisualArtifactTarget(visualLabArtifactId ?? '')
+  }, [session.id, visualLabArtifactId])
+
+  useEffect(() => {
+    if (session.mode !== 'visualize') {
+      setVisualArtifacts([])
+      return
+    }
+    const controller = new AbortController()
+    api.visualArtifacts
+      .list(session.subject_id, {}, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setVisualArtifacts(items)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setVisualArtifacts([])
+      })
+    return () => controller.abort()
+  }, [session.id, session.mode, session.subject_id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -716,6 +743,29 @@ export function SessionChatView({
             ],
           }
         })
+        if (session.mode === 'visualize' && event.data.artifact_id) {
+          const artifactId = event.data.artifact_id
+          setVisualArtifactTarget(artifactId)
+          setVisualArtifacts((prev) => {
+            if (prev.some((item) => item.artifact_id === artifactId)) return prev
+            return [
+              ...prev,
+              {
+                artifact_id: artifactId,
+                subject_id: event.data.subject_id ?? session.subject_id,
+                subtopic_id: event.data.subtopic_id ?? null,
+                title: event.data.title ?? 'Visual Artifact',
+                description: event.data.description ?? '',
+                html_content: event.data.html_content ?? event.data.content ?? '',
+                css_content: event.data.css_content ?? '',
+                js_content: event.data.js_content ?? '',
+                shared_css_tokens_enabled: event.data.shared_css_tokens_enabled ?? true,
+                created_at: '',
+                updated_at: '',
+              },
+            ]
+          })
+        }
         return
       }
       if (event.type === 'verification') {
@@ -770,7 +820,7 @@ export function SessionChatView({
         })
       }
     },
-    [updateLive],
+    [session.mode, session.subject_id, updateLive],
   )
 
   const commitLiveTurnIfNeeded = useCallback(
@@ -1117,6 +1167,9 @@ export function SessionChatView({
                     local_paths: initialResearchContext.localPaths ?? null,
                   }
                 : {}),
+              ...(session.mode === 'visualize'
+                ? { artifact_id: visualArtifactTarget || null }
+                : {}),
             },
             handlers,
             signal,
@@ -1150,6 +1203,7 @@ export function SessionChatView({
       effectiveModelId,
       initialResearchContext,
       onSessionUpdated,
+      visualArtifactTarget,
     ],
   )
 
@@ -1387,7 +1441,7 @@ export function SessionChatView({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold capitalize text-slate-900">
-                {session.mode} Chat
+                {session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`}
               </h3>
               {streaming ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
@@ -1426,6 +1480,21 @@ export function SessionChatView({
                   {t}
                 </span>
               ))}
+              {session.mode === 'visualize' && (
+                <select
+                  aria-label="Visual Lab active artifact"
+                  value={visualArtifactTarget}
+                  onChange={(e) => setVisualArtifactTarget(e.target.value)}
+                  className="max-w-full rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-900 ring-1 ring-sky-200 focus:border-sky-500 focus:outline-none"
+                >
+                  <option value="">New Visual Artifact</option>
+                  {visualArtifacts.map((artifact) => (
+                    <option key={artifact.artifact_id} value={artifact.artifact_id}>
+                      {artifact.title} ({artifact.artifact_id})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
         </div>
