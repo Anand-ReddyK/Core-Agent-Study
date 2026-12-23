@@ -153,6 +153,223 @@ describe('Live verification UI badge and note', () => {
     )
   })
 
+  it('shows running stage and unavailable failure reason, then keeps them after reload', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ id: 'sess-verify-unavailable' })
+    server.baseState.sessions = [session]
+
+    const sseRefs: { push?: (text: string) => void; close?: () => void } = {}
+    const runningStage = {
+      stage: 'verification',
+      label: 'Verifying reply',
+      status: 'running' as const,
+      timestamp: '2026-12-22T12:01:06Z',
+      turn_id: 'turn-a-unavailable',
+    }
+
+    server.runtime.onChatStream = (body, signal, ctrl) => {
+      const userTurn = {
+        id: 'turn-u-unavailable',
+        session_id: body.session_id,
+        role: 'user' as const,
+        content: body.message,
+        thinking: null,
+        tool_calls: [],
+        provider_id: body.provider_id ?? null,
+        model_id: body.model_id ?? null,
+        metadata: {},
+        position: 0,
+        created_at: '2026-12-22T12:01:00Z',
+      }
+      const assistantTurn = {
+        id: 'turn-a-unavailable',
+        session_id: body.session_id,
+        role: 'assistant' as const,
+        content: 'BFS explores level by level.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: body.provider_id ?? 'openai',
+        model_id: body.model_id ?? 'gpt-4o-mini',
+        metadata: {
+          stages: [runningStage],
+        },
+        position: 1,
+        created_at: '2026-12-22T12:01:05Z',
+      }
+      ctrl.runtime.turnsBySession[body.session_id] = [userTurn, assistantTurn]
+      const controlled = createControlledSseResponse(signal)
+      sseRefs.push = controlled.push
+      sseRefs.close = controlled.close
+      setTimeout(() => {
+        controlled.push(
+          sseEvent('token', {
+            text: 'BFS explores level by level.',
+            turn_id: 'turn-a-unavailable',
+          }),
+        )
+      }, 0)
+      return controlled.response
+    }
+
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    const { unmount } = render(<SessionChatView session={session} />)
+    const composer = await screen.findByLabelText(/chat message/i)
+    await user.type(composer, 'Explain BFS{Enter}')
+    expect(await screen.findByText('BFS explores level by level.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(sseRefs.push).toBeDefined()
+    })
+
+    sseRefs.push!(sseEvent('stage', runningStage))
+    expect(await screen.findByTestId('verification-badge')).toHaveTextContent('Verifying')
+
+    sseRefs.push!(
+      sseEvent('final', {
+        turn: (server.runtime.turnsBySession['sess-verify-unavailable'] ?? [])[1],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        thread_id: 'sess-verify-unavailable',
+      }),
+    )
+    sseRefs.push!(
+      sseEvent('done', {
+        session_id: 'sess-verify-unavailable',
+        thread_id: 'sess-verify-unavailable',
+        interrupted: false,
+        aborted: false,
+      }),
+    )
+    expect(screen.getByTestId('verification-badge')).toHaveTextContent('Verifying')
+
+    const unavailableVerification = {
+      status: 'unavailable',
+      note: 'Live verification was rate limited by the provider; this reply was not checked.',
+      pointer: null,
+      claim_id: null,
+      source_ids: [],
+      locator: null,
+      error_code: 'RATE_LIMITED',
+      turn_id: 'turn-a-unavailable',
+    }
+    sseRefs.push!(sseEvent('verification', unavailableVerification))
+    await waitFor(() => {
+      expect(screen.getByTestId('verification-badge')).toHaveTextContent('Unavailable')
+    })
+    expect(screen.getByTestId('verification-note')).toHaveTextContent(
+      'Live verification was rate limited by the provider; this reply was not checked.',
+    )
+    sseRefs.close?.()
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /send/i })).toBeInTheDocument()
+    })
+
+    // Simulate the durable turn metadata attached when the late verification finished.
+    const persistedTurn = (server.runtime.turnsBySession['sess-verify-unavailable'] ?? [])[1]
+    server.runtime.turnsBySession['sess-verify-unavailable'] = [
+      (server.runtime.turnsBySession['sess-verify-unavailable'] ?? [])[0],
+      {
+        ...persistedTurn,
+        metadata: {
+          ...persistedTurn.metadata,
+          verification: {
+            status: 'unavailable',
+            note: unavailableVerification.note,
+            pointer: null,
+            claim_id: null,
+            source_ids: [],
+            locator: null,
+            error_code: 'RATE_LIMITED',
+          },
+        },
+      },
+    ]
+    unmount()
+    render(<SessionChatView session={session} />)
+    expect(await screen.findByText('BFS explores level by level.')).toBeInTheDocument()
+    expect(await screen.findByTestId('verification-badge')).toHaveTextContent('Unavailable')
+    expect(screen.getByTestId('verification-note')).toHaveTextContent(
+      'Live verification was rate limited by the provider; this reply was not checked.',
+    )
+  })
+
+  it('shows running verification when reconnecting to an active run stage', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ id: 'sess-verify-reconnect' })
+    server.baseState.sessions = [session]
+    server.runtime.activeRunBySession = {
+      [session.id]: {
+        run_id: 'run-verify-reconnect',
+        status: 'running',
+        started_at: '2026-12-22T12:00:00Z',
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        current_stage: {
+          stage: 'verification',
+          label: 'Verifying reply',
+          status: 'running',
+          timestamp: '2026-12-22T12:00:02Z',
+          turn_id: 'turn-a-reconnect',
+        },
+        stages: [
+          {
+            stage: 'verification',
+            label: 'Verifying reply',
+            status: 'running',
+            timestamp: '2026-12-22T12:00:02Z',
+            turn_id: 'turn-a-reconnect',
+          },
+        ],
+      },
+    }
+    let pushRef: ((text: string) => void) | null = null
+    let closeRef: (() => void) | null = null
+    server.runtime.onRunStream = (_sid, signal) => {
+      const controlled = createControlledSseResponse(signal)
+      pushRef = controlled.push
+      closeRef = controlled.close
+      return controlled.response
+    }
+
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    render(<SessionChatView session={session} />)
+
+    expect(await screen.findByTestId('verification-badge')).toHaveTextContent('Verifying')
+    await waitFor(() => {
+      expect(pushRef).toBeDefined()
+    })
+
+    pushRef!(
+      sseEvent('verification', {
+        status: 'unavailable',
+        note: 'Live verification timed out before checking this reply; this reply was not checked.',
+        pointer: null,
+        claim_id: null,
+        source_ids: [],
+        locator: null,
+        error_code: 'TIMEOUT',
+        turn_id: 'turn-a-reconnect',
+      }),
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('verification-badge')).toHaveTextContent('Unavailable')
+    })
+    expect(screen.getByTestId('verification-note')).toHaveTextContent(
+      'Live verification timed out before checking this reply; this reply was not checked.',
+    )
+    pushRef!(
+      sseEvent('done', {
+        session_id: session.id,
+        thread_id: session.id,
+        interrupted: false,
+        aborted: false,
+      }),
+    )
+    closeRef!()
+  })
+
   it('renders verified and caution statuses subtly from persisted turn metadata', async () => {
     const server = installRuntimeMockFetch()
     const session = makeLearnSession({ id: 'sess-verify-2' })

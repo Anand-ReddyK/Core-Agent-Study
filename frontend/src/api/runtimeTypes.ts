@@ -184,10 +184,23 @@ export interface CandidateSource {
   id: string
   title?: string
   url?: string | null
+  local_path?: string | null
   snippet?: string
   authority_type?: string
   evidence_quality?: string
   status?: string
+  read?: boolean
+  [key: string]: unknown
+}
+
+export interface ReadSourcePayload {
+  id?: string
+  source_id?: string
+  title?: string
+  url?: string | null
+  local_path?: string | null
+  kind?: string
+  excerpt: string
   [key: string]: unknown
 }
 
@@ -199,6 +212,8 @@ export interface ResearchPackReviewPayload {
   target_subtopic_ids: string[]
   packs: KnowledgePackDraft[]
   sources: CandidateSource[]
+  read_sources?: ReadSourcePayload[]
+  grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
 }
@@ -270,6 +285,8 @@ export interface CurriculumOnboardingReviewPayload {
   subject: OnboardingSubjectDraft
   topics: OnboardingTopicDraft[]
   sources: CandidateSource[]
+  read_sources?: ReadSourcePayload[]
+  grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
 }
@@ -281,6 +298,7 @@ export interface OnboardingStreamRequest {
   milestones?: string | Array<Record<string, unknown>> | string[] | null
   cadence?: string | Record<string, unknown> | null
   use_web_search?: boolean
+  local_paths?: string[] | null
   provider_id?: string | null
   model_id?: string | null
 }
@@ -302,6 +320,8 @@ export interface OnboardingStateResponse {
   summary: string | null
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
 }
 
 export interface OnboardingFinalEventData {
@@ -312,6 +332,8 @@ export interface OnboardingFinalEventData {
   subject: OnboardingSubjectDraft | null
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
   provider_id?: string | null
   model_id?: string | null
 }
@@ -558,7 +580,12 @@ export interface ChatToolEndEventData {
   turn_id: string
 }
 
-export type VerificationStatus = 'verified' | 'caution' | 'correction_needed'
+export type VerificationStatus =
+  | 'running'
+  | 'verified'
+  | 'caution'
+  | 'correction_needed'
+  | 'unavailable'
 
 export interface VerificationItem {
   status: VerificationStatus
@@ -567,6 +594,7 @@ export interface VerificationItem {
   claim_id?: string | null
   source_ids?: string[]
   locator?: unknown
+  error_code?: string | null
 }
 
 export interface ChatArtifactEventData extends VisualArtifactPayloadFields {
@@ -588,11 +616,46 @@ export interface ChatInterruptEventData {
   turn_id: string
 }
 
+export interface TurnUsageCallOut {
+  provider_id?: string | null
+  model_id?: string | null
+  role?: string
+  kind?: string
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cached_input_tokens?: number | null
+  total_tokens?: number | null
+  cache_read_percent?: number | null
+}
+
+export interface TurnUsageOut {
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens?: number | null
+  cache_read_percent: number | null
+  input_complete?: boolean
+  output_complete?: boolean
+  cached_input_complete?: boolean
+  total_complete?: boolean
+  call_count?: number
+  calls?: TurnUsageCallOut[]
+}
+
+export interface SessionUsageResponse {
+  session_id: string
+  calls: Array<Record<string, unknown>>
+  groups: Array<Record<string, unknown>>
+  totals: Record<string, unknown>
+  by_kind: Record<string, Record<string, unknown>>
+}
+
 export interface ChatFinalEventData {
   turn: SessionTurnOut
   provider_id: string
   model_id: string
   thread_id: string
+  usage?: TurnUsageOut | null
 }
 
 export interface ChatDoneEventData {

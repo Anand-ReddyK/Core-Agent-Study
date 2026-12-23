@@ -1,3 +1,4 @@
+
 """In-process background SessionRun registry with replayable SSE fan-out."""
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.db import connect_db, dump_json, load_json
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
     close_credit,
@@ -19,6 +20,12 @@ from app.features.live_study.session_policy import (
     resume_credit,
 )
 from app.runtime.streaming import format_sse
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
 
 
 def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
@@ -178,8 +185,14 @@ class SessionRunRegistry:
         return run
 
     def get_active_run_info(self, session_id: str) -> dict[str, Any] | None:
-        run = self.get_active_run(session_id)
+        run = self.get_live_run(session_id)
         return run.to_info() if run is not None else None
+
+    def get_live_run(self, session_id: str) -> SessionRun | None:
+        run = self._runs.get(session_id)
+        if run is None or run.status != "running":
+            return None
+        return run
 
     async def start_run(
         self,
@@ -229,6 +242,17 @@ class SessionRunRegistry:
                     event_name, payload = _parse_sse_frame(frame)
                     if event_name == "stage" and payload is not None:
                         run.record_stage(payload)
+                    elif event_name == "verification" and payload is not None:
+                        for stage in run.stages:
+                            if stage.get("stage") == "verification":
+                                stage["status"] = (
+                                    "error"
+                                    if payload.get("status") == "unavailable"
+                                    else "done"
+                                )
+                                stage["detail"] = str(
+                                    payload.get("note") or payload.get("error_code") or ""
+                                ) or None
                     elif event_name == "error":
                         saw_error = True
                     elif event_name == "interrupt":

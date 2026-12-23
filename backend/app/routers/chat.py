@@ -1,8 +1,8 @@
+
 """SSE chat streaming and interrupt-resume endpoints."""
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import connect_db, load_json
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
@@ -26,10 +26,7 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.live_verification import (
-    clear_verification_pointers,
-    verify_learn_turn,
-)
+from app.runtime.live_verification import verify_learn_turn
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -37,6 +34,13 @@ from app.runtime.streaming import (
     stream_graph_events,
 )
 from app.schemas import ChatResumeRequest, ChatStreamRequest
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
+
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -136,16 +140,6 @@ def _build_verification_runner(
         )
 
     return _verify
-
-
-def _build_turn_persisted_hook(db_path: Path, *, mode: str, session_id: str):
-    if mode != "learn":
-        return None
-
-    async def _clear_pointers() -> None:
-        await asyncio.to_thread(clear_verification_pointers, db_path, session_id)
-
-    return _clear_pointers
 
 
 @router.post("/stream")
@@ -304,11 +298,6 @@ async def chat_stream(
                 provider_id=provider.id,
                 model_id=model_id,
             ),
-            on_turn_persisted=_build_turn_persisted_hook(
-                db_path,
-                mode=session_mode,
-                session_id=body.session_id,
-            ),
         ),
     )
     return StreamingResponse(
@@ -401,11 +390,6 @@ async def chat_resume(
                 targets=_session_targets(session),
                 provider_id=provider.id,
                 model_id=model_id,
-            ),
-            on_turn_persisted=_build_turn_persisted_hook(
-                db_path,
-                mode=session_mode,
-                session_id=body.session_id,
             ),
         ),
     )

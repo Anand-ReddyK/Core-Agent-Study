@@ -18,6 +18,7 @@ from langgraph.types import Command
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.routers.common import (
+    get_allowed_doc_roots,
     get_db_path,
     make_model_resolver,
     resolve_provider_and_model,
@@ -49,6 +50,7 @@ def _build_graph(request: Request, db_path: Path) -> Any:
         db_path=db_path,
         model_resolver=make_model_resolver(request, db_path),
         http_transport=http_transport,
+        allowed_roots=get_allowed_doc_roots(request) or None,
     )
 
 
@@ -72,6 +74,8 @@ def _stream_onboarding(
             "subject": values.get("draft_subject"),
             "search_errors": list(values.get("search_errors") or []),
             "validation_errors": list(values.get("validation_errors") or []),
+            "grounding_ready": bool(values.get("grounding_ready")),
+            "read_sources": list(values.get("read_sources") or []),
             "provider_id": provider_id,
             "model_id": model_id,
         }
@@ -130,8 +134,12 @@ async def onboarding_stream(
         "milestones": body.milestones,
         "cadence": body.cadence,
         "use_web_search": body.use_web_search,
+        "local_paths": body.local_paths or [],
         "search_sources": [],
+        "read_sources": [],
         "search_errors": [],
+        "search_primary_ok": False,
+        "grounding_ready": False,
         "validation_errors": [],
         "created_subject_id": None,
         "cancelled": False,
@@ -240,4 +248,6 @@ async def get_onboarding_state(
         summary=values.get("summary"),
         search_errors=list(values.get("search_errors") or []),
         validation_errors=list(values.get("validation_errors") or []),
+        grounding_ready=bool(values.get("grounding_ready")),
+        read_sources=list(values.get("read_sources") or []),
     )

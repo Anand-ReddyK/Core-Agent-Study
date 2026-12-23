@@ -7,6 +7,7 @@ import type {
   StageEvent,
   ToolCallSummary,
   VerificationItem,
+  VerificationStatus,
 } from '../../api/runtimeTypes'
 import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { StudyToolCard, parseStudyToolResult } from '../../components/StudyToolCard'
@@ -42,7 +43,7 @@ export function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSumm
   }))
 }
 
-function optionalString(value: unknown): string | undefined {
+export function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
@@ -114,12 +115,24 @@ export function readStages(metadata: Record<string, unknown>): StageEvent[] {
     }))
 }
 
+export const VERIFICATION_RUNNING_NOTE = 'Verifying this reply against the active Knowledge Pack…'
+
+function isVerificationStatus(value: unknown): value is VerificationStatus {
+  return (
+    value === 'running' ||
+    value === 'verified' ||
+    value === 'caution' ||
+    value === 'correction_needed' ||
+    value === 'unavailable'
+  )
+}
+
 export function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
   const raw = metadata.verification
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
   const status = item.status
-  if (status !== 'verified' && status !== 'caution' && status !== 'correction_needed') {
+  if (!isVerificationStatus(status)) {
     return null
   }
   const sourceIds = Array.isArray(item.source_ids)
@@ -134,11 +147,14 @@ export function readVerification(metadata: Record<string, unknown>): Verificatio
         ? item.note
         : typeof item.message === 'string'
           ? item.message
-          : '',
+          : status === 'running'
+            ? VERIFICATION_RUNNING_NOTE
+            : '',
     pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
     claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
     source_ids: sourceIds,
     locator: item.locator ?? null,
+    error_code: typeof item.error_code === 'string' ? item.error_code : null,
   }
 }
 

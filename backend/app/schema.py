@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -526,4 +526,24 @@ CREATE TABLE IF NOT EXISTS search_settings (
 SCHEMA_V3_SQL = """
 ALTER TABLE search_settings
     ADD COLUMN fallback_enabled INTEGER NOT NULL DEFAULT 0 CHECK (fallback_enabled IN (0, 1));
+"""
+
+SCHEMA_V4_SQL = """
+CREATE TABLE IF NOT EXISTS model_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    turn_id TEXT,
+    provider_id TEXT,
+    model_id TEXT,
+    role TEXT NOT NULL DEFAULT 'tutor',
+    kind TEXT NOT NULL DEFAULT 'foreground',
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cached_input_tokens INTEGER,
+    total_tokens INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_session ON model_usage (session_id, id);
+CREATE INDEX IF NOT EXISTS idx_model_usage_turn ON model_usage (turn_id);
 """

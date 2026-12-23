@@ -1,3 +1,4 @@
+
 """Live study session reuse, Learn opening, and one bounded study clock.
 
 Study time is credited from a visible tutor reply or assessment until the next
@@ -19,9 +20,15 @@ from app.db import (
     dump_json,
     load_json,
     parse_iso_utc,
-    utc_now_iso,
 )
 from app.policy import DEFAULT_STUDY_TIME_POLICY
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
+
 
 TUTOR_CREDIT_STARTED_KEY = "tutor_credit_started_at"
 TUTOR_CREDIT_REMAINING_KEY = "tutor_credit_remaining_seconds"

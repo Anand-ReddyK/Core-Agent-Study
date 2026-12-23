@@ -1,3 +1,4 @@
+
 """REST endpoints for deterministic study session lifecycle management."""
 
 from contextlib import closing
@@ -16,7 +17,6 @@ from app.db import (
     connect_db,
     parse_iso_utc,
     session_is_non_empty_sql,
-    utc_now_iso,
 )
 from app.features.live_study.session_policy import (
     close_credit,
@@ -37,6 +37,7 @@ from app.routers.common import (
     load_json,
     make_model_resolver,
 )
+from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
@@ -51,6 +52,13 @@ from app.schemas import (
     SessionUpdate,
     LessonPageResponse,
 )
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
+
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -424,6 +432,17 @@ def update_session(
             return _row_to_session(updated, now_iso=now_iso)
 
 
+@router.get("/{session_id}/usage")
+def get_session_usage(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    report = build_session_usage_report(db_path, session_id)
+    if report is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
+    return report
+
+
 @router.get("/{session_id}/turns", response_model=SessionTurnsResponse)
 async def list_session_turns(
     session_id: str,
@@ -557,7 +576,7 @@ async def stream_active_session_run(
     if session is None:
         raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
     registry = _get_run_registry(request)
-    run = registry.get_active_run(session_id) if registry is not None else None
+    run = registry.get_live_run(session_id) if registry is not None else None
     if run is None or registry is None:
         raise ApiProblem(
             404,

@@ -140,11 +140,16 @@ def _build_pack_payload(
     pack_json = load_json(rev_row["data_json"], {})
     if not isinstance(pack_json, dict):
         pack_json = {}
+    raw_status = str(pack_row["status"])
+    effective_status = (
+        "stale" if raw_status == "active" and is_pack_expired(rev_row["valid_until"]) else raw_status
+    )
     result: dict[str, Any] = {
         "pack_id": pack_id,
         "subject_id": str(pack_row["subject_id"]),
         "subtopic_id": str(pack_row["subtopic_id"]),
-        "status": str(pack_row["status"]),
+        "status": effective_status,
+        "stale": effective_status == "stale",
         "active_revision": int(pack_row["active_revision"]) if pack_row["active_revision"] is not None else None,
         "latest_revision": int(pack_row["latest_revision"]),
         "revision": int(rev_row["revision"]),

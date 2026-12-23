@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react'
 import type {
   CandidateSource,
   CurriculumOnboardingReviewPayload,
@@ -15,6 +15,11 @@ interface CurriculumOnboardingReviewCardProps {
   payload: CurriculumOnboardingReviewPayload
   busy?: boolean
   onApprove: (
+    subject: OnboardingSubjectDraft,
+    topics: OnboardingTopicDraft[],
+    sources: CandidateSource[],
+  ) => void
+  onRetryResearch?: (
     subject: OnboardingSubjectDraft,
     topics: OnboardingTopicDraft[],
     sources: CandidateSource[],
@@ -48,6 +53,7 @@ export function CurriculumOnboardingReviewCard({
   payload,
   busy = false,
   onApprove,
+  onRetryResearch,
   onCancel,
   onOpenSearchSettings,
 }: CurriculumOnboardingReviewCardProps) {
@@ -187,6 +193,10 @@ export function CurriculumOnboardingReviewCard({
     setSources((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
   }
 
+  const readSources = payload.read_sources ?? []
+  const groundingBlocked = payload.grounding_ready === false
+  const hasSearchErrorBanner = (payload.search_errors ?? []).length > 0
+
   return (
     <div
       data-testid="curriculum-onboarding-review-card"
@@ -210,6 +220,50 @@ export function CurriculumOnboardingReviewCard({
         errors={payload.search_errors ?? []}
         onOpenSearchSettings={onOpenSearchSettings}
       />
+
+      {groundingBlocked && (
+        <div
+          role="alert"
+          data-testid="onboarding-grounding-blocked"
+          className="rounded-lg border border-warning-line-strong bg-warning-soft px-3.5 py-2.5 text-xs text-warning-text-darkest"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Create Subject blocked: source grounding required
+              </p>
+              <p className="text-warning-text-deep">
+                AI creation requires a working search provider and source material that was actually
+                read. Your draft is preserved; fix search settings and retry research before creating
+                the Subject.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onRetryResearch && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRetryResearch(subject, topics, sources)}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Research
+                  </button>
+                )}
+                {!hasSearchErrorBanner && onOpenSearchSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSearchSettings}
+                    className="inline-flex items-center gap-1 rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-xs font-medium text-warning-text-darker hover:bg-warning-soft-hover"
+                  >
+                    Open Search Settings
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {payload.validation_errors && payload.validation_errors.length > 0 && (
         <div
@@ -575,6 +629,59 @@ export function CurriculumOnboardingReviewCard({
         ))}
       </section>
 
+      {/* Read source material */}
+      {readSources.length > 0 && (
+        <section
+          data-testid="curriculum-read-sources"
+          className="space-y-2 rounded-lg border border-success-line bg-success-soft/30 p-3"
+        >
+          <h5 className="text-xs font-semibold text-ink-soft">
+            Read Source Material ({readSources.length})
+          </h5>
+          <ul className="space-y-2">
+            {readSources.map((readSource, idx) => {
+              const href = safeHttpUrl(readSource.url)
+              const label =
+                readSource.title || readSource.source_id || readSource.id || `Source ${idx + 1}`
+              return (
+                <li
+                  key={`${readSource.source_id ?? readSource.id ?? idx}`}
+                  className="space-y-1 rounded border border-line bg-surface px-2.5 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong">
+                      Read
+                    </span>
+                    <span className="font-medium text-ink-secondary">{label}</span>
+                    {readSource.kind === 'local_document' && (
+                      <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] text-ink-muted">
+                        Local document
+                      </span>
+                    )}
+                    <span className="font-mono text-[10px] text-ink-faint">
+                      {readSource.source_id || readSource.id}
+                    </span>
+                  </div>
+                  {readSource.url && href && (
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block truncate font-mono text-[11px] text-primary hover:underline"
+                    >
+                      {readSource.url}
+                    </a>
+                  )}
+                  <p className="whitespace-pre-wrap text-ink-muted">
+                    {readSource.excerpt}
+                  </p>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Sources */}
       <section className="space-y-2 rounded-lg border border-line bg-surface-subtle/50 p-3">
         <div className="flex items-center justify-between">
@@ -628,6 +735,15 @@ export function CurriculumOnboardingReviewCard({
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        src.read
+                          ? 'bg-success-soft text-success-text-strong'
+                          : 'bg-surface-muted text-ink-muted'
+                      }`}
+                    >
+                      {src.read ? 'Read' : 'Offered link'}
+                    </span>
                     <input
                       type="text"
                       aria-label={`Source URL ${sIdx + 1}`}
@@ -671,7 +787,7 @@ export function CurriculumOnboardingReviewCard({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || groundingBlocked}
           onClick={() => onApprove(subject, topics, sources)}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-xs font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
         >

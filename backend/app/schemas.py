@@ -761,6 +761,7 @@ class OnboardingStreamRequest(BaseModel):
     milestones: str | list[dict[str, Any]] | list[str] | None = None
     cadence: str | dict[str, Any] | None = None
     use_web_search: bool = False
+    local_paths: list[str] | None = None
     provider_id: str | None = None
     model_id: str | None = None
 
@@ -782,3 +783,5 @@ class OnboardingStateResponse(BaseModel):
     summary: str | None = None
     search_errors: list[dict[str, Any]] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
+    grounding_ready: bool = False
+    read_sources: list[dict[str, Any]] = Field(default_factory=list)

@@ -20,6 +20,7 @@ from app.runtime.chat_graph import ModelResolver
 logger = logging.getLogger(__name__)
 
 SUMMARIZABLE_MODES = frozenset({"learn", "revise", "interview", "study"})
+SUMMARY_SESSION_SUFFIX = ":summary"
 _MAX_PROMPT_TURNS = 24
 _MAX_TURN_CHARS = 600
 
@@ -137,7 +138,11 @@ async def _try_llm_summary(
     turns: Sequence[sqlite3.Row],
 ) -> dict[str, Any] | None:
     try:
-        model = model_resolver(provider_id, model_id, session_id)
+        model = model_resolver(
+            provider_id,
+            model_id,
+            f"{session_id}{SUMMARY_SESSION_SUFFIX}",
+        )
         response = await model.ainvoke(
             [
                 SystemMessage(content=_SUMMARY_SYSTEM_PROMPT),
