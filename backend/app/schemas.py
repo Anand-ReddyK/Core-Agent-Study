@@ -381,6 +381,14 @@ class VisualArtifactResponse(BaseModel):
 
 # --- Lesson Pages ---
 
+class LessonPageListItemResponse(BaseModel):
+    subtopic_id: str
+    subject_id: str
+    subtopic_title: str
+    generated_reason: LessonPageReason | str
+    updated_at: str
+
+
 class LessonPageResponse(BaseModel):
     subtopic_id: str
     subject_id: str

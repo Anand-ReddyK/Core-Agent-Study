@@ -97,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(models.router)
     app.include_router(chat.router)
     app.include_router(lessons.router)
+    app.include_router(lessons.subject_router)
     app.include_router(coach.router)
     app.include_router(onboarding.router)
     app.include_router(visual_artifacts.subject_router)

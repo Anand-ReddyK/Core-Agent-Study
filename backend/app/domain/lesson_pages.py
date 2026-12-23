@@ -259,6 +259,25 @@ def get_lesson_page(
     )
 
 
+def list_lesson_pages(
+    con: sqlite3.Connection,
+    subject_id: str,
+) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT lp.subtopic_id, lp.subject_id, st.title AS subtopic_title,
+               lp.generated_reason, lp.updated_at
+        FROM lesson_pages lp
+        JOIN subtopics st
+          ON st.id = lp.subtopic_id AND st.subject_id = lp.subject_id
+        WHERE lp.subject_id = ?
+        ORDER BY st.title COLLATE NOCASE ASC, lp.subtopic_id ASC
+        """,
+        (subject_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def generate_and_save_lesson_page(
     con: sqlite3.Connection,
     subtopic_id: str,
@@ -304,23 +323,6 @@ def generate_and_save_lesson_page(
         con,
         row,
         subtopic_title=str(subtopic_row["title"]),
-    )
-
-
-def ensure_lesson_page(
-    con: sqlite3.Connection,
-    subtopic_id: str,
-    *,
-    generated_reason: str = REASON_ON_DEMAND,
-) -> dict[str, Any]:
-    _require_subtopic_row(con, subtopic_id)
-    existing = get_lesson_page(con, subtopic_id)
-    if existing is not None:
-        return existing
-    return generate_and_save_lesson_page(
-        con,
-        subtopic_id,
-        generated_reason=generated_reason,
     )
 
 
