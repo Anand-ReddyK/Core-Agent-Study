@@ -57,6 +57,9 @@ import type {
   TopicCreate,
   TopicNode,
   TopicUpdate,
+  VisualArtifactCreate,
+  VisualArtifactResponse,
+  VisualArtifactUpdate,
 } from './types'
 
 export class ApiError extends Error {
@@ -391,6 +394,61 @@ export const api = {
     delete(subjectId: string, anchorId: string): Promise<void> {
       return request<void>(
         `/api/subjects/${enc(subjectId)}/teaching-anchors/${enc(anchorId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
+    },
+  },
+
+  visualArtifacts: {
+    list(
+      subjectId: string,
+      params: { subtopic_id?: string } = {},
+      signal?: AbortSignal,
+    ): Promise<VisualArtifactResponse[]> {
+      const search = new URLSearchParams()
+      if (params.subtopic_id) search.set('subtopic_id', params.subtopic_id)
+      const qs = search.toString()
+      return request<VisualArtifactResponse[]>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts${qs ? `?${qs}` : ''}`,
+        { signal },
+      )
+    },
+    get(artifactId: string, signal?: AbortSignal): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/visual-artifacts/${enc(artifactId)}`,
+        { signal },
+      )
+    },
+    create(
+      subjectId: string,
+      payload: VisualArtifactCreate,
+    ): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    update(
+      subjectId: string,
+      artifactId: string,
+      payload: VisualArtifactUpdate,
+    ): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts/${enc(artifactId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, artifactId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts/${enc(artifactId)}`,
         {
           method: 'DELETE',
         },
