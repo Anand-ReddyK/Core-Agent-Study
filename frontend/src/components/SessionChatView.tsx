@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
+  Bug,
   Send,
   Settings,
   Square,
@@ -11,6 +12,8 @@ import {
   type ArtifactItem,
   type CandidateSource,
   type ChatStreamEvent,
+  type DiagnosticsSettings,
+  type DiagnosticsSettingsUpdate,
   type KnowledgePackDraft,
   type PendingInterrupt,
   type ProviderOut,
@@ -46,10 +49,15 @@ import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { SessionInspector } from '../features/live_study/SessionInspector'
 
 interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   initialResearchContext?: ResearchBatchContext | null
   visualLabArtifactId?: string | null
   fullHeight?: boolean
@@ -208,6 +216,8 @@ function formatUsageCache(percent: number | null, complete?: boolean): string {
 export function SessionChatView({
   session,
   providersVersion = 0,
+  diagnostics,
+  onDiagnosticsUpdate,
   initialResearchContext = null,
   visualLabArtifactId = null,
   fullHeight = false,
@@ -220,6 +230,7 @@ export function SessionChatView({
   onRefreshSessions,
   onResearchApproved,
 }: SessionChatViewProps) {
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
   const [loadingTurns, setLoadingTurns] = useState(false)
@@ -252,6 +263,7 @@ export function SessionChatView({
   const visualTargetTouchedRef = useRef(false)
 
   const effectiveStatus = sessionStatus ?? session.status
+  const debugMode = diagnostics?.debug_mode ?? false
 
   const updateLive = useCallback(
     (updater: (prev: LiveAssistantState | null) => LiveAssistantState | null) => {
@@ -266,6 +278,10 @@ export function SessionChatView({
     setSelectedProviderId(session.provider_id)
     setSelectedModelId(session.model_id)
   }, [session.id, session.provider_id, session.model_id])
+
+  useEffect(() => {
+    if (!debugMode) setInspectorOpen(false)
+  }, [debugMode])
 
   useEffect(() => {
     setSessionStatus(session.status)
@@ -864,6 +880,7 @@ export function SessionChatView({
     setTurns([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
+    setInspectorOpen(false)
 
     const controller = new AbortController()
     setLoadingTurns(true)
@@ -1352,7 +1369,23 @@ export function SessionChatView({
             </div>
           </div>
         </div>
-        {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
+        {(debugMode || headerActions) && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {debugMode && (
+              <button
+                type="button"
+                onClick={() => setInspectorOpen(true)}
+                aria-label={`Open session inspector for ${session.id}`}
+                title="Open Session Inspector"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink"
+              >
+                <Bug className="h-3.5 w-3.5" />
+                <span>Inspector</span>
+              </button>
+            )}
+            {headerActions}
+          </div>
+        )}
       </div>
 
       {/* Transcript */}
@@ -1638,6 +1671,21 @@ export function SessionChatView({
             </span>
           </span>
         </div>
+      )}
+
+      {debugMode && (
+        <SessionInspector
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          session={session}
+          turns={turns}
+          promptCaptureEnabled={diagnostics?.prompt_capture_enabled ?? false}
+          onPromptCaptureChange={
+            onDiagnosticsUpdate
+              ? (enabled) => onDiagnosticsUpdate({ prompt_capture_enabled: enabled })
+              : undefined
+          }
+        />
       )}
     </section>
   )

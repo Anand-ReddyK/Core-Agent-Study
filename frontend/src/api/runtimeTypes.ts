@@ -642,12 +642,81 @@ export interface TurnUsageOut {
   calls?: TurnUsageCallOut[]
 }
 
+export interface UsageAggregate {
+  call_count: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens: number | null
+  input_complete: boolean
+  output_complete: boolean
+  cached_input_complete: boolean
+  total_complete: boolean
+  cache_read_percent: number | null
+}
+
+export interface UsageCallOut extends UsageAggregate {
+  id: number | null
+  session_id: string | null
+  turn_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+  created_at: string | null
+}
+
+export interface UsageGroupOut extends UsageAggregate {
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+}
+
 export interface SessionUsageResponse {
   session_id: string
-  calls: Array<Record<string, unknown>>
-  groups: Array<Record<string, unknown>>
-  totals: Record<string, unknown>
-  by_kind: Record<string, Record<string, unknown>>
+  calls: UsageCallOut[]
+  groups: UsageGroupOut[]
+  totals: UsageAggregate
+  by_kind: {
+    foreground: UsageAggregate
+    background: UsageAggregate
+    [kind: string]: UsageAggregate
+  }
+}
+
+export interface DiagnosticsSettings {
+  debug_mode: boolean
+  prompt_capture_enabled: boolean
+  updated_at: string | null
+}
+
+export interface DiagnosticsSettingsUpdate {
+  debug_mode?: boolean
+  prompt_capture_enabled?: boolean
+}
+
+export interface OpeningPromptMessage {
+  role: string
+  content: unknown
+  name?: string
+}
+
+export interface OpeningPromptSection {
+  id: string
+  title: string
+  content: string
+}
+
+export interface OpeningPromptResponse {
+  session_id: string
+  captured: boolean
+  captured_at: string | null
+  provider_id: string | null
+  model_id: string | null
+  messages: OpeningPromptMessage[]
+  raw_text: string
+  sections: OpeningPromptSection[]
 }
 
 export interface ChatFinalEventData {

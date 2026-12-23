@@ -1,7 +1,9 @@
 import type {
   ActiveRunInfo,
   ApiErrorDetail,
+  DiagnosticsSettings,
   DiscoveryStatus,
+  OpeningPromptResponse,
   ProviderKind,
   ProviderModelOut,
   ProviderModelsResponse,
@@ -10,6 +12,7 @@ import type {
   SearchSettingsOut,
   SessionTurnOut,
   SessionTurnsResponse,
+  SessionUsageResponse,
 } from '../api/runtimeTypes'
 import { installMockFetch, type MockState, type RecordedCall } from './mockApi'
 import { jsonResponse } from './fixtures'
@@ -47,7 +50,10 @@ export interface RuntimeMockState {
   searchTestOverride?: { status: number; body: Record<string, unknown> }
   previewModelsOverride?: { status: number; body: Record<string, unknown> }
   searchSettings: InternalSearchSettings
+  diagnostics: DiagnosticsSettings
   turnsBySession: Record<string, SessionTurnOut[]>
+  usageBySession?: Record<string, SessionUsageResponse>
+  openingPromptBySession?: Record<string, OpeningPromptResponse>
   pendingInterruptBySession: Record<
     string,
     { interrupt_id: string | null; payload: unknown; thread_id: string } | null
@@ -312,7 +318,14 @@ export function createDefaultRuntimeState(): RuntimeMockState {
       is_enabled: true,
       updated_at: now,
     },
+    diagnostics: {
+      debug_mode: false,
+      prompt_capture_enabled: false,
+      updated_at: null,
+    },
     turnsBySession: {},
+    usageBySession: {},
+    openingPromptBySession: {},
     pendingInterruptBySession: {},
   }
 }
@@ -328,7 +341,14 @@ export function installRuntimeMockFetch(
       discoveryStatus: runtimeInitial.discoveryStatus,
       testResultOverrides: runtimeInitial.testResultOverrides,
       searchSettings: runtimeInitial.searchSettings,
+      diagnostics: runtimeInitial.diagnostics ?? {
+        debug_mode: false,
+        prompt_capture_enabled: false,
+        updated_at: null,
+      },
       turnsBySession: runtimeInitial.turnsBySession,
+      usageBySession: runtimeInitial.usageBySession ?? {},
+      openingPromptBySession: runtimeInitial.openingPromptBySession ?? {},
       pendingInterruptBySession: runtimeInitial.pendingInterruptBySession,
       activeRunBySession: runtimeInitial.activeRunBySession ?? {},
       stalledAtBySession: runtimeInitial.stalledAtBySession ?? {},
@@ -738,6 +758,27 @@ export function installRuntimeMockFetch(
         }
       }
 
+      // --- Diagnostics settings ---
+      if (path === '/api/settings/diagnostics') {
+        base.calls.push({ method, url: fullUrl, body })
+        if (method === 'GET') return jsonResponse(runtime.diagnostics)
+        if (method === 'PUT' || method === 'PATCH') {
+          const patch = (body ?? {}) as Partial<DiagnosticsSettings>
+          runtime.diagnostics = {
+            debug_mode:
+              typeof patch.debug_mode === 'boolean'
+                ? patch.debug_mode
+                : runtime.diagnostics.debug_mode,
+            prompt_capture_enabled:
+              typeof patch.prompt_capture_enabled === 'boolean'
+                ? patch.prompt_capture_enabled
+                : runtime.diagnostics.prompt_capture_enabled,
+            updated_at: now,
+          }
+          return jsonResponse(runtime.diagnostics)
+        }
+      }
+
       // --- Session PATCH (provider_id / model_id), stop, run stream & turns ---
       const sessionStopMatch = path.match(/^\/api\/sessions\/([^/]+)\/stop$/)
       if (sessionStopMatch && method === 'POST') {
@@ -794,6 +835,60 @@ export function installRuntimeMockFetch(
           stalled_at: stalledAt,
         }
         return jsonResponse(resp)
+      }
+
+      const sessionOpeningPromptMatch = path.match(/^\/api\/sessions\/([^/]+)\/opening-prompt$/)
+      if (sessionOpeningPromptMatch && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionOpeningPromptMatch[1])
+        const session = base.state.sessions.find((s) => s.id === sessionId)
+        if (!session) {
+          return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
+        }
+        const override = runtime.openingPromptBySession?.[sessionId]
+        return jsonResponse(
+          override ?? {
+            session_id: sessionId,
+            captured: false,
+            captured_at: null,
+            provider_id: null,
+            model_id: null,
+            messages: [],
+            raw_text: '',
+            sections: [],
+          },
+        )
+      }
+
+      const sessionUsageMatch = path.match(/^\/api\/sessions\/([^/]+)\/usage$/)
+      if (sessionUsageMatch && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        const sessionId = decodeURIComponent(sessionUsageMatch[1])
+        const session = base.state.sessions.find((s) => s.id === sessionId)
+        if (!session) {
+          return apiErrorResponse(404, 'SESSION_NOT_FOUND', `Session '${sessionId}' not found`)
+        }
+        const override = runtime.usageBySession?.[sessionId]
+        if (override) return jsonResponse(override)
+        const empty = {
+          call_count: 0,
+          input_tokens: null,
+          output_tokens: null,
+          cached_input_tokens: null,
+          total_tokens: null,
+          input_complete: false,
+          output_complete: false,
+          cached_input_complete: false,
+          total_complete: false,
+          cache_read_percent: null,
+        }
+        return jsonResponse({
+          session_id: sessionId,
+          calls: [],
+          groups: [],
+          totals: empty,
+          by_kind: { foreground: empty, background: empty },
+        })
       }
 
       const sessionPatchMatch = path.match(/^\/api\/sessions\/([^/]+)$/)
