@@ -30,6 +30,7 @@ import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
@@ -200,6 +201,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'anchors', label: 'Teaching Anchors', icon: BookMarked },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
             { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
             { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
@@ -272,6 +274,14 @@ export function SubjectWorkspace({
             sources={sources}
             cards={flashcards}
             onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="anchors">
+          <TeachingAnchorsTab
+            subject={subject}
+            curriculum={curriculum}
+            initialSubtopicId={tab === 'anchors' ? initialSubtopicId : undefined}
           />
         </Tabs.Panel>
 

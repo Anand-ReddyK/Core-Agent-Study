@@ -10,7 +10,11 @@ from typing import Any
 
 from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import connect_db, dump_json, load_json, utc_now_iso
-from app.domain.lesson_page_render import markdown_to_html, render_lesson_page_html
+from app.domain.lesson_page_render import (
+    markdown_to_html,
+    render_lesson_page_html,
+    strip_legacy_lesson_sections,
+)
 from app.domain.topic_context import load_topic_context, row_to_anchor
 from app.domain.visual_artifacts import get_visual_artifact, list_visual_artifacts
 from app.errors import ApiProblem
@@ -92,21 +96,6 @@ def _build_summary_markdown(ctx: Any) -> str:
         lines.extend(["", "## Notes"])
         lines.append(str(note["content_markdown"]).strip())
 
-    if ctx.session_summaries:
-        lines.extend(["", "## Recent Session Takeaways"])
-        for summary in ctx.session_summaries[:3]:
-            text = str(summary.get("summary_text") or "").strip()
-            if not text:
-                continue
-            line = f"- {text}"
-            struggled = [str(s) for s in (summary.get("struggled") or []) if str(s).strip()]
-            if struggled:
-                line += f" (revisit: {', '.join(struggled[:4])})"
-            understood = [str(s) for s in (summary.get("understood") or []) if str(s).strip()]
-            if understood:
-                line += f" (solid: {', '.join(understood[:3])})"
-            lines.append(line)
-
     if ctx.misconceptions:
         lines.extend(["", "## Common Misconceptions"])
         for item in ctx.misconceptions[:4]:
@@ -184,7 +173,7 @@ def _row_to_resolved_page(
         "subtopic_id": str(row["subtopic_id"]),
         "subject_id": subject_id,
         "subtopic_title": subtopic_title,
-        "summary_markdown": str(row["summary_markdown"] or ""),
+        "summary_markdown": strip_legacy_lesson_sections(str(row["summary_markdown"] or "")),
         "embedded_artifact_ids": resolved_artifact_ids,
         "anchor_ids": anchor_ids,
         "embedded_artifacts": embedded_artifacts,
@@ -204,7 +193,9 @@ def _compose_lesson_page(
     return {
         "subtopic_row": subtopic_row,
         "subject_id": subject_id,
-        "summary_markdown": _build_summary_markdown(ctx),
+        "summary_markdown": strip_legacy_lesson_sections(
+            _build_summary_markdown(ctx)
+        ),
         "anchor_ids": [str(a["id"]) for a in ctx.teaching_anchors],
         "artifact_ids": _select_artifact_ids(con, subject_id, subtopic_id),
     }

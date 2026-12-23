@@ -1046,6 +1046,33 @@ export interface SessionSummaryOut {
   created_at: string
 }
 
+export type StudyTimelineEventKind = 'assessment' | 'visual_artifact' | 'lesson_page'
+
+export interface StudyTimelineEvent {
+  id: string
+  session_id: string
+  subject_id: string
+  position: number
+  kind: StudyTimelineEventKind | string
+  status: string
+  subtopic_id: string | null
+  subtopic_title: string
+  artifact_id: string | null
+  title: string
+  proposed_score: number | null
+  recorded_score: number | null
+  mastery: number | null
+  rationale: string
+  payload: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+export interface StudyTimelineResponse {
+  session_id: string
+  events: StudyTimelineEvent[]
+}
+
 export interface CoachStreamRequest {
   message: string
   provider_id?: string | null
@@ -1084,6 +1111,15 @@ export type CoachStreamEvent =
       }
     }
   | { type: 'error'; data: ChatErrorEventData }
+
+export interface TeachingAnchorCreate {
+  subtopic_id: string
+  session_id?: string | null
+  title: string
+  scenario?: string
+  explanation_hook?: string
+  mental_model?: string
+}
 
 export interface TeachingAnchorOut {
   id: string

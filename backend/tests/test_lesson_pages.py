@@ -161,8 +161,9 @@ def test_manual_refresh_creates_rich_compact_page_and_resolves_ids(
         assert page["updated_at"]
         assert page["summary_markdown"].startswith("# TCP Reliability")
         assert "ACK means next expected byte." in page["summary_markdown"]
-        assert "Covered cumulative ACKs and delayed ACK timers." in page["summary_markdown"]
-        assert "delayed ACK timers" in page["summary_markdown"]
+        assert "Recent Session Takeaways" not in page["summary_markdown"]
+        assert "Covered cumulative ACKs and delayed ACK timers." not in page["summary_markdown"]
+        assert "delayed ACK timers" not in page["summary_markdown"]
         assert "ACK is the last received byte" in page["summary_markdown"]
         assert "Use next-expected-byte rule" in page["summary_markdown"]
 
@@ -297,7 +298,10 @@ def test_lesson_page_export_is_self_contained_static_html(
         assert "TCP Reliability" in html
         assert "ACK means next expected byte." in html
         assert "Receipt Tape Analogy" in html
-        assert "Cumulative ACK watermark" in html
+        assert "data-anchor-id=" in html
+        assert "Related Anchors" in html
+        assert "Cumulative ACK watermark" not in html
+        assert "Shipping warehouse" not in html
         assert "ACK State Trace" in html
         assert "sandbox=\"allow-scripts\"" in html
         assert "srcdoc=" in html
@@ -401,7 +405,9 @@ def test_close_low_score_session_auto_generates_lesson_page(
         assert page["subtopic_id"] == "sub-a.t1.s1"
         assert page["generated_reason"] == "low_score_auto"
         assert "ACK means next expected byte." in page["summary_markdown"]
-        assert "Delayed ACKs reduce overhead" in page["summary_markdown"] or "delayed ACKs" in page["summary_markdown"].lower()
+        assert "Recent Session Takeaways" not in page["summary_markdown"]
+        assert "Delayed ACKs reduce overhead" not in page["summary_markdown"]
+        assert "delayed ACKs" not in page["summary_markdown"].lower()
         assert page["embedded_artifact_ids"]
         assert [a["title"] for a in page["embedded_artifacts"]] == ["ACK State Trace"]
         assert page["anchors"][0]["title"] == "Receipt Tape Analogy"

@@ -23,6 +23,11 @@ from app.domain.visual_artifacts import (
     update_visual_artifact,
 )
 from app.errors import ApiProblem
+from app.features.study_history.timeline import (
+    propose_assessment_event,
+    record_visual_artifact_event,
+    resolve_assessment_event,
+)
 from app.routers.common import canonical_term_key, replace_list_rows
 
 VISUALIZE_SESSION_SUFFIX = ":visualize"
@@ -116,6 +121,15 @@ def propose_and_record_assessment(
         "rationale": rationale,
     }
 
+    event_id = propose_assessment_event(
+        db_path,
+        session_id=resolved_session_id,
+        subject_id=resolved_subject_id,
+        subtopic_id=subtopic_id,
+        subtopic_title=subtopic_title,
+        proposed=proposed,
+    )
+
     decision = interrupt(
         {
             "type": "assessment_confirmation",
@@ -129,6 +143,12 @@ def propose_and_record_assessment(
 
     if isinstance(decision, dict):
         if decision.get("action") == "skip" or decision.get("approved") is False:
+            resolve_assessment_event(
+                db_path,
+                event_id,
+                decision=decision,
+                recorded=None,
+            )
             return json.dumps(
                 {
                     "status": "skipped",
@@ -177,6 +197,39 @@ def propose_and_record_assessment(
             )
         except ValueError as exc:
             return json.dumps({"status": "error", "error": str(exc)})
+
+    recorded_fields = {
+        "score": float(final_score),
+        "context": str(final_context),
+        "kind": str(final_kind),
+        "independence": str(final_independence),
+        "unseen_scenario": final_unseen,
+        "follow_up": str(final_follow_up),
+        "hints": int(final_hints),
+        "concept": str(final_concept) if final_concept else "",
+        "answer_summary": str(final_summary),
+        "evidence_id": result.get("evidence", {}).get("evidence_id"),
+    }
+    progress = result.get("progress") if isinstance(result.get("progress"), dict) else {}
+    mastery = progress.get("mastery")
+    resolve_assessment_event(
+        db_path,
+        event_id,
+        decision=decision if isinstance(decision, dict) else {"action": "confirm"},
+        recorded=recorded_fields,
+        mastery=float(mastery) if isinstance(mastery, (int, float)) else None,
+        progress={
+            key: progress.get(key)
+            for key in (
+                "mastery",
+                "confidence",
+                "assessments",
+                "last_score",
+                "next_review_at",
+            )
+            if key in progress
+        },
+    )
 
     return json.dumps({"status": "recorded", **result})
 
@@ -341,6 +394,13 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
                     action = "created"
             except ValueError as exc:
                 return json.dumps({"error": str(exc)})
+        record_visual_artifact_event(
+            db_path,
+            session_id=state.get("session_id"),
+            subject_id=subject_id,
+            artifact=artifact,
+            action=action,
+        )
         return json.dumps(
             _visual_artifact_payload(artifact, action=action),
             ensure_ascii=False,
@@ -364,6 +424,13 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
                 return json.dumps(
                     {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
                 )
+        record_visual_artifact_event(
+            db_path,
+            session_id=state.get("session_id"),
+            subject_id=subject_id,
+            artifact=existing,
+            action="referenced",
+        )
         return json.dumps(
             _visual_artifact_payload(existing, action="referenced"),
             ensure_ascii=False,

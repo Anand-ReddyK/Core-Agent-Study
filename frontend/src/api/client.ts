@@ -24,6 +24,7 @@ import type {
   SessionSummaryOut,
   SessionTurnsResponse,
   SessionUsageResponse,
+  StudyTimelineResponse,
   SubjectDraftCreateRequest,
   SubjectDraftCreateSubjectRequest,
   SubjectDraftCreateSubjectResponse,
@@ -32,6 +33,7 @@ import type {
   SubjectDraftState,
   SubjectDraftUpdateRequest,
   SubjectMilestoneProgress,
+  TeachingAnchorCreate,
   TeachingAnchorOut,
   TeachingAnchorUpdate,
 } from './runtimeTypes'
@@ -388,6 +390,26 @@ export const api = {
   },
 
   teachingAnchors: {
+    list(
+      subjectId: string,
+      subtopicId?: string,
+      signal?: AbortSignal,
+    ): Promise<TeachingAnchorOut[]> {
+      const qs = subtopicId ? `?subtopic_id=${enc(subtopicId)}` : ''
+      return request<TeachingAnchorOut[]>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors${qs}`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: TeachingAnchorCreate): Promise<TeachingAnchorOut> {
+      return request<TeachingAnchorOut>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
     update(
       subjectId: string,
       anchorId: string,
@@ -594,6 +616,18 @@ export const api = {
       return request<SessionTurnsResponse>(`/api/sessions/${enc(sessionId)}/turns`, {
         signal,
       })
+    },
+    timeline(sessionId: string, signal?: AbortSignal): Promise<StudyTimelineResponse> {
+      return request<StudyTimelineResponse>(
+        `/api/sessions/${enc(sessionId)}/timeline`,
+        { signal },
+      )
+    },
+    summary(sessionId: string, signal?: AbortSignal): Promise<SessionSummaryOut> {
+      return request<SessionSummaryOut>(
+        `/api/sessions/${enc(sessionId)}/summary`,
+        { signal },
+      )
     },
     usage(sessionId: string, signal?: AbortSignal): Promise<SessionUsageResponse> {
       return request<SessionUsageResponse>(`/api/sessions/${enc(sessionId)}/usage`, {
