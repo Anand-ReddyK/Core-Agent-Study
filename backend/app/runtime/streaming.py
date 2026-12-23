@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import closing
 from datetime import date, datetime
 import json
+import logging
 from pathlib import Path
 import time
 from typing import Any
@@ -22,6 +23,8 @@ from app.runtime._llm_json import extract_text_content
 
 OPEN_THINK_TAG = "<think>"
 CLOSE_THINK_TAG = "</think>"
+
+logger = logging.getLogger(__name__)
 
 
 def format_sse(event: str, data: dict[str, Any]) -> str:
@@ -485,6 +488,7 @@ async def stream_graph_events(
     secrets: Iterable[str | None] = (),
     final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
     done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
+    verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
 
@@ -503,6 +507,7 @@ async def stream_graph_events(
     tool_calls_by_id: dict[str, dict[str, Any]] = {}
     artifacts: list[dict[str, Any]] = []
     stages: list[dict[str, Any]] = []
+    verification: dict[str, Any] | None = None
     stage_index_by_key: dict[str, int] = {}
     current_stage: dict[str, Any] | None = None
     streamed_run_ids: set[str] = set()
@@ -561,6 +566,8 @@ async def stream_graph_events(
             meta["artifacts"] = artifacts
         if stages:
             meta["stages"] = [dict(s) for s in stages]
+        if verification is not None:
+            meta["verification"] = dict(verification)
         meta.update(extra)
         return meta
 
@@ -815,6 +822,26 @@ async def stream_graph_events(
                 content_parts.append(trailing_text)
                 final_content = trailing_text
                 yield format_sse("token", {"text": trailing_text, **frame_scope})
+
+        if (
+            verification_runner is not None
+            and persist_turns
+            and db_path is not None
+            and session_id is not None
+            and final_content.strip()
+        ):
+            try:
+                verification_result = await verification_runner(final_content)
+            except Exception:
+                logger.warning(
+                    "Live verification failed for session %s; continuing without verification",
+                    session_id,
+                    exc_info=True,
+                )
+                verification_result = None
+            if isinstance(verification_result, dict):
+                verification = verification_result
+                yield format_sse("verification", {**verification, **frame_scope})
 
         if final_payload_builder is not None:
             yield format_sse("final", final_payload_builder(state_snapshot))

@@ -24,6 +24,7 @@ import {
   type SessionTurnOut,
   type StageEvent,
   type ToolCallSummary,
+  type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse } from '../api/types'
@@ -56,6 +57,7 @@ interface LiveAssistantState {
   thinking: string
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  verification?: VerificationItem | null
   stages: StageEvent[]
   currentStage: StageEvent | null
   providerId: string | null
@@ -172,6 +174,34 @@ function readStages(metadata: Record<string, unknown>): StageEvent[] {
     }))
 }
 
+function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
+  const raw = metadata.verification
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const status = item.status
+  if (status !== 'verified' && status !== 'caution' && status !== 'correction_needed') {
+    return null
+  }
+  const sourceIds = Array.isArray(item.source_ids)
+    ? item.source_ids
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value)
+    : undefined
+  return {
+    status,
+    note:
+      typeof item.note === 'string'
+        ? item.note
+        : typeof item.message === 'string'
+          ? item.message
+          : '',
+    pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
+    claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
+    source_ids: sourceIds,
+    locator: item.locator ?? null,
+  }
+}
+
 function ToolCallCard({
   tool,
   subjectId,
@@ -281,6 +311,45 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
   )
 }
 
+function VerificationNotice({ verification }: { verification: VerificationItem }) {
+  const status = verification.status
+  const label =
+    status === 'correction_needed'
+      ? 'Correction needed'
+      : status === 'caution'
+        ? 'Caution'
+        : 'Verified'
+  const tone =
+    status === 'correction_needed'
+      ? 'border-rose-200 bg-rose-50/80 text-rose-900'
+      : status === 'caution'
+        ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+        : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+  const badgeTone =
+    status === 'correction_needed'
+      ? 'bg-rose-100 text-rose-800 ring-rose-200'
+      : status === 'caution'
+        ? 'bg-amber-100 text-amber-800 ring-amber-200'
+        : 'bg-emerald-100 text-emerald-800 ring-emerald-200'
+  const detail = verification.note || verification.pointer || ''
+  return (
+    <div
+      data-testid="verification-note"
+      data-verification-status={status}
+      role={status === 'correction_needed' ? 'alert' : 'status'}
+      className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${tone}`}
+    >
+      <span
+        data-testid="verification-badge"
+        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${badgeTone}`}
+      >
+        {label}
+      </span>
+      {detail && <p className="min-w-0 flex-1 leading-snug">{detail}</p>}
+    </div>
+  )
+}
+
 function readDurationMs(metadata: Record<string, unknown>): number | null {
   return typeof metadata.duration_ms === 'number' && Number.isFinite(metadata.duration_ms)
     ? metadata.duration_ms
@@ -295,6 +364,7 @@ function AssistantMessageBody({
   thinking,
   toolCalls,
   artifacts,
+  verification = null,
   stages = [],
   durationMs = null,
   active = false,
@@ -313,6 +383,7 @@ function AssistantMessageBody({
   thinking: string | null
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  verification?: VerificationItem | null
   stages?: StageEvent[]
   durationMs?: number | null
   active?: boolean
@@ -385,6 +456,8 @@ function AssistantMessageBody({
             <ReactMarkdown>{content}</ReactMarkdown>
           </div>
         )}
+
+        {verification && <VerificationNotice verification={verification} />}
 
         {artifacts.length > 0 && (
           <div className="space-y-2">
@@ -507,6 +580,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -529,6 +603,7 @@ export function SessionChatView({
           thinking: prev?.thinking ?? '',
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          verification: prev?.verification ?? null,
           stages: prev?.stages ?? [],
           currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
@@ -544,6 +619,7 @@ export function SessionChatView({
           thinking: (prev?.thinking ?? '') + event.data.text,
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          verification: prev?.verification ?? null,
           stages: prev?.stages ?? [],
           currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
@@ -560,6 +636,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -589,6 +666,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -623,6 +701,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -635,6 +714,36 @@ export function SessionChatView({
               ...base.artifacts.filter((a) => a.artifact_id !== event.data.artifact_id),
               event.data,
             ],
+          }
+        })
+        return
+      }
+      if (event.type === 'verification') {
+        updateLive((prev) => {
+          const base: LiveAssistantState = prev ?? {
+            turnId: event.data.turn_id,
+            content: '',
+            thinking: '',
+            toolCalls: [],
+            artifacts: [],
+            verification: null,
+            stages: [],
+            currentStage: null,
+            providerId: turnProvider,
+            modelId: turnModel,
+            aborted: false,
+          }
+          return {
+            ...base,
+            turnId: base.turnId || event.data.turn_id || '',
+            verification: {
+              status: event.data.status,
+              note: event.data.note,
+              pointer: event.data.pointer ?? null,
+              claim_id: event.data.claim_id ?? null,
+              source_ids: event.data.source_ids,
+              locator: event.data.locator,
+            },
           }
         })
         return
@@ -673,7 +782,8 @@ export function SessionChatView({
         !curr.content &&
         !curr.thinking &&
         curr.toolCalls.length === 0 &&
-        curr.artifacts.length === 0
+        curr.artifacts.length === 0 &&
+        !curr.verification
       ) {
         return
       }
@@ -698,6 +808,7 @@ export function SessionChatView({
             ...(aborted ? { aborted: true } : {}),
             ...(errorCode ? { error_code: errorCode } : {}),
             ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
+            ...(curr.verification ? { verification: curr.verification } : {}),
             ...(curr.stages.length > 0 ? { stages: curr.stages } : {}),
           },
           position: nextPos,
@@ -931,6 +1042,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: activeRun.stages ?? [],
             currentStage: activeRun.current_stage ?? null,
             providerId: seededProvider,
@@ -1356,6 +1468,7 @@ export function SessionChatView({
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
                 artifacts={readArtifacts(turn.metadata)}
+                verification={readVerification(turn.metadata)}
                 stages={readStages(turn.metadata)}
                 durationMs={readDurationMs(turn.metadata)}
                 providerId={turn.provider_id}
@@ -1381,13 +1494,15 @@ export function SessionChatView({
             (live.content ||
               live.thinking ||
               live.toolCalls.length > 0 ||
-              live.artifacts.length > 0))) && (
+              live.artifacts.length > 0 ||
+              Boolean(live.verification)))) && (
           <AssistantMessageBody
             subjectId={session.subject_id}
             content={live?.content ?? ''}
             thinking={live?.thinking || null}
             toolCalls={live?.toolCalls ?? []}
             artifacts={live?.artifacts ?? []}
+            verification={live?.verification ?? null}
             stages={live?.stages ?? []}
             currentStage={live?.currentStage ?? null}
             startedAt={runStartedAt}
