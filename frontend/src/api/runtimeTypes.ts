@@ -521,6 +521,7 @@ export interface ChatStreamRequest {
   topic_id?: string | null
   subtopic_ids?: string[] | null
   local_paths?: string[] | null
+  artifact_id?: string | null
   resume_checkpoint?: boolean
 }
 

@@ -237,20 +237,44 @@ def _extract_artifact(output: Any) -> dict[str, Any] | None:
             return None
     if not isinstance(candidate, dict):
         return None
-    is_artifact = candidate.get("__artifact__") is True or (
-        "artifact_id" in candidate and "kind" in candidate and "content" in candidate
+    is_artifact = (
+        candidate.get("__artifact__") is True
+        or ("artifact_id" in candidate and "kind" in candidate and "content" in candidate)
+        or (
+            "artifact_id" in candidate
+            and candidate.get("kind") == "visual_artifact"
+            and ("html_content" in candidate or "description" in candidate)
+        )
     )
     if not is_artifact:
         return None
-    raw_content = candidate.get("content", "")
-    content = raw_content if isinstance(raw_content, str) else json.dumps(_to_json_safe(raw_content), ensure_ascii=False)
+    raw_content = candidate.get("content")
+    if raw_content is None and "html_content" in candidate:
+        raw_content = candidate.get("html_content")
+    content = (
+        raw_content
+        if isinstance(raw_content, str)
+        else json.dumps(_to_json_safe(raw_content if raw_content is not None else ""), ensure_ascii=False)
+    )
     title_raw = candidate.get("title")
-    return {
+    artifact: dict[str, Any] = {
         "artifact_id": str(candidate.get("artifact_id") or f"art-{uuid.uuid4().hex[:10]}"),
         "title": str(title_raw) if title_raw is not None else None,
-        "kind": str(candidate.get("kind") or "html"),
+        "kind": str(candidate.get("kind") or ("visual_artifact" if "html_content" in candidate else "html")),
         "content": content,
     }
+    for key in (
+        "description",
+        "html_content",
+        "css_content",
+        "js_content",
+        "shared_css_tokens_enabled",
+        "subject_id",
+        "subtopic_id",
+    ):
+        if key in candidate:
+            artifact[key] = _to_json_safe(candidate[key])
+    return artifact
 
 
 def extract_pending_interrupt(state_snapshot: Any, thread_id: str | None = None) -> dict[str, Any] | None:

@@ -16,6 +16,11 @@ from langgraph.types import interrupt
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
 from app.domain.topic_context import load_topic_context
+from app.domain.visual_artifacts import (
+    create_visual_artifact,
+    get_visual_artifact,
+    update_visual_artifact,
+)
 from app.errors import ApiProblem
 from app.routers.common import canonical_term_key, replace_list_rows
 
@@ -212,6 +217,158 @@ def _resolve_optional_session_id(
         (session_id, subject_id),
     ).fetchone()
     return str(row["id"]) if row is not None else None
+
+
+def _visual_artifact_payload(
+    artifact: dict[str, Any],
+    *,
+    action: str,
+    previous_state: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build the tool/SSE payload shape shared by generate and reference visual tools."""
+    return {
+        "__artifact__": True,
+        "artifact_id": artifact["artifact_id"],
+        "title": artifact["title"],
+        "kind": "visual_artifact",
+        "content": artifact["html_content"],
+        "description": artifact["description"],
+        "html_content": artifact["html_content"],
+        "css_content": artifact["css_content"],
+        "js_content": artifact["js_content"],
+        "shared_css_tokens_enabled": artifact["shared_css_tokens_enabled"],
+        "subject_id": artifact["subject_id"],
+        "subtopic_id": artifact["subtopic_id"],
+        "entity_type": "visual_artifact",
+        "entity_id": artifact["artifact_id"],
+        "action": action,
+        "previous_state": previous_state,
+        "current_state": artifact,
+    }
+
+
+def _visual_previous_state(artifact: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "title": artifact["title"],
+        "description": artifact["description"],
+        "html_content": artifact["html_content"],
+        "css_content": artifact["css_content"],
+        "js_content": artifact["js_content"],
+        "shared_css_tokens_enabled": artifact["shared_css_tokens_enabled"],
+        "subtopic_id": artifact["subtopic_id"],
+    }
+
+
+def _default_visual_subtopic(state: dict[str, Any]) -> str | None:
+    targets = state.get("target_subtopic_ids") or []
+    if isinstance(targets, list) and len(targets) == 1:
+        return str(targets[0]).strip() or None
+    return None
+
+
+def build_visualize_tools(db_path: Path) -> list[Any]:
+    """Create LangGraph tools that persist and embed self-contained Visual Artifacts."""
+
+    @tool
+    def generate_visual_artifact(
+        title: str,
+        description: str,
+        html_content: str,
+        css_content: str = "",
+        js_content: str = "",
+        shared_css_tokens_enabled: bool = True,
+        subtopic_id: str | None = None,
+        artifact_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create or update a self-contained Visual Artifact (HTML/CSS/JS) for the active subject.
+
+        Provide a concise title and description plus complete HTML, CSS, and JS content that
+        runs offline inside a sandboxed iframe (no external scripts, stylesheets, fonts, or
+        network calls). Pass an existing artifact_id to update that artifact in place.
+        """
+        clean_artifact_id = (artifact_id or "").strip() or None
+        requested_subtopic = (subtopic_id or "").strip() or None
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            previous: dict[str, Any] | None = None
+            try:
+                if clean_artifact_id is not None:
+                    existing = get_visual_artifact(
+                        con, clean_artifact_id, subject_id=subject_id
+                    )
+                    if existing is None:
+                        return json.dumps(
+                            {
+                                "error": (
+                                    f"Visual artifact '{clean_artifact_id}' not found "
+                                    f"in subject '{subject_id}'."
+                                )
+                            }
+                        )
+                    previous = _visual_previous_state(existing)
+                    updates: dict[str, Any] = {
+                        "title": title,
+                        "description": description,
+                        "html_content": html_content,
+                        "css_content": css_content,
+                        "js_content": js_content,
+                        "shared_css_tokens_enabled": shared_css_tokens_enabled,
+                    }
+                    if requested_subtopic is not None:
+                        updates["subtopic_id"] = requested_subtopic
+                    artifact = update_visual_artifact(
+                        con, clean_artifact_id, subject_id, updates
+                    )
+                    assert artifact is not None
+                    action = "updated"
+                else:
+                    resolved_subtopic = requested_subtopic or _default_visual_subtopic(state)
+                    artifact = create_visual_artifact(
+                        con,
+                        subject_id,
+                        title=title,
+                        description=description,
+                        subtopic_id=resolved_subtopic,
+                        html_content=html_content,
+                        css_content=css_content,
+                        js_content=js_content,
+                        shared_css_tokens_enabled=shared_css_tokens_enabled,
+                    )
+                    action = "created"
+            except ValueError as exc:
+                return json.dumps({"error": str(exc)})
+        return json.dumps(
+            _visual_artifact_payload(artifact, action=action, previous_state=previous),
+            ensure_ascii=False,
+        )
+
+    @tool
+    def reference_visual_artifact(
+        artifact_id: str,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Embed an existing Visual Artifact by ID inline in the current session."""
+        clean_id = (artifact_id or "").strip()
+        if not clean_id:
+            return json.dumps({"error": "artifact_id is required."})
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            existing = get_visual_artifact(con, clean_id, subject_id=subject_id)
+            if existing is None:
+                return json.dumps(
+                    {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
+                )
+        return json.dumps(
+            _visual_artifact_payload(existing, action="referenced", previous_state=None),
+            ensure_ascii=False,
+        )
+
+    return [generate_visual_artifact, reference_visual_artifact]
 
 
 def build_study_tools(db_path: Path) -> list[Any]:
@@ -633,4 +790,5 @@ def build_study_tools(db_path: Path) -> list[Any]:
         create_flashcard,
         add_glossary_term,
         record_assessment,
+        *build_visualize_tools(db_path),
     ]

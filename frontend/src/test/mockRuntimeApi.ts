@@ -64,6 +64,7 @@ export interface RuntimeMockState {
       message: string
       provider_id?: string | null
       model_id?: string | null
+      artifact_id?: string | null
       resume_checkpoint?: boolean
     },
     signal: AbortSignal | undefined,

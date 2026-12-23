@@ -9,7 +9,7 @@ from app.domain.providers import SLUG_PATTERN, validate_http_url
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
 SessionStatus = Literal["active", "paused", "closed"]
-SessionMode = Literal["learn", "research", "revise", "interview", "study"]
+SessionMode = Literal["learn", "research", "revise", "interview", "study", "visualize"]
 AuthorityType = Literal[
     "primary_documentation",
     "primary_standard",
@@ -696,6 +696,7 @@ class ChatStreamRequest(BaseModel):
     topic_id: str | None = None
     subtopic_ids: list[str] | None = None
     local_paths: list[str] | None = None
+    artifact_id: str | None = None
     resume_checkpoint: bool = False
 
 
