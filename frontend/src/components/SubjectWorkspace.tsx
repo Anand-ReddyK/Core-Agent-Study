@@ -6,6 +6,7 @@ import {
   BookOpen,
   BookText,
   Clock,
+  FileCode2,
   FileText,
   Layers,
   Settings,
@@ -24,6 +25,7 @@ import type {
 } from '../api/types'
 import { isEmptySession, urgencyBadgeClass } from '../lib/format'
 import { navigate, type WorkspaceTab } from '../lib/router'
+import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
@@ -190,10 +192,11 @@ export function SubjectWorkspace({
         <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-line pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
-            { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
+            { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
+            { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
             { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
           ].map((item) => {
             const Icon = item.icon
@@ -270,9 +273,12 @@ export function SubjectWorkspace({
         <Tabs.Panel value="lessons">
           <LessonPageTab
             subject={subject}
-            curriculum={curriculum}
             initialSubtopicId={tab === 'lessons' ? initialSubtopicId : undefined}
           />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="artifacts">
+          <ArtifactsTab subject={subject} />
         </Tabs.Panel>
 
         <Tabs.Panel value="sessions">

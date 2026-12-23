@@ -186,7 +186,7 @@ export function SubjectSettingsDrawer({
                     Delete Subject
                   </p>
                   <p className="mt-1 text-xs text-danger-text-strong/80">
-                    Permanently deletes this Subject, its curriculum, notes, flashcards, glossary, and sessions.
+                    Permanently deletes this Subject, its curriculum, Agent Notes, flashcards, glossary, and sessions.
                   </p>
                   {!confirmDelete ? (
                     <button

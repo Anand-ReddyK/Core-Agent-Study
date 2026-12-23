@@ -154,6 +154,10 @@ describe('Core Study Workbench UI', () => {
 
     render(<App />)
 
+    expect(
+      await screen.findByRole('tab', { name: 'Agent Notes (1)' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('(1 saved)')).toBeInTheDocument()
     const preview = await screen.findByTestId('note-preview')
     expect(preview).toHaveTextContent('BFS Queue Invariant')
     expect(preview.querySelector('strong')).toHaveTextContent('FIFO')
@@ -163,8 +167,8 @@ describe('Core Study Workbench UI', () => {
     await user.type(editor, '## Updated BFS\n\nUses a queue.')
     expect(screen.getByText('Unsaved')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /save note/i }))
-    expect(await screen.findByText('Note saved.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /save agent note/i }))
+    expect(await screen.findByText('Agent Note saved.')).toBeInTheDocument()
     expect(screen.getByTestId('note-preview')).toHaveTextContent('Updated BFS')
 
     const putCall = server.calls.find(
@@ -174,8 +178,8 @@ describe('Core Study Workbench UI', () => {
       content_markdown: '## Updated BFS\n\nUses a queue.',
     })
 
-    await user.click(screen.getByRole('button', { name: /delete note/i }))
-    expect(await screen.findByText('Note deleted.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /delete agent note/i }))
+    expect(await screen.findByText('Agent Note deleted.')).toBeInTheDocument()
     expect(
       server.calls.some(
         (c) =>

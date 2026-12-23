@@ -94,7 +94,7 @@ export function NotesTab({
         content_markdown: content,
       })
       await onRefresh()
-      setStatusMsg('Note saved.')
+      setStatusMsg('Agent Note saved.')
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
@@ -111,7 +111,7 @@ export function NotesTab({
       await api.notes.delete(subject.id, selectedSubId)
       setContent('')
       await onRefresh()
-      setStatusMsg('Note deleted.')
+      setStatusMsg('Agent Note deleted.')
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
@@ -122,7 +122,7 @@ export function NotesTab({
   if (subtopics.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
-        Add a topic and subtopic in the <strong>Curriculum</strong> tab before creating notes.
+        Add a topic and subtopic in the <strong>Curriculum</strong> tab before creating Agent Notes.
       </div>
     )
   }
@@ -131,8 +131,13 @@ export function NotesTab({
     <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
       {/* Left: Subtopic list */}
       <aside className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
-        <div className="border-b border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-          Subtopics ({notes.length}/{subtopics.length} noted)
+        <div className="border-b border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+          <div className="text-sm font-semibold text-ink-soft">
+            Agent Notes <span className="text-ink-subtle">({notes.length} saved)</span>
+          </div>
+          <p className="mt-0.5 text-xs leading-5 text-ink-subtle">
+            Edit them here; learn and revise agents can also update them.
+          </p>
         </div>
         <ul className="max-h-[70vh] divide-y divide-line-subtle overflow-y-auto">
           {subtopics.map((sub) => {
@@ -202,7 +207,7 @@ export function NotesTab({
                 className="inline-flex items-center gap-1 rounded-md border border-danger-line bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong hover:bg-danger-soft disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Delete Note
+                Delete Agent Note
               </button>
             )}
 
@@ -213,7 +218,7 @@ export function NotesTab({
               className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
-              Save Note
+              Save Agent Note
             </button>
           </div>
         </div>
@@ -236,10 +241,10 @@ export function NotesTab({
         <div className="border-b border-line-subtle px-4 py-2.5">
           <input
             type="text"
-            aria-label="Note title"
+            aria-label="Agent Note title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Note title"
+            placeholder="Agent Note title"
             className="w-full text-base font-semibold text-ink placeholder:text-ink-subtle focus:outline-none"
           />
         </div>
@@ -251,10 +256,10 @@ export function NotesTab({
         >
           {(mode === 'edit' || mode === 'split') && (
             <textarea
-              aria-label="Note markdown"
+              aria-label="Agent Note markdown"
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Write your markdown note here…"
+              placeholder="Write your Agent Note in Markdown…"
               className="h-full min-h-[380px] w-full resize-none p-4 font-mono text-sm leading-relaxed text-ink-soft focus:outline-none"
             />
           )}

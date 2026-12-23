@@ -38,6 +38,7 @@ import type {
   GlossaryTermResponse,
   GlossaryTermUpdate,
   HealthResponse,
+  LessonPageListItem,
   LessonPageResponse,
   NoteResponse,
   NoteUpsert,
@@ -459,6 +460,12 @@ export const api = {
   },
 
   lessons: {
+    list(subjectId: string, signal?: AbortSignal): Promise<LessonPageListItem[]> {
+      return request<LessonPageListItem[]>(
+        `/api/subjects/${enc(subjectId)}/lessons`,
+        { signal },
+      )
+    },
     get(subtopicId: string, signal?: AbortSignal): Promise<LessonPageResponse> {
       return request<LessonPageResponse>(
         `/api/lessons/${enc(subtopicId)}`,

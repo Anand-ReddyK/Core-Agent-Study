@@ -42,12 +42,22 @@ function makeLessonPage(overrides: Partial<LessonPageResponse> = {}): LessonPage
   }
 }
 
+function lessonListItems(...pages: LessonPageResponse[]) {
+  return pages.map((page) => ({
+    subtopic_id: page.subtopic_id,
+    subject_id: page.subject_id,
+    subtopic_title: page.subtopic_title,
+    generated_reason: page.generated_reason,
+    updated_at: page.updated_at,
+  }))
+}
+
 describe('Lesson Pages API client', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('calls get, refresh, and export endpoints with the expected methods', async () => {
+  it('calls list, get, refresh, and export endpoints with the expected methods', async () => {
     const page = makeLessonPage()
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const urlStr =
@@ -58,6 +68,12 @@ describe('Lesson Pages API client', () => {
             : input.url
       const parsed = new URL(urlStr, 'http://localhost')
       const method = (init?.method || 'GET').toUpperCase()
+      if (
+        parsed.pathname === '/api/subjects/algorithms-lab/lessons' &&
+        method === 'GET'
+      ) {
+        return jsonResponse(lessonListItems(page))
+      }
       if (
         parsed.pathname === '/api/lessons/algo-dijkstra' &&
         method === 'GET'
@@ -83,6 +99,7 @@ describe('Lesson Pages API client', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
+    expect(await api.lessons.list('algorithms-lab')).toEqual(lessonListItems(page))
     expect((await api.lessons.get('algo-dijkstra')).generated_reason).toBe('on_demand')
     expect((await api.lessons.refresh('algo-dijkstra')).generated_reason).toBe(
       'manual_refresh',
@@ -102,6 +119,7 @@ describe('Lesson Pages API client', () => {
       }
     })
     expect(summary).toEqual([
+      { method: 'GET', url: '/api/subjects/algorithms-lab/lessons' },
       { method: 'GET', url: '/api/lessons/algo-dijkstra' },
       { method: 'POST', url: '/api/lessons/algo-dijkstra/refresh' },
       { method: 'GET', url: '/api/lessons/algo-dijkstra/export' },
@@ -142,6 +160,12 @@ describe('Lesson Page React viewer', () => {
               : input.url
         const parsed = new URL(urlStr, 'http://localhost')
         const method = (init?.method || 'GET').toUpperCase()
+        if (
+          parsed.pathname === '/api/subjects/algorithms-lab/lessons' &&
+          method === 'GET'
+        ) {
+          return jsonResponse(lessonListItems(initialPage))
+        }
         if (parsed.pathname === '/api/lessons/algo-dijkstra' && method === 'GET') {
           return jsonResponse(initialPage)
         }
@@ -178,6 +202,10 @@ describe('Lesson Page React viewer', () => {
         .length,
     ).toBeGreaterThan(0)
 
+    expect(
+      screen.queryByTestId('lesson-subtopic-algo-bfs'),
+    ).not.toBeInTheDocument()
+
     const summary = await screen.findByTestId('lesson-summary')
     expect(summary).toHaveTextContent('Relax edges with a priority queue.')
     expect(summary).toHaveTextContent('Revisit negative weights edge case')
@@ -206,7 +234,7 @@ describe('Lesson Page React viewer', () => {
     ).toBe(true)
 
     await user.click(
-      screen.getByRole('button', { name: /generate \/ refresh lesson page/i }),
+      screen.getByRole('button', { name: /refresh lesson page/i }),
     )
     await waitFor(() => {
       expect(fetchMock.mock.calls.some(([input, init]) => {
@@ -236,6 +264,78 @@ describe('Lesson Page React viewer', () => {
     })
   })
 
+  it('lists only persisted lessons and never generates content when the saved list is empty', async () => {
+    const server = installMockFetch()
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname
+        if (pathname === '/api/subjects/algorithms-lab/lessons') {
+          return jsonResponse([])
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    expect(await screen.findByText('No Lesson Pages yet')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Browsing this tab never generates a page/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('lesson-subtopic-algo-bfs')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('lesson-subtopic-algo-dijkstra'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('lesson-page-refresh')).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        new URL(String(input), 'http://localhost').pathname.startsWith(
+          '/api/lessons/',
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('removes a stale listed lesson without offering generation when its detail is gone', async () => {
+    const server = installMockFetch()
+    const stalePage = makeLessonPage()
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname
+        if (pathname === '/api/subjects/algorithms-lab/lessons') {
+          return jsonResponse(lessonListItems(stalePage))
+        }
+        if (pathname === '/api/lessons/algo-dijkstra') {
+          return jsonResponse(
+            {
+              detail: {
+                code: 'LESSON_PAGE_NOT_FOUND',
+                message: "No Lesson Page found for subtopic 'algo-dijkstra'.",
+              },
+            },
+            404,
+          )
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    expect(await screen.findByText('No Lesson Pages yet')).toBeInTheDocument()
+    expect(screen.queryByTestId('lesson-page-viewer')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('lesson-page-refresh')).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input).includes('/refresh') &&
+          (init?.method || 'GET').toUpperCase() === 'POST',
+      ),
+    ).toBe(false)
+  })
+
   it('embeds visual artifacts by ID when lesson response only provides artifact IDs', async () => {
     const server = installMockFetch()
     const pageWithIdsOnly = makeLessonPage({
@@ -251,6 +351,12 @@ describe('Lesson Page React viewer', () => {
               ? input.toString()
               : input.url
         const parsed = new URL(urlStr, 'http://localhost')
+        if (
+          parsed.pathname === '/api/subjects/algorithms-lab/lessons' &&
+          (init?.method || 'GET').toUpperCase() === 'GET'
+        ) {
+          return jsonResponse(lessonListItems(pageWithIdsOnly))
+        }
         if (
           parsed.pathname === '/api/lessons/algo-dijkstra' &&
           (init?.method || 'GET').toUpperCase() === 'GET'
@@ -322,6 +428,12 @@ describe('Lesson Page React viewer', () => {
           })
         }
         if (
+          parsed.pathname === '/api/subjects/algorithms-lab/lessons' &&
+          method === 'GET'
+        ) {
+          return jsonResponse(lessonListItems(generatedPage))
+        }
+        if (
           parsed.pathname === '/api/lessons/algo-dijkstra' &&
           method === 'GET'
         ) {
@@ -369,6 +481,12 @@ describe('Lesson Page React viewer', () => {
               : input.url
         const parsed = new URL(urlStr, 'http://localhost')
         if (
+          parsed.pathname === '/api/subjects/algorithms-lab/lessons' &&
+          (init?.method || 'GET').toUpperCase() === 'GET'
+        ) {
+          return jsonResponse(lessonListItems(dijkstraPage, bfsPage))
+        }
+        if (
           parsed.pathname === '/api/lessons/algo-dijkstra' &&
           (init?.method || 'GET').toUpperCase() === 'GET'
         ) {
@@ -413,6 +531,9 @@ describe('Lesson Page React viewer', () => {
               ? input.toString()
               : input.url
         const parsed = new URL(urlStr, 'http://localhost')
+        if (parsed.pathname === '/api/subjects/algorithms-lab/lessons') {
+          return jsonResponse(lessonListItems(pageWithMissing))
+        }
         if (parsed.pathname === '/api/lessons/algo-dijkstra') {
           return jsonResponse(pageWithMissing)
         }

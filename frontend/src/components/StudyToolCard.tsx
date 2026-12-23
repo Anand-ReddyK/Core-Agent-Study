@@ -42,7 +42,7 @@ const ENTITY_META: Record<
     bgClass: 'bg-warning-soft/50',
   },
   note: {
-    label: 'Note',
+    label: 'Agent Note',
     badgeClass: 'bg-info-soft-hover text-info-text-strong',
     borderClass: 'border-info-line',
     bgClass: 'bg-info-soft/50',

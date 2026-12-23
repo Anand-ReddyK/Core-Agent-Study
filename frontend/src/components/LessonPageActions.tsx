@@ -23,7 +23,7 @@ export function LessonPageActions({
         <RefreshCw
           className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
         />
-        Generate / Refresh Lesson Page
+        Refresh Lesson Page
       </button>
       {onExport && (
         <button

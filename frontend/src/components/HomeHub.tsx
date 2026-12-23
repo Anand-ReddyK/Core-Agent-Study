@@ -219,7 +219,7 @@ export function HomeHub({
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <FileText className="h-3.5 w-3.5 text-ink-faint" />
-                      {subject.stats.notes_count} notes
+                      Agent Notes: {subject.stats.notes_count}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 ${
