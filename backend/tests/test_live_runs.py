@@ -455,13 +455,13 @@ async def test_session_run_detach_reconnect_and_stop(temp_db_paths: dict[str, Pa
             assert stop_resp.status_code == 200, stop_resp.text
             stop_body = stop_resp.json()
             assert stop_body["stopped"] is True
-            assert stop_body["session_status"] == "paused"
+            assert stop_body["session_status"] == "active"
             assert stop_body["run_status"] == "cancelled"
 
             await asyncio.wait_for(stream_task2, timeout=5.0)
 
             turns_after_stop = (await client.get(f"/api/sessions/{sid2}/turns")).json()
-            assert turns_after_stop["session_status"] == "paused"
+            assert turns_after_stop["session_status"] == "active"
             assert turns_after_stop["active_run"] is None
             assert "draft_packs" in turns_after_stop["stalled_at"]
             last_turn = turns_after_stop["turns"][-1]

@@ -16,6 +16,10 @@ from langgraph.types import Command
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import (
+    record_learner_action,
+    session_has_turns,
+)
 from app.routers.common import (
     build_request_graph,
     get_db_path,
@@ -201,7 +205,41 @@ async def chat_stream(
             thread_id=thread_id,
         )
         graph_input: Any = None
+    elif body.opener:
+        if session_mode != "learn":
+            raise ApiProblem(
+                409,
+                "OPENER_NOT_SUPPORTED",
+                "Only new learn sessions can start with a tutor opener.",
+            )
+        with closing(connect_db(db_path)) as con:
+            if session_has_turns(con, body.session_id):
+                raise ApiProblem(
+                    409,
+                    "OPENER_ALREADY_STARTED",
+                    f"Session '{body.session_id}' already has an opener or turns.",
+                )
+        _persist_session_selection(
+            db_path,
+            body.session_id,
+            provider_id=provider.id,
+            model_id=model_id,
+            thread_id=thread_id,
+        )
+        graph_input = {
+            "messages": [],
+            "provider_id": provider.id,
+            "model_id": model_id,
+            "session_id": body.session_id,
+            "subject_id": str(session["subject_id"]),
+            "target_subtopic_ids": effective_targets,
+        }
     else:
+        record_learner_action(
+            db_path,
+            body.session_id,
+            now_iso=utc_now_iso(),
+        )
         _persist_session_selection(
             db_path,
             body.session_id,
@@ -331,6 +369,11 @@ async def chat_resume(
     else:
         command = Command(resume=body.value)
 
+    record_learner_action(
+        db_path,
+        body.session_id,
+        now_iso=utc_now_iso(),
+    )
     secrets = provider_secrets(provider)
     run = await registry.start_run(
         db_path=db_path,

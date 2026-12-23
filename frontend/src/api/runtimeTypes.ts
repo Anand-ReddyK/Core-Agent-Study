@@ -515,7 +515,7 @@ export interface SessionTurnsResponse {
 
 export interface ChatStreamRequest {
   session_id: string
-  message: string
+  message?: string
   provider_id?: string | null
   model_id?: string | null
   topic_id?: string | null
@@ -523,6 +523,7 @@ export interface ChatStreamRequest {
   local_paths?: string[] | null
   artifact_id?: string | null
   resume_checkpoint?: boolean
+  opener?: boolean
 }
 
 export interface ChatResumeRequest {

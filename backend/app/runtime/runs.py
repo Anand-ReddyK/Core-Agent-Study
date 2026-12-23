@@ -11,8 +11,13 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import (
+    close_credit,
+    pause_credit,
+    resume_credit,
+)
 from app.runtime.streaming import format_sse
 
 
@@ -45,7 +50,7 @@ def _update_session_status(
     with closing(connect_db(db_path)) as con:
         with con:
             row = con.execute(
-                "SELECT status FROM sessions WHERE id = ?",
+                "SELECT status, active_seconds, data_json FROM sessions WHERE id = ?",
                 (session_id,),
             ).fetchone()
             if row is None:
@@ -53,19 +58,34 @@ def _update_session_status(
             current = str(row["status"])
             if only_from is not None and current not in only_from:
                 return current
+            raw_data = load_json(row["data_json"], {})
+            data = raw_data if isinstance(raw_data, dict) else {}
+            stored = float(row["active_seconds"] or 0.0)
+            if close:
+                stored = close_credit(data, stored, status=current, now_iso=now_iso)
+            elif target_status == "paused":
+                if current == "active":
+                    stored = pause_credit(data, stored, now_iso=now_iso)
+            elif target_status == "active" and current == "paused":
+                resume_credit(data, now_iso=now_iso)
             if close:
                 con.execute(
                     """
                     UPDATE sessions
-                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?, updated_at = ?
+                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?,
+                        active_seconds = ?, data_json = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (target_status, now_iso, now_iso, now_iso, session_id),
+                    (target_status, now_iso, now_iso, round(stored, 1), dump_json(data), now_iso, session_id),
                 )
             else:
                 con.execute(
-                    "UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?",
-                    (target_status, now_iso, session_id),
+                    """
+                    UPDATE sessions
+                    SET status = ?, active_seconds = ?, data_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (target_status, round(stored, 1), dump_json(data), now_iso, session_id),
                 )
             return target_status
 
@@ -99,6 +119,7 @@ class SessionRun:
     subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set)
     task: asyncio.Task[None] | None = None
     turn_done: bool = False
+    stop_requested: bool = False
     _closed: bool = False
 
     def record_stage(self, payload: dict[str, Any]) -> None:
@@ -270,6 +291,8 @@ class SessionRunRegistry:
                 try:
                     if self._runs.get(session_id) is not run:
                         return
+                    if run.stop_requested:
+                        return
                     if cancelled or run.status in {"cancelled", "failed", "interrupted"}:
                         await asyncio.shield(
                             asyncio.to_thread(
@@ -333,6 +356,7 @@ class SessionRunRegistry:
                 "run_status": run.status if run is not None else None,
             }
 
+        run.stop_requested = True
         run.task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(run.task), timeout=timeout)

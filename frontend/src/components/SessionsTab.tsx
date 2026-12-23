@@ -161,6 +161,12 @@ export function SessionsTab({
         mode: mode.trim() || 'study',
         targets,
       })
+      if (created.mode === 'learn' || created.mode === 'revise') {
+        setTargetsText('')
+        await onRefresh()
+        navigate({ view: 'live', subjectId: subject.id, sessionId: created.id })
+        return
+      }
       setVisualArtifactBySession((prev) => ({
         ...prev,
         [created.id]: mode === 'visualize' && visualArtifactId ? visualArtifactId : null,

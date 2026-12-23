@@ -25,6 +25,7 @@ import type {
 } from '../api/types'
 import { isEmptySession, urgencyBadgeClass } from '../lib/format'
 import { navigate, type WorkspaceTab } from '../lib/router'
+import { findResumableLearnSession } from '../features/live_study/sessionSelection'
 import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
@@ -103,14 +104,18 @@ export function SubjectWorkspace({
   const handleStartLearn = async (subtopicId: string) => {
     setWorkspaceError(null)
     try {
+      const existing = findResumableLearnSession(sessions, subject.id, [subtopicId])
+      if (existing) {
+        navigate({ view: 'live', subjectId: subject.id, sessionId: existing.id })
+        return
+      }
       const created = await api.sessions.create({
         subject_id: subject.id,
         mode: 'learn',
         targets: [subtopicId],
       })
-      setFocusSessionId(created.id)
       await onRefreshWorkspace()
-      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+      navigate({ view: 'live', subjectId: subject.id, sessionId: created.id })
     } catch (err) {
       setWorkspaceError(getErrorMessage(err))
     }

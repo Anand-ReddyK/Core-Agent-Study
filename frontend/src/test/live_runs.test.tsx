@@ -108,7 +108,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     // Pre-first-token state: spinner + playful working keyword + Stop button immediately visible
     const progressCard = await screen.findByTestId('live-progress-card')
     expect(progressCard).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
-    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /stop reply/i })).toBeInTheDocument()
 
     // Stage and tool events arrive
     pushRef!(
@@ -203,7 +203,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     expect(archived).toHaveTextContent(/1 step/i)
   })
 
-  it('calls POST /api/sessions/{id}/stop when Stop is clicked and persists paused/stopped state', async () => {
+  it('calls POST /api/sessions/{id}/stop when Stop reply is clicked without ending the session', async () => {
     const server = installRuntimeMockFetch()
     const session = makeSession({ mode: 'research' })
     server.baseState.subjects = [SUBJECT]
@@ -269,7 +269,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
       expect(card).toHaveTextContent('Drafting Knowledge Packs')
     })
 
-    await user.click(screen.getByRole('button', { name: /stop/i }))
+    await user.click(screen.getByRole('button', { name: /stop reply/i }))
 
     await waitFor(() => {
       expect(
@@ -282,7 +282,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
 
     await screen.findByText('Stopped during draft_packs.')
     expect(onSessionUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ id: session.id, status: 'paused', is_running: false }),
+      expect.objectContaining({ id: session.id, status: 'active', is_running: false }),
     )
     expect(onRefreshSessions).toHaveBeenCalled()
   })
@@ -351,7 +351,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     // Immediately seeded from active_run
     const card = await screen.findByTestId('live-progress-card')
     expect(card).toHaveTextContent('Drafting Knowledge Packs')
-    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /stop reply/i })).toBeInTheDocument()
 
     await waitFor(() => {
       expect(tailCalls).toBe(1)

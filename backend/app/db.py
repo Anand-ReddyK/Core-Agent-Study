@@ -1,5 +1,6 @@
 """SQLite connection helpers and schema initialization."""
 
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -32,7 +33,18 @@ if MIGRATIONS[-1][0] != SCHEMA_VERSION:
     )
 
 
+_clock_override: Callable[[], str] | None = None
+
+
+def set_utc_clock(clock: Callable[[], str] | None) -> None:
+    """Override the UTC clock for controlled-clock tests."""
+    global _clock_override
+    _clock_override = clock
+
+
 def utc_now_iso() -> str:
+    if _clock_override is not None:
+        return _clock_override()
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 

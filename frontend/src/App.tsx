@@ -19,6 +19,7 @@ import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
 import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
 import { HomePage } from './pages/HomePage'
+import { LiveStudyPage } from './pages/LiveStudyPage'
 import { useThemePreference } from './theme/useThemePreference'
 
 export default function App() {
@@ -154,7 +155,8 @@ export default function App() {
     return () => controller.abort()
   }, [loadHealth, loadSubjects])
 
-  const activeSubjectId = route.view === 'subject' ? route.subjectId : null
+  const activeSubjectId =
+    route.view === 'subject' || route.view === 'live' ? route.subjectId : null
 
   useEffect(() => {
     if (!activeSubjectId) {
@@ -282,6 +284,31 @@ export default function App() {
       {route.view === 'artifact' && (
         <VisualArtifactStandaloneView artifactId={route.artifactId} />
       )}
+
+      {route.view === 'live' &&
+        (activeSubject ? (
+          <LiveStudyPage
+            key={activeSubject.id}
+            subject={activeSubject}
+            sessionId={route.sessionId}
+            sessions={sessions}
+            loading={workspaceLoading}
+            providersVersion={providersVersion}
+            onOpenSettings={openSettingsModal}
+            onSessionUpdated={(updated) =>
+              setSessions((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
+            onRefreshWorkspace={refreshWorkspaceAndSubjects}
+          />
+        ) : (
+          <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
+            {subjectsLoading
+              ? 'Loading Subject workspace…'
+              : `Subject “${route.subjectId}” was not found.`}
+          </div>
+        ))}
 
       {route.view === 'subject' &&
         (activeSubject ? (
