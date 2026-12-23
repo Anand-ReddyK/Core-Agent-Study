@@ -30,6 +30,7 @@ from app.features.side_questions import list_side_question_groups
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
+from app.features.study_history.timeline import record_lesson_page_event
 from app.routers.common import (
     build_request_graph,
     dump_json,
@@ -676,6 +677,20 @@ async def close_session(
         except Exception:
             logger.warning(
                 "Lesson Page auto-generation failed on close for session %s",
+                session_id,
+                exc_info=True,
+            )
+    for page in lesson_pages:
+        try:
+            record_lesson_page_event(
+                db_path,
+                session_id=session_id,
+                subject_id=str(page.get("subject_id") or closed.subject_id),
+                page=page,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to record Lesson Page timeline event for session %s",
                 session_id,
                 exc_info=True,
             )

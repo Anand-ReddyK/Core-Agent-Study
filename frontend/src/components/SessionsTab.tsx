@@ -28,6 +28,7 @@ import type {
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
 import { navigate } from '../lib/router'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { SessionHistoryPanel } from '../features/study_history/SessionHistoryPanel'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
 import { SessionChatView } from './SessionChatView'
@@ -550,38 +551,51 @@ export function SessionsTab({
         )}
 
         {/* Right Chat Pane */}
-        <main className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-chat-surface">
+        <main className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-y-auto bg-chat-surface">
           {selectedSession ? (
-            <SessionChatView
-              key={selectedSession.id}
-              session={selectedSession}
-              fullHeight
-              headerLeading={
-                !sidebarOpen ? (
-                  <button
-                    type="button"
-                    aria-label="Show sessions sidebar"
-                    title="Show sessions sidebar"
-                    onClick={() => setSidebarOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
-                  >
-                    <PanelLeftOpen className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Sessions</span>
-                  </button>
-                ) : undefined
-              }
-              providersVersion={providersVersion}
-              initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
-              visualLabArtifactId={
-                selectedSession.mode === 'visualize'
-                  ? visualArtifactBySession[selectedSession.id] ?? null
-                  : null
-              }
-              onOpenSettings={onOpenSettings}
-              onSessionUpdated={onSessionUpdated}
-              onRefreshSessions={onRefreshSessions ?? onRefresh}
-              onResearchApproved={onRefresh}
-            />
+            <>
+              <SessionHistoryPanel
+                session={selectedSession}
+                summary={
+                  closedSummary?.session_id === selectedSession.id
+                    ? closedSummary
+                    : undefined
+                }
+                refreshKey={`${selectedSession.updated_at}-${selectedSession.status}`}
+              />
+              <div className="flex min-h-[420px] flex-1 flex-col">
+                <SessionChatView
+                  key={selectedSession.id}
+                  session={selectedSession}
+                  fullHeight
+                  headerLeading={
+                    !sidebarOpen ? (
+                      <button
+                        type="button"
+                        aria-label="Show sessions sidebar"
+                        title="Show sessions sidebar"
+                        onClick={() => setSidebarOpen(true)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
+                      >
+                        <PanelLeftOpen className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Sessions</span>
+                      </button>
+                    ) : undefined
+                  }
+                  providersVersion={providersVersion}
+                  initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
+                  visualLabArtifactId={
+                    selectedSession.mode === 'visualize'
+                      ? visualArtifactBySession[selectedSession.id] ?? null
+                      : null
+                  }
+                  onOpenSettings={onOpenSettings}
+                  onSessionUpdated={onSessionUpdated}
+                  onRefreshSessions={onRefreshSessions ?? onRefresh}
+                  onResearchApproved={onRefresh}
+                />
+              </div>
+            </>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               {!sidebarOpen && (

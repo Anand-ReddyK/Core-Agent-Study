@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { FileCode2 } from 'lucide-react'
+import { Anchor, FileCode2 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
   LessonPageResponse,
   VisualArtifactResponse,
 } from '../api/types'
 import { formatDateTime } from '../lib/format'
+import { navigate } from '../lib/router'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { LessonPageActions } from './LessonPageActions'
 import { VisualArtifactFrame } from './VisualArtifactFrame'
@@ -168,49 +169,33 @@ export function LessonPageViewer({
         )}
 
         {(page.anchors ?? []).length > 0 && (
-          <section className="space-y-2.5">
+          <section data-testid="lesson-anchor-links" className="space-y-2">
             <h2 className="text-sm font-semibold tracking-tight text-ink">
-              Teaching Anchors
+              Related Anchors
             </h2>
-            <div className="grid gap-2.5">
+            <ul className="flex flex-wrap gap-2">
               {page.anchors.map((anchor) => (
-                <article
-                  key={anchor.id}
-                  data-testid={`lesson-anchor-${anchor.id}`}
-                  className="rounded-lg border border-line bg-surface p-3.5"
-                >
-                  <h3 className="text-sm font-semibold text-ink">
+                <li key={anchor.id}>
+                  <a
+                    href={`#/subjects/${encodeURIComponent(page.subject_id)}/anchors?subtopic=${encodeURIComponent(page.subtopic_id)}`}
+                    data-testid={`lesson-anchor-link-${anchor.id}`}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      navigate({
+                        view: 'subject',
+                        subjectId: page.subject_id,
+                        tab: 'anchors',
+                        subtopicId: page.subtopic_id,
+                      })
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-primary-strong shadow-xs transition hover:border-primary-line-strong hover:bg-primary-soft"
+                  >
+                    <Anchor className="h-3.5 w-3.5" />
                     {anchor.title}
-                  </h3>
-                  <div className="mt-1.5 space-y-1 text-xs text-ink-muted">
-                    {anchor.scenario && (
-                      <p>
-                        <span className="font-medium text-ink-secondary">
-                          Scenario:
-                        </span>{' '}
-                        {anchor.scenario}
-                      </p>
-                    )}
-                    {anchor.explanation_hook && (
-                      <p>
-                        <span className="font-medium text-ink-secondary">
-                          Hook:
-                        </span>{' '}
-                        {anchor.explanation_hook}
-                      </p>
-                    )}
-                    {anchor.mental_model && (
-                      <p>
-                        <span className="font-medium text-ink-secondary">
-                          Mental model:
-                        </span>{' '}
-                        {anchor.mental_model}
-                      </p>
-                    )}
-                  </div>
-                </article>
+                  </a>
+                </li>
               ))}
-            </div>
+            </ul>
           </section>
         )}
 
