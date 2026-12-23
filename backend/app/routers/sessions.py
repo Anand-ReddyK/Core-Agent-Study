@@ -1,3 +1,4 @@
+
 """REST endpoints for deterministic study session lifecycle management."""
 
 from contextlib import closing
@@ -13,11 +14,17 @@ from pydantic import BaseModel, Field
 
 from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import (
-    ACTIVE_SEGMENT_KEY,
     connect_db,
     parse_iso_utc,
     session_is_non_empty_sql,
-    utc_now_iso,
+)
+from app.features.live_study.session_policy import (
+    close_credit,
+    compute_active_seconds,
+    find_resumable_learn_session,
+    interval_view,
+    pause_credit,
+    resume_credit,
 )
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
@@ -30,6 +37,7 @@ from app.routers.common import (
     load_json,
     make_model_resolver,
 )
+from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
@@ -44,6 +52,13 @@ from app.schemas import (
     SessionUpdate,
     LessonPageResponse,
 )
+
+
+def utc_now_iso() -> str:
+    from app.db import utc_now_iso as current_now_iso
+
+    return current_now_iso()
+
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -103,16 +118,12 @@ def _compute_active_seconds(
     stored = float(row["active_seconds"] or 0.0)
     if not _is_row_non_empty(row, turn_count):
         return 0.0
-    if str(row["status"]) != "active":
-        return round(stored, 1)
-    data = _row_data(row)
-    seg_raw = data.get(ACTIVE_SEGMENT_KEY) or first_turn_at or row["started_at"]
-    seg_dt = parse_iso_utc(seg_raw)
-    now_dt = parse_iso_utc(now_iso)
-    if seg_dt is None or now_dt is None:
-        return round(stored, 1)
-    delta = max(0.0, (now_dt - seg_dt).total_seconds())
-    return round(stored + delta, 1)
+    return compute_active_seconds(
+        stored,
+        status=str(row["status"]),
+        data=_row_data(row),
+        now_iso=now_iso,
+    )
 
 
 def _fetch_session_row(con: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
@@ -142,6 +153,11 @@ def _row_to_session(
         first_turn_at=first_turn_at,
         now_iso=resolved_now,
     )
+    interval_started, interval_remaining = interval_view(
+        _row_data(row),
+        status=str(row["status"]),
+        now_iso=resolved_now,
+    )
     return SessionResponse(
         id=row["id"],
         subject_id=row["subject_id"],
@@ -156,6 +172,8 @@ def _row_to_session(
         closed_at=row["closed_at"],
         active_seconds=active_seconds,
         wall_seconds=float(row["wall_seconds"]),
+        active_interval_started_at=interval_started,
+        active_interval_remaining_seconds=interval_remaining,
         summary=row["summary"],
         turn_count=turn_count,
         is_running=active_info is not None,
@@ -197,17 +215,17 @@ def _transition(
             if non_empty and started_dt is not None and now_dt is not None:
                 next_wall_seconds = max(next_wall_seconds, (now_dt - started_dt).total_seconds())
 
-            if target_status == "paused" or close:
-                if current == "active" and non_empty:
-                    next_active_seconds = _compute_active_seconds(
-                        row,
-                        turn_count=turn_count,
-                        first_turn_at=first_turn_at,
-                        now_iso=now_iso,
-                    )
-                data.pop(ACTIVE_SEGMENT_KEY, None)
-            elif target_status == "active" and non_empty:
-                data[ACTIVE_SEGMENT_KEY] = now_iso
+            if target_status == "paused" and current == "active":
+                next_active_seconds = pause_credit(data, next_active_seconds, now_iso=now_iso)
+            elif target_status == "active" and current == "paused":
+                resume_credit(data, now_iso=now_iso)
+            elif close:
+                next_active_seconds = close_credit(
+                    data,
+                    next_active_seconds,
+                    status=current,
+                    now_iso=now_iso,
+                )
 
             if close:
                 con.execute(
@@ -289,6 +307,20 @@ def create_session(
         with closing(connect_db(db_path)) as con:
             with con:
                 ensure_subject_exists(con, payload.subject_id)
+                if payload.mode == "learn" and payload.targets and payload.id is None:
+                    existing = find_resumable_learn_session(
+                        con,
+                        payload.subject_id,
+                        payload.targets,
+                    )
+                    if existing is not None:
+                        existing_row = _fetch_session_row(con, str(existing["id"]))
+                        assert existing_row is not None
+                        existing_response = _row_to_session(existing_row, now_iso=now_iso)
+                        return JSONResponse(
+                            content=existing_response.model_dump(mode="json"),
+                            status_code=status.HTTP_200_OK,
+                        )
                 if payload.mode == "learn" and payload.targets:
                     readiness = check_learn_readiness(con, payload.subject_id, payload.targets)
                     if not readiness["ready"]:
@@ -398,6 +430,17 @@ def update_session(
             updated = _fetch_session_row(con, session_id)
             assert updated is not None
             return _row_to_session(updated, now_iso=now_iso)
+
+
+@router.get("/{session_id}/usage")
+def get_session_usage(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    report = build_session_usage_report(db_path, session_id)
+    if report is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
+    return report
 
 
 @router.get("/{session_id}/turns", response_model=SessionTurnsResponse)
@@ -590,6 +633,9 @@ async def close_session(
     request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> SessionCloseResponse:
+    registry = _get_run_registry(request)
+    if registry is not None and registry.get_active_run(session_id) is not None:
+        await registry.stop_run(db_path, session_id)
     closed = _transition(
         db_path,
         session_id,

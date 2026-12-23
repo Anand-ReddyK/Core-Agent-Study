@@ -67,6 +67,7 @@ export interface RuntimeMockState {
       model_id?: string | null
       artifact_id?: string | null
       resume_checkpoint?: boolean
+      opener?: boolean
     },
     signal: AbortSignal | undefined,
     runtime: RuntimeMockController,
@@ -750,14 +751,13 @@ export function installRuntimeMockFetch(
         if (runtime.activeRunBySession) {
           runtime.activeRunBySession[sessionId] = null
         }
-        session.status = 'paused'
         session.is_running = false
         session.active_stage = null
         session.updated_at = now
         return jsonResponse({
           session_id: sessionId,
           stopped: true,
-          session_status: 'paused',
+          session_status: session.status,
           run_status: hadActive ? 'stopped' : null,
         })
       }

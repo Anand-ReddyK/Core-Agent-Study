@@ -23,6 +23,7 @@ import type {
   SessionStopResponse,
   SessionSummaryOut,
   SessionTurnsResponse,
+  SessionUsageResponse,
   SubjectDraftCreateRequest,
   SubjectDraftCreateSubjectRequest,
   SubjectDraftCreateSubjectResponse,
@@ -591,6 +592,11 @@ export const api = {
     },
     turns(sessionId: string, signal?: AbortSignal): Promise<SessionTurnsResponse> {
       return request<SessionTurnsResponse>(`/api/sessions/${enc(sessionId)}/turns`, {
+        signal,
+      })
+    },
+    usage(sessionId: string, signal?: AbortSignal): Promise<SessionUsageResponse> {
+      return request<SessionUsageResponse>(`/api/sessions/${enc(sessionId)}/usage`, {
         signal,
       })
     },

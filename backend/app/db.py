@@ -1,5 +1,6 @@
 """SQLite connection helpers and schema initialization."""
 
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -7,13 +8,21 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_VERSION
+from app.schema import (
+    SCHEMA_V1_SQL,
+    SCHEMA_V2_SQL,
+    SCHEMA_V3_SQL,
+    SCHEMA_V4_SQL,
+    SCHEMA_V5_SQL,
+    SCHEMA_VERSION,
+)
 
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "initial_multi_subject_schema", SCHEMA_V1_SQL),
     (2, "multi_provider_and_search_settings", SCHEMA_V2_SQL),
     (3, "search_settings_fallback_enabled", SCHEMA_V3_SQL),
-    (4, "conversational_subject_drafts", SCHEMA_V4_SQL),
+    (4, "model_usage_tracking", SCHEMA_V4_SQL),
+    (5, "conversational_subject_drafts", SCHEMA_V5_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"
@@ -33,7 +42,18 @@ if MIGRATIONS[-1][0] != SCHEMA_VERSION:
     )
 
 
+_clock_override: Callable[[], str] | None = None
+
+
+def set_utc_clock(clock: Callable[[], str] | None) -> None:
+    """Override the UTC clock for controlled-clock tests."""
+    global _clock_override
+    _clock_override = clock
+
+
 def utc_now_iso() -> str:
+    if _clock_override is not None:
+        return _clock_override()
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 

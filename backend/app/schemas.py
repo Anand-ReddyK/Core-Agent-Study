@@ -691,6 +691,8 @@ class SessionResponse(BaseModel):
     closed_at: str | None
     active_seconds: float
     wall_seconds: float
+    active_interval_started_at: str | None = None
+    active_interval_remaining_seconds: float | None = None
     summary: str | None
     turn_count: int = 0
     is_running: bool = False
@@ -726,7 +728,7 @@ class SessionTurnsResponse(BaseModel):
 
 class ChatStreamRequest(BaseModel):
     session_id: str = Field(min_length=1)
-    message: str = Field(min_length=1)
+    message: str = ""
     provider_id: str | None = None
     model_id: str | None = None
     topic_id: str | None = None
@@ -734,6 +736,13 @@ class ChatStreamRequest(BaseModel):
     local_paths: list[str] | None = None
     artifact_id: str | None = None
     resume_checkpoint: bool = False
+    opener: bool = False
+
+    @model_validator(mode="after")
+    def _require_message_for_learner_turn(self) -> "ChatStreamRequest":
+        if not self.opener and not self.message.strip():
+            raise ValueError("message must not be empty unless starting a Learn opener")
+        return self
 
 
 class ChatResumeRequest(BaseModel):

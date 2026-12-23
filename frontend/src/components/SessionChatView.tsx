@@ -1,15 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Collapsible } from '@base-ui/react/collapsible'
 import {
   AlertTriangle,
-  ChevronRight,
-  FileCode2,
   Send,
   Settings,
   Square,
-  Wrench,
 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import {
   SEARCH_ERROR_CODES,
@@ -24,22 +19,31 @@ import {
   type SessionTurnOut,
   type StageEvent,
   type ToolCallSummary,
+  type TurnUsageCallOut,
+  type TurnUsageOut,
   type VerificationItem,
-  type VerificationStatus,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
+import {
+  AssistantMessageBody,
+  VERIFICATION_RUNNING_NOTE,
+  formatValue,
+  latestArtifactIdFromTurns,
+  optionalString,
+  readArtifacts,
+  readDurationMs,
+  readStages,
+  readToolCalls,
+  readVerification,
+} from '../features/live_study/LiveTranscript'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
-import { AgentWorkTrace } from './AgentWorkTrace'
 import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
-import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
-import { VisualArtifactFrame } from './VisualArtifactFrame'
 import { FeedbackBanner } from './ui/FeedbackBanner'
-import { VerificationNotice } from './VerificationNotice'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 
@@ -49,7 +53,10 @@ interface SessionChatViewProps {
   initialResearchContext?: ResearchBatchContext | null
   visualLabArtifactId?: string | null
   fullHeight?: boolean
+  autoStartLearn?: boolean
+  headerTitle?: string
   headerLeading?: ReactNode
+  headerActions?: ReactNode
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
@@ -94,119 +101,6 @@ function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPa
   )
 }
 
-function formatValue(val: unknown): string {
-  if (val === undefined || val === null) return ''
-  if (typeof val === 'string') return val
-  try {
-    return JSON.stringify(val, null, 2)
-  } catch {
-    return String(val)
-  }
-}
-
-function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
-  return raw.map((item, idx) => ({
-    call_id: typeof item.call_id === 'string' ? item.call_id : `tool-${idx}`,
-    name: typeof item.name === 'string' ? item.name : 'tool',
-    input: item.input,
-    output: item.output,
-    status:
-      item.status === 'error'
-        ? 'error'
-        : item.status === 'running'
-          ? 'running'
-          : item.status === 'aborted'
-            ? 'aborted'
-            : 'ok',
-    undone: typeof item.undone === 'boolean' ? item.undone : undefined,
-    undone_message: typeof item.undone_message === 'string' ? item.undone_message : undefined,
-  }))
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined
-}
-
-function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
-  const raw = metadata.artifacts
-  if (!Array.isArray(raw)) return []
-  const byId = new Map<string, ArtifactItem>()
-  raw
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .forEach((item, idx) => {
-      const artifactId = typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`
-      byId.delete(artifactId)
-      byId.set(artifactId, {
-        artifact_id: artifactId,
-        title: typeof item.title === 'string' ? item.title : null,
-        kind: typeof item.kind === 'string' ? item.kind : 'markdown',
-        content: typeof item.content === 'string' ? item.content : '',
-        description: optionalString(item.description),
-        html_content: optionalString(item.html_content),
-        css_content: optionalString(item.css_content),
-        js_content: optionalString(item.js_content),
-        shared_css_tokens_enabled:
-          typeof item.shared_css_tokens_enabled === 'boolean'
-            ? item.shared_css_tokens_enabled
-            : undefined,
-        subject_id: optionalString(item.subject_id),
-        subtopic_id:
-          typeof item.subtopic_id === 'string' || item.subtopic_id === null
-            ? item.subtopic_id
-            : undefined,
-      })
-    })
-  return Array.from(byId.values())
-}
-
-function latestArtifactIdFromTurns(turns: SessionTurnOut[]): string | null {
-  for (let turnIdx = turns.length - 1; turnIdx >= 0; turnIdx -= 1) {
-    const artifacts = readArtifacts(turns[turnIdx].metadata)
-    for (let artIdx = artifacts.length - 1; artIdx >= 0; artIdx -= 1) {
-      if (artifacts[artIdx].artifact_id) return artifacts[artIdx].artifact_id
-    }
-  }
-  return null
-}
-
-function readStages(metadata: Record<string, unknown>): StageEvent[] {
-  const raw = metadata.stages
-  if (!Array.isArray(raw)) return []
-  return raw
-    .filter(
-      (item): item is Record<string, unknown> =>
-        Boolean(item && typeof item === 'object' && typeof (item as { stage?: unknown }).stage === 'string'),
-    )
-    .map((item) => ({
-      stage: String(item.stage),
-      label: typeof item.label === 'string' ? item.label : String(item.stage),
-      status:
-        item.status === 'done' ||
-        item.status === 'running' ||
-        item.status === 'validating' ||
-        item.status === 'committing' ||
-        item.status === 'error'
-          ? item.status
-          : 'done',
-      detail: typeof item.detail === 'string' ? item.detail : undefined,
-      timestamp: typeof item.timestamp === 'string' ? item.timestamp : '',
-      turn_id: typeof item.turn_id === 'string' ? item.turn_id : undefined,
-      thread_id: typeof item.thread_id === 'string' ? item.thread_id : undefined,
-    }))
-}
-
-const VERIFICATION_RUNNING_NOTE = 'Verifying this reply against the active Knowledge Pack…'
-
-function isVerificationStatus(value: unknown): value is VerificationStatus {
-  return (
-    value === 'running' ||
-    value === 'verified' ||
-    value === 'caution' ||
-    value === 'correction_needed' ||
-    value === 'unavailable'
-  )
-}
-
 function markVerificationStage(
   stages: StageEvent[],
   verification: VerificationItem,
@@ -217,8 +111,7 @@ function markVerificationStage(
       : verification.status === 'unavailable'
         ? 'error'
         : 'done'
-  const detail =
-    verification.note || verification.error_code || undefined
+  const detail = verification.note || verification.error_code || undefined
   return stages.map((stage) =>
     stage.stage === 'verification'
       ? { ...stage, status, detail: detail ?? stage.detail }
@@ -238,274 +131,90 @@ function runningVerificationFromStages(stages: StageEvent[]): VerificationItem |
   }
 }
 
-function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
-  const raw = metadata.verification
+function readNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function readUsage(metadata: Record<string, unknown>): TurnUsageOut | null {
+  const raw = metadata.usage
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
-  const status = item.status
-  if (!isVerificationStatus(status)) {
-    return null
-  }
-  const sourceIds = Array.isArray(item.source_ids)
-    ? item.source_ids
-        .filter((value): value is string => typeof value === 'string')
-        .map((value) => value)
+  const calls: TurnUsageCallOut[] | undefined = Array.isArray(item.calls)
+    ? item.calls
+        .filter((call): call is Record<string, unknown> => Boolean(call && typeof call === 'object'))
+        .map((call) => ({
+          provider_id: optionalString(call.provider_id) ?? null,
+          model_id: optionalString(call.model_id) ?? null,
+          role: optionalString(call.role),
+          kind: optionalString(call.kind),
+          input_tokens: readNullableNumber(call.input_tokens),
+          output_tokens: readNullableNumber(call.output_tokens),
+          cached_input_tokens: readNullableNumber(call.cached_input_tokens),
+          total_tokens: readNullableNumber(call.total_tokens),
+          cache_read_percent: readNullableNumber(call.cache_read_percent),
+        }))
     : undefined
+  const inputTokens = readNullableNumber(item.input_tokens)
+  const outputTokens = readNullableNumber(item.output_tokens)
+  const cachedInputTokens = readNullableNumber(item.cached_input_tokens)
   return {
-    status,
-    note:
-      typeof item.note === 'string'
-        ? item.note
-        : typeof item.message === 'string'
-          ? item.message
-          : status === 'running'
-            ? VERIFICATION_RUNNING_NOTE
-            : '',
-    pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
-    claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
-    source_ids: sourceIds,
-    locator: item.locator ?? null,
-    error_code: typeof item.error_code === 'string' ? item.error_code : null,
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cached_input_tokens: cachedInputTokens,
+    total_tokens: readNullableNumber(item.total_tokens),
+    cache_read_percent: readNullableNumber(item.cache_read_percent),
+    input_complete:
+      typeof item.input_complete === 'boolean' ? item.input_complete : inputTokens !== null,
+    output_complete:
+      typeof item.output_complete === 'boolean'
+        ? item.output_complete
+        : outputTokens !== null,
+    cached_input_complete:
+      typeof item.cached_input_complete === 'boolean'
+        ? item.cached_input_complete
+        : cachedInputTokens !== null,
+    total_complete:
+      typeof item.total_complete === 'boolean'
+        ? item.total_complete
+        : readNullableNumber(item.total_tokens) !== null,
+    call_count:
+      typeof item.call_count === 'number' && Number.isFinite(item.call_count)
+        ? item.call_count
+        : calls?.length,
+    calls,
   }
 }
 
-function ToolCallCard({
-  tool,
-  subjectId,
-  sessionId,
-  turnId,
-}: {
-  tool: ToolCallSummary
-  subjectId?: string
-  sessionId?: string
-  turnId?: string
-}) {
-  const studyResult = parseStudyToolResult(tool)
-  if (studyResult) {
-    return (
-      <StudyToolCard
-        tool={tool}
-        result={studyResult}
-        fallbackSubjectId={subjectId}
-        sessionId={sessionId}
-        turnId={turnId}
-      />
-    )
+function latestTutorUsage(turns: SessionTurnOut[]): TurnUsageOut | null {
+  for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+    const turn = turns[idx]
+    if (turn.role !== 'assistant') continue
+    const usage = readUsage(turn.metadata ?? {})
+    if (usage) return usage
   }
-
-  const statusClass =
-    tool.status === 'error'
-      ? 'bg-danger-soft-hover text-danger-text-deep'
-      : tool.status === 'running'
-        ? 'bg-warning-soft-hover text-warning-text-deep'
-        : tool.status === 'aborted'
-          ? 'bg-surface-strong text-ink-secondary'
-          : 'bg-success-soft-hover text-success-text-deep'
-
-  return (
-    <Collapsible.Root className="rounded-lg border border-line bg-surface-subtle/60">
-      <Collapsible.Trigger className="group flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs">
-        <span className="flex min-w-0 items-center gap-1.5 font-medium text-ink-secondary">
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90" />
-          <Wrench className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
-          <span className="truncate font-mono">{tool.name}</span>
-        </span>
-        <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${statusClass}`}>
-          {tool.status}
-        </span>
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="space-y-2 border-t border-line px-3 py-2 text-[11px]">
-        {tool.input !== undefined && (
-          <div>
-            <p className="font-semibold text-ink-subtle">Input</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-surface p-2 font-mono text-ink-secondary ring-1 ring-line">
-              {formatValue(tool.input)}
-            </pre>
-          </div>
-        )}
-        {tool.output !== undefined && (
-          <div>
-            <p className="font-semibold text-ink-subtle">Output</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-surface p-2 font-mono text-ink-secondary ring-1 ring-line">
-              {formatValue(tool.output)}
-            </pre>
-          </div>
-        )}
-      </Collapsible.Panel>
-    </Collapsible.Root>
-  )
+  return null
 }
 
-function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
-  const isVisual =
-    artifact.kind === 'visual_artifact' || typeof artifact.html_content === 'string'
-  return (
-    <div className="rounded-lg border border-primary-line bg-primary-soft/40 p-3">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-darker">
-          <FileCode2 className="h-3.5 w-3.5 text-primary" />
-          {artifact.title || 'Artifact'}
-        </span>
-        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-primary-strong ring-1 ring-primary-line">
-          {artifact.kind}
-        </span>
-      </div>
-      {artifact.description && (
-        <p className="mb-2 text-[11px] text-primary-darker/70">{artifact.description}</p>
-      )}
-      {isVisual ? (
-        <VisualArtifactFrame
-          artifact={{
-            artifact_id: artifact.artifact_id,
-            title: artifact.title,
-            description: artifact.description,
-            html_content: artifact.html_content ?? artifact.content ?? '',
-            css_content: artifact.css_content,
-            js_content: artifact.js_content,
-            shared_css_tokens_enabled: artifact.shared_css_tokens_enabled,
-          }}
-        />
-      ) : (
-        <div className="markdown-body rounded bg-surface p-2.5 text-xs ring-1 ring-primary-line-subtle">
-          {artifact.kind === 'markdown' ? (
-            <ReactMarkdown>{artifact.content}</ReactMarkdown>
-          ) : (
-            <pre className="overflow-x-auto font-mono text-ink-soft">{artifact.content}</pre>
-          )}
-        </div>
-      )}
-    </div>
-  )
+function formatUsageTokens(value: number | null, complete?: boolean): string {
+  if (value === null || complete === false) return '—'
+  return value.toLocaleString('en-US')
 }
 
-function readDurationMs(metadata: Record<string, unknown>): number | null {
-  return typeof metadata.duration_ms === 'number' && Number.isFinite(metadata.duration_ms)
-    ? metadata.duration_ms
-    : null
+function formatUsageCache(percent: number | null, complete?: boolean): string {
+  if (percent === null || complete === false) return '—'
+  const text = Number.isInteger(percent) ? percent.toFixed(0) : percent.toFixed(1)
+  return `${text}%`
 }
-
-function AssistantMessageBody({
-  subjectId,
-  sessionId,
-  turnId,
-  content,
-  thinking,
-  toolCalls,
-  artifacts,
-  verification = null,
-  stages = [],
-  durationMs = null,
-  active = false,
-  currentStage = null,
-  startedAt = null,
-  providerId,
-  modelId,
-  aborted,
-  errorCode,
-  stoppedAtStage,
-}: {
-  subjectId?: string
-  sessionId?: string
-  turnId?: string
-  content: string
-  thinking: string | null
-  toolCalls: ToolCallSummary[]
-  artifacts: ArtifactItem[]
-  verification?: VerificationItem | null
-  stages?: StageEvent[]
-  durationMs?: number | null
-  active?: boolean
-  currentStage?: StageEvent | null
-  startedAt?: string | null
-  providerId: string | null
-  modelId: string | null
-  aborted: boolean
-  errorCode?: string | null
-  stoppedAtStage?: string | null
-}) {
-  const modelBadge =
-    providerId && modelId
-      ? `${providerId} · ${modelId}`
-      : modelId || providerId || null
-
-  const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
-  const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
-
-  return (
-    <div className="flex min-w-0 justify-start">
-      <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-line/80 bg-surface p-3.5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-subtle">
-          <span className="font-semibold text-ink-secondary">Assistant</span>
-          <div className="flex items-center gap-1.5">
-            {aborted && (
-              <span className="rounded-full bg-warning-soft-hover px-2 py-0.5 font-medium text-warning-text-deep">
-                {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
-              </span>
-            )}
-            {errorCode && (
-              <span className="rounded-full bg-danger-soft-hover px-2 py-0.5 font-mono text-[10px] font-medium text-danger-text-deep">
-                {errorCode}
-              </span>
-            )}
-            {modelBadge && (
-              <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] text-ink-muted">
-                {modelBadge}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <AgentWorkTrace
-          active={active}
-          thinking={thinking}
-          toolCalls={traceToolCalls}
-          stages={stages}
-          currentStage={currentStage}
-          startedAt={startedAt}
-          durationMs={durationMs}
-        />
-
-        {studyToolCalls.length > 0 && (
-          <div className="space-y-1.5">
-            {studyToolCalls.map((tool) => (
-              <ToolCallCard
-                key={tool.call_id}
-                tool={tool}
-                subjectId={subjectId}
-                sessionId={sessionId}
-                turnId={turnId}
-              />
-            ))}
-          </div>
-        )}
-
-        {content && (
-          <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
-            <ReactMarkdown>{content}</ReactMarkdown>
-          </div>
-        )}
-
-        {verification && <VerificationNotice verification={verification} />}
-
-        {artifacts.length > 0 && (
-          <div className="space-y-2">
-            {artifacts.map((art) => (
-              <ArtifactCard key={art.artifact_id} artifact={art} />
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 export function SessionChatView({
   session,
   providersVersion = 0,
   initialResearchContext = null,
   visualLabArtifactId = null,
   fullHeight = false,
+  autoStartLearn = false,
+  headerTitle,
   headerLeading,
+  headerActions,
   onOpenSettings,
   onSessionUpdated,
   onRefreshSessions,
@@ -539,6 +248,7 @@ export function SessionChatView({
   const stopRequestedRef = useRef(false)
   const hasActiveRunRef = useRef(false)
   const autoResearchTriggeredRef = useRef<string | null>(null)
+  const autoOpenerTriggeredRef = useRef<string | null>(null)
   const visualTargetTouchedRef = useRef(false)
 
   const effectiveStatus = sessionStatus ?? session.status
@@ -870,7 +580,11 @@ export function SessionChatView({
         const liveState = liveRef.current
         const liveVerification = liveState?.verification
         const liveStages = liveState?.stages ?? []
+        const finalUsage = finalTurn.metadata?.usage ?? event.data.usage
         let mergedMetadata = finalTurn.metadata
+        if (finalUsage && !mergedMetadata?.usage) {
+          mergedMetadata = { ...mergedMetadata, usage: finalUsage }
+        }
         if (liveStages.length > 0 && !Array.isArray(mergedMetadata?.stages)) {
           mergedMetadata = { ...mergedMetadata, stages: liveStages }
         }
@@ -1437,6 +1151,61 @@ export function SessionChatView({
     runSend,
   ])
 
+  useEffect(() => {
+    if (
+      !autoStartLearn ||
+      session.mode !== 'learn' ||
+      effectiveStatus !== 'active' ||
+      loadingTurns ||
+      turnsLoadedForSessionId !== session.id ||
+      turns.length > 0 ||
+      pendingInterrupt ||
+      streaming ||
+      hasActiveRunRef.current ||
+      stalledAt.length > 0 ||
+      providers.length === 0 ||
+      !effectiveProviderId ||
+      !effectiveModelId
+    ) {
+      return
+    }
+    if (autoOpenerTriggeredRef.current === session.id) return
+    autoOpenerTriggeredRef.current = session.id
+    void runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: '',
+            opener: true,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+      },
+    )
+  }, [
+    autoStartLearn,
+    session.id,
+    session.mode,
+    effectiveStatus,
+    loadingTurns,
+    turnsLoadedForSessionId,
+    turns.length,
+    pendingInterrupt,
+    streaming,
+    stalledAt.length,
+    providers.length,
+    effectiveProviderId,
+    effectiveModelId,
+    runStream,
+  ])
+
   const handleStop = async () => {
     if (stopping) return
     stopRequestedRef.current = true
@@ -1504,6 +1273,8 @@ export function SessionChatView({
     Boolean(onOpenSettings) &&
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
+  const latestUsage = latestTutorUsage(turns)
+
   const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1526,7 +1297,8 @@ export function SessionChatView({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold capitalize text-ink">
-                {session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`}
+                {headerTitle ??
+                  (session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`)}
               </h3>
               {streaming ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft-hover px-2 py-0.5 text-[11px] font-medium text-primary-deep">
@@ -1580,6 +1352,7 @@ export function SessionChatView({
             </div>
           </div>
         </div>
+        {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
       </div>
 
       {/* Transcript */}
@@ -1816,7 +1589,7 @@ export function SessionChatView({
               className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-danger-hover disabled:opacity-60"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              {stopping ? 'Stopping…' : 'Stop'}
+              {stopping ? 'Stopping…' : 'Stop reply'}
             </button>
           ) : (
             <button
@@ -1830,6 +1603,42 @@ export function SessionChatView({
           )}
         </div>
       </form>
+
+      {latestUsage && (
+        <div
+          data-testid="usage-footer"
+          aria-label="Latest tutor reply usage"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-surface-subtle px-3 py-1.5 text-[11px] text-ink-muted"
+        >
+          <span>
+            Input:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.input_tokens, latestUsage.input_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Output:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.output_tokens, latestUsage.output_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Cached:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageCache(
+                latestUsage.cache_read_percent,
+                Boolean(latestUsage.input_complete) && Boolean(latestUsage.cached_input_complete),
+              )}
+            </span>
+          </span>
+        </div>
+      )}
     </section>
   )
 }
