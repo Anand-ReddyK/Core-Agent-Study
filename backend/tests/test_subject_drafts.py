@@ -1,0 +1,660 @@
+"""HTTP/SSE tests for #45 conversational Subject Drafts and creation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi.testclient import TestClient
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from pydantic import Field
+
+from app.main import create_app
+from app.features.subject_authoring import drafts as drafts_module
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for block in raw.split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = ""
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:") :].strip())
+        if event_name and data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+class SequenceBuilderModel(BaseChatModel):
+    responses: list[str] = Field(default_factory=list)
+    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-builder"
+
+    def _next_response(self) -> str:
+        if len(self.responses) > 1:
+            return self.responses.pop(0)
+        return self.responses[0] if self.responses else "{}"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.recorded_messages.append(list(messages))
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content=self._next_response()))]
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ):
+        self.recorded_messages.append(list(messages))
+        text = self._next_response()
+        chunk = AIMessageChunk(content=text)
+        if run_manager:
+            await run_manager.on_llm_new_token(
+                text, chunk=ChatGenerationChunk(message=chunk)
+            )
+        yield ChatGenerationChunk(message=chunk)
+
+
+def _seed_provider(client: TestClient) -> None:
+    resp = client.post(
+        "/api/providers",
+        json={
+            "id": "openai",
+            "name": "OpenAI",
+            "kind": "openai",
+            "api_key": "sk-test-builder-secret",
+            "default_model": "gpt-4o-mini",
+            "is_enabled": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+
+def _seed_search(client: TestClient, *, api_key: str | None = "tvly-test-builder-key") -> None:
+    resp = client.put(
+        "/api/settings/search",
+        json={
+            "provider": "tavily",
+            "api_key": api_key,
+            "is_enabled": bool(api_key),
+            "fallback_enabled": False,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def _grounded_transport(excerpt: str = "Python implements iteration with the iterator protocol.") -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=f"<html><head><title>Python Docs</title></head><body><p>{excerpt}</p></body></html>",
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _goal_proposal_response(purpose: str = "Backend interviews", rationale: str = "") -> str:
+    proposal: dict[str, Any] = {
+        "section": "goal",
+        "summary": "Set a concrete Subject Goal before planning milestones.",
+        "value": {
+            "purpose": purpose,
+            "urgency": "high",
+            "target_depth": "deep",
+            "target_date": None,
+            "coaching_profile": "direct drills",
+        },
+    }
+    if rationale:
+        proposal["rationale"] = rationale
+    return json.dumps(
+        {
+            "message": "What outcome should this Subject serve? I drafted a goal for you to review.",
+            "proposal": proposal,
+        }
+    )
+
+
+def _milestones_proposal_response() -> str:
+    return json.dumps(
+        {
+            "message": "Here is a milestone progression you can adjust.",
+            "proposal": {
+                "section": "milestones",
+                "summary": "Use three mastery checkpoints.",
+                "value": [
+                    {"id": "base", "label": "Base", "description": "Recall basics", "default_level": 1.5},
+                    {"id": "comfortable", "label": "Comfortable", "description": "Apply ideas", "default_level": 2.5},
+                    {"id": "expert", "label": "Expert", "description": "Teach edge cases", "default_level": 3.5},
+                ],
+            },
+        }
+    )
+
+
+def _topic_proposal_response() -> str:
+    return json.dumps(
+        {
+            "message": "Next, here is the first Topic with one Subtopic.",
+            "proposal": {
+                "section": "topic",
+                "summary": "Start with the iterator protocol.",
+                "source_ids": ["WEB-PYTHON-DOCS"],
+                "value": {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": "Lazy iteration",
+                            "outcomes": {"o1": "Explain iteration protocol"},
+                            "prerequisites": [],
+                            "source_ids": ["WEB-PYTHON-DOCS"],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+
+def _app_with_model(model: BaseChatModel, transport: httpx.MockTransport | None = None):
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: model
+    app.state.http_transport = transport or _grounded_transport()
+    return app
+
+
+def _start_grounded_draft(
+    client: TestClient,
+    model: SequenceBuilderModel,
+    *,
+    prompt: str = "I want to learn Python for backend interviews.",
+    use_web_search: bool = True,
+) -> tuple[str, dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    draft = client.post("/api/subject-drafts", json={"use_web_search": use_web_search}).json()
+    draft_id = draft["draft_id"]
+    resp = client.post(
+        f"/api/subject-drafts/{draft_id}/messages",
+        json={"message": prompt, "provider_id": "openai", "model_id": "gpt-4o-mini"},
+    )
+    assert resp.status_code == 200, resp.text
+    events = _parse_sse(resp.text)
+    final = next(data for name, data in events if name == "final")
+    return draft_id, final, events
+
+
+def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[_goal_proposal_response(), _milestones_proposal_response()]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, events = _start_grounded_draft(client, model)
+        assert any(name == "interrupt" for name, _ in events)
+        assert final["thread_id"] == draft_id
+        assert final["grounding_ready"] is True
+        assert final["read_sources"][0]["excerpt"].startswith("Python implements")
+        assert final["draft"]["sources"][0]["read"] is True
+        proposal = final["proposal"]
+        assert proposal["section"] == "goal"
+        assert proposal["status"] == "pending"
+        # Proposal value is not applied without explicit approval.
+        assert final["draft"]["subject"]["goal"]["purpose"] == ""
+        assert len(final["messages"]) == 2
+
+        # Reload restores the same conversation, draft and pending proposal.
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}")
+        assert reloaded.status_code == 200
+        reloaded_json = reloaded.json()
+        assert reloaded_json["revision"] == final["revision"]
+        assert reloaded_json["messages"] == final["messages"]
+        assert reloaded_json["pending_proposals"][0]["id"] == proposal["id"]
+
+        # Learner edits the full draft directly while the proposal is pending.
+        edited_doc = json.loads(json.dumps(reloaded_json["draft"]))
+        edited_doc["subject"]["title"] = "Python Prep"
+        edited_doc["subject"]["id"] = "python-prep"
+        edited_doc["subject"]["goal"]["purpose"] = "Staff backend interviews"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": reloaded_json["revision"], "draft": edited_doc},
+        )
+        assert patched.status_code == 200, patched.text
+        patched_json = patched.json()
+        assert patched_json["revision"] == reloaded_json["revision"] + 1
+        assert patched_json["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
+        stale_goal = next(p for p in patched_json["proposals"] if p["id"] == proposal["id"])
+        assert stale_goal["status"] == "stale"
+        assert "review" in stale_goal["stale_reason"].lower() or "regenerate" in stale_goal["stale_reason"].lower()
+
+        # Stale model output cannot be applied over the concurrent learner edit.
+        conflict = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"value": proposal["value"]},
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["error"]["code"] == "PROPOSAL_STALE"
+        assert (
+            client.get(f"/api/subject-drafts/{draft_id}").json()["draft"]["subject"]["goal"]["purpose"]
+            == "Staff backend interviews"
+        )
+
+        # The next model call sees the latest persisted learner edits.
+        next_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Suggest milestones for that goal."},
+        )
+        assert next_resp.status_code == 200, next_resp.text
+        next_events = _parse_sse(next_resp.text)
+        next_final = next(data for name, data in next_events if name == "final")
+        assert next_final["proposal"]["section"] == "milestones"
+        model_payload = json.loads(str(model.recorded_messages[-1][-1].content))
+        assert model_payload["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
+        assert model_payload["draft"]["subject"]["title"] == "Python Prep"
+        assert model_payload["revision"] == patched_json["revision"]
+
+        # Accepting the new proposal applies it once and updates the draft.
+        accept_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{next_final['proposal']['id']}/accept"
+        )
+        assert accept_resp.status_code == 200, accept_resp.text
+        accepted = accept_resp.json()
+        assert accepted["revision"] == next_final["revision"] + 1
+        assert accepted["draft"]["subject"]["milestones"][0]["label"] == "Base"
+        assert accepted["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
+
+
+def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _milestones_proposal_response(),
+            _milestones_proposal_response(),
+            _goal_proposal_response(purpose="Different goal"),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post("/api/subject-drafts", json={}).json()
+        draft_id = draft["draft_id"]
+        reply = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose milestones."},
+        )
+        proposal = next(data["proposal"] for name, data in _parse_sse(reply.text) if name == "final")
+        assert proposal["section"] == "milestones"
+
+        # Learner edits the proposed value, then declines without changing the draft.
+        edited_value = [
+            {"id": "base", "label": "Custom Base", "description": "Mine", "default_level": 2.0}
+        ]
+        edit_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/edit",
+            json={"value": edited_value},
+        )
+        assert edit_resp.status_code == 200, edit_resp.text
+        assert edit_resp.json()["pending_proposals"][0]["user_value"] == edited_value
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+        assert declined.json()["draft"]["subject"]["milestones"][0]["label"] == "Base"
+        assert declined.json()["proposals"][0]["status"] == "declined"
+
+        # Regenerating after a decline keeps discussing and creates a fresh proposal.
+        reply2 = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"action": "regenerate"},
+        )
+        assert reply2.status_code == 200, reply2.text
+        reply2_final = next(data for name, data in _parse_sse(reply2.text) if name == "final")
+        assert reply2_final["proposal"]["section"] == "milestones"
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{reply2_final['proposal']['id']}/accept",
+            json={"value": edited_value},
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        assert accepted_state["draft"]["subject"]["milestones"][0]["label"] == "Custom Base"
+        accepted_milestone_id = reply2_final["proposal"]["id"]
+
+        # A reasoned goal proposal is still pending until approved; accepting changes goal
+        # and marks dependent accepted milestones for re-review without deleting them.
+        reply3 = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "What goal fits that progression?"},
+        )
+        reply3_final = next(data for name, data in _parse_sse(reply3.text) if name == "final")
+        assert reply3_final["proposal"]["section"] == "goal"
+        before_goal = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert before_goal["draft"]["subject"]["goal"]["purpose"] == ""
+        accept_goal = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{reply3_final['proposal']['id']}/accept"
+        )
+        assert accept_goal.status_code == 200, accept_goal.text
+        state = accept_goal.json()
+        assert state["draft"]["subject"]["goal"]["purpose"] == "Different goal"
+        assert state["draft"]["subject"]["milestones"][0]["label"] == "Custom Base"
+        milestone_prop = next(p for p in state["proposals"] if p["id"] == accepted_milestone_id)
+        assert milestone_prop["status"] == "accepted"
+        assert milestone_prop["needs_review"] is True
+        assert "scope" in (milestone_prop["review_reason"] or "").lower()
+
+
+def test_source_prerequisites_block_creation_until_grounded_and_retry_preserves_draft(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[_goal_proposal_response(), _topic_proposal_response()]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        # No search key configured.
+        draft = client.post("/api/subject-drafts", json={}).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "I want to learn Python.", "use_web_search": True},
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        assert final["grounding_ready"] is False
+        assert final["search_errors"][0]["code"] == "missing_key"
+
+        # Edit title/id and accept a curriculum proposal carrying a source reference.
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["title"] = "Python Prep"
+        doc["subject"]["id"] = "python-prep"
+        doc["sources"] = [
+            {
+                "id": "WEB-PYTHON-DOCS",
+                "title": "Python Docs",
+                "url": "https://docs.python.org/3/",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "status": "draft",
+                "read": False,
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        topic_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Now propose the first topic."},
+        )
+        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
+        assert topic_final["proposal"]["section"] == "topic"
+
+        # Creation is blocked by missing grounding and leaves no Subject behind.
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        # Configure search and retry research; draft + accepted/proposed work stays intact.
+        _seed_search(client)
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        # Retry research updates source read state and grounding.
+        research_resp = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert research_resp.status_code == 200, research_resp.text
+        research_state = research_resp.json()
+        assert research_state["grounding_ready"] is True
+        assert research_state["draft"]["subject"]["title"] == "Python Prep"
+        assert research_state["draft"]["topics"][0]["id"] == "python-prep.core"
+        assert any(src["id"] == "WEB-PYTHON-DOCS" and src["read"] for src in research_state["draft"]["sources"])
+
+
+def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _goal_proposal_response(rationale="Learner said interviews are the reason."),
+            _topic_proposal_response(),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_grounded_draft(client, model)
+
+        # Edit draft metadata then accept goal proposal (with model rationale).
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["title"] = "Python Prep"
+        doc["subject"]["id"] = "python-prep"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        # Draft edit changed goal? no, only title/id, so goal proposal remains pending but scope change marks? pending not stale yet.
+        goal_proposal = next(p for p in patched.json()["proposals"] if p["id"] == final["proposal"]["id"])
+        assert goal_proposal["status"] == "pending"
+
+        accepted_goal = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{goal_proposal['id']}/accept"
+        )
+        assert accepted_goal.status_code == 200, accepted_goal.text
+
+        topic_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose a topic with a subtopic."},
+        )
+        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
+        accepted_topic = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
+        )
+        assert accepted_topic.status_code == 200, accepted_topic.text
+        before_create = accepted_topic.json()
+
+        # Wrong expected revision does not write.
+        wrong_rev = client.post(
+            f"/api/subject-drafts/{draft_id}/create",
+            json={"revision": before_create["revision"] - 1},
+        )
+        assert wrong_rev.status_code == 409
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        created = client.post(
+            f"/api/subject-drafts/{draft_id}/create",
+            json={"revision": before_create["revision"]},
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["created_subject_id"] == "python-prep"
+        assert body["subject"]["id"] == "python-prep"
+        assert body["subject"]["goal"]["purpose"] == "Backend interviews"
+        assert body["idempotent"] is False
+        assert body["handoff"]["subject_id"] == "python-prep"
+        accepted_recs = body["handoff"]["accepted_recommendations"]
+        assert any(
+            rec["section"] == "goal"
+            and rec.get("rationale") == "Learner said interviews are the reason."
+            for rec in accepted_recs
+        )
+        assert all(
+            "rationale" not in rec or rec["rationale"]
+            for rec in accepted_recs
+        )
+        topic_rec = next(rec for rec in accepted_recs if rec["section"] == "topic")
+        assert topic_rec["source_provenance"][0]["id"] == "WEB-PYTHON-DOCS"
+        assert topic_rec["source_provenance"][0]["read"] is True
+        assert "iterator protocol" in topic_rec["source_provenance"][0]["excerpt"]
+
+        # Subject persisted with curriculum and source links.
+        subject = client.get("/api/subjects/python-prep")
+        assert subject.status_code == 200
+        assert subject.json()["goal"]["purpose"] == "Backend interviews"
+        tree = client.get("/api/subjects/python-prep/curriculum").json()
+        assert tree["topics"][0]["subtopics"][0]["id"] == "python-prep.core.iterators"
+
+        # Retrying create is idempotent and never creates a second Subject or 409.
+        retry = client.post(
+            f"/api/subject-drafts/{draft_id}/create",
+            json={"revision": before_create["revision"]},
+        )
+        assert retry.status_code == 200, retry.text
+        retry_body = retry.json()
+        assert retry_body["created_subject_id"] == "python-prep"
+        assert retry_body["idempotent"] is True
+        assert [s["id"] for s in client.get("/api/subjects").json()] == ["python-prep"]
+        assert client.get(f"/api/subject-drafts/{draft_id}").json()["handoff"]["subject_id"] == "python-prep"
+
+
+def test_handoff_generation_failure_does_not_undo_successful_subject_creation(
+    temp_db_paths: dict[str, Path],
+    monkeypatch,
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[_goal_proposal_response(), _topic_proposal_response()]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_grounded_draft(client, model)
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["title"] = "Python Prep"
+        doc["subject"]["id"] = "python-prep"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200
+        goal_id = next(p["id"] for p in patched.json()["proposals"] if p["section"] == "goal")
+        assert client.post(f"/api/subject-drafts/{draft_id}/proposals/{goal_id}/accept").status_code == 200
+        topic_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Topic next"},
+        )
+        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
+        ).status_code == 200
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("handoff exploded")
+
+        monkeypatch.setattr(drafts_module, "build_creation_handoff", boom)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["created_subject_id"] == "python-prep"
+        assert body["handoff"] is None
+        assert "handoff exploded" in (body["handoff_error"] or "")
+        assert client.get("/api/subjects/python-prep").status_code == 200
+
+
+def test_validation_blocks_references_and_draft_alias_routes_work(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=[_goal_proposal_response()])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        # Alias prefix also works and lists drafts for reload.
+        created = client.post("/api/onboarding/drafts", json={})
+        assert created.status_code == 201, created.text
+        draft_id = created.json()["draft_id"]
+        listed = client.get("/api/onboarding/drafts", params={"status": "draft"}).json()
+        assert any(item["draft_id"] == draft_id for item in listed)
+        assert client.get(f"/api/subject-drafts/{draft_id}").status_code == 200
+
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Learn invalid references"},
+        )
+        assert stream.status_code == 200
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["title"] = "Broken"
+        doc["subject"]["id"] = "broken"
+        doc["topics"] = [
+            {
+                "id": "broken.t1",
+                "title": "Topic",
+                "description": "",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "broken.t1.s1",
+                        "title": "Sub",
+                        "description": "",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {},
+                        "prerequisites": [],
+                        "source_ids": ["MISSING-SOURCE"],
+                    }
+                ],
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        # Research makes grounding ready but reference validation still rejects atomically.
+        client.post(f"/api/subject-drafts/{draft_id}/research")
+        result = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert result.status_code == 400, result.text
+        assert "MISSING-SOURCE" in result.json()["detail"]
+        assert client.get("/api/subjects/broken").status_code == 404

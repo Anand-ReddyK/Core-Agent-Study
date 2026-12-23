@@ -32,6 +32,8 @@ import {
 } from './SubjectConfigFields'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
+import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
+import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectCreatorModalProps {
   open: boolean
@@ -148,6 +150,15 @@ export function SubjectCreatorModal({
     setTab('manual')
   }
 
+  const subjectDraft = useSubjectDraft({
+    enabled: open && tab === 'ai',
+    onCreated: (createdSubject) => {
+      onCreated(createdSubject as SubjectResponse)
+      resetForm()
+      onOpenChange(false)
+    },
+  })
+
   const handleAiEvent = (
     event: Parameters<Parameters<typeof streamOnboarding>[1]['onEvent']>[0],
     onCreatedSubjectId: (subjectId: string) => void,
@@ -199,9 +210,8 @@ export function SubjectCreatorModal({
     }
   }
 
-  const runAiStart = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const trimmed = aiPrompt.trim()
+  const runLegacyAiStart = async (trimmedPrompt: string) => {
+    const trimmed = trimmedPrompt.trim()
     if (!trimmed) {
       setError('Enter a prompt describing the Subject you want to learn.')
       return
@@ -256,6 +266,21 @@ export function SubjectCreatorModal({
     } finally {
       if (aiAbortRef.current === controller) aiAbortRef.current = null
       setAiStreaming(false)
+    }
+  }
+
+  const runAiStart = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmed = aiPrompt.trim()
+    if (!trimmed) {
+      setError('Enter a prompt describing the Subject you want to learn.')
+      return
+    }
+    setError(null)
+    setErrorCode(null)
+    const handled = await subjectDraft.startNew(trimmed)
+    if (!handled) {
+      await runLegacyAiStart(trimmed)
     }
   }
 
@@ -451,7 +476,11 @@ export function SubjectCreatorModal({
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay backdrop-blur-[1px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
-          <Dialog.Popup className="w-full max-w-2xl rounded-xl border border-line bg-surface shadow-xl outline-none">
+          <Dialog.Popup
+            className={`w-full rounded-xl border border-line bg-surface shadow-xl outline-none ${
+              open && subjectDraft.draft ? 'max-w-6xl' : 'max-w-2xl'
+            }`}
+          >
             <div className="flex items-start justify-between border-b border-line px-5 py-4">
               <div>
                 <Dialog.Title className="text-lg font-semibold text-ink">
@@ -647,7 +676,55 @@ export function SubjectCreatorModal({
                 </form>
               </Tabs.Panel>
 
-              <Tabs.Panel value="ai" className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+              <Tabs.Panel
+                value="ai"
+                className={`space-y-4 overflow-y-auto pr-1 ${
+                  subjectDraft.draft ? 'max-h-[78vh]' : 'max-h-[65vh]'
+                }`}
+              >
+                {subjectDraft.draft && subjectDraft.localDoc ? (
+                  <SubjectDraftWorkspace
+                    draft={subjectDraft.draft}
+                    localDoc={subjectDraft.localDoc}
+                    busy={subjectDraft.busy}
+                    error={subjectDraft.error}
+                    errorCode={subjectDraft.errorCode}
+                    statusNote={subjectDraft.statusNote}
+                    stages={subjectDraft.stages}
+                    currentStage={subjectDraft.currentStage}
+                    startedAt={subjectDraft.startedAt}
+                    streamingText={subjectDraft.streamingText}
+                    pendingUserMessage={subjectDraft.pendingUserMessage}
+                    onDismissError={subjectDraft.clearError}
+                    onDismissStatus={subjectDraft.clearStatusNote}
+                    onUpdateDraft={subjectDraft.updateLocalDraft}
+                    onFlushEdits={() => void subjectDraft.flushEdits().catch(() => {})}
+                    onEditProposalValue={subjectDraft.editProposalValue}
+                    onSendMessage={subjectDraft.sendMessage}
+                    onAcceptProposal={subjectDraft.acceptProposal}
+                    onDeclineProposal={subjectDraft.declineProposal}
+                    onRegenerateProposal={subjectDraft.regenerateProposal}
+                    onRetryResearch={subjectDraft.retryResearch}
+                    onCreateSubject={subjectDraft.createSubject}
+                    onOpenSearchSettings={onOpenSettings}
+                  />
+                ) : (
+                  <>
+                    {subjectDraft.busy && (
+                      <div
+                        data-testid="subject-draft-starting"
+                        className="rounded-lg border border-line bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-muted"
+                      >
+                        Starting your Subject Draft conversation…
+                      </div>
+                    )}
+                    {!subjectDraft.draft && subjectDraft.error && (
+                      <FeedbackBanner
+                        tone="error"
+                        message={subjectDraft.error}
+                        onDismiss={subjectDraft.clearError}
+                      />
+                    )}
                 {aiStreaming && (
                   <AgentWorkTrace
                     active
@@ -814,6 +891,8 @@ export function SubjectCreatorModal({
                       </button>
                     </div>
                   </form>
+                )}
+                  </>
                 )}
               </Tabs.Panel>
             </Tabs.Root>
