@@ -9,7 +9,8 @@ from app.domain.providers import SLUG_PATTERN, validate_http_url
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
 SessionStatus = Literal["active", "paused", "closed"]
-SessionMode = Literal["learn", "research", "revise", "interview", "study"]
+SessionMode = Literal["learn", "research", "revise", "interview", "study", "visualize"]
+LessonPageReason = Literal["on_demand", "manual_refresh", "low_score_auto"]
 AuthorityType = Literal[
     "primary_documentation",
     "primary_standard",
@@ -311,6 +312,85 @@ class NoteResponse(BaseModel):
     content_markdown: str
     source_path: str | None
     created_at: str
+    updated_at: str
+
+
+# --- Visual Artifacts ---
+
+class VisualArtifactCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    subtopic_id: str | None = None
+    html_content: str = Field(min_length=1)
+    css_content: str = ""
+    js_content: str = ""
+    shared_css_tokens_enabled: bool = True
+
+    @field_validator("title", "html_content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class VisualArtifactUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    subtopic_id: str | None = None
+    html_content: str | None = Field(default=None, min_length=1)
+    css_content: str | None = None
+    js_content: str | None = None
+    shared_css_tokens_enabled: bool | None = None
+
+    @field_validator("title", "html_content")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "VisualArtifactUpdate":
+        return _reject_explicit_nulls(
+            self,
+            (
+                "title",
+                "description",
+                "html_content",
+                "css_content",
+                "js_content",
+                "shared_css_tokens_enabled",
+            ),
+        )
+
+
+class VisualArtifactResponse(BaseModel):
+    artifact_id: str
+    subject_id: str
+    subtopic_id: str | None = None
+    title: str
+    description: str
+    html_content: str
+    css_content: str
+    js_content: str
+    shared_css_tokens_enabled: bool
+    created_at: str
+    updated_at: str
+
+
+# --- Lesson Pages ---
+
+class LessonPageResponse(BaseModel):
+    subtopic_id: str
+    subject_id: str
+    subtopic_title: str = ""
+    summary_markdown: str
+    embedded_artifact_ids: list[str] = Field(default_factory=list)
+    anchor_ids: list[str] = Field(default_factory=list)
+    embedded_artifacts: list[VisualArtifactResponse] = Field(default_factory=list)
+    anchors: list[dict[str, Any]] = Field(default_factory=list)
+    generated_reason: LessonPageReason | str
     updated_at: str
 
 
@@ -632,6 +712,7 @@ class ChatStreamRequest(BaseModel):
     topic_id: str | None = None
     subtopic_ids: list[str] | None = None
     local_paths: list[str] | None = None
+    artifact_id: str | None = None
     resume_checkpoint: bool = False
 
 

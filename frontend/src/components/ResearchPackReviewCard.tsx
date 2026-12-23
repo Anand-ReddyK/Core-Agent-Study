@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { CheckCircle2, FileText, Trash2, XCircle } from 'lucide-react'
 import type {
   CandidateSource,
@@ -48,11 +48,13 @@ export function ResearchPackReviewCard({
   const [sources, setSources] = useState<CandidateSource[]>(() =>
     (payload.sources ?? []).map((s) => ({ ...s })),
   )
+  const [prevPayload, setPrevPayload] = useState(payload)
 
-  useEffect(() => {
+  if (payload !== prevPayload) {
+    setPrevPayload(payload)
     setPacks(clonePacks(payload.packs ?? []))
     setSources((payload.sources ?? []).map((s) => ({ ...s })))
-  }, [payload])
+  }
 
   const updatePack = (idx: number, updater: (pack: KnowledgePackDraft) => KnowledgePackDraft) => {
     setPacks((prev) => prev.map((p, i) => (i === idx ? updater(p) : p)))

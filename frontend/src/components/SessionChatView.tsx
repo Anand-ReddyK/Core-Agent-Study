@@ -24,9 +24,10 @@ import {
   type SessionTurnOut,
   type StageEvent,
   type ToolCallSummary,
+  type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
-import type { SessionResponse } from '../api/types'
+import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
@@ -35,12 +36,17 @@ import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
+import { VisualArtifactFrame } from './VisualArtifactFrame'
 import { FeedbackBanner } from './ui/FeedbackBanner'
+import { VerificationNotice } from './VerificationNotice'
+import { VisualArtifactSelect } from './VisualArtifactSelect'
+import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 
 interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
   initialResearchContext?: ResearchBatchContext | null
+  visualLabArtifactId?: string | null
   fullHeight?: boolean
   headerLeading?: ReactNode
   onOpenSettings?: (tab?: 'providers' | 'search') => void
@@ -55,6 +61,7 @@ interface LiveAssistantState {
   thinking: string
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  verification?: VerificationItem | null
   stages: StageEvent[]
   currentStage: StageEvent | null
   providerId: string | null
@@ -115,17 +122,50 @@ function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
   }))
 }
 
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
 function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
   const raw = metadata.artifacts
   if (!Array.isArray(raw)) return []
-  return raw
+  const byId = new Map<string, ArtifactItem>()
+  raw
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item, idx) => ({
-      artifact_id: typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`,
-      title: typeof item.title === 'string' ? item.title : null,
-      kind: typeof item.kind === 'string' ? item.kind : 'markdown',
-      content: typeof item.content === 'string' ? item.content : '',
-    }))
+    .forEach((item, idx) => {
+      const artifactId = typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`
+      byId.delete(artifactId)
+      byId.set(artifactId, {
+        artifact_id: artifactId,
+        title: typeof item.title === 'string' ? item.title : null,
+        kind: typeof item.kind === 'string' ? item.kind : 'markdown',
+        content: typeof item.content === 'string' ? item.content : '',
+        description: optionalString(item.description),
+        html_content: optionalString(item.html_content),
+        css_content: optionalString(item.css_content),
+        js_content: optionalString(item.js_content),
+        shared_css_tokens_enabled:
+          typeof item.shared_css_tokens_enabled === 'boolean'
+            ? item.shared_css_tokens_enabled
+            : undefined,
+        subject_id: optionalString(item.subject_id),
+        subtopic_id:
+          typeof item.subtopic_id === 'string' || item.subtopic_id === null
+            ? item.subtopic_id
+            : undefined,
+      })
+    })
+  return Array.from(byId.values())
+}
+
+function latestArtifactIdFromTurns(turns: SessionTurnOut[]): string | null {
+  for (let turnIdx = turns.length - 1; turnIdx >= 0; turnIdx -= 1) {
+    const artifacts = readArtifacts(turns[turnIdx].metadata)
+    for (let artIdx = artifacts.length - 1; artIdx >= 0; artIdx -= 1) {
+      if (artifacts[artIdx].artifact_id) return artifacts[artIdx].artifact_id
+    }
+  }
+  return null
 }
 
 function readStages(metadata: Record<string, unknown>): StageEvent[] {
@@ -152,6 +192,34 @@ function readStages(metadata: Record<string, unknown>): StageEvent[] {
       turn_id: typeof item.turn_id === 'string' ? item.turn_id : undefined,
       thread_id: typeof item.thread_id === 'string' ? item.thread_id : undefined,
     }))
+}
+
+function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
+  const raw = metadata.verification
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const status = item.status
+  if (status !== 'verified' && status !== 'caution' && status !== 'correction_needed') {
+    return null
+  }
+  const sourceIds = Array.isArray(item.source_ids)
+    ? item.source_ids
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value)
+    : undefined
+  return {
+    status,
+    note:
+      typeof item.note === 'string'
+        ? item.note
+        : typeof item.message === 'string'
+          ? item.message
+          : '',
+    pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
+    claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
+    source_ids: sourceIds,
+    locator: item.locator ?? null,
+  }
 }
 
 function ToolCallCard({
@@ -222,6 +290,8 @@ function ToolCallCard({
 }
 
 function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
+  const isVisual =
+    artifact.kind === 'visual_artifact' || typeof artifact.html_content === 'string'
   return (
     <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -233,13 +303,30 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
           {artifact.kind}
         </span>
       </div>
-      <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
-        {artifact.kind === 'markdown' ? (
-          <ReactMarkdown>{artifact.content}</ReactMarkdown>
-        ) : (
-          <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
-        )}
-      </div>
+      {artifact.description && (
+        <p className="mb-2 text-[11px] text-indigo-900/70">{artifact.description}</p>
+      )}
+      {isVisual ? (
+        <VisualArtifactFrame
+          artifact={{
+            artifact_id: artifact.artifact_id,
+            title: artifact.title,
+            description: artifact.description,
+            html_content: artifact.html_content ?? artifact.content ?? '',
+            css_content: artifact.css_content,
+            js_content: artifact.js_content,
+            shared_css_tokens_enabled: artifact.shared_css_tokens_enabled,
+          }}
+        />
+      ) : (
+        <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
+          {artifact.kind === 'markdown' ? (
+            <ReactMarkdown>{artifact.content}</ReactMarkdown>
+          ) : (
+            <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -258,6 +345,7 @@ function AssistantMessageBody({
   thinking,
   toolCalls,
   artifacts,
+  verification = null,
   stages = [],
   durationMs = null,
   active = false,
@@ -276,6 +364,7 @@ function AssistantMessageBody({
   thinking: string | null
   toolCalls: ToolCallSummary[]
   artifacts: ArtifactItem[]
+  verification?: VerificationItem | null
   stages?: StageEvent[]
   durationMs?: number | null
   active?: boolean
@@ -349,6 +438,8 @@ function AssistantMessageBody({
           </div>
         )}
 
+        {verification && <VerificationNotice verification={verification} />}
+
         {artifacts.length > 0 && (
           <div className="space-y-2">
             {artifacts.map((art) => (
@@ -365,6 +456,7 @@ export function SessionChatView({
   session,
   providersVersion = 0,
   initialResearchContext = null,
+  visualLabArtifactId = null,
   fullHeight = false,
   headerLeading,
   onOpenSettings,
@@ -390,11 +482,17 @@ export function SessionChatView({
     session.provider_id,
   )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
+  const [visualArtifactTarget, setVisualArtifactTarget] = useState<string>(
+    visualLabArtifactId ?? '',
+  )
+  const { artifacts: visualArtifacts, setArtifacts: setVisualArtifacts } =
+    useVisualArtifacts(session.subject_id, session.mode === 'visualize')
   const abortRef = useRef<AbortController | null>(null)
   const liveRef = useRef<LiveAssistantState | null>(null)
   const stopRequestedRef = useRef(false)
   const hasActiveRunRef = useRef(false)
   const autoResearchTriggeredRef = useRef<string | null>(null)
+  const visualTargetTouchedRef = useRef(false)
 
   const effectiveStatus = sessionStatus ?? session.status
 
@@ -415,6 +513,19 @@ export function SessionChatView({
   useEffect(() => {
     setSessionStatus(session.status)
   }, [session.id, session.status])
+
+  useEffect(() => {
+    setVisualArtifactTarget(visualLabArtifactId ?? '')
+    visualTargetTouchedRef.current = Boolean(visualLabArtifactId)
+  }, [session.id, visualLabArtifactId])
+
+  useEffect(() => {
+    if (session.mode !== 'visualize' || visualTargetTouchedRef.current) return
+    const latestArtifactId = latestArtifactIdFromTurns(turns)
+    if (latestArtifactId) {
+      setVisualArtifactTarget(latestArtifactId)
+    }
+  }, [turns, session.mode, session.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -470,6 +581,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -492,6 +604,7 @@ export function SessionChatView({
           thinking: prev?.thinking ?? '',
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          verification: prev?.verification ?? null,
           stages: prev?.stages ?? [],
           currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
@@ -507,6 +620,7 @@ export function SessionChatView({
           thinking: (prev?.thinking ?? '') + event.data.text,
           toolCalls: prev?.toolCalls ?? [],
           artifacts: prev?.artifacts ?? [],
+          verification: prev?.verification ?? null,
           stages: prev?.stages ?? [],
           currentStage: prev?.currentStage ?? null,
           providerId: prev?.providerId ?? turnProvider,
@@ -523,6 +637,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -552,6 +667,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -586,6 +702,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: [],
             currentStage: null,
             providerId: turnProvider,
@@ -600,6 +717,77 @@ export function SessionChatView({
             ],
           }
         })
+        if (session.mode === 'visualize' && event.data.artifact_id) {
+          const artifactId = event.data.artifact_id
+          setVisualArtifactTarget(artifactId)
+          setVisualArtifacts((prev) => {
+            const existing = prev.find((item) => item.artifact_id === artifactId)
+            const nextArtifact: VisualArtifactResponse = {
+              artifact_id: artifactId,
+              subject_id:
+                event.data.subject_id ?? existing?.subject_id ?? session.subject_id,
+              subtopic_id:
+                event.data.subtopic_id ?? existing?.subtopic_id ?? null,
+              title:
+                event.data.title ?? existing?.title ?? 'Visual Artifact',
+              description:
+                event.data.description ?? existing?.description ?? '',
+              html_content:
+                event.data.html_content ??
+                event.data.content ??
+                existing?.html_content ??
+                '',
+              css_content: event.data.css_content ?? existing?.css_content ?? '',
+              js_content: event.data.js_content ?? existing?.js_content ?? '',
+              shared_css_tokens_enabled:
+                event.data.shared_css_tokens_enabled ??
+                existing?.shared_css_tokens_enabled ??
+                true,
+              created_at: existing?.created_at ?? '',
+              updated_at: existing?.updated_at ?? '',
+            }
+            if (!existing) return [...prev, nextArtifact]
+            return prev.map((item) =>
+              item.artifact_id === artifactId ? nextArtifact : item,
+            )
+          })
+        }
+        return
+      }
+      if (event.type === 'verification') {
+        const verificationPayload: VerificationItem = {
+          status: event.data.status,
+          note: event.data.note,
+          pointer: event.data.pointer ?? null,
+          claim_id: event.data.claim_id ?? null,
+          source_ids: event.data.source_ids,
+          locator: event.data.locator,
+        }
+        const targetTurnId = event.data.turn_id
+        updateLive((prev) => {
+          if (!prev) return prev
+          if (prev.turnId && targetTurnId && prev.turnId !== targetTurnId) return prev
+          return {
+            ...prev,
+            turnId: prev.turnId || targetTurnId || '',
+            verification: verificationPayload,
+          }
+        })
+        if (targetTurnId) {
+          setTurns((prev) =>
+            prev.map((turn) =>
+              turn.id === targetTurnId
+                ? {
+                    ...turn,
+                    metadata: {
+                      ...turn.metadata,
+                      verification: verificationPayload,
+                    },
+                  }
+                : turn,
+            ),
+          )
+        }
         return
       }
       if (event.type === 'interrupt') {
@@ -613,8 +801,28 @@ export function SessionChatView({
       }
       if (event.type === 'final') {
         const finalTurn = event.data.turn
-        setTurns((prev) => [...prev.filter((t) => t.id !== finalTurn.id), finalTurn])
+        const liveVerification = liveRef.current?.verification
+        const mergedTurn =
+          liveVerification && !finalTurn.metadata?.verification
+            ? {
+                ...finalTurn,
+                metadata: { ...finalTurn.metadata, verification: liveVerification },
+              }
+            : finalTurn
+        setTurns((prev) => [
+          ...prev.filter((t) => t.id !== mergedTurn.id),
+          mergedTurn,
+        ])
         updateLive(() => null)
+        setStreaming(false)
+        setRunStartedAt(null)
+        return
+      }
+      if (event.type === 'done') {
+        setStreaming(false)
+        setRunStartedAt(null)
+        setStopping(false)
+        hasActiveRunRef.current = false
         return
       }
       if (event.type === 'error') {
@@ -624,7 +832,7 @@ export function SessionChatView({
         })
       }
     },
-    [updateLive],
+    [session.mode, session.subject_id, updateLive],
   )
 
   const commitLiveTurnIfNeeded = useCallback(
@@ -636,7 +844,8 @@ export function SessionChatView({
         !curr.content &&
         !curr.thinking &&
         curr.toolCalls.length === 0 &&
-        curr.artifacts.length === 0
+        curr.artifacts.length === 0 &&
+        !curr.verification
       ) {
         return
       }
@@ -661,6 +870,7 @@ export function SessionChatView({
             ...(aborted ? { aborted: true } : {}),
             ...(errorCode ? { error_code: errorCode } : {}),
             ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
+            ...(curr.verification ? { verification: curr.verification } : {}),
             ...(curr.stages.length > 0 ? { stages: curr.stages } : {}),
           },
           position: nextPos,
@@ -776,7 +986,7 @@ export function SessionChatView({
           },
           controller.signal,
         )
-        if (stopRequestedRef.current) {
+        if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
         const isIncomplete = result.aborted || Boolean(streamErrorCode)
@@ -801,7 +1011,7 @@ export function SessionChatView({
           })
         }
       } catch (err) {
-        if (stopRequestedRef.current) {
+        if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
         if (
@@ -894,6 +1104,7 @@ export function SessionChatView({
             thinking: '',
             toolCalls: [],
             artifacts: [],
+            verification: null,
             stages: activeRun.stages ?? [],
             currentStage: activeRun.current_stage ?? null,
             providerId: seededProvider,
@@ -968,6 +1179,9 @@ export function SessionChatView({
                     local_paths: initialResearchContext.localPaths ?? null,
                   }
                 : {}),
+              ...(session.mode === 'visualize'
+                ? { artifact_id: visualArtifactTarget || null }
+                : {}),
             },
             handlers,
             signal,
@@ -1001,6 +1215,7 @@ export function SessionChatView({
       effectiveModelId,
       initialResearchContext,
       onSessionUpdated,
+      visualArtifactTarget,
     ],
   )
 
@@ -1238,7 +1453,7 @@ export function SessionChatView({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold capitalize text-slate-900">
-                {session.mode} Chat
+                {session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`}
               </h3>
               {streaming ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
@@ -1277,6 +1492,18 @@ export function SessionChatView({
                   {t}
                 </span>
               ))}
+              {session.mode === 'visualize' && (
+                <VisualArtifactSelect
+                  ariaLabel="Visual Lab active artifact"
+                  artifactId={visualArtifactTarget}
+                  artifacts={visualArtifacts}
+                  onChange={(artifactId) => {
+                    visualTargetTouchedRef.current = true
+                    setVisualArtifactTarget(artifactId)
+                  }}
+                  className="max-w-full rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-900 ring-1 ring-sky-200 focus:border-sky-500 focus:outline-none"
+                />
+              )}
             </div>
           </div>
         </div>
@@ -1319,6 +1546,7 @@ export function SessionChatView({
                 thinking={turn.thinking}
                 toolCalls={readToolCalls(turn.tool_calls)}
                 artifacts={readArtifacts(turn.metadata)}
+                verification={readVerification(turn.metadata)}
                 stages={readStages(turn.metadata)}
                 durationMs={readDurationMs(turn.metadata)}
                 providerId={turn.provider_id}
@@ -1344,13 +1572,15 @@ export function SessionChatView({
             (live.content ||
               live.thinking ||
               live.toolCalls.length > 0 ||
-              live.artifacts.length > 0))) && (
+              live.artifacts.length > 0 ||
+              Boolean(live.verification)))) && (
           <AssistantMessageBody
             subjectId={session.subject_id}
             content={live?.content ?? ''}
             thinking={live?.thinking || null}
             toolCalls={live?.toolCalls ?? []}
             artifacts={live?.artifacts ?? []}
+            verification={live?.verification ?? null}
             stages={live?.stages ?? []}
             currentStage={live?.currentStage ?? null}
             startedAt={runStartedAt}

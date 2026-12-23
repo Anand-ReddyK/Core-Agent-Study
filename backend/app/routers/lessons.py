@@ -1,0 +1,76 @@
+"""REST endpoints for Lesson Page retrieval, manual refresh, and static HTML export."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from pathlib import Path
+import re
+
+from fastapi import APIRouter, Depends, Response
+
+from app.db import connect_db
+from app.domain.lesson_pages import (
+    REASON_MANUAL_REFRESH,
+    REASON_ON_DEMAND,
+    build_lesson_page,
+    ensure_lesson_page,
+    generate_and_save_lesson_page,
+    get_lesson_page,
+    render_lesson_page_html,
+)
+from app.routers.common import get_db_path
+from app.schemas import LessonPageResponse
+
+router = APIRouter(prefix="/api/lessons", tags=["lessons"])
+
+
+def _export_filename(subtopic_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", subtopic_id).strip("-") or "lesson"
+    return f"lesson-{safe}.html"
+
+
+@router.get("/{subtopic_id}", response_model=LessonPageResponse)
+def get_lesson_page_route(
+    subtopic_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict:
+    with closing(connect_db(db_path)) as con:
+        return ensure_lesson_page(con, subtopic_id)
+
+
+@router.post("/{subtopic_id}/refresh", response_model=LessonPageResponse)
+def refresh_lesson_page_route(
+    subtopic_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict:
+    with closing(connect_db(db_path)) as con:
+        return generate_and_save_lesson_page(
+            con,
+            subtopic_id,
+            generated_reason=REASON_MANUAL_REFRESH,
+        )
+
+
+@router.get("/{subtopic_id}/export")
+def export_lesson_page_route(
+    subtopic_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> Response:
+    with closing(connect_db(db_path)) as con:
+        page = get_lesson_page(con, subtopic_id)
+        if page is None:
+            page = build_lesson_page(
+                con,
+                subtopic_id,
+                generated_reason=REASON_ON_DEMAND,
+            )
+    html = render_lesson_page_html(page)
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{_export_filename(subtopic_id)}"'
+            )
+        },
+    )

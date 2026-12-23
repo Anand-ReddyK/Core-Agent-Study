@@ -56,6 +56,7 @@ def _build_revise_system_prompt(
         "- Start by targeting struggles and weak areas surfaced in recent **Session Summaries** and open **Misconceptions**.\n"
         "- Use active recall first: weave in due flashcards and short retrieval prompts grounded in the loaded **Knowledge Pack** and notes.\n"
         "- Persist any refined analogies via `save_teaching_anchor`, concise note updates via `upsert_note`, new cards via `create_flashcard`, and key terms via `add_glossary_term`.\n"
+        "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
         "## Deterministic Topic Context\n"
@@ -70,7 +71,7 @@ def build_revise_graph(
     model_resolver: ModelResolver | None = None,
 ) -> CompiledStateGraph:
     """Compile the anchor-continuity `revise` LangGraph agent."""
-    tools = build_study_tools(db_path)
+    tools = build_study_tools(db_path, model_resolver=model_resolver)
 
     async def call_model(state: ReviseState) -> dict[str, Any]:
         if model_resolver is None:

@@ -16,6 +16,7 @@ import { HomeHub } from './components/HomeHub'
 import { SettingsModal } from './components/SettingsModal'
 import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
+import { VisualArtifactStandaloneView } from './components/VisualArtifactStandaloneView'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
 import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
@@ -274,6 +275,10 @@ export default function App() {
             await Promise.all([loadAllCards(), loadSubjects()])
           }}
         />
+      )}
+
+      {route.view === 'artifact' && (
+        <VisualArtifactStandaloneView artifactId={route.artifactId} />
       )}
 
       {route.view === 'subject' &&

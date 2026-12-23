@@ -38,6 +38,7 @@ import type {
   GlossaryTermResponse,
   GlossaryTermUpdate,
   HealthResponse,
+  LessonPageResponse,
   NoteResponse,
   NoteUpsert,
   SessionCreate,
@@ -57,6 +58,9 @@ import type {
   TopicCreate,
   TopicNode,
   TopicUpdate,
+  VisualArtifactCreate,
+  VisualArtifactResponse,
+  VisualArtifactUpdate,
 } from './types'
 
 export class ApiError extends Error {
@@ -398,6 +402,86 @@ export const api = {
     },
   },
 
+  visualArtifacts: {
+    list(
+      subjectId: string,
+      params: { subtopic_id?: string; q?: string } = {},
+      signal?: AbortSignal,
+    ): Promise<VisualArtifactResponse[]> {
+      const search = new URLSearchParams()
+      if (params.subtopic_id) search.set('subtopic_id', params.subtopic_id)
+      if (params.q && params.q.trim()) search.set('q', params.q.trim())
+      const qs = search.toString()
+      return request<VisualArtifactResponse[]>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts${qs ? `?${qs}` : ''}`,
+        { signal },
+      )
+    },
+    get(artifactId: string, signal?: AbortSignal): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/visual-artifacts/${enc(artifactId)}`,
+        { signal },
+      )
+    },
+    create(
+      subjectId: string,
+      payload: VisualArtifactCreate,
+    ): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    update(
+      subjectId: string,
+      artifactId: string,
+      payload: VisualArtifactUpdate,
+    ): Promise<VisualArtifactResponse> {
+      return request<VisualArtifactResponse>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts/${enc(artifactId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, artifactId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/visual-artifacts/${enc(artifactId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
+    },
+  },
+
+  lessons: {
+    get(subtopicId: string, signal?: AbortSignal): Promise<LessonPageResponse> {
+      return request<LessonPageResponse>(
+        `/api/lessons/${enc(subtopicId)}`,
+        { signal },
+      )
+    },
+    refresh(subtopicId: string): Promise<LessonPageResponse> {
+      return request<LessonPageResponse>(
+        `/api/lessons/${enc(subtopicId)}/refresh`,
+        { method: 'POST' },
+      )
+    },
+    async exportHtml(subtopicId: string): Promise<string> {
+      const response = await fetch(
+        `/api/lessons/${enc(subtopicId)}/export`,
+      )
+      if (!response.ok) {
+        throw await parseApiError(response)
+      }
+      return response.text()
+    },
+  },
+
   sources: {
     list(subjectId: string, signal?: AbortSignal): Promise<SourceResponse[]> {
       return request<SourceResponse[]>(`/api/subjects/${enc(subjectId)}/sources`, { signal })
@@ -466,8 +550,20 @@ export const api = {
         method: 'POST',
       })
     },
-    close(sessionId: string): Promise<SessionResponse & { session_summary?: SessionSummaryOut | null }> {
-      return request<SessionResponse & { session_summary?: SessionSummaryOut | null }>(
+    close(
+      sessionId: string,
+    ): Promise<
+      SessionResponse & {
+        session_summary?: SessionSummaryOut | null
+        lesson_pages?: LessonPageResponse[]
+      }
+    > {
+      return request<
+        SessionResponse & {
+          session_summary?: SessionSummaryOut | null
+          lesson_pages?: LessonPageResponse[]
+        }
+      >(
         `/api/sessions/${enc(sessionId)}/close`,
         {
           method: 'POST',

@@ -9,6 +9,7 @@ import sqlite3
 from typing import Annotated, Any
 import uuid
 
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
@@ -16,8 +17,15 @@ from langgraph.types import interrupt
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
 from app.domain.topic_context import load_topic_context
+from app.domain.visual_artifacts import (
+    create_visual_artifact,
+    get_visual_artifact as fetch_visual_artifact,
+    update_visual_artifact,
+)
 from app.errors import ApiProblem
 from app.routers.common import canonical_term_key, replace_list_rows
+
+VISUALIZE_SESSION_SUFFIX = ":visualize"
 
 
 def format_milestone_lines(milestones: list[Any]) -> str:
@@ -214,7 +222,271 @@ def _resolve_optional_session_id(
     return str(row["id"]) if row is not None else None
 
 
-def build_study_tools(db_path: Path) -> list[Any]:
+def _visual_artifact_payload(
+    artifact: dict[str, Any],
+    *,
+    action: str,
+) -> dict[str, Any]:
+    """Build the canonical single-copy Visual Artifact tool/SSE payload."""
+    return {
+        "__artifact__": True,
+        "artifact_id": artifact["artifact_id"],
+        "title": artifact["title"],
+        "kind": "visual_artifact",
+        "description": artifact["description"],
+        "html_content": artifact["html_content"],
+        "css_content": artifact["css_content"],
+        "js_content": artifact["js_content"],
+        "shared_css_tokens_enabled": artifact["shared_css_tokens_enabled"],
+        "subject_id": artifact["subject_id"],
+        "subtopic_id": artifact["subtopic_id"],
+        "entity_type": "visual_artifact",
+        "action": action,
+    }
+
+
+def _default_visual_subtopic(state: dict[str, Any]) -> str | None:
+    targets = state.get("target_subtopic_ids") or []
+    if isinstance(targets, list):
+        for target in targets:
+            cleaned = str(target).strip()
+            if cleaned:
+                return cleaned
+    return None
+
+
+def build_visualize_tools(db_path: Path) -> list[Any]:
+    """Create LangGraph tools that persist and embed self-contained Visual Artifacts."""
+
+    @tool
+    def generate_visual_artifact(
+        title: str,
+        description: str,
+        html_content: str,
+        css_content: str = "",
+        js_content: str = "",
+        shared_css_tokens_enabled: bool = True,
+        subtopic_id: str | None = None,
+        artifact_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create or update a self-contained Visual Artifact (HTML/CSS/JS) for the active subject.
+
+        Provide a concise title and description plus complete HTML, CSS, and JS content that
+        runs offline inside a sandboxed iframe (no external scripts, stylesheets, fonts, or
+        network calls). Pass an existing artifact_id to update that artifact in place. Pass
+        subtopic_id explicitly when multiple target subtopics are active.
+        """
+        clean_artifact_id = (artifact_id or "").strip() or None
+        requested_subtopic = (subtopic_id or "").strip() or None
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            try:
+                if clean_artifact_id is not None:
+                    existing = fetch_visual_artifact(
+                        con, clean_artifact_id, subject_id=subject_id
+                    )
+                    if existing is None:
+                        return json.dumps(
+                            {
+                                "error": (
+                                    f"Visual artifact '{clean_artifact_id}' not found "
+                                    f"in subject '{subject_id}'."
+                                )
+                            }
+                        )
+                    updates: dict[str, Any] = {
+                        "title": title,
+                        "description": description,
+                        "html_content": html_content,
+                        "css_content": css_content,
+                        "js_content": js_content,
+                        "shared_css_tokens_enabled": shared_css_tokens_enabled,
+                    }
+                    if requested_subtopic is not None:
+                        updates["subtopic_id"] = requested_subtopic
+                    elif existing.get("subtopic_id") is None:
+                        fallback_subtopic = _default_visual_subtopic(state)
+                        if fallback_subtopic:
+                            updates["subtopic_id"] = fallback_subtopic
+                    artifact = update_visual_artifact(
+                        con, clean_artifact_id, subject_id, updates
+                    )
+                    assert artifact is not None
+                    action = "updated"
+                else:
+                    resolved_subtopic = requested_subtopic or _default_visual_subtopic(state)
+                    if not resolved_subtopic:
+                        return json.dumps(
+                            {
+                                "error": (
+                                    "subtopic_id is required to create a Visual Artifact "
+                                    "when the session has no active target subtopic."
+                                )
+                            }
+                        )
+                    artifact = create_visual_artifact(
+                        con,
+                        subject_id,
+                        title=title,
+                        description=description,
+                        subtopic_id=resolved_subtopic,
+                        html_content=html_content,
+                        css_content=css_content,
+                        js_content=js_content,
+                        shared_css_tokens_enabled=shared_css_tokens_enabled,
+                    )
+                    action = "created"
+            except ValueError as exc:
+                return json.dumps({"error": str(exc)})
+        return json.dumps(
+            _visual_artifact_payload(artifact, action=action),
+            ensure_ascii=False,
+        )
+
+    @tool
+    def reference_visual_artifact(
+        artifact_id: str,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Embed an existing Visual Artifact by ID inline in the current session."""
+        clean_id = (artifact_id or "").strip()
+        if not clean_id:
+            return json.dumps({"error": "artifact_id is required."})
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            existing = fetch_visual_artifact(con, clean_id, subject_id=subject_id)
+            if existing is None:
+                return json.dumps(
+                    {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
+                )
+        return json.dumps(
+            _visual_artifact_payload(existing, action="referenced"),
+            ensure_ascii=False,
+        )
+
+    @tool
+    def get_visual_artifact(
+        artifact_id: str,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Read the current content of an existing Visual Artifact before updating it."""
+        clean_id = (artifact_id or "").strip()
+        if not clean_id:
+            return json.dumps({"error": "artifact_id is required."})
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps({"error": "No active subject_id available."})
+            existing = fetch_visual_artifact(con, clean_id, subject_id=subject_id)
+            if existing is None:
+                return json.dumps(
+                    {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
+                )
+        return json.dumps(existing, ensure_ascii=False)
+
+    return [generate_visual_artifact, reference_visual_artifact, get_visual_artifact]
+
+
+def build_visualize_agent_tool(db_path: Path, model_resolver: Any) -> Any:
+    """Create a tool that invokes the dedicated `visualize` LangGraph agent as a sub-agent."""
+
+    @tool
+    async def visualize(
+        concept: str,
+        artifact_id: str | None = None,
+        subtopic_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Invoke the dedicated `visualize` agent to create or update a Visual Artifact.
+
+        Provide a concise prompt describing the diagram, animation, or simulation to create
+        or how to revise the existing artifact. Pass `artifact_id` to update an existing
+        Visual Artifact in place, and `subtopic_id` when more than one target subtopic is active.
+        """
+        clean_concept = (concept or "").strip()
+        if not clean_concept:
+            return json.dumps({"error": "concept is required."})
+        provider_id = str(state.get("provider_id") or "").strip()
+        model_id = str(state.get("model_id") or "").strip()
+        if not provider_id or not model_id:
+            return json.dumps({"error": "Provider and model are required to run visualize."})
+        session_id = str(state.get("session_id") or "").strip()
+        subject_id = str(state.get("subject_id") or "").strip()
+        targets = [
+            str(item).strip()
+            for item in (state.get("target_subtopic_ids") or [])
+            if str(item).strip()
+        ]
+        requested_subtopic = (subtopic_id or "").strip()
+        if requested_subtopic:
+            targets = [requested_subtopic]
+        requested_artifact_id = (artifact_id or "").strip() or None
+        visual_session_id = (
+            f"{session_id}{VISUALIZE_SESSION_SUFFIX}" if session_id else "visualize"
+        )
+
+        from app.runtime.visualize_graph import build_visualize_graph
+
+        graph = build_visualize_graph(
+            None,
+            db_path=db_path,
+            model_resolver=model_resolver,
+        )
+        visual_input: dict[str, Any] = {
+            "messages": [HumanMessage(content=clean_concept)],
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "session_id": visual_session_id,
+            "subject_id": subject_id,
+            "target_subtopic_ids": targets,
+            "artifact_id": requested_artifact_id,
+        }
+        result_state = await graph.ainvoke(visual_input)
+        messages = list(result_state.get("messages") or [])
+        for message in reversed(messages):
+            if not isinstance(message, ToolMessage):
+                continue
+            content = message.content
+            if not isinstance(content, str):
+                continue
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(payload, dict)
+                and payload.get("artifact_id")
+                and payload.get("kind") == "visual_artifact"
+                and "html_content" in payload
+            ):
+                return json.dumps(payload, ensure_ascii=False)
+        reply = ""
+        for message in reversed(messages):
+            if getattr(message, "type", None) == "ai":
+                reply = str(getattr(message, "content", "") or "").strip()
+                if reply:
+                    break
+        return json.dumps(
+            {
+                "error": "The visualize agent did not produce a Visual Artifact.",
+                "reply": reply,
+            },
+            ensure_ascii=False,
+        )
+
+    return visualize
+
+
+def build_study_tools(
+    db_path: Path,
+    *,
+    model_resolver: Any | None = None,
+) -> list[Any]:
     """Create direct-Python LangGraph study tools bound to db_path."""
 
     @tool
@@ -626,6 +898,15 @@ def build_study_tools(db_path: Path) -> list[Any]:
             state=state,
         )
 
+    visualize_tools = {tool.name: tool for tool in build_visualize_tools(db_path)}
+    if model_resolver is not None:
+        visualization_tools = [
+            visualize_tools["reference_visual_artifact"],
+            build_visualize_agent_tool(db_path, model_resolver),
+        ]
+    else:
+        visualization_tools = list(visualize_tools.values())
+
     return [
         get_topic_context,
         save_teaching_anchor,
@@ -633,4 +914,5 @@ def build_study_tools(db_path: Path) -> list[Any]:
         create_flashcard,
         add_glossary_term,
         record_assessment,
+        *visualization_tools,
     ]

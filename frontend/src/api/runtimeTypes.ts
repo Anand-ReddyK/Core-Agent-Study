@@ -463,7 +463,17 @@ export interface ToolCallSummary {
   undone_message?: string | null
 }
 
-export interface ArtifactItem {
+export interface VisualArtifactPayloadFields {
+  description?: string
+  html_content?: string
+  css_content?: string
+  js_content?: string
+  shared_css_tokens_enabled?: boolean
+  subject_id?: string
+  subtopic_id?: string | null
+}
+
+export interface ArtifactItem extends VisualArtifactPayloadFields {
   artifact_id: string
   title: string | null
   kind: string
@@ -511,6 +521,7 @@ export interface ChatStreamRequest {
   topic_id?: string | null
   subtopic_ids?: string[] | null
   local_paths?: string[] | null
+  artifact_id?: string | null
   resume_checkpoint?: boolean
 }
 
@@ -546,11 +557,26 @@ export interface ChatToolEndEventData {
   turn_id: string
 }
 
-export interface ChatArtifactEventData {
+export type VerificationStatus = 'verified' | 'caution' | 'correction_needed'
+
+export interface VerificationItem {
+  status: VerificationStatus
+  note: string
+  pointer?: string | null
+  claim_id?: string | null
+  source_ids?: string[]
+  locator?: unknown
+}
+
+export interface ChatArtifactEventData extends VisualArtifactPayloadFields {
   artifact_id: string
   title: string | null
   kind: string
   content: string
+  turn_id: string
+}
+
+export interface ChatVerificationEventData extends VerificationItem {
   turn_id: string
 }
 
@@ -589,6 +615,7 @@ export type ChatStreamEvent =
   | { type: 'tool:start'; data: ChatToolStartEventData }
   | { type: 'tool:end'; data: ChatToolEndEventData }
   | { type: 'artifact'; data: ChatArtifactEventData }
+  | { type: 'verification'; data: ChatVerificationEventData }
   | { type: 'interrupt'; data: ChatInterruptEventData }
   | { type: 'final'; data: ChatFinalEventData }
   | { type: 'done'; data: ChatDoneEventData }

@@ -1,6 +1,7 @@
 """REST endpoints for deterministic study session lifecycle management."""
 
 from contextlib import closing
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -8,8 +9,9 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import (
     ACTIVE_SEGMENT_KEY,
     connect_db,
@@ -18,6 +20,7 @@ from app.db import (
     utc_now_iso,
 )
 from app.domain.knowledge_packs import check_learn_readiness
+from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
 from app.routers.common import (
     build_request_graph,
@@ -39,9 +42,12 @@ from app.schemas import (
     SessionTurnOut,
     SessionTurnsResponse,
     SessionUpdate,
+    LessonPageResponse,
 )
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+logger = logging.getLogger(__name__)
 
 
 class ToolCallStateUpdate(BaseModel):
@@ -575,6 +581,7 @@ def resume_session(session_id: str, db_path: Path = Depends(get_db_path)) -> Ses
 
 class SessionCloseResponse(SessionResponse):
     session_summary: dict[str, Any] | None = None
+    lesson_pages: list[LessonPageResponse] = Field(default_factory=list)
 
 
 @router.post("/{session_id}/close", response_model=SessionCloseResponse)
@@ -600,4 +607,28 @@ async def close_session(
             row = _fetch_session_row(con, session_id)
             if row is not None:
                 closed = _row_to_session(row)
-    return SessionCloseResponse(**closed.model_dump(), session_summary=summary)
+    lesson_pages: list[dict[str, Any]] = []
+    if summary is not None or closed.turn_count > 0:
+        settings = getattr(request.app.state, "settings", None)
+        default_threshold = float(
+            getattr(settings, "lesson_page_threshold", DEFAULT_LESSON_PAGE_THRESHOLD)
+            if settings is not None
+            else DEFAULT_LESSON_PAGE_THRESHOLD
+        )
+        try:
+            lesson_pages = auto_generate_low_score_lessons(
+                db_path,
+                session_id,
+                default_threshold=default_threshold,
+            )
+        except Exception:
+            logger.warning(
+                "Lesson Page auto-generation failed on close for session %s",
+                session_id,
+                exc_info=True,
+            )
+    return SessionCloseResponse(
+        **closed.model_dump(),
+        session_summary=summary,
+        lesson_pages=[LessonPageResponse(**page) for page in lesson_pages],
+    )

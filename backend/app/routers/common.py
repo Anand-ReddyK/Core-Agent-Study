@@ -172,6 +172,15 @@ def build_request_graph(
             db_path=resolved_db,
             model_resolver=model_resolver,
         )
+    if mode == "visualize":
+        from app.runtime.visualize_graph import build_visualize_graph
+
+        resolved_db = db_path or get_db_path(request)
+        return build_visualize_graph(
+            checkpointer,
+            db_path=resolved_db,
+            model_resolver=model_resolver,
+        )
     tools = getattr(request.app.state, "chat_tools", None) or []
     return build_chat_graph(checkpointer, model_resolver=model_resolver, tools=tools)
 

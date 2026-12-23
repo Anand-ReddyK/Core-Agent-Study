@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   BookOpen,
+  FileCode2,
   FlaskConical,
   MessageSquare,
   PanelLeftClose,
@@ -17,11 +18,18 @@ import type {
   ResearchBatchContext,
   SessionSummaryOut,
 } from '../api/runtimeTypes'
-import type { SessionResponse, SubjectResponse } from '../api/types'
+import type {
+  LessonPageResponse,
+  SessionResponse,
+  SubjectResponse,
+} from '../api/types'
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
+import { navigate } from '../lib/router'
+import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
 import { SessionChatView } from './SessionChatView'
+import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 function ModeAvatar({ mode }: { mode: string }) {
@@ -44,6 +52,13 @@ function ModeAvatar({ mode }: { mode: string }) {
     return (
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
         <RefreshCw className="h-4 w-4" />
+      </span>
+    )
+  }
+  if (m === 'visualize') {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700">
+        <FileCode2 className="h-4 w-4" />
       </span>
     )
   }
@@ -99,7 +114,19 @@ export function SessionsTab({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
+  const [closedLessonPages, setClosedLessonPages] = useState<LessonPageResponse[]>([])
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+  const [visualArtifactQuery, setVisualArtifactQuery] = useState('')
+  const [visualArtifactId, setVisualArtifactId] = useState('')
+  const [visualArtifactBySession, setVisualArtifactBySession] = useState<
+    Record<string, string | null>
+  >({})
+  const { artifacts: visualArtifacts } = useVisualArtifacts(
+    subject.id,
+    mode === 'visualize',
+    visualArtifactQuery,
+    (err) => setError(getErrorMessage(err)),
+  )
 
   useEffect(() => {
     if (focusSessionId) {
@@ -120,6 +147,11 @@ export function SessionsTab({
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault()
+    const targets = splitCommaList(targetsText)
+    if (mode === 'visualize' && targets.length === 0) {
+      setError('Select at least one target subtopic before starting Visual Lab.')
+      return
+    }
     setBusy(true)
     setError(null)
     setBlockedReadiness(null)
@@ -127,8 +159,12 @@ export function SessionsTab({
       const created = await api.sessions.create({
         subject_id: subject.id,
         mode: mode.trim() || 'study',
-        targets: splitCommaList(targetsText),
+        targets,
       })
+      setVisualArtifactBySession((prev) => ({
+        ...prev,
+        [created.id]: mode === 'visualize' && visualArtifactId ? visualArtifactId : null,
+      }))
       setTargetsText('')
       setSelectedSessionId(created.id)
       await onRefresh()
@@ -150,6 +186,7 @@ export function SessionsTab({
     setBusy(true)
     setError(null)
     setClosedSummary(null)
+    setClosedLessonPages([])
     try {
       if (action === 'pause') await api.sessions.pause(sessionId)
       else if (action === 'resume') await api.sessions.resume(sessionId)
@@ -157,6 +194,9 @@ export function SessionsTab({
         const closed = await api.sessions.close(sessionId)
         if (closed.session_summary) {
           setClosedSummary(closed.session_summary)
+        }
+        if (closed.lesson_pages && closed.lesson_pages.length > 0) {
+          setClosedLessonPages(closed.lesson_pages)
         }
       }
       await onRefresh()
@@ -178,6 +218,32 @@ export function SessionsTab({
           tone="success"
           message={`Session closed — ${closedSummary.summary_text}`}
           onDismiss={() => setClosedSummary(null)}
+        />
+      )}
+
+      {closedLessonPages.length > 0 && (
+        <FeedbackBanner
+          tone="info"
+          message={`Lesson Page generated for ${
+            closedLessonPages[0].subtopic_title || closedLessonPages[0].subtopic_id
+          }.`}
+          action={
+            <button
+              type="button"
+              onClick={() =>
+                navigate({
+                  view: 'subject',
+                  subjectId: subject.id,
+                  tab: 'lessons',
+                  subtopicId: closedLessonPages[0].subtopic_id,
+                })
+              }
+              className="rounded-md border border-sky-200 bg-white px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-50"
+            >
+              View Lesson Page
+            </button>
+          }
+          onDismiss={() => setClosedLessonPages([])}
         />
       )}
 
@@ -237,10 +303,14 @@ export function SessionsTab({
                   <option value="revise">revise</option>
                   <option value="interview">interview</option>
                   <option value="study">study</option>
+                  <option value="visualize">visualize (Visual Lab)</option>
                 </select>
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (mode === 'visualize' && splitCommaList(targetsText).length === 0)
+                  }
                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -251,9 +321,42 @@ export function SessionsTab({
                 type="text"
                 value={targetsText}
                 onChange={(e) => setTargetsText(e.target.value)}
-                placeholder="Targets (comma-separated)"
+                placeholder={
+                  mode === 'visualize'
+                    ? 'Targets (comma-separated, required)'
+                    : 'Targets (comma-separated)'
+                }
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
+              {mode === 'visualize' && (
+                <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50/60 p-2">
+                  <label
+                    htmlFor="visual-lab-artifact-select"
+                    className="block text-[10px] font-semibold uppercase tracking-wide text-sky-800"
+                  >
+                    Visual Lab
+                  </label>
+                  <input
+                    type="search"
+                    aria-label="Search visual artifacts"
+                    placeholder="Search title or description"
+                    value={visualArtifactQuery}
+                    onChange={(e) => setVisualArtifactQuery(e.target.value)}
+                    className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
+                  />
+                  <VisualArtifactSelect
+                    id="visual-lab-artifact-select"
+                    ariaLabel="Visual Lab artifact to update"
+                    artifactId={visualArtifactId}
+                    artifacts={visualArtifacts}
+                    onChange={setVisualArtifactId}
+                    className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none"
+                  />
+                  <p className="text-[10px] text-sky-900/80">
+                    Generate a new interactive Visual Artifact or iterate on an existing one.
+                  </p>
+                </div>
+              )}
             </form>
 
             {/* Scrollable Session Chats List */}
@@ -405,6 +508,11 @@ export function SessionsTab({
               }
               providersVersion={providersVersion}
               initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
+              visualLabArtifactId={
+                selectedSession.mode === 'visualize'
+                  ? visualArtifactBySession[selectedSession.id] ?? null
+                  : null
+              }
               onOpenSettings={onOpenSettings}
               onSessionUpdated={onSessionUpdated}
               onRefreshSessions={onRefreshSessions ?? onRefresh}
