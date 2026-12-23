@@ -35,6 +35,7 @@ import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
+import { VisualArtifactFrame } from './VisualArtifactFrame'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SessionChatViewProps {
@@ -115,6 +116,10 @@ function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
   }))
 }
 
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
 function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
   const raw = metadata.artifacts
   if (!Array.isArray(raw)) return []
@@ -125,6 +130,19 @@ function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
       title: typeof item.title === 'string' ? item.title : null,
       kind: typeof item.kind === 'string' ? item.kind : 'markdown',
       content: typeof item.content === 'string' ? item.content : '',
+      description: optionalString(item.description),
+      html_content: optionalString(item.html_content),
+      css_content: optionalString(item.css_content),
+      js_content: optionalString(item.js_content),
+      shared_css_tokens_enabled:
+        typeof item.shared_css_tokens_enabled === 'boolean'
+          ? item.shared_css_tokens_enabled
+          : undefined,
+      subject_id: optionalString(item.subject_id),
+      subtopic_id:
+        typeof item.subtopic_id === 'string' || item.subtopic_id === null
+          ? item.subtopic_id
+          : undefined,
     }))
 }
 
@@ -222,6 +240,8 @@ function ToolCallCard({
 }
 
 function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
+  const isVisual =
+    artifact.kind === 'visual_artifact' || typeof artifact.html_content === 'string'
   return (
     <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -233,13 +253,30 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
           {artifact.kind}
         </span>
       </div>
-      <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
-        {artifact.kind === 'markdown' ? (
-          <ReactMarkdown>{artifact.content}</ReactMarkdown>
-        ) : (
-          <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
-        )}
-      </div>
+      {artifact.description && (
+        <p className="mb-2 text-[11px] text-indigo-900/70">{artifact.description}</p>
+      )}
+      {isVisual ? (
+        <VisualArtifactFrame
+          artifact={{
+            artifact_id: artifact.artifact_id,
+            title: artifact.title,
+            description: artifact.description,
+            html_content: artifact.html_content ?? artifact.content ?? '',
+            css_content: artifact.css_content,
+            js_content: artifact.js_content,
+            shared_css_tokens_enabled: artifact.shared_css_tokens_enabled,
+          }}
+        />
+      ) : (
+        <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
+          {artifact.kind === 'markdown' ? (
+            <ReactMarkdown>{artifact.content}</ReactMarkdown>
+          ) : (
+            <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
+          )}
+        </div>
+      )}
     </div>
   )
 }

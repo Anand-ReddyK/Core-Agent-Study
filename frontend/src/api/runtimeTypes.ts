@@ -463,7 +463,17 @@ export interface ToolCallSummary {
   undone_message?: string | null
 }
 
-export interface ArtifactItem {
+export interface VisualArtifactPayloadFields {
+  description?: string
+  html_content?: string
+  css_content?: string
+  js_content?: string
+  shared_css_tokens_enabled?: boolean
+  subject_id?: string
+  subtopic_id?: string | null
+}
+
+export interface ArtifactItem extends VisualArtifactPayloadFields {
   artifact_id: string
   title: string | null
   kind: string
@@ -546,7 +556,7 @@ export interface ChatToolEndEventData {
   turn_id: string
 }
 
-export interface ChatArtifactEventData {
+export interface ChatArtifactEventData extends VisualArtifactPayloadFields {
   artifact_id: string
   title: string | null
   kind: string

@@ -314,6 +314,70 @@ class NoteResponse(BaseModel):
     updated_at: str
 
 
+# --- Visual Artifacts ---
+
+class VisualArtifactCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    subtopic_id: str | None = None
+    html_content: str = Field(min_length=1)
+    css_content: str = ""
+    js_content: str = ""
+    shared_css_tokens_enabled: bool = True
+
+    @field_validator("title", "html_content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class VisualArtifactUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    subtopic_id: str | None = None
+    html_content: str | None = Field(default=None, min_length=1)
+    css_content: str | None = None
+    js_content: str | None = None
+    shared_css_tokens_enabled: bool | None = None
+
+    @field_validator("title", "html_content")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "VisualArtifactUpdate":
+        return _reject_explicit_nulls(
+            self,
+            (
+                "title",
+                "description",
+                "html_content",
+                "css_content",
+                "js_content",
+                "shared_css_tokens_enabled",
+            ),
+        )
+
+
+class VisualArtifactResponse(BaseModel):
+    artifact_id: str
+    subject_id: str
+    subtopic_id: str | None = None
+    title: str
+    description: str
+    html_content: str
+    css_content: str
+    js_content: str
+    shared_css_tokens_enabled: bool
+    created_at: str
+    updated_at: str
+
+
 # --- Flashcards & SRS ---
 
 class FlashcardCreate(BaseModel):
