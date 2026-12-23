@@ -25,6 +25,7 @@ import {
   type StageEvent,
   type ToolCallSummary,
   type VerificationItem,
+  type VerificationStatus,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
@@ -194,12 +195,55 @@ function readStages(metadata: Record<string, unknown>): StageEvent[] {
     }))
 }
 
+const VERIFICATION_RUNNING_NOTE = 'Verifying this reply against the active Knowledge Pack…'
+
+function isVerificationStatus(value: unknown): value is VerificationStatus {
+  return (
+    value === 'running' ||
+    value === 'verified' ||
+    value === 'caution' ||
+    value === 'correction_needed' ||
+    value === 'unavailable'
+  )
+}
+
+function markVerificationStage(
+  stages: StageEvent[],
+  verification: VerificationItem,
+): StageEvent[] {
+  const status =
+    verification.status === 'running'
+      ? 'running'
+      : verification.status === 'unavailable'
+        ? 'error'
+        : 'done'
+  const detail =
+    verification.note || verification.error_code || undefined
+  return stages.map((stage) =>
+    stage.stage === 'verification'
+      ? { ...stage, status, detail: detail ?? stage.detail }
+      : stage,
+  )
+}
+
+function runningVerificationFromStages(stages: StageEvent[]): VerificationItem | null {
+  const running = [...stages]
+    .reverse()
+    .find((stage) => stage.stage === 'verification' && stage.status === 'running')
+  if (!running) return null
+  return {
+    status: 'running',
+    note: running.detail || VERIFICATION_RUNNING_NOTE,
+    error_code: null,
+  }
+}
+
 function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
   const raw = metadata.verification
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
   const status = item.status
-  if (status !== 'verified' && status !== 'caution' && status !== 'correction_needed') {
+  if (!isVerificationStatus(status)) {
     return null
   }
   const sourceIds = Array.isArray(item.source_ids)
@@ -214,11 +258,14 @@ function readVerification(metadata: Record<string, unknown>): VerificationItem |
         ? item.note
         : typeof item.message === 'string'
           ? item.message
-          : '',
+          : status === 'running'
+            ? VERIFICATION_RUNNING_NOTE
+            : '',
     pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
     claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
     source_ids: sourceIds,
     locator: item.locator ?? null,
+    error_code: typeof item.error_code === 'string' ? item.error_code : null,
   }
 }
 
@@ -593,6 +640,15 @@ export function SessionChatView({
             turnId: base.turnId || event.data.turn_id || '',
             stages: upsertStageEvent(base.stages, event.data),
             currentStage: event.data,
+            verification:
+              event.data.stage === 'verification' &&
+              event.data.status === 'running' &&
+              !base.verification
+                ? {
+                    status: 'running',
+                    note: event.data.detail || VERIFICATION_RUNNING_NOTE,
+                  }
+                : base.verification,
           }
         })
         return
@@ -762,6 +818,7 @@ export function SessionChatView({
           claim_id: event.data.claim_id ?? null,
           source_ids: event.data.source_ids,
           locator: event.data.locator,
+          error_code: event.data.error_code ?? null,
         }
         const targetTurnId = event.data.turn_id
         updateLive((prev) => {
@@ -771,6 +828,7 @@ export function SessionChatView({
             ...prev,
             turnId: prev.turnId || targetTurnId || '',
             verification: verificationPayload,
+            stages: markVerificationStage(prev.stages, verificationPayload),
           }
         })
         if (targetTurnId) {
@@ -782,6 +840,14 @@ export function SessionChatView({
                     metadata: {
                       ...turn.metadata,
                       verification: verificationPayload,
+                      ...(readStages(turn.metadata).length > 0
+                        ? {
+                            stages: markVerificationStage(
+                              readStages(turn.metadata),
+                              verificationPayload,
+                            ),
+                          }
+                        : {}),
                     },
                   }
                 : turn,
@@ -801,13 +867,19 @@ export function SessionChatView({
       }
       if (event.type === 'final') {
         const finalTurn = event.data.turn
-        const liveVerification = liveRef.current?.verification
+        const liveState = liveRef.current
+        const liveVerification = liveState?.verification
+        const liveStages = liveState?.stages ?? []
+        let mergedMetadata = finalTurn.metadata
+        if (liveStages.length > 0 && !Array.isArray(mergedMetadata?.stages)) {
+          mergedMetadata = { ...mergedMetadata, stages: liveStages }
+        }
+        if (liveVerification && !mergedMetadata?.verification) {
+          mergedMetadata = { ...mergedMetadata, verification: liveVerification }
+        }
         const mergedTurn =
-          liveVerification && !finalTurn.metadata?.verification
-            ? {
-                ...finalTurn,
-                metadata: { ...finalTurn.metadata, verification: liveVerification },
-              }
+          mergedMetadata !== finalTurn.metadata
+            ? { ...finalTurn, metadata: mergedMetadata }
             : finalTurn
         setTurns((prev) => [
           ...prev.filter((t) => t.id !== mergedTurn.id),
@@ -1098,14 +1170,15 @@ export function SessionChatView({
           const activeRun = res.active_run
           const seededProvider = activeRun.provider_id ?? session.provider_id
           const seededModel = activeRun.model_id ?? session.model_id
+          const activeStages = activeRun.stages ?? []
           updateLive(() => ({
             turnId: '',
             content: '',
             thinking: '',
             toolCalls: [],
             artifacts: [],
-            verification: null,
-            stages: activeRun.stages ?? [],
+            verification: runningVerificationFromStages(activeStages),
+            stages: activeStages,
             currentStage: activeRun.current_stage ?? null,
             providerId: seededProvider,
             modelId: seededModel,
@@ -1573,7 +1646,8 @@ export function SessionChatView({
               live.thinking ||
               live.toolCalls.length > 0 ||
               live.artifacts.length > 0 ||
-              Boolean(live.verification)))) && (
+              Boolean(live.verification) ||
+              live.stages.length > 0))) && (
           <AssistantMessageBody
             subjectId={session.subject_id}
             content={live?.content ?? ''}

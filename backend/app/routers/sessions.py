@@ -533,7 +533,7 @@ async def stream_active_session_run(
     if session is None:
         raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
     registry = _get_run_registry(request)
-    run = registry.get_active_run(session_id) if registry is not None else None
+    run = registry.get_live_run(session_id) if registry is not None else None
     if run is None or registry is None:
         raise ApiProblem(
             404,

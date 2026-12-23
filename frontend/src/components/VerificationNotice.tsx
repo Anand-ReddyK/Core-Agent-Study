@@ -4,6 +4,18 @@ const VERIFICATION_STYLES: Record<
   VerificationStatus,
   { label: string; tone: string; badgeTone: string; role: 'alert' | 'status' }
 > = {
+  running: {
+    label: 'Verifying',
+    tone: 'border-info-line bg-info-soft/70 text-info-text-deep',
+    badgeTone: 'bg-info-soft-hover text-info-text-deep ring-info-line',
+    role: 'status',
+  },
+  unavailable: {
+    label: 'Unavailable',
+    tone: 'border-warning-line bg-warning-soft/80 text-warning-text-darker',
+    badgeTone: 'bg-warning-soft-hover text-warning-text-deep ring-warning-line',
+    role: 'status',
+  },
   correction_needed: {
     label: 'Correction needed',
     tone: 'border-danger-line bg-danger-soft/80 text-danger-text-darkest',

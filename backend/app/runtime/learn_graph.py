@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
+import asyncio
 import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
@@ -19,7 +20,7 @@ from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.live_verification import peek_verification_pointers
+from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
@@ -233,6 +234,18 @@ def build_learn_graph(
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
         messages = [SystemMessage(content=sys_prompt), *list(state.get("messages") or [])]
         response = await runnable.ainvoke(messages)
+        pointer_ids = [
+            str(pointer.get("id") or "")
+            for pointer in list(state.get("verification_pointers") or [])
+            if isinstance(pointer, dict) and str(pointer.get("id") or "").strip()
+        ]
+        if pointer_ids and session_id:
+            await asyncio.to_thread(
+                consume_verification_pointers,
+                db_path,
+                session_id,
+                pointer_ids,
+            )
         return {"messages": [response]}
 
     builder = StateGraph(LearnState)
