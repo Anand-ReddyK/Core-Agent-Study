@@ -1,4 +1,11 @@
-export type WorkspaceTab = 'curriculum' | 'notes' | 'flashcards' | 'glossary' | 'lessons' | 'sessions'
+export type WorkspaceTab =
+  | 'curriculum'
+  | 'notes'
+  | 'flashcards'
+  | 'glossary'
+  | 'lessons'
+  | 'artifacts'
+  | 'sessions'
 
 export type AppRoute =
   | { view: 'home' }
@@ -12,6 +19,7 @@ const VALID_TABS = new Set<WorkspaceTab>([
   'flashcards',
   'glossary',
   'lessons',
+  'artifacts',
   'sessions',
 ])
 

@@ -881,7 +881,7 @@ export function CurriculumTab({
                                   <button
                                     type="button"
                                     onClick={() => onOpenNote(sub.id)}
-                                    title={sub.has_note ? 'Open note' : 'Create note'}
+                                    title={sub.has_note ? 'Open Agent Note' : 'Create Agent Note'}
                                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs ${
                                       sub.has_note
                                         ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
@@ -889,7 +889,7 @@ export function CurriculumTab({
                                     }`}
                                   >
                                     <FileText className="h-3.5 w-3.5" />
-                                    {sub.has_note ? 'Note' : '+ Note'}
+                                    {sub.has_note ? 'Agent Note' : '+ Agent Note'}
                                   </button>
 
                                   <button

@@ -347,6 +347,102 @@ describe('Visual Artifact REST client and standalone view', () => {
   })
 })
 
+describe('Subject Artifacts browser', () => {
+  beforeEach(() => {
+    window.location.hash = '#/subjects/algorithms-lab/artifacts'
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('lists only saved subject artifacts and opens their sandboxed detail', async () => {
+    const secondArtifact: VisualArtifactResponse = {
+      ...ARTIFACT,
+      artifact_id: 'art-dijkstra',
+      subtopic_id: 'algo-dijkstra',
+      title: 'Dijkstra Priority Queue',
+      description: 'Inspect the next minimum-distance vertex.',
+      html_content: '<p>Dijkstra visualization</p>',
+    }
+    const server = installMockFetch()
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const parsed = new URL(String(input), 'http://localhost')
+        if (
+          parsed.pathname ===
+            '/api/subjects/algorithms-lab/visual-artifacts' &&
+          (init?.method || 'GET').toUpperCase() === 'GET'
+        ) {
+          return jsonResponse([ARTIFACT, secondArtifact])
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+
+    render(<App />)
+
+    expect(await screen.findByTestId('subject-artifact-detail')).toHaveTextContent(
+      ARTIFACT.title,
+    )
+    expect(screen.getByTestId('subject-artifact-art-bfs')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('subject-artifact-art-dijkstra'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('visual-artifact-frame')).toHaveAttribute(
+      'sandbox',
+      'allow-scripts',
+    )
+
+    await user.click(screen.getByTestId('subject-artifact-art-dijkstra'))
+
+    expect(screen.getByTestId('subject-artifact-detail')).toHaveTextContent(
+      'Inspect the next minimum-distance vertex.',
+    )
+    expect(screen.getByTestId('visual-artifact-frame')).toHaveAttribute(
+      'srcdoc',
+      expect.stringContaining('Dijkstra visualization'),
+    )
+    expect(
+      fetchMock.mock.calls.some(
+        ([, init]) => (init?.method || 'GET').toUpperCase() === 'POST',
+      ),
+    ).toBe(false)
+  })
+
+  it('shows an empty state without curriculum placeholders or creation calls', async () => {
+    const server = installMockFetch()
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const parsed = new URL(String(input), 'http://localhost')
+        if (parsed.pathname === '/api/subjects/algorithms-lab/visual-artifacts') {
+          return jsonResponse([])
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+
+    expect(await screen.findByText('No Visual Artifacts yet')).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('subject-artifact-detail'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId('subject-artifact-algo-bfs')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('subject-artifact-algo-dijkstra'),
+    ).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(
+        ([, init]) => (init?.method || 'GET').toUpperCase() === 'POST',
+      ),
+    ).toBe(false)
+  })
+})
+
 describe('Visual Artifact inline chat rendering', () => {
   beforeEach(() => {
     window.location.hash = '#/subjects/algorithms-lab/sessions'

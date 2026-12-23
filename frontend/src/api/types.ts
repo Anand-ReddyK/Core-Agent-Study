@@ -234,6 +234,14 @@ export interface LessonAnchor {
 
 export type LessonPageReason = 'on_demand' | 'manual_refresh' | 'low_score_auto'
 
+export interface LessonPageListItem {
+  subtopic_id: string
+  subject_id: string
+  subtopic_title: string
+  generated_reason: LessonPageReason | string
+  updated_at: string
+}
+
 export interface LessonPageResponse {
   subtopic_id: string
   subject_id: string
