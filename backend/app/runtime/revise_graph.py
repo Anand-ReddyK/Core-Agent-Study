@@ -40,11 +40,21 @@ def _build_revise_system_prompt(
     subject_title: str,
     goal: dict[str, Any],
     milestones: list[dict[str, Any]],
+    stale_pack_subtopics: list[str] | None = None,
 ) -> str:
     purpose = str(goal.get("purpose") or "Retain and strengthen prior mastery").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
     target_depth = str(goal.get("target_depth") or "practical").strip()
     milestones_block = format_milestone_lines(milestones)
+    stale_note = ""
+    if stale_pack_subtopics:
+        stale_note = (
+            "\n\n## Stale Knowledge Pack Status\n"
+            "- The active Knowledge Pack is stale (expired) for: "
+            f"{', '.join(stale_pack_subtopics)}.\n"
+            "- Show this stale pack status explicitly to the learner and recommend Research to refresh it; "
+            "do not present stale pack claims as current ground truth."
+        )
 
     return (
         f"You are the `revise` spaced-retrieval agent for the Subject **{subject_title}**.\n"
@@ -61,6 +71,7 @@ def _build_revise_system_prompt(
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
+        f"{stale_note}"
     )
 
 
@@ -92,12 +103,18 @@ def build_revise_graph(
                     (subject_id,),
                 ).fetchone()
 
+        stale_pack_subtopics: list[str] = []
         if contexts:
             first = contexts[0]
             subject_title = str(first.subject["title"])
             goal = first.subject.get("goal") if isinstance(first.subject.get("goal"), dict) else {}
             milestones = first.subject.get("milestones") if isinstance(first.subject.get("milestones"), list) else []
             contexts_text = "\n\n---\n\n".join(ctx.to_prompt_text() for ctx in contexts)
+            stale_pack_subtopics = [
+                ctx.subtopic["id"]
+                for ctx in contexts
+                if isinstance(ctx.knowledge_pack, dict) and ctx.knowledge_pack.get("status") == "stale"
+            ]
         else:
             from app.db import load_json
 
@@ -111,6 +128,7 @@ def build_revise_graph(
             subject_title=subject_title,
             goal=goal,
             milestones=milestones,
+            stale_pack_subtopics=stale_pack_subtopics,
         )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model

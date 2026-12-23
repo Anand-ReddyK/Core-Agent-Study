@@ -84,6 +84,11 @@ class TopicContext:
             lines.append(
                 f"### Knowledge Pack: {kp['pack_id']} (rev {kp['revision']}, status={kp['status']}, ready={kp['ready']})"
             )
+            if kp.get("stale"):
+                lines.append(
+                    f"STALE KNOWLEDGE PACK: expired after {kp.get('valid_until') or 'its valid_until date'}; "
+                    "treat its claims as potentially outdated and recommend Research to refresh it."
+                )
             if kp.get("version_scope"):
                 lines.append(f"Version scope: {kp['version_scope']}")
             if kp.get("outcomes"):
@@ -321,6 +326,7 @@ def load_topic_context(
             "revision": raw_pack["revision"],
             "revision_id": raw_pack["revision_id"],
             "status": raw_pack["status"],
+            "stale": bool(raw_pack.get("stale")),
             "active_revision": raw_pack["active_revision"],
             "latest_revision": raw_pack["latest_revision"],
             "valid_until": raw_pack["valid_until"],

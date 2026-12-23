@@ -4,6 +4,31 @@ import pytest
 
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
 from app.domain.srs import apply_flashcard_review, review_interval
+from app.policy import DEFAULT_APPLICATION_POLICY
+
+
+def test_application_policy_defaults_have_one_owner() -> None:
+    assert DEFAULT_APPLICATION_POLICY["study_cadence"] == {
+        "frequency": "weekly",
+        "target_session_minutes": 30,
+        "days_between_nudges": 7,
+        "preferred_days": [],
+    }
+    assert DEFAULT_APPLICATION_POLICY["response"] == {
+        "ordinary_answer": {"min_words": 150, "max_words": 250},
+        "worked_example": {"max_words": 350},
+    }
+    assert DEFAULT_APPLICATION_POLICY["study_time"] == {
+        "max_credited_interval_seconds": 300
+    }
+    assert DEFAULT_APPLICATION_POLICY["compaction"] == {
+        "trigger_input_tokens": 150_000
+    }
+
+
+def test_review_interval_falls_back_to_default_policy_values() -> None:
+    assert review_interval(0, 0, {"base_interval_days_by_score": {}}) == 1
+    assert review_interval(4, 4, {}) == 60
 
 
 @pytest.mark.parametrize(

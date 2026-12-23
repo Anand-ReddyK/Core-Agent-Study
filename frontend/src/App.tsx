@@ -12,14 +12,13 @@ import type {
 } from './api/types'
 import { AppShell } from './components/AppShell'
 import { FlashcardsTab } from './components/FlashcardsTab'
-import { HomeHub } from './components/HomeHub'
 import { SettingsModal } from './components/SettingsModal'
-import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { VisualArtifactStandaloneView } from './components/VisualArtifactStandaloneView'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
 import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
+import { HomePage } from './pages/HomePage'
 import { useThemePreference } from './theme/useThemePreference'
 
 export default function App() {
@@ -30,7 +29,6 @@ export default function App() {
   const [subjects, setSubjects] = useState<SubjectResponse[]>([])
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
-  const [creatorOpen, setCreatorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'providers' | 'search' | 'appearance'
@@ -261,13 +259,13 @@ export default function App() {
       )}
 
       {route.view === 'home' && (
-        <HomeHub
+        <HomePage
           subjects={subjects}
           loading={subjectsLoading}
           totalDueFlashcards={totalDueFlashcards}
           providersVersion={providersVersion}
           onOpenSettings={openSettingsModal}
-          onOpenCreator={() => setCreatorOpen(true)}
+          onSubjectCreated={(created) => setSubjects((prev) => [...prev, created])}
         />
       )}
 
@@ -324,16 +322,6 @@ export default function App() {
               : `Subject “${route.subjectId}” was not found.`}
           </div>
         ))}
-
-      <SubjectCreatorModal
-        open={creatorOpen}
-        onOpenChange={setCreatorOpen}
-        onOpenSettings={openSettingsModal}
-        onCreated={(created) => {
-          setSubjects((prev) => [...prev, created])
-          navigate({ view: 'home' })
-        }}
-      />
 
       <SettingsModal
         open={settingsOpen}

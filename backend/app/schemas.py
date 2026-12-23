@@ -2,9 +2,10 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
+from app.policy import DEFAULT_STUDY_CADENCE
 
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
@@ -50,13 +51,24 @@ class SubjectGoal(BaseModel):
 
 
 class StudyCadence(BaseModel):
-    frequency: str = "weekly"
-    target_session_minutes: int = Field(default=30, ge=5, le=240)
-    days_between_nudges: int = Field(default=7, ge=1, le=90)
-    preferred_days: list[str] = Field(default_factory=list)
+    frequency: str = DEFAULT_STUDY_CADENCE["frequency"]
+    target_session_minutes: int = Field(
+        default=DEFAULT_STUDY_CADENCE["target_session_minutes"], ge=5, le=240
+    )
+    days_between_nudges: int = Field(
+        default=DEFAULT_STUDY_CADENCE["days_between_nudges"], ge=1, le=90
+    )
+    preferred_days: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_STUDY_CADENCE["preferred_days"])
+    )
     sessions_per_week: int | None = Field(default=None, ge=1, le=28)
     short_session_minutes: int | None = Field(default=None, ge=5, le=240)
     long_session_minutes: int | None = Field(default=None, ge=5, le=360)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_optional_nulls(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        return {key: value for key, value in data.items() if value is not None}
 
 
 class MasteryMilestoneDef(BaseModel):
@@ -740,6 +752,7 @@ class OnboardingStreamRequest(BaseModel):
     milestones: str | list[dict[str, Any]] | list[str] | None = None
     cadence: str | dict[str, Any] | None = None
     use_web_search: bool = False
+    local_paths: list[str] | None = None
     provider_id: str | None = None
     model_id: str | None = None
 
@@ -761,3 +774,5 @@ class OnboardingStateResponse(BaseModel):
     summary: str | None = None
     search_errors: list[dict[str, Any]] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
+    grounding_ready: bool = False
+    read_sources: list[dict[str, Any]] = Field(default_factory=list)

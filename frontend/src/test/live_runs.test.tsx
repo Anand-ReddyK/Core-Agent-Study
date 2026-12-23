@@ -601,3 +601,70 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     })
   })
 })
+
+
+describe('Spec 6 #44 stale pack status in Revise', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows stale Knowledge Pack status explicitly for a revise session', async () => {
+    const controller = installRuntimeMockFetch()
+    const reviseSession = makeSession({
+      id: 'sess-revise-stale',
+      mode: 'revise',
+      targets: ['ds.consensus.raft'],
+      turn_count: 1,
+    })
+    controller.baseState.subjects = [SUBJECT]
+    controller.baseState.sessions = [reviseSession]
+    const baseFetch = controller.fetchMock
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subjects/ds/knowledge-packs' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            subject_id: 'ds',
+            total_subtopics: 1,
+            packed_count: 0,
+            missing_count: 1,
+            items: [
+              {
+                subtopic_id: 'ds.consensus.raft',
+                topic_id: 'ds.consensus',
+                topic_title: 'Consensus',
+                subtopic_title: 'Raft',
+                has_active_pack: false,
+                status: 'stale',
+                pack_id: 'pack-raft',
+                active_revision: 1,
+                latest_revision: 1,
+                updated_at: null,
+                claim_count: 2,
+                valid_until: '2020-01-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baseFetch(input, init)
+    })
+
+    render(
+      <SessionsTab
+        subject={SUBJECT}
+        sessions={[reviseSession]}
+        onRefresh={vi.fn(async () => {})}
+      />,
+    )
+
+    const banner = await screen.findByTestId('stale-pack-revise-banner')
+    expect(banner).toHaveTextContent(/stale knowledge pack/i)
+    expect(banner).toHaveTextContent('Raft')
+    expect(banner).toHaveTextContent('2020-01-01')
+  })
+})

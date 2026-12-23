@@ -73,6 +73,8 @@ class ResearchState(TypedDict, total=False):
     local_paths: list[str]
     instructions: str
     sources: list[dict[str, Any]]
+    read_sources: list[dict[str, Any]]
+    grounding_ready: bool
     packs: list[dict[str, Any]]
     search_errors: list[dict[str, Any]]
     validation_errors: list[str]
@@ -101,6 +103,104 @@ def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                     merged[key] = val
             by_id[sid] = merged
     return [by_id[sid] for sid in order]
+
+
+def _apply_read_provenance(
+    sources: Iterable[dict[str, Any]],
+    read_sources: Iterable[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mark source entries read and mirror read excerpts onto URL-equivalent source IDs."""
+    read_list = [dict(item) for item in read_sources if isinstance(item, dict)]
+    read_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_list
+        if str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    read_urls = {
+        str(item.get("url")).strip()
+        for item in read_list
+        if isinstance(item.get("url"), str) and item.get("url").strip()
+    }
+    marked_sources: list[dict[str, Any]] = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        entry = dict(source)
+        sid = str(entry.get("id") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        entry["read"] = bool((sid and sid in read_ids) or (url and url in read_urls))
+        marked_sources.append(entry)
+
+    by_url = {
+        str(item.get("url")).strip(): item
+        for item in read_list
+        if isinstance(item.get("url"), str) and item.get("url").strip()
+    }
+    seen_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_list
+        if str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    for entry in marked_sources:
+        if not entry.get("read"):
+            continue
+        sid = str(entry.get("id") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        if not sid or sid in seen_ids:
+            continue
+        read_entry = by_url.get(url)
+        if not read_entry:
+            continue
+        mirrored = dict(read_entry)
+        mirrored["id"] = sid
+        mirrored["source_id"] = sid
+        mirrored["title"] = entry.get("title") or read_entry.get("title") or sid
+        read_list.append(mirrored)
+        seen_ids.add(sid)
+    return marked_sources, read_list
+
+
+def _grounding_errors(
+    packs: Any,
+    read_sources: Iterable[dict[str, Any]],
+) -> list[str]:
+    read_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_sources
+        if isinstance(item, dict) and str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    if not read_ids:
+        return [
+            "Knowledge Pack drafts require at least one successfully read source. "
+            "Configure a working search provider, fetch a registered source, or read an approved local document before approving."
+        ]
+    errors: list[str] = []
+    if not isinstance(packs, list):
+        return errors
+    for pack in packs:
+        if not isinstance(pack, dict):
+            continue
+        cited: set[str] = set()
+        for src in pack.get("sources") or []:
+            if isinstance(src, str) and src.strip():
+                cited.add(src.strip())
+            elif isinstance(src, dict):
+                sid = src.get("source_id") or src.get("id")
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+        for claim in pack.get("claims") or []:
+            if not isinstance(claim, dict):
+                continue
+            for scoped in claim.get("source_ids") or []:
+                if isinstance(scoped, str) and scoped.strip():
+                    cited.add(scoped.strip())
+        subtopic_id = str(pack.get("subtopic_id") or "<unknown>")
+        if not (cited & read_ids):
+            available = ", ".join(sorted(read_ids))
+            errors.append(
+                f"[{subtopic_id}] Pack must cite at least one successfully read source ({available}); offered links alone cannot activate a pack."
+            )
+    return errors
 
 
 def _select_topic_subtopics(
@@ -385,7 +485,8 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         for t in targets
     ]
     source_lines = [
-        f"- {s['id']}: {s.get('title') or s['id']} ({s.get('url') or s.get('local_path') or 'no-url'})"
+        f"- {s['id']}: {s.get('title') or s['id']} ({s.get('url') or s.get('local_path') or 'no-url'}) "
+        + ("[read]" if s.get("read") else "[offered link only]")
         for s in sources
     ]
     system_prompt = (
@@ -399,7 +500,8 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         '"locators": [{"source_id": "SOURCE_ID", "section": "...", "url": "..."}]}], '
         '"misconceptions": [{"misconception_id": "M-1", "misconception": "...", "correction": "...", '
         '"claim_ids": ["C-1"], "source_ids": ["SOURCE_ID"]}]}]}.\n'
-        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id."
+        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id. "
+        "Prefer sources marked [read] and cite them for grounded packs; offered links alone are not sufficient research material."
     )
     user_parts = [
         f"Subject: {state.get('subject_title') or state.get('subject_id')}",
@@ -479,6 +581,7 @@ def build_research_graph(
         )
         sources = _load_registered_sources(db_path, subject_id)
         search_errors: list[dict[str, Any]] = []
+        read_sources: list[dict[str, Any]] = []
         context_sections: list[str] = []
         registered_urls: list[str] = []
         discovered_urls: list[str] = []
@@ -509,11 +612,25 @@ def build_research_graph(
                         "authority_type": "reference",
                         "evidence_quality": "reference",
                         "status": "active",
+                        "read": True,
                     }
                 )
+                excerpt = doc["text"][:_EXCERPT_CHAR_LIMIT]
                 context_sections.append(
-                    f"### Local Document: {doc['title']} ({local_src_id})\n{doc['text'][:_EXCERPT_CHAR_LIMIT]}"
+                    f"### Local Document: {doc['title']} ({local_src_id})\n{excerpt}"
                 )
+                if excerpt.strip():
+                    read_sources.append(
+                        {
+                            "id": local_src_id,
+                            "source_id": local_src_id,
+                            "title": doc["title"],
+                            "url": None,
+                            "local_path": doc["path"],
+                            "kind": "local_document",
+                            "excerpt": excerpt,
+                        }
+                    )
                 await emit_tool_activity(
                     phase="end",
                     call_id=call_id,
@@ -601,6 +718,12 @@ def build_research_graph(
                 )
 
         urls_to_fetch = _select_fetch_urls(registered_urls, discovered_urls)
+        source_id_by_url: dict[str, str] = {}
+        for src in sources:
+            src_url = str(src.get("url") or "").strip()
+            src_id = str(src.get("id") or "").strip()
+            if src_url and src_id and src_url not in source_id_by_url:
+                source_id_by_url[src_url] = src_id
         for url in urls_to_fetch:
             call_id = f"fetch-{uuid.uuid4().hex[:8]}"
             await emit_tool_activity(
@@ -616,7 +739,20 @@ def build_research_graph(
                     max_chars=_EXCERPT_CHAR_LIMIT,
                 )
                 heading = page.get("title") or url
-                context_sections.append(f"### Web Page: {heading} ({url})\n{page['markdown']}")
+                excerpt = str(page.get("markdown") or "")[:_EXCERPT_CHAR_LIMIT]
+                context_sections.append(f"### Web Page: {heading} ({url})\n{excerpt}")
+                source_id = source_id_by_url.get(url)
+                if source_id and excerpt.strip():
+                    read_sources.append(
+                        {
+                            "id": source_id,
+                            "source_id": source_id,
+                            "title": heading,
+                            "url": page.get("url") or url,
+                            "kind": "web_page",
+                            "excerpt": excerpt,
+                        }
+                    )
                 fetched_count += 1
                 await emit_tool_activity(
                     phase="end",
@@ -645,14 +781,21 @@ def build_research_graph(
                 )
 
         deduped_sources = _dedupe_sources(sources)
+        deduped_sources, read_sources = _apply_read_provenance(deduped_sources, read_sources)
+        grounding_ready = bool(read_sources)
         await emit_stage(
             "gather_sources",
             "Gathering Sources",
             "done",
-            f"Loaded {len(deduped_sources)} source(s); fetched {fetched_count} page(s).",
+            (
+                f"Loaded {len(deduped_sources)} source(s); fetched {fetched_count} page(s); "
+                f"{len(read_sources)} source(s) actually read."
+            ),
         )
         return {
             "sources": deduped_sources,
+            "read_sources": read_sources,
+            "grounding_ready": grounding_ready,
             "search_errors": search_errors,
             "gathered_context": "\n\n".join(context_sections),
         }
@@ -682,11 +825,16 @@ def build_research_graph(
             state.get("target_subtopic_ids") or [],
         )
         merged_sources = _dedupe_sources([*(state.get("sources") or []), *extra_sources])
+        merged_sources, read_sources = _apply_read_provenance(
+            merged_sources,
+            state.get("read_sources") or [],
+        )
         validation_errors = list(parse_errors)
         if packs:
             validation_errors.extend(
                 _validate_batch_drafts(db_path, state.get("subject_id") or "", packs, merged_sources)
             )
+            validation_errors.extend(_grounding_errors(packs, read_sources))
         elif not validation_errors:
             validation_errors.append("No Knowledge Pack drafts were generated.")
         summary_detail = (
@@ -702,6 +850,8 @@ def build_research_graph(
         )
         return {
             "sources": merged_sources,
+            "read_sources": read_sources,
+            "grounding_ready": bool(read_sources),
             "packs": packs,
             "validation_errors": validation_errors,
         }
@@ -715,6 +865,8 @@ def build_research_graph(
             "target_subtopic_ids": state.get("target_subtopic_ids") or [],
             "packs": state.get("packs") or [],
             "sources": state.get("sources") or [],
+            "read_sources": state.get("read_sources") or [],
+            "grounding_ready": bool(state.get("grounding_ready")),
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
@@ -805,6 +957,10 @@ def build_research_graph(
                 },
             )
         merged_sources = _dedupe_sources(submitted_sources)
+        merged_sources, read_sources = _apply_read_provenance(
+            merged_sources,
+            state.get("read_sources") or [],
+        )
 
         errors = _validate_batch_drafts(
             db_path,
@@ -812,6 +968,7 @@ def build_research_graph(
             submitted_packs,
             merged_sources,
         )
+        errors.extend(_grounding_errors(submitted_packs, read_sources))
         if errors:
             await emit_stage(
                 "review_and_commit",
@@ -824,6 +981,8 @@ def build_research_graph(
                 update={
                     "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
                     "sources": merged_sources,
+                    "read_sources": read_sources,
+                    "grounding_ready": bool(read_sources),
                     "validation_errors": errors,
                 },
             )
@@ -881,6 +1040,8 @@ def build_research_graph(
                 "decision": "approve",
                 "packs": submitted_packs,
                 "sources": merged_sources,
+                "read_sources": read_sources,
+                "grounding_ready": bool(read_sources),
                 "validation_errors": [],
                 "messages": [AIMessage(content=summary)],
             },
