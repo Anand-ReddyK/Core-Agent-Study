@@ -184,10 +184,23 @@ export interface CandidateSource {
   id: string
   title?: string
   url?: string | null
+  local_path?: string | null
   snippet?: string
   authority_type?: string
   evidence_quality?: string
   status?: string
+  read?: boolean
+  [key: string]: unknown
+}
+
+export interface ReadSourcePayload {
+  id?: string
+  source_id?: string
+  title?: string
+  url?: string | null
+  local_path?: string | null
+  kind?: string
+  excerpt: string
   [key: string]: unknown
 }
 
@@ -199,6 +212,8 @@ export interface ResearchPackReviewPayload {
   target_subtopic_ids: string[]
   packs: KnowledgePackDraft[]
   sources: CandidateSource[]
+  read_sources?: ReadSourcePayload[]
+  grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
 }
@@ -270,6 +285,8 @@ export interface CurriculumOnboardingReviewPayload {
   subject: OnboardingSubjectDraft
   topics: OnboardingTopicDraft[]
   sources: CandidateSource[]
+  read_sources?: ReadSourcePayload[]
+  grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
 }
@@ -281,6 +298,7 @@ export interface OnboardingStreamRequest {
   milestones?: string | Array<Record<string, unknown>> | string[] | null
   cadence?: string | Record<string, unknown> | null
   use_web_search?: boolean
+  local_paths?: string[] | null
   provider_id?: string | null
   model_id?: string | null
 }
@@ -302,6 +320,8 @@ export interface OnboardingStateResponse {
   summary: string | null
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
 }
 
 export interface OnboardingFinalEventData {
@@ -312,6 +332,8 @@ export interface OnboardingFinalEventData {
   subject: OnboardingSubjectDraft | null
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
   provider_id?: string | null
   model_id?: string | null
 }

@@ -216,7 +216,7 @@ def _mock_transport(*, page_status: int = 200) -> httpx.MockTransport:
                     ]
                 },
             )
-        if page_status != 200:
+        if request.url.path == "/ip" and page_status != 200:
             return httpx.Response(page_status, text="Payment Required")
         return httpx.Response(
             200,
@@ -232,12 +232,22 @@ def test_research_emits_stages_tools_and_transitions_session_status(
 ) -> None:
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: _StaticChatModel(
-        response_text=_valid_pack_response()
+        response_text=_valid_pack_response(source_id="REG")
     )
     app.state.http_transport = _mock_transport(page_status=402)
 
     with TestClient(app) as client:
         sid = _seed_cn_research_env(client)
+        assert client.post(
+            "/api/subjects/cn/sources",
+            json={
+                "id": "REG",
+                "authority_type": "primary_documentation",
+                "evidence_quality": "primary",
+                "title": "Registered IP Docs",
+                "url": "https://example.test/registered",
+            },
+        ).status_code == 201
         assert client.get(f"/api/sessions/{sid}").json()["status"] == "active"
 
         # 1. Start research stream; webpage HTTP 402 should have settings_url=None and provider="fetch".
@@ -256,7 +266,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
         tool_starts = [data for name, data in events if name == "tool:start"]
         tool_ends = [data for name, data in events if name == "tool:end"]
         assert {t["name"] for t in tool_starts} >= {"search_web", "fetch_url"}
-        fetch_end = next(t for t in tool_ends if t["name"] == "fetch_url")
+        fetch_end = next(t for t in tool_ends if t["name"] == "fetch_url" and t["status"] == "error")
         assert fetch_end["status"] == "error"
         assert fetch_end["output"]["provider"] == "fetch"
         assert fetch_end["output"]["status_code"] == 402

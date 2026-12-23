@@ -95,7 +95,6 @@ export function SubjectCreatorModal({
   const [aiGoal, setAiGoal] = useState('')
   const [aiMilestones, setAiMilestones] = useState('')
   const [aiCadence, setAiCadence] = useState('')
-  const [aiUseWebSearch, setAiUseWebSearch] = useState(true)
   const [aiStreaming, setAiStreaming] = useState(false)
   const [aiThreadId, setAiThreadId] = useState<string | null>(null)
   const [aiInterruptId, setAiInterruptId] = useState<string | null>(null)
@@ -127,7 +126,6 @@ export function SubjectCreatorModal({
     setAiGoal('')
     setAiMilestones('')
     setAiCadence('')
-    setAiUseWebSearch(true)
     setAiStreaming(false)
     setAiThreadId(null)
     setAiInterruptId(null)
@@ -234,7 +232,7 @@ export function SubjectCreatorModal({
           goal: aiGoal.trim() || null,
           milestones: aiMilestones.trim() || null,
           cadence: aiCadence.trim() || null,
-          use_web_search: aiUseWebSearch,
+          use_web_search: true,
         },
         {
           onEvent: (ev) => {
@@ -334,6 +332,19 @@ export function SubjectCreatorModal({
   ) => {
     void runAiResume({
       decision: 'approve',
+      subject: subjectDraft,
+      topics: topicsDraft,
+      sources: sourcesDraft,
+    })
+  }
+
+  const handleRetryAiReview = (
+    subjectDraft: OnboardingSubjectDraft,
+    topicsDraft: OnboardingTopicDraft[],
+    sourcesDraft: CandidateSource[],
+  ) => {
+    void runAiResume({
+      decision: 'retry_research',
       subject: subjectDraft,
       topics: topicsDraft,
       sources: sourcesDraft,
@@ -679,6 +690,7 @@ export function SubjectCreatorModal({
                     payload={aiReview}
                     busy={aiStreaming}
                     onApprove={handleApproveAiReview}
+                    onRetryResearch={handleRetryAiReview}
                     onCancel={handleCancelAiReview}
                     onOpenSearchSettings={
                       onOpenSettings ? () => onOpenSettings('search') : undefined
@@ -793,15 +805,11 @@ export function SubjectCreatorModal({
                       </label>
                     </div>
 
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
-                      <input
-                        type="checkbox"
-                        checked={aiUseWebSearch}
-                        onChange={(e) => setAiUseWebSearch(e.target.checked)}
-                        className="rounded border-line-strong text-primary focus:ring-primary-focus"
-                      />
-                      Use Web Search to discover canonical primary sources
-                    </label>
+                    <p className="text-xs text-ink-subtle">
+                      The Builder researches canonical sources and fetches readable material before
+                      drafting. Creation stays blocked until grounding succeeds; configure search
+                      credentials in Settings.
+                    </p>
 
                     <div className="flex justify-end gap-2 border-t border-line pt-4">
                       <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
