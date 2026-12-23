@@ -17,8 +17,9 @@ import type {
   ResearchBatchContext,
   SessionSummaryOut,
 } from '../api/runtimeTypes'
-import type { SessionResponse, SubjectResponse } from '../api/types'
+import type { LessonPageResponse, SessionResponse, SubjectResponse } from '../api/types'
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
+import { navigate } from '../lib/router'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
 import { SessionChatView } from './SessionChatView'
@@ -99,6 +100,7 @@ export function SessionsTab({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
+  const [closedLessonPages, setClosedLessonPages] = useState<LessonPageResponse[]>([])
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
 
   useEffect(() => {
@@ -150,6 +152,7 @@ export function SessionsTab({
     setBusy(true)
     setError(null)
     setClosedSummary(null)
+    setClosedLessonPages([])
     try {
       if (action === 'pause') await api.sessions.pause(sessionId)
       else if (action === 'resume') await api.sessions.resume(sessionId)
@@ -157,6 +160,9 @@ export function SessionsTab({
         const closed = await api.sessions.close(sessionId)
         if (closed.session_summary) {
           setClosedSummary(closed.session_summary)
+        }
+        if (closed.lesson_pages && closed.lesson_pages.length > 0) {
+          setClosedLessonPages(closed.lesson_pages)
         }
       }
       await onRefresh()
@@ -178,6 +184,32 @@ export function SessionsTab({
           tone="success"
           message={`Session closed — ${closedSummary.summary_text}`}
           onDismiss={() => setClosedSummary(null)}
+        />
+      )}
+
+      {closedLessonPages.length > 0 && (
+        <FeedbackBanner
+          tone="info"
+          message={`Lesson Page generated for ${
+            closedLessonPages[0].subtopic_title || closedLessonPages[0].subtopic_id
+          }.`}
+          action={
+            <button
+              type="button"
+              onClick={() =>
+                navigate({
+                  view: 'subject',
+                  subjectId: subject.id,
+                  tab: 'lessons',
+                  subtopicId: closedLessonPages[0].subtopic_id,
+                })
+              }
+              className="rounded-md border border-sky-200 bg-white px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-50"
+            >
+              View Lesson Page
+            </button>
+          }
+          onDismiss={() => setClosedLessonPages([])}
         />
       )}
 

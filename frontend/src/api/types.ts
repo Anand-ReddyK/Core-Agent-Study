@@ -219,6 +219,32 @@ export interface VisualArtifactResponse {
   updated_at: string
 }
 
+export interface LessonAnchor {
+  id: string
+  subject_id: string
+  subtopic_id: string
+  session_id: string | null
+  title: string
+  scenario: string
+  explanation_hook: string
+  mental_model: string
+  created_at: string
+  updated_at: string
+}
+
+export interface LessonPageResponse {
+  subtopic_id: string
+  subject_id: string
+  subtopic_title: string
+  summary_markdown: string
+  embedded_artifact_ids: string[]
+  anchor_ids: string[]
+  embedded_artifacts: VisualArtifactResponse[]
+  anchors: LessonAnchor[]
+  generated_reason: string
+  updated_at: string
+}
+
 export interface TopicCreate {
   id: string
   subject_id: string

@@ -378,6 +378,21 @@ class VisualArtifactResponse(BaseModel):
     updated_at: str
 
 
+# --- Lesson Pages ---
+
+class LessonPageResponse(BaseModel):
+    subtopic_id: str
+    subject_id: str
+    subtopic_title: str = ""
+    summary_markdown: str
+    embedded_artifact_ids: list[str] = Field(default_factory=list)
+    anchor_ids: list[str] = Field(default_factory=list)
+    embedded_artifacts: list[VisualArtifactResponse] = Field(default_factory=list)
+    anchors: list[dict[str, Any]] = Field(default_factory=list)
+    generated_reason: str
+    updated_at: str
+
+
 # --- Flashcards & SRS ---
 
 class FlashcardCreate(BaseModel):

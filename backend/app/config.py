@@ -32,6 +32,7 @@ class Settings:
     env_file: Path | None = None
     seed_from_env: bool = True
     allowed_doc_roots: tuple[Path, ...] = ()
+    lesson_page_threshold: float = 2.0
 
     def __post_init__(self) -> None:
         if not self.allowed_doc_roots:
@@ -49,6 +50,17 @@ def get_settings() -> Settings:
     seed_raw = os.getenv("WORKBENCH_SEED_FROM_ENV")
     env_file_raw = os.getenv("WORKBENCH_ENV_FILE")
     allowed_roots_raw = os.getenv("WORKBENCH_ALLOWED_DOC_ROOTS")
+    threshold_raw = os.getenv("LESSON_PAGE_MASTERY_THRESHOLD") or os.getenv(
+        "LESSON_PAGE_THRESHOLD"
+    )
+    lesson_page_threshold = 2.0
+    if threshold_raw is not None and threshold_raw.strip():
+        try:
+            parsed_threshold = float(threshold_raw)
+            if parsed_threshold >= 0:
+                lesson_page_threshold = parsed_threshold
+        except ValueError:
+            pass
 
     workbench_db_path = (
         Path(workbench_raw) if workbench_raw else DEFAULT_DATA_DIR / "workbench.db"
@@ -68,4 +80,5 @@ def get_settings() -> Settings:
         env_file=env_file,
         seed_from_env=seed_from_env,
         allowed_doc_roots=_parse_allowed_doc_roots(allowed_roots_raw, workbench_db_path.parent),
+        lesson_page_threshold=lesson_page_threshold,
     )
