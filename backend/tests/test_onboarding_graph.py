@@ -87,6 +87,51 @@ def _seed_provider(client: TestClient, provider_id: str = "openai", model_id: st
     assert resp.status_code == 201, resp.text
 
 
+def _seed_search(
+    client: TestClient,
+    *,
+    api_key: str = "tvly-test-onboarding-key",
+    fallback_enabled: bool = False,
+) -> None:
+    resp = client.put(
+        "/api/settings/search",
+        json={
+            "provider": "tavily",
+            "api_key": api_key,
+            "is_enabled": True,
+            "fallback_enabled": fallback_enabled,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def _grounded_transport(
+    *,
+    excerpt: str = "Python implements iteration with the iterator protocol and generators.",
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=f"<html><head><title>Python Docs</title></head><body><p>{excerpt}</p></body></html>",
+        )
+
+    return httpx.MockTransport(handler)
+
+
 def _seed_existing_subject(client: TestClient, subject_id: str = "existing-db") -> None:
     assert (
         client.post(
@@ -171,9 +216,11 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
     fake_model = FakeOnboardingModel(response_text=_sample_draft_json())
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _grounded_transport()
 
     with TestClient(app) as client:
         _seed_provider(client)
+        _seed_search(client)
         _seed_existing_subject(client, "existing-db")
 
         stream_resp = client.post(
@@ -205,6 +252,8 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
         assert len(payload["topics"]) == 1
         assert len(payload["topics"][0]["subtopics"]) == 2
         assert payload["sources"][0]["id"] == "PY-DOCS"
+        assert payload["grounding_ready"] is True
+        assert "iterator protocol" in payload["read_sources"][0]["excerpt"]
 
         # No session rows should exist before or during onboarding
         assert client.get("/api/sessions").json() == []
@@ -313,9 +362,11 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
     fake_model = FakeOnboardingModel(response_text=_sample_draft_json())
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _grounded_transport()
 
     with TestClient(app) as client:
         _seed_provider(client)
+        _seed_search(client)
 
         stream_resp = client.post(
             "/api/onboarding/stream",
@@ -424,9 +475,11 @@ def test_onboarding_cycle_and_invalid_dag_reinterrupt_without_partial_write(
     fake_model = FakeOnboardingModel(response_text=cyclic_draft)
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _grounded_transport()
 
     with TestClient(app) as client:
         _seed_provider(client)
+        _seed_search(client)
         _seed_existing_subject(client, "existing-db")
 
         stream_resp = client.post(
@@ -520,9 +573,11 @@ def test_onboarding_duplicate_subject_id_reinterrupts_without_corrupting_existin
     fake_model = FakeOnboardingModel(response_text=dup_draft)
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _grounded_transport()
 
     with TestClient(app) as client:
         _seed_provider(client)
+        _seed_search(client)
         _seed_existing_subject(client, "existing-db")
 
         stream_resp = client.post(
@@ -599,6 +654,108 @@ def test_onboarding_reject_leaves_subjects_unchanged(temp_db_paths: dict[str, Pa
         assert [s["id"] for s in client.get("/api/subjects").json()] == ["existing-db"]
 
 
+def test_builder_without_search_keeps_edits_and_blocks_create_until_retry(temp_db_paths):
+    model = FakeOnboardingModel(response_text=_sample_draft_json())
+    app = create_app()
+    app.state.model_factory = lambda *_, **__: model
+
+    def handler(request):
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [
+                {"title": "Python Docs", "url": "https://docs.python.org/3/"},
+            ]})
+        return httpx.Response(200, text="Python implements iteration with the iterator protocol.")
+
+    app.state.http_transport = httpx.MockTransport(handler)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        stream = client.post("/api/onboarding/stream", json={
+            "prompt": "Python iterators", "goal": "Learn Python", "milestones": ["Core"],
+            "cadence": "weekly", "use_web_search": False,
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        })
+        interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
+        draft = interrupt["payload"]
+        assert draft["grounding_ready"] is False
+        assert draft["search_errors"][0]["code"] == "missing_key"
+        thread_id = interrupt["thread_id"]
+        response = client.post("/api/onboarding/resume", json={
+            "thread_id": thread_id, "value": {
+                "decision": "approve", "subject": {**draft["subject"], "title": "Python Iterators"},
+                "grounding_ready": True,
+            },
+        })
+        assert any(name == "interrupt" for name, _ in _parse_sse(response.text))
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        assert client.put("/api/settings/search", json={
+            "provider": "tavily", "api_key": "test", "is_enabled": True, "fallback_enabled": False,
+        }).status_code == 200
+        response = client.post("/api/onboarding/resume", json={
+            "thread_id": thread_id, "value": {"decision": "retry_research"},
+        })
+        draft = next(data["payload"] for name, data in _parse_sse(response.text) if name == "interrupt")
+        assert draft["subject"]["title"] == "Python Iterators"
+        assert draft["grounding_ready"] is True
+        assert "iterator protocol" in draft["read_sources"][0]["excerpt"]
+        response = client.post("/api/onboarding/resume", json={
+            "thread_id": thread_id, "value": {"decision": "approve"},
+        })
+        assert any(name == "final" for name, _ in _parse_sse(response.text))
+        assert client.get("/api/subjects/python-prep").status_code == 200
+
+
+def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dict[str, Path]) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "iterators.md"
+    doc_path.write_text(
+        "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
+        encoding="utf-8",
+    )
+    model = FakeOnboardingModel(response_text=_sample_draft_json())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": []})
+        raise AssertionError(f"Unexpected fetch: {request.url}")
+
+    app = create_app()
+    app.state.model_factory = lambda *_, **__: model
+    app.state.http_transport = httpx.MockTransport(handler)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        stream = client.post(
+            "/api/onboarding/stream",
+            json={
+                "prompt": "Python iterators",
+                "goal": "Learn Python",
+                "milestones": ["Core"],
+                "cadence": "weekly",
+                "use_web_search": False,
+                "local_paths": [str(doc_path)],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
+        draft = interrupt["payload"]
+        assert draft["grounding_ready"] is True
+        assert draft["search_errors"] == []
+        local_read = next(r for r in draft["read_sources"] if r.get("kind") == "local_document")
+        assert "iterator protocol" in local_read["excerpt"]
+        response = client.post(
+            "/api/onboarding/resume",
+            json={
+                "thread_id": interrupt["thread_id"],
+                "value": {"decision": "approve"},
+            },
+        )
+        assert any(name == "final" for name, _ in _parse_sse(response.text))
+        assert client.get("/api/subjects/python-prep").status_code == 200
+
+
 def test_onboarding_web_search_errors_and_candidates(temp_db_paths: dict[str, Path]) -> None:
     # Part 1: Tavily 401 auth_error and 429 quota_exceeded are surfaced in search_errors without crashing
     for status_code, expected_code in ((401, "auth_error"), (429, "quota_exceeded")):
@@ -654,17 +811,23 @@ def test_onboarding_web_search_errors_and_candidates(temp_db_paths: dict[str, Pa
     fake_model_ok = FakeOnboardingModel(response_text=_sample_draft_json())
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Real Python Guides",
+                            "url": "https://realpython.com/",
+                            "content": "In-depth Python tutorials",
+                        }
+                    ]
+                },
+            )
         return httpx.Response(
             200,
-            json={
-                "results": [
-                    {
-                        "title": "Real Python Guides",
-                        "url": "https://realpython.com/",
-                        "content": "In-depth Python tutorials",
-                    }
-                ]
-            },
+            headers={"content-type": "text/html; charset=utf-8"},
+            text="<html><head><title>Real Python</title></head><body><p>Read fetched tutorial material about generators.</p></body></html>",
         )
 
     app_ok = create_app()
@@ -704,8 +867,12 @@ def test_onboarding_web_search_errors_and_candidates(temp_db_paths: dict[str, Pa
         urls = [s["url"] for s in intr["payload"]["sources"]]
         assert "https://docs.python.org/3/" in urls
         assert "https://realpython.com/" in urls
-        # Candidate source was passed to the LLM prompt as well
-        assert "https://realpython.com/" in str(fake_model_ok.recorded_messages[0][-1].content)
+        assert intr["payload"]["grounding_ready"] is True
+        assert "Read fetched tutorial material" in intr["payload"]["read_sources"][0]["excerpt"]
+        # Candidate source and fetched excerpt provenance were passed to the LLM prompt as well
+        prompt_text = str(fake_model_ok.recorded_messages[0][-1].content)
+        assert "https://realpython.com/" in prompt_text
+        assert "Read fetched tutorial material" in prompt_text
 
 
 def test_onboarding_unparseable_model_output_surfaces_validation_error(
@@ -747,6 +914,12 @@ def test_onboarding_propagates_primary_error_when_duckduckgo_fallback_succeeds(
             return httpx.Response(429, json={"error": "rate limited"})
         if "duckduckgo.com" in request.url.host:
             return httpx.Response(200, text=ddg_html)
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text="<html><body><p>Python official reference documentation.</p></body></html>",
+            )
         raise AssertionError(f"Unexpected request: {request.url}")
 
     fake_model = FakeOnboardingModel(response_text=_sample_draft_json())
@@ -785,4 +958,7 @@ def test_onboarding_propagates_primary_error_when_duckduckgo_fallback_succeeds(
         assert len(intr["payload"]["search_errors"]) == 1
         assert intr["payload"]["search_errors"][0]["code"] == "quota_exceeded"
         assert any(s["url"] == "https://docs.python.org/3/" for s in intr["payload"]["sources"])
+        # DuckDuckGo fallback links/metadata cannot satisfy the Builder grounding gate by themselves.
+        assert intr["payload"]["grounding_ready"] is False
+        assert intr["payload"]["read_sources"]
 

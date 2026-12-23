@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  AlertTriangle,
   BookOpen,
   FileCode2,
   FlaskConical,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
+  KnowledgePackStatusItem,
   ReadinessResult,
   ResearchBatchContext,
   SessionSummaryOut,
@@ -116,6 +118,9 @@ export function SessionsTab({
   const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
   const [closedLessonPages, setClosedLessonPages] = useState<LessonPageResponse[]>([])
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+  const [knowledgePackStatuses, setKnowledgePackStatuses] = useState<
+    Record<string, KnowledgePackStatusItem>
+  >({})
   const [visualArtifactQuery, setVisualArtifactQuery] = useState('')
   const [visualArtifactId, setVisualArtifactId] = useState('')
   const [visualArtifactBySession, setVisualArtifactBySession] = useState<
@@ -144,6 +149,36 @@ export function SessionsTab({
     visibleSessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
     visibleSessions[0] ??
     null
+
+  const needsPackStatuses = mode === 'revise' || selectedSession?.mode === 'revise'
+  useEffect(() => {
+    if (!needsPackStatuses) return
+    let cancelled = false
+    api.knowledgePacks
+      .list(subject.id)
+      .then((res) => {
+        if (cancelled) return
+        setKnowledgePackStatuses(
+          Object.fromEntries(res.items.map((item) => [item.subtopic_id, item])),
+        )
+      })
+      .catch(() => {
+        // Status hints are best-effort; revise remains available if the lookup fails.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [subject.id, needsPackStatuses])
+
+  const reviseTargets =
+    selectedSession?.mode === 'revise'
+      ? selectedSession.targets
+      : mode === 'revise'
+        ? splitCommaList(targetsText)
+        : []
+  const staleReviseTargets = reviseTargets
+    .map((subtopicId) => knowledgePackStatuses[subtopicId])
+    .filter((item): item is KnowledgePackStatusItem => item?.status === 'stale')
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -245,6 +280,29 @@ export function SessionsTab({
           }
           onDismiss={() => setClosedLessonPages([])}
         />
+      )}
+
+      {staleReviseTargets.length > 0 && (
+        <div
+          role="status"
+          data-testid="stale-pack-revise-banner"
+          className="flex items-start gap-2 rounded-xl border border-warning-line-strong bg-warning-soft p-3.5 text-xs text-warning-text-darkest"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+          <div className="space-y-1">
+            <p className="font-semibold">Stale Knowledge Pack status in Revise</p>
+            <p className="text-warning-text-deep">
+              {staleReviseTargets
+                .map((item) => item.subtopic_title || item.subtopic_id)
+                .join(', ')}{' '}
+              {staleReviseTargets.length === 1 ? 'has a stale pack' : 'have stale packs'} whose
+              validity expired
+              {staleReviseTargets[0].valid_until ? ` on ${staleReviseTargets[0].valid_until}` : ''}.
+              Revise uses this material cautiously and recommend Research to refresh it before
+              relying on stale claims.
+            </p>
+          </div>
+        </div>
       )}
 
       {blockedReadiness && (

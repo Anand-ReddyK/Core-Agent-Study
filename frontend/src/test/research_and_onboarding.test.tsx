@@ -762,6 +762,138 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     )
   })
 
+  it('blocks Create Subject on grounding failure, shows read sources, and exposes retry + Search Settings recovery', async () => {
+    const user = userEvent.setup()
+    const onApprove = vi.fn()
+    const onRetryResearch = vi.fn()
+    const onOpenSearchSettings = vi.fn()
+    render(
+      <CurriculumOnboardingReviewCard
+        payload={{
+          kind: 'curriculum_onboarding_review',
+          subject: { id: 'python-prep', title: 'Python Prep', goal: { purpose: 'Learn Python' } },
+          topics: [
+            {
+              id: 'python-prep.core',
+              title: 'Core',
+              subtopics: [
+                {
+                  id: 'python-prep.core.iterators',
+                  title: 'Iterators',
+                  source_ids: ['PY-DOCS'],
+                },
+              ],
+            },
+          ],
+          sources: [
+            {
+              id: 'PY-DOCS',
+              title: 'Python Docs',
+              url: 'https://docs.python.org/3/',
+              read: true,
+            },
+            {
+              id: 'MODEL-ONLY',
+              title: 'Model suggested link',
+              url: 'https://model.example.test/guide',
+              read: false,
+            },
+          ],
+          read_sources: [
+            {
+              source_id: 'PY-DOCS',
+              title: 'Python Docs',
+              url: 'https://docs.python.org/3/',
+              kind: 'web_page',
+              excerpt: 'Python implements iteration with the iterator protocol.',
+            },
+          ],
+          grounding_ready: false,
+          search_errors: [],
+          validation_errors: [],
+        }}
+        onApprove={onApprove}
+        onRetryResearch={onRetryResearch}
+        onCancel={vi.fn()}
+        onOpenSearchSettings={onOpenSearchSettings}
+      />,
+    )
+
+    expect(screen.getByTestId('onboarding-grounding-blocked')).toHaveTextContent(
+      /Create Subject blocked/i,
+    )
+    expect(screen.getByTestId('curriculum-read-sources')).toHaveTextContent(
+      'Python implements iteration with the iterator protocol.',
+    )
+    expect(screen.getByText('Offered link')).toBeInTheDocument()
+    expect(screen.getAllByText('Read', { selector: 'span' }).length).toBeGreaterThanOrEqual(1)
+
+    const approveButton = screen.getByRole('button', { name: /approve & create subject/i })
+    expect(approveButton).toBeDisabled()
+    expect(onApprove).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: /retry research/i }))
+    expect(onRetryResearch).toHaveBeenCalledTimes(1)
+    expect(onRetryResearch).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'python-prep' }),
+      expect.arrayContaining([expect.objectContaining({ id: 'python-prep.core' })]),
+      expect.arrayContaining([expect.objectContaining({ id: 'PY-DOCS' })]),
+    )
+
+    await user.click(screen.getByRole('button', { name: /open search settings/i }))
+    expect(onOpenSearchSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks Research pack approval without read material and distinguishes read vs offered sources', async () => {
+    render(
+      <ResearchPackReviewCard
+        payload={{
+          kind: 'research_pack_review',
+          subject_id: 'cn',
+          target_subtopic_ids: ['cn.transport.tcp'],
+          sources: [
+            {
+              id: 'OFFERED',
+              title: 'Offered search result',
+              url: 'https://offered.example.test/tcp',
+              read: false,
+            },
+            {
+              id: 'READ-ONE',
+              title: 'Fetched RFC',
+              url: 'https://www.rfc-editor.org/rfc/rfc9293',
+              read: true,
+            },
+          ],
+          read_sources: [
+            {
+              source_id: 'READ-ONE',
+              title: 'Fetched RFC',
+              url: 'https://www.rfc-editor.org/rfc/rfc9293',
+              kind: 'web_page',
+              excerpt: 'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
+            },
+          ],
+          grounding_ready: false,
+          packs: [],
+          search_errors: [],
+          validation_errors: [],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('research-grounding-blocked')).toHaveTextContent(
+      /Pack activation blocked/i,
+    )
+    expect(screen.getByTestId('research-read-sources')).toHaveTextContent(
+      'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
+    )
+    expect(screen.getByText('Offered link')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /approve & save packs/i })).toBeDisabled()
+  })
+
   it('runs AI Builder onboarding questions -> review edit -> approve -> calls onCreated', async () => {
     const user = userEvent.setup()
     const onCreated = vi.fn()
@@ -931,6 +1063,198 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
         ],
       },
     })
+  })
+
+  it('preserves edited AI Builder draft through grounding block and retries research before creation', async () => {
+    const user = userEvent.setup()
+    const onCreated = vi.fn()
+    const onOpenSettings = vi.fn()
+    const resumeBodies: Array<{ value: Record<string, unknown> }> = []
+    let grounded = false
+
+    const baseReviewPayload = {
+      kind: 'curriculum_onboarding_review',
+      subject: {
+        id: 'python-prep',
+        title: 'Python Prep',
+        description: 'Core Python',
+        goal: { purpose: 'Learn Python' },
+        cadence: { frequency: 'weekly', target_session_minutes: 45 },
+        milestones: [{ id: 'core', label: 'Core' }],
+      },
+      topics: [
+        {
+          id: 'python-prep.core',
+          title: 'Core Language',
+          subtopics: [
+            {
+              id: 'python-prep.core.iterators',
+              title: 'Iterators',
+              outcomes: { o1: 'Use iteration protocol' },
+              prerequisites: [],
+              source_ids: ['PY-DOCS'],
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          id: 'PY-DOCS',
+          title: 'Python Docs',
+          url: 'https://docs.python.org/3/',
+          read: grounded,
+        },
+      ],
+      read_sources: grounded
+        ? [
+            {
+              source_id: 'PY-DOCS',
+              title: 'Python Docs',
+              url: 'https://docs.python.org/3/',
+              kind: 'web_page',
+              excerpt: 'Python implements iteration with the iterator protocol.',
+            },
+          ]
+        : [],
+      grounding_ready: grounded,
+      search_errors: grounded
+        ? []
+        : [
+            {
+              code: 'missing_key',
+              provider: 'tavily',
+              status_code: null,
+              message: 'No API key configured for search provider tavily.',
+              settings_url: '#/settings/search',
+            },
+          ],
+      validation_errors: [],
+    }
+
+    const createdSubject = {
+      ...DEFAULT_SUBJECT,
+      id: 'python-prep',
+      title: 'Python Iterators',
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (parsed.pathname === '/api/onboarding/stream' && method === 'POST') {
+        return createChunkedSseResponse([
+          sseEvent('interrupt', {
+            interrupt_id: 'onb-ground-1',
+            thread_id: 'onb-thread-1',
+            payload: baseReviewPayload,
+          }),
+          sseEvent('done', {
+            thread_id: 'onb-thread-1',
+            interrupted: true,
+            aborted: false,
+            created_subject_id: null,
+          }),
+        ])
+      }
+      if (parsed.pathname === '/api/onboarding/resume' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { value: Record<string, unknown> }
+        resumeBodies.push(body)
+        if (body.value.decision === 'retry_research') {
+          grounded = true
+          return createChunkedSseResponse([
+            sseEvent('interrupt', {
+              interrupt_id: 'onb-ground-2',
+              thread_id: 'onb-thread-1',
+              payload: {
+                ...baseReviewPayload,
+                subject: {
+                  ...baseReviewPayload.subject,
+                  title: String(
+                    (body.value.subject as { title?: string } | undefined)?.title ?? 'Python Prep',
+                  ),
+                },
+                sources: [{ ...baseReviewPayload.sources[0], read: true }],
+                grounding_ready: true,
+                search_errors: [],
+                read_sources: [
+                  {
+                    source_id: 'PY-DOCS',
+                    title: 'Python Docs',
+                    url: 'https://docs.python.org/3/',
+                    kind: 'web_page',
+                    excerpt: 'Python implements iteration with the iterator protocol.',
+                  },
+                ],
+              },
+            }),
+            sseEvent('done', {
+              thread_id: 'onb-thread-1',
+              interrupted: true,
+              aborted: false,
+              created_subject_id: null,
+            }),
+          ])
+        }
+        return createChunkedSseResponse([
+          sseEvent('final', {
+            thread_id: 'onb-thread-1',
+            created_subject_id: 'python-prep',
+            cancelled: false,
+            summary: 'Created Python Iterators',
+            subject: null,
+            search_errors: [],
+            validation_errors: [],
+            grounding_ready: true,
+            read_sources: [],
+          }),
+          sseEvent('done', {
+            thread_id: 'onb-thread-1',
+            interrupted: false,
+            aborted: false,
+            created_subject_id: 'python-prep',
+          }),
+        ])
+      }
+      if (parsed.pathname === '/api/subjects/python-prep' && method === 'GET') {
+        return makeJsonResponse(createdSubject)
+      }
+      return makeJsonResponse({ detail: 'Not found' }, 404)
+    })
+
+    render(
+      <SubjectCreatorModal
+        open
+        onOpenChange={() => {}}
+        onCreated={onCreated}
+        onOpenSettings={onOpenSettings}
+      />,
+    )
+
+    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
+    await user.type(screen.getByLabelText('Curriculum prompt'), 'Python iterators')
+    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+
+    const reviewCard = await screen.findByTestId('curriculum-onboarding-review-card')
+    const titleInput = within(reviewCard).getByLabelText('Draft Subject Title')
+    await user.clear(titleInput)
+    await user.type(titleInput, 'Python Iterators')
+    expect(within(reviewCard).getByRole('button', { name: /approve & create subject/i })).toBeDisabled()
+
+    await user.click(within(reviewCard).getByRole('button', { name: /retry research/i }))
+    await waitFor(() => expect(resumeBodies).toHaveLength(1))
+    expect(resumeBodies[0].value).toMatchObject({
+      decision: 'retry_research',
+      subject: expect.objectContaining({ title: 'Python Iterators' }),
+    })
+
+    const secondReview = await screen.findByTestId('curriculum-onboarding-review-card')
+    expect(within(secondReview).getByTestId('curriculum-read-sources')).toHaveTextContent(
+      'iterator protocol',
+    )
+    await user.click(within(secondReview).getByRole('button', { name: /approve & create subject/i }))
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(createdSubject))
+    expect(resumeBodies[1].value).toMatchObject({ decision: 'approve' })
   })
 
   it('catches 409 pack_missing when starting a learn session in SessionsTab and offers research batch launch', async () => {

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -673,3 +674,96 @@ def test_learn_to_close_to_revise_preserves_anchor_and_summary_continuity(temp_d
         assert "What prevents write skew in Postgres?" in revise_prompt
         assert "Assumed REPEATABLE READ eliminates write skew." in revise_prompt
 
+
+
+def test_revise_surfaces_stale_pack_status_and_learn_stays_blocked(temp_db_paths) -> None:
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Revision on stale material.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"], valid_until="2020-01-01T00:00:00+00:00")
+
+        readiness = client.get(
+            "/api/subjects/db/readiness",
+            params=[("mode", "learn"), ("target", "db.mvcc")],
+        ).json()
+        assert readiness["ready"] is False
+        assert readiness["code"] == "pack_missing"
+
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc")
+        assert detail.status_code == 200
+        assert detail.json()["status"] == "stale"
+        assert detail.json()["stale"] is True
+
+        revise_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "revise",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert revise_sess.status_code == 201, revise_sess.text
+        stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": revise_sess.json()["id"], "message": "Quick refresher on MVCC"},
+        )
+        assert stream.status_code == 200, stream.text
+        assert fake.recorded_messages
+        revise_prompt = str(fake.recorded_messages[0][0].content)
+        assert "knowledg" in revise_prompt.lower()
+        assert "stale" in revise_prompt.lower()
+        assert "expired" in revise_prompt.lower()
+        assert "db.mvcc" in revise_prompt
+
+
+def test_approved_pack_learn_readiness_and_stream_work_offline_without_network(temp_db_paths) -> None:
+    calls: list[str] = []
+
+    def fail_network(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        raise AssertionError(f"Unexpected network request: {request.url}")
+
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Grounded online-free lesson.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+    app.state.http_transport = httpx.MockTransport(fail_network)
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        # No search credentials configured; approved pack must remain sufficient offline.
+        assert client.delete("/api/settings/search").status_code == 200
+
+        readiness = client.get(
+            "/api/subjects/db/readiness",
+            params=[("mode", "learn"), ("target", "db.mvcc")],
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
+
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert sess.status_code == 201, sess.text
+        stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": sess.json()["id"], "message": "Teach me MVCC"},
+        )
+        assert stream.status_code == 200, stream.text
+        assert fake.recorded_messages
+        assert "MVCC keeps row versions" in str(fake.recorded_messages[0][0].content)
+        assert calls == []

@@ -861,7 +861,9 @@ export function CurriculumTab({
                                     title={
                                       packStatuses.get(sub.id)?.has_active_pack
                                         ? 'Open Knowledge Pack'
-                                        : 'Set up Knowledge Pack'
+                                        : packStatuses.get(sub.id)?.status === 'stale'
+                                          ? 'Open stale Knowledge Pack'
+                                          : 'Set up Knowledge Pack'
                                     }
                                     onClick={() =>
                                       setDrawerSubtopic({
@@ -880,7 +882,9 @@ export function CurriculumTab({
                                     <FileText className="h-3.5 w-3.5" />
                                     {packStatuses.get(sub.id)?.has_active_pack
                                       ? 'Knowledge Pack'
-                                      : '+ Knowledge Pack'}
+                                      : packStatuses.get(sub.id)?.status === 'stale'
+                                        ? 'Stale Knowledge Pack'
+                                        : '+ Knowledge Pack'}
                                   </button>
 
                                   <button
