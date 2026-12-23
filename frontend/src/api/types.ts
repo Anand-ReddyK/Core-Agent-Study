@@ -232,6 +232,8 @@ export interface LessonAnchor {
   updated_at: string
 }
 
+export type LessonPageReason = 'on_demand' | 'manual_refresh' | 'low_score_auto'
+
 export interface LessonPageResponse {
   subtopic_id: string
   subject_id: string
@@ -241,7 +243,7 @@ export interface LessonPageResponse {
   anchor_ids: string[]
   embedded_artifacts: VisualArtifactResponse[]
   anchors: LessonAnchor[]
-  generated_reason: string
+  generated_reason: LessonPageReason | string
   updated_at: string
 }
 

@@ -43,11 +43,18 @@ def _artifact_or_404(
 def list_subject_visual_artifacts(
     subject_id: str,
     subtopic_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    query: str | None = Query(default=None),
     db_path: Path = Depends(get_db_path),
 ) -> list[dict]:
     with closing(connect_db(db_path)) as con:
         ensure_subject_exists(con, subject_id)
-        return list_visual_artifacts(con, subject_id, subtopic_id=subtopic_id)
+        return list_visual_artifacts(
+            con,
+            subject_id,
+            subtopic_id=subtopic_id,
+            query=q if q is not None else query,
+        )
 
 
 @subject_router.post(

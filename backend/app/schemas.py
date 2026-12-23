@@ -10,6 +10,7 @@ SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
 SessionStatus = Literal["active", "paused", "closed"]
 SessionMode = Literal["learn", "research", "revise", "interview", "study", "visualize"]
+LessonPageReason = Literal["on_demand", "manual_refresh", "low_score_auto"]
 AuthorityType = Literal[
     "primary_documentation",
     "primary_standard",
@@ -389,7 +390,7 @@ class LessonPageResponse(BaseModel):
     anchor_ids: list[str] = Field(default_factory=list)
     embedded_artifacts: list[VisualArtifactResponse] = Field(default_factory=list)
     anchors: list[dict[str, Any]] = Field(default_factory=list)
-    generated_reason: str
+    generated_reason: LessonPageReason | str
     updated_at: str
 
 

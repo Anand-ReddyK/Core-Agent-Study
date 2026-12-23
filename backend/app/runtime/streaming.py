@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import closing
 from datetime import date, datetime
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -464,6 +465,57 @@ def append_session_turn(
     }
 
 
+def update_session_turn_metadata(
+    db_path: Path,
+    session_id: str,
+    turn_id: str,
+    metadata_patch: dict[str, Any],
+) -> bool:
+    """Merge metadata fields into an already-persisted assistant turn."""
+    with closing(connect_db(db_path)) as con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT metadata_json FROM session_turns WHERE id = ? AND session_id = ?",
+                (turn_id, session_id),
+            ).fetchone()
+            if row is None:
+                con.rollback()
+                return False
+            metadata = load_json(row["metadata_json"], {})
+            if not isinstance(metadata, dict):
+                metadata = {}
+            metadata.update(_to_json_safe(metadata_patch))
+            con.execute(
+                "UPDATE session_turns SET metadata_json = ? WHERE id = ? AND session_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), turn_id, session_id),
+            )
+            con.commit()
+            return True
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+
+
+def _upsert_artifact(
+    artifacts: list[dict[str, Any]],
+    artifact: dict[str, Any],
+) -> bool:
+    """Replace an artifact entry by ID; return False when the payload is unchanged."""
+    artifact_id = artifact.get("artifact_id")
+    previous: dict[str, Any] | None = None
+    kept: list[dict[str, Any]] = []
+    for existing in artifacts:
+        if existing.get("artifact_id") == artifact_id:
+            previous = existing
+        else:
+            kept.append(existing)
+    kept.append(artifact)
+    artifacts[:] = kept
+    return previous != artifact
+
+
 def _collect_tool_calls(
     tool_order: list[str],
     tool_calls_by_id: dict[str, dict[str, Any]],
@@ -513,6 +565,7 @@ async def stream_graph_events(
     final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
     done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
+    on_turn_persisted: Callable[[], Any] | None = None,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
 
@@ -714,8 +767,8 @@ async def stream_graph_events(
                 )
                 artifact = _extract_artifact(raw_output)
                 if artifact is not None and session_id is not None:
-                    artifacts.append(artifact)
-                    yield format_sse("artifact", {**artifact, **frame_scope})
+                    if _upsert_artifact(artifacts, artifact):
+                        yield format_sse("artifact", {**artifact, **frame_scope})
 
             elif kind == "on_custom_event":
                 custom_name = str(event.get("name") or "")
@@ -813,6 +866,83 @@ async def stream_graph_events(
         for frame in _flush_sanitizer():
             yield frame
 
+        async def _notify_turn_persisted() -> None:
+            if on_turn_persisted is None:
+                return
+            try:
+                hook_result = on_turn_persisted()
+                if inspect.isawaitable(hook_result):
+                    await hook_result
+            except Exception:
+                logger.warning(
+                    "Post-persistence hook failed for session %s",
+                    session_id,
+                    exc_info=True,
+                )
+
+        async def _run_verification(content: str) -> dict[str, Any] | None:
+            if verification_runner is None:
+                return None
+            try:
+                verification_result = await verification_runner(content)
+            except Exception:
+                logger.warning(
+                    "Live verification failed for session %s; continuing without verification",
+                    session_id,
+                    exc_info=True,
+                )
+                return None
+            if isinstance(verification_result, dict):
+                if persist_turns and db_path is not None and session_id is not None:
+                    try:
+                        await asyncio.to_thread(
+                            update_session_turn_metadata,
+                            db_path,
+                            session_id,
+                            assistant_turn_id,
+                            {"verification": dict(verification_result)},
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Failed to attach verification metadata for session %s",
+                            session_id,
+                            exc_info=True,
+                        )
+                return verification_result
+            return None
+
+        def _maybe_start_verification(content: str) -> asyncio.Task[dict[str, Any] | None] | None:
+            if (
+                verification_runner is None
+                or not persist_turns
+                or db_path is None
+                or session_id is None
+                or not content.strip()
+            ):
+                return None
+            return asyncio.create_task(_run_verification(content))
+
+        async def _await_verification(
+            task: asyncio.Task[dict[str, Any] | None] | None,
+        ) -> AsyncIterator[str]:
+            if task is None:
+                return
+            try:
+                verification_result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Live verification task failed for session %s",
+                    session_id,
+                    exc_info=True,
+                )
+                return
+            if isinstance(verification_result, dict):
+                nonlocal verification
+                verification = verification_result
+                yield format_sse("verification", {**verification, **frame_scope})
+
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         final_content = "".join(content_parts)
@@ -820,6 +950,7 @@ async def stream_graph_events(
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
 
         if pending is not None:
+            persisted = False
             if persist_turns and db_path is not None and session_id is not None:
                 if final_content or final_thinking or final_tools or artifacts or stages:
                     await asyncio.to_thread(
@@ -835,9 +966,15 @@ async def stream_graph_events(
                         metadata=_build_metadata(interrupted=True, interrupt=pending),
                         turn_id=assistant_turn_id,
                     )
+                    persisted = True
+            if persisted:
+                await _notify_turn_persisted()
+            verification_task = _maybe_start_verification(final_content)
             yield format_sse("interrupt", {**pending, **frame_scope})
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
+            async for frame in _await_verification(verification_task):
+                yield frame
             return
 
         if not final_content:
@@ -847,27 +984,9 @@ async def stream_graph_events(
                 final_content = trailing_text
                 yield format_sse("token", {"text": trailing_text, **frame_scope})
 
-        if (
-            verification_runner is not None
-            and persist_turns
-            and db_path is not None
-            and session_id is not None
-            and final_content.strip()
-        ):
-            try:
-                verification_result = await verification_runner(final_content)
-            except Exception:
-                logger.warning(
-                    "Live verification failed for session %s; continuing without verification",
-                    session_id,
-                    exc_info=True,
-                )
-                verification_result = None
-            if isinstance(verification_result, dict):
-                verification = verification_result
-                yield format_sse("verification", {**verification, **frame_scope})
-
+        verification_task: asyncio.Task[dict[str, Any] | None] | None = None
         if final_payload_builder is not None:
+            verification_task = _maybe_start_verification(final_content)
             yield format_sse("final", final_payload_builder(state_snapshot))
         elif persist_turns and db_path is not None and session_id is not None:
             turn_out = await asyncio.to_thread(
@@ -883,6 +1002,8 @@ async def stream_graph_events(
                 metadata=_build_metadata(),
                 turn_id=assistant_turn_id,
             )
+            await _notify_turn_persisted()
+            verification_task = _maybe_start_verification(final_content)
             yield format_sse(
                 "final",
                 {
@@ -895,6 +1016,8 @@ async def stream_graph_events(
 
         yield _done_frame(state_snapshot, interrupted=False)
         completed = True
+        async for frame in _await_verification(verification_task):
+            yield frame
 
     except Exception as exc:
         completed = True

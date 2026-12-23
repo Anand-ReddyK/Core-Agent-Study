@@ -10,6 +10,7 @@ import type {
   SubtopicNode,
   TopicNode,
 } from '../api/types'
+import { jsonResponse } from './fixtures'
 
 export interface MockState {
   health: HealthResponse
@@ -26,16 +27,6 @@ export interface RecordedCall {
   method: string
   url: string
   body: unknown
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  if (status === 204) {
-    return new Response(null, { status: 204 })
-  }
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
 }
 
 export function createSeedState(): MockState {

@@ -22,13 +22,14 @@ import type {
   LessonPageResponse,
   SessionResponse,
   SubjectResponse,
-  VisualArtifactResponse,
 } from '../api/types'
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
 import { navigate } from '../lib/router'
+import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
 import { SessionChatView } from './SessionChatView'
+import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 function ModeAvatar({ mode }: { mode: string }) {
@@ -115,33 +116,23 @@ export function SessionsTab({
   const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
   const [closedLessonPages, setClosedLessonPages] = useState<LessonPageResponse[]>([])
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
-  const [visualArtifacts, setVisualArtifacts] = useState<VisualArtifactResponse[]>([])
+  const [visualArtifactQuery, setVisualArtifactQuery] = useState('')
   const [visualArtifactId, setVisualArtifactId] = useState('')
   const [visualArtifactBySession, setVisualArtifactBySession] = useState<
     Record<string, string | null>
   >({})
+  const { artifacts: visualArtifacts } = useVisualArtifacts(
+    subject.id,
+    mode === 'visualize',
+    visualArtifactQuery,
+    (err) => setError(getErrorMessage(err)),
+  )
 
   useEffect(() => {
     if (focusSessionId) {
       setSelectedSessionId(focusSessionId)
     }
   }, [focusSessionId])
-
-  useEffect(() => {
-    if (mode !== 'visualize') return
-    const controller = new AbortController()
-    api.visualArtifacts
-      .list(subject.id, {}, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setVisualArtifacts(items)
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return
-        setVisualArtifacts([])
-        setError(getErrorMessage(err))
-      })
-    return () => controller.abort()
-  }, [mode, subject.id])
 
   const nonEmptySessions = sessions.filter((s) => !isEmptySession(s))
   const visibleSessions = sessions.filter(
@@ -156,6 +147,11 @@ export function SessionsTab({
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault()
+    const targets = splitCommaList(targetsText)
+    if (mode === 'visualize' && targets.length === 0) {
+      setError('Select at least one target subtopic before starting Visual Lab.')
+      return
+    }
     setBusy(true)
     setError(null)
     setBlockedReadiness(null)
@@ -163,7 +159,7 @@ export function SessionsTab({
       const created = await api.sessions.create({
         subject_id: subject.id,
         mode: mode.trim() || 'study',
-        targets: splitCommaList(targetsText),
+        targets,
       })
       setVisualArtifactBySession((prev) => ({
         ...prev,
@@ -311,7 +307,10 @@ export function SessionsTab({
                 </select>
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (mode === 'visualize' && splitCommaList(targetsText).length === 0)
+                  }
                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -322,7 +321,11 @@ export function SessionsTab({
                 type="text"
                 value={targetsText}
                 onChange={(e) => setTargetsText(e.target.value)}
-                placeholder="Targets (comma-separated)"
+                placeholder={
+                  mode === 'visualize'
+                    ? 'Targets (comma-separated, required)'
+                    : 'Targets (comma-separated)'
+                }
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
               {mode === 'visualize' && (
@@ -333,20 +336,22 @@ export function SessionsTab({
                   >
                     Visual Lab
                   </label>
-                  <select
+                  <input
+                    type="search"
+                    aria-label="Search visual artifacts"
+                    placeholder="Search title or description"
+                    value={visualArtifactQuery}
+                    onChange={(e) => setVisualArtifactQuery(e.target.value)}
+                    className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
+                  />
+                  <VisualArtifactSelect
                     id="visual-lab-artifact-select"
-                    aria-label="Visual Lab artifact to update"
-                    value={visualArtifactId}
-                    onChange={(e) => setVisualArtifactId(e.target.value)}
+                    ariaLabel="Visual Lab artifact to update"
+                    artifactId={visualArtifactId}
+                    artifacts={visualArtifacts}
+                    onChange={setVisualArtifactId}
                     className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="">New Visual Artifact</option>
-                    {visualArtifacts.map((artifact) => (
-                      <option key={artifact.artifact_id} value={artifact.artifact_id}>
-                        {artifact.title} ({artifact.artifact_id})
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <p className="text-[10px] text-sky-900/80">
                     Generate a new interactive Visual Artifact or iterate on an existing one.
                   </p>

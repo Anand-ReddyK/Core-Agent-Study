@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import (
     ACTIVE_SEGMENT_KEY,
     connect_db,
@@ -607,12 +608,12 @@ async def close_session(
             if row is not None:
                 closed = _row_to_session(row)
     lesson_pages: list[dict[str, Any]] = []
-    if summary is not None:
+    if summary is not None or closed.turn_count > 0:
         settings = getattr(request.app.state, "settings", None)
         default_threshold = float(
-            getattr(settings, "lesson_page_threshold", 2.0)
+            getattr(settings, "lesson_page_threshold", DEFAULT_LESSON_PAGE_THRESHOLD)
             if settings is not None
-            else 2.0
+            else DEFAULT_LESSON_PAGE_THRESHOLD
         )
         try:
             lesson_pages = auto_generate_low_score_lessons(

@@ -98,6 +98,7 @@ class SessionRun:
     events: list[str] = field(default_factory=list)
     subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set)
     task: asyncio.Task[None] | None = None
+    turn_done: bool = False
     _closed: bool = False
 
     def record_stage(self, payload: dict[str, Any]) -> None:
@@ -151,7 +152,7 @@ class SessionRunRegistry:
 
     def get_active_run(self, session_id: str) -> SessionRun | None:
         run = self._runs.get(session_id)
-        if run is None or run.status != "running":
+        if run is None or run.status != "running" or run.turn_done:
             return None
         return run
 
@@ -213,6 +214,7 @@ class SessionRunRegistry:
                         saw_interrupt = True
                     elif event_name == "done":
                         saw_done = True
+                        run.turn_done = True
                         if payload is not None and payload.get("interrupted"):
                             saw_interrupt = True
                     run.publish(frame)
@@ -266,6 +268,8 @@ class SessionRunRegistry:
             finally:
                 run.finished_at = utc_now_iso()
                 try:
+                    if self._runs.get(session_id) is not run:
+                        return
                     if cancelled or run.status in {"cancelled", "failed", "interrupted"}:
                         await asyncio.shield(
                             asyncio.to_thread(

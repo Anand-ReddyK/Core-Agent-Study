@@ -8,22 +8,9 @@ import type {
   VisualArtifactResponse,
 } from '../api/types'
 import { installMockFetch } from './mockApi'
+import { ARTIFACT_FIXTURE, jsonResponse } from './fixtures'
 
-const ARTIFACT: VisualArtifactResponse = {
-  artifact_id: 'art-bfs',
-  subject_id: 'algorithms-lab',
-  subtopic_id: 'algo-bfs',
-  title: 'BFS Queue State Trace',
-  description: 'Step through queue and visited set states.',
-  html_content:
-    '<div id="stage"><button id="next">Next</button><p id="queue">Queue: A</p></div>',
-  css_content: '#stage { padding: 12px; }',
-  js_content:
-    "document.getElementById('next').addEventListener('click', () => { document.getElementById('queue').textContent = 'Queue: B'; });",
-  shared_css_tokens_enabled: true,
-  created_at: '2026-12-23T10:00:00Z',
-  updated_at: '2026-12-23T10:00:00Z',
-}
+const ARTIFACT: VisualArtifactResponse = ARTIFACT_FIXTURE
 
 function makeLessonPage(overrides: Partial<LessonPageResponse> = {}): LessonPageResponse {
   return {
@@ -53,13 +40,6 @@ function makeLessonPage(overrides: Partial<LessonPageResponse> = {}): LessonPage
     updated_at: '2026-12-23T10:00:00Z',
     ...overrides,
   }
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
 }
 
 describe('Lesson Pages API client', () => {
@@ -364,5 +344,92 @@ describe('Lesson Page React viewer', () => {
     await user.click(viewButton)
     expect(window.location.hash).toContain('/lessons')
     expect(await screen.findByTestId('lesson-page-viewer')).toBeInTheDocument()
+  })
+
+  it('allows switching subtopics after opening a Lesson Page from an initial subtopic link', async () => {
+    window.location.hash = '#/subjects/algorithms-lab/lessons?subtopic=algo-dijkstra'
+    const server = installMockFetch()
+    const dijkstraPage = makeLessonPage()
+    const bfsPage = makeLessonPage({
+      subtopic_id: 'algo-bfs',
+      subtopic_title: 'Breadth-First Search',
+      summary_markdown: '# Breadth-First Search\n\nFIFO frontier.',
+      embedded_artifact_ids: [],
+      embedded_artifacts: [],
+      anchors: [],
+      anchor_ids: [],
+    })
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const parsed = new URL(urlStr, 'http://localhost')
+        if (
+          parsed.pathname === '/api/lessons/algo-dijkstra' &&
+          (init?.method || 'GET').toUpperCase() === 'GET'
+        ) {
+          return jsonResponse(dijkstraPage)
+        }
+        if (
+          parsed.pathname === '/api/lessons/algo-bfs' &&
+          (init?.method || 'GET').toUpperCase() === 'GET'
+        ) {
+          return jsonResponse(bfsPage)
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+
+    render(<App />)
+    expect(await screen.findByTestId('lesson-page-viewer')).toBeInTheDocument()
+    await user.click(screen.getByTestId('lesson-subtopic-algo-bfs'))
+    expect(
+      (await screen.findAllByRole('heading', { name: 'Breadth-First Search' })).length,
+    ).toBeGreaterThan(0)
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes('/api/lessons/algo-bfs')),
+    ).toBe(true)
+  })
+
+  it('renders remaining artifacts quietly when an embedded artifact was deleted (404)', async () => {
+    window.location.hash = '#/subjects/algorithms-lab/lessons?subtopic=algo-dijkstra'
+    const server = installMockFetch()
+    const pageWithMissing = makeLessonPage({
+      embedded_artifacts: [],
+      embedded_artifact_ids: ['art-deleted', ARTIFACT.artifact_id],
+    })
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const parsed = new URL(urlStr, 'http://localhost')
+        if (parsed.pathname === '/api/lessons/algo-dijkstra') {
+          return jsonResponse(pageWithMissing)
+        }
+        if (parsed.pathname === '/api/visual-artifacts/art-deleted') {
+          return jsonResponse({ detail: "Visual artifact 'art-deleted' not found" }, 404)
+        }
+        if (parsed.pathname === '/api/visual-artifacts/art-bfs') {
+          return jsonResponse(ARTIFACT)
+        }
+        return server.fetchMock(input, init)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+    const frame = await screen.findByTestId('visual-artifact-frame')
+    expect(frame.getAttribute('srcdoc')).toContain(ARTIFACT.html_content)
+    expect(screen.queryByText(/not found/i)).not.toBeInTheDocument()
   })
 })

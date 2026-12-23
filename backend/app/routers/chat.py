@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -21,7 +22,10 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.live_verification import verify_learn_turn
+from app.runtime.live_verification import (
+    clear_verification_pointers,
+    verify_learn_turn,
+)
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -91,24 +95,28 @@ def _get_run_registry(request: Request) -> SessionRunRegistry:
     return registry
 
 
-def _build_verification_runner(
-    request: Request,
-    db_path: Path,
-    session: sqlite3.Row,
-    *,
-    provider_id: str,
-    model_id: str,
-):
-    if str(session["mode"]) != "learn":
-        return None
-    subject_id = str(session["subject_id"])
+def _session_targets(session: sqlite3.Row) -> list[str]:
     raw_targets = load_json(session["targets_json"], [])
-    targets = (
+    return (
         [str(item) for item in raw_targets if str(item).strip()]
         if isinstance(raw_targets, list)
         else []
     )
-    session_id = str(session["id"])
+
+
+def _build_verification_runner(
+    request: Request,
+    db_path: Path,
+    *,
+    mode: str,
+    subject_id: str,
+    session_id: str,
+    targets: list[str],
+    provider_id: str,
+    model_id: str,
+):
+    if mode != "learn":
+        return None
     resolver = make_model_resolver(request, db_path)
 
     async def _verify(assistant_text: str) -> dict[str, Any] | None:
@@ -124,6 +132,16 @@ def _build_verification_runner(
         )
 
     return _verify
+
+
+def _build_turn_persisted_hook(db_path: Path, *, mode: str, session_id: str):
+    if mode != "learn":
+        return None
+
+    async def _clear_pointers() -> None:
+        await asyncio.to_thread(clear_verification_pointers, db_path, session_id)
+
+    return _clear_pointers
 
 
 @router.post("/stream")
@@ -152,6 +170,12 @@ async def chat_stream(
     config = {"configurable": {"thread_id": thread_id}}
     session_mode = str(session["mode"])
     graph = _build_graph(request, db_path, mode=session_mode)
+    raw_targets = _session_targets(session)
+    effective_targets = (
+        [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
+        if body.subtopic_ids is not None
+        else raw_targets
+    )
 
     state_snapshot = await graph.aget_state(config)
     if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
@@ -210,11 +234,7 @@ async def chat_stream(
                 graph_input["local_paths"] = body.local_paths
         elif session_mode in {"interview", "learn", "revise", "visualize"}:
             graph_input["subject_id"] = str(session["subject_id"])
-            raw_targets = load_json(session["targets_json"], [])
-            if body.subtopic_ids is not None:
-                graph_input["target_subtopic_ids"] = body.subtopic_ids
-            elif isinstance(raw_targets, list):
-                graph_input["target_subtopic_ids"] = [str(x) for x in raw_targets if str(x).strip()]
+            graph_input["target_subtopic_ids"] = effective_targets
             if session_mode == "visualize":
                 graph_input["artifact_id"] = body.artifact_id
 
@@ -239,9 +259,17 @@ async def chat_stream(
             verification_runner=_build_verification_runner(
                 request,
                 db_path,
-                session,
+                mode=session_mode,
+                subject_id=str(session["subject_id"]),
+                session_id=body.session_id,
+                targets=effective_targets,
                 provider_id=provider.id,
                 model_id=model_id,
+            ),
+            on_turn_persisted=_build_turn_persisted_hook(
+                db_path,
+                mode=session_mode,
+                session_id=body.session_id,
             ),
         ),
     )
@@ -324,9 +352,17 @@ async def chat_resume(
             verification_runner=_build_verification_runner(
                 request,
                 db_path,
-                session,
+                mode=session_mode,
+                subject_id=str(session["subject_id"]),
+                session_id=body.session_id,
+                targets=_session_targets(session),
                 provider_id=provider.id,
                 model_id=model_id,
+            ),
+            on_turn_persisted=_build_turn_persisted_hook(
+                db_path,
+                mode=session_mode,
+                session_id=body.session_id,
             ),
         ),
     )

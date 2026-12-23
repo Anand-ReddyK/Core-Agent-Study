@@ -305,3 +305,69 @@ def test_visual_artifact_validation_and_lookup_errors(
             client.get(f"/api/subjects/sub-a/visual-artifacts/art-missing").status_code
             == 404
         )
+
+
+
+def test_visual_artifact_list_search_matches_title_and_description_case_insensitively(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed_subject_curriculum(client)
+        first = client.post(
+            "/api/subjects/sub-a/visual-artifacts",
+            json={
+                "title": "BFS Queue Multi-State Trace",
+                "description": "Step through frontier states.",
+                "subtopic_id": "sub-a.t1.s1",
+                "html_content": "<div>bfs</div>",
+            },
+        ).json()
+        second = client.post(
+            "/api/subjects/sub-a/visual-artifacts",
+            json={
+                "title": "DFS Stack Trace",
+                "description": "Queue vs stack contrast walkthrough.",
+                "subtopic_id": "sub-a.t1.s2",
+                "html_content": "<div>dfs</div>",
+            },
+        ).json()
+        client.post(
+            "/api/subjects/sub-b/visual-artifacts",
+            json={
+                "title": "Queue in another subject",
+                "description": "Should stay isolated.",
+                "html_content": "<div>other</div>",
+            },
+        )
+
+        by_title = client.get(
+            "/api/subjects/sub-a/visual-artifacts", params={"q": "QUEUE"}
+        )
+        assert by_title.status_code == 200, by_title.text
+        assert {item["artifact_id"] for item in by_title.json()} == {
+            first["artifact_id"],
+            second["artifact_id"],
+        }
+
+        by_description = client.get(
+            "/api/subjects/sub-a/visual-artifacts", params={"q": "frontier"}
+        )
+        assert by_description.status_code == 200
+        assert [item["artifact_id"] for item in by_description.json()] == [
+            first["artifact_id"]
+        ]
+
+        combined = client.get(
+            "/api/subjects/sub-a/visual-artifacts",
+            params={"q": "queue", "subtopic_id": "sub-a.t1.s2"},
+        )
+        assert combined.status_code == 200
+        assert [item["artifact_id"] for item in combined.json()] == [
+            second["artifact_id"]
+        ]
+        assert (
+            client.get(
+                "/api/subjects/sub-a/visual-artifacts", params={"q": "nothing"}
+            ).json()
+            == []
+        )

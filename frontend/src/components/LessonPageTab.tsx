@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BookOpen, Download, RefreshCw } from 'lucide-react'
+import { BookOpen } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
 import type {
   CurriculumTreeResponse,
   LessonPageResponse,
   SubjectResponse,
 } from '../api/types'
+import { LessonPageActions } from './LessonPageActions'
 import { LessonPageViewer } from './LessonPageViewer'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
@@ -54,15 +55,16 @@ export function LessonPageTab({
   useEffect(() => {
     if (initialSubtopicId) {
       setSelectedSubId(initialSubtopicId)
-    } else if (
-      (!selectedSubId || !subtopics.some((s) => s.id === selectedSubId)) &&
-      subtopics.length > 0
-    ) {
-      setSelectedSubId(subtopics[0].id)
-    } else if (subtopics.length === 0) {
-      setSelectedSubId(null)
     }
-  }, [initialSubtopicId, subtopics, selectedSubId])
+  }, [initialSubtopicId])
+
+  useEffect(() => {
+    if (subtopics.length === 0) {
+      setSelectedSubId(null)
+    } else if (!selectedSubId || !subtopics.some((s) => s.id === selectedSubId)) {
+      setSelectedSubId(subtopics[0].id)
+    }
+  }, [subtopics, selectedSubId])
 
   useEffect(() => {
     if (!selectedSubId) {
@@ -210,26 +212,12 @@ export function LessonPageTab({
 
         {!page && selectedSubtopic && !loading && (
           <div className="flex justify-end">
-            <button
-              type="button"
-              data-testid="lesson-page-refresh"
-              disabled={refreshing}
-              onClick={() => void handleRefresh()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Generate / Refresh Lesson Page
-            </button>
-            <button
-              type="button"
-              data-testid="lesson-page-export"
-              disabled={exporting}
-              onClick={() => void handleExport()}
-              className="ml-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export HTML
-            </button>
+            <LessonPageActions
+              onRefresh={handleRefresh}
+              onExport={handleExport}
+              refreshing={refreshing}
+              exporting={exporting}
+            />
           </div>
         )}
       </section>

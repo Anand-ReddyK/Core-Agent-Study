@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import sandboxAsset from '../../shared/artifact_sandbox.json'
 
 export interface VisualArtifactRenderable {
   artifact_id?: string
@@ -10,29 +11,7 @@ export interface VisualArtifactRenderable {
   shared_css_tokens_enabled?: boolean
 }
 
-export const WORKBENCH_SHARED_CSS_TOKENS = `:root {
-  --wb-bg: #f8fafc;
-  --wb-surface: #ffffff;
-  --wb-text: #0f172a;
-  --wb-muted: #475569;
-  --wb-border: #e2e8f0;
-  --wb-accent: #4f46e5;
-  --wb-accent-soft: #eef2ff;
-  --wb-success: #059669;
-  --wb-warning: #d97706;
-  --wb-danger: #e11d48;
-  --wb-radius: 8px;
-  --wb-font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --wb-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-body {
-  margin: 0;
-  font-family: var(--wb-font-sans);
-  background: var(--wb-bg);
-  color: var(--wb-text);
-}
-* { box-sizing: border-box; }
-`
+export const WORKBENCH_SHARED_CSS_TOKENS = sandboxAsset.shared_css_tokens
 
 const DEFAULT_HEIGHT = 180
 const MIN_HEIGHT = 80
@@ -48,38 +27,15 @@ function escapeScriptContent(js: string): string {
 
 function buildResizeBridgeScript(artifactId: string): string {
   const idLiteral = JSON.stringify(artifactId).replace(/</g, '\\u003c')
-  return `(function () {
-  var artifactId = ${idLiteral};
-  var lastHeight = 0;
-  function measureHeight() {
-    var body = document.body;
-    var root = document.documentElement;
-    return Math.max(
-      body ? body.scrollHeight : 0,
-      body ? body.offsetHeight : 0,
-      root ? root.scrollHeight : 0,
-      root ? root.offsetHeight : 0
-    );
+  return sandboxAsset.resize_bridge_template.split('__ARTIFACT_ID__').join(idLiteral)
+}
+
+function replaceTokens(template: string, replacements: Record<string, string>): string {
+  let result = template
+  for (const [token, value] of Object.entries(replacements)) {
+    result = result.split(token).join(value)
   }
-  function notifyParent(force) {
-    var height = Math.ceil(measureHeight());
-    if (height <= 0) return;
-    if (!force && height === lastHeight) return;
-    lastHeight = height;
-    window.parent.postMessage(
-      { type: 'visual-artifact-resize', artifact_id: artifactId, height: height },
-      '*'
-    );
-  }
-  window.addEventListener('load', function () { notifyParent(true); });
-  document.addEventListener('DOMContentLoaded', function () { notifyParent(true); });
-  if (typeof ResizeObserver !== 'undefined') {
-    var observer = new ResizeObserver(function () { notifyParent(false); });
-    if (document.body) observer.observe(document.body);
-    if (document.documentElement) observer.observe(document.documentElement);
-  }
-  setTimeout(function () { notifyParent(true); }, 0);
-})();`
+  return result
 }
 
 export function buildVisualArtifactSrcDoc(
@@ -92,25 +48,13 @@ export function buildVisualArtifactSrcDoc(
   const css = escapeStyleContent(artifact.css_content ?? '')
   const js = escapeScriptContent(artifact.js_content ?? '')
   const resizeBridge = buildResizeBridgeScript(artifact.artifact_id ?? '')
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<style>
-${tokens}${css}
-</style>
-</head>
-<body>
-${artifact.html_content}
-<script>
-${resizeBridge}
-</script>
-<script>
-${js}
-</script>
-</body>
-</html>`
+  return replaceTokens(sandboxAsset.srcdoc_template, {
+    __TOKENS__: tokens,
+    __CSS__: css,
+    __HTML__: artifact.html_content,
+    __BRIDGE__: resizeBridge,
+    __JS__: js,
+  })
 }
 
 export function VisualArtifactFrame({
