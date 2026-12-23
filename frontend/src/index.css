@@ -1,10 +1,154 @@
 @import "tailwindcss";
+@import "./theme/themes.css";
+
+@theme inline {
+  /* Neutral semantic tokens */
+  --color-canvas: var(--wb-canvas);
+  --color-surface: var(--wb-surface);
+  --color-surface-elevated: var(--wb-surface-elevated);
+  --color-surface-subtle: var(--wb-surface-subtle);
+  --color-surface-muted: var(--wb-surface-muted);
+  --color-surface-strong: var(--wb-surface-strong);
+  --color-surface-active: var(--wb-surface-active);
+  --color-solid-neutral: var(--wb-solid-neutral);
+  --color-solid-neutral-strong: var(--wb-solid-neutral-strong);
+  --color-inverse-surface: var(--wb-inverse-surface);
+  --color-inverse-ink: var(--wb-inverse-ink);
+  --color-chat-surface: var(--wb-chat-surface);
+  --color-overlay: var(--wb-overlay);
+  --color-ink: var(--wb-ink);
+  --color-ink-soft: var(--wb-ink-soft);
+  --color-ink-secondary: var(--wb-ink-secondary);
+  --color-ink-muted: var(--wb-ink-muted);
+  --color-ink-subtle: var(--wb-ink-subtle);
+  --color-ink-faint: var(--wb-ink-faint);
+  --color-ink-ghost: var(--wb-ink-ghost);
+  --color-line-subtle: var(--wb-border-subtle);
+  --color-line: var(--wb-border);
+  --color-line-strong: var(--wb-border-strong);
+  --color-on-accent: var(--wb-on-accent);
+  --color-focus: var(--wb-focus);
+
+  /* Primary accent */
+  --color-primary: var(--wb-primary);
+  --color-primary-solid: var(--wb-primary-solid);
+  --color-primary-solid-hover: var(--wb-primary-solid-hover);
+  --color-primary-bright: var(--wb-primary-bright);
+  --color-primary-strong: var(--wb-primary-strong);
+  --color-primary-deep: var(--wb-primary-deep);
+  --color-primary-darker: var(--wb-primary-darker);
+  --color-primary-darkest: var(--wb-primary-darkest);
+  --color-primary-soft: var(--wb-primary-soft);
+  --color-primary-soft-hover: var(--wb-primary-soft-hover);
+  --color-primary-line-subtle: var(--wb-primary-line-subtle);
+  --color-primary-line: var(--wb-primary-line);
+  --color-primary-line-strong: var(--wb-primary-line-strong);
+  --color-primary-line-emphasis: var(--wb-primary-line-emphasis);
+  --color-primary-focus: var(--wb-primary-focus);
+
+  /* Success */
+  --color-success: var(--wb-success);
+  --color-success-text: var(--wb-success-text);
+  --color-success-text-strong: var(--wb-success-text-strong);
+  --color-success-text-deep: var(--wb-success-text-deep);
+  --color-success-text-darkest: var(--wb-success-text-darkest);
+  --color-success-soft: var(--wb-success-soft);
+  --color-success-soft-hover: var(--wb-success-soft-hover);
+  --color-success-line: var(--wb-success-line);
+  --color-success-line-strong: var(--wb-success-line-strong);
+
+  /* Warning */
+  --color-warning: var(--wb-warning);
+  --color-warning-strong: var(--wb-warning-strong);
+  --color-warning-hover: var(--wb-warning-hover);
+  --color-warning-bright: var(--wb-warning-bright);
+  --color-warning-text: var(--wb-warning-text);
+  --color-warning-text-strong: var(--wb-warning-text-strong);
+  --color-warning-text-deep: var(--wb-warning-text-deep);
+  --color-warning-text-darker: var(--wb-warning-text-darker);
+  --color-warning-text-darkest: var(--wb-warning-text-darkest);
+  --color-warning-soft: var(--wb-warning-soft);
+  --color-warning-soft-hover: var(--wb-warning-soft-hover);
+  --color-warning-line: var(--wb-warning-line);
+  --color-warning-line-strong: var(--wb-warning-line-strong);
+  --color-warning-line-emphasis: var(--wb-warning-line-emphasis);
+
+  /* Danger */
+  --color-danger: var(--wb-danger);
+  --color-danger-hover: var(--wb-danger-hover);
+  --color-danger-bright: var(--wb-danger-bright);
+  --color-danger-text: var(--wb-danger-text);
+  --color-danger-text-strong: var(--wb-danger-text-strong);
+  --color-danger-text-deep: var(--wb-danger-text-deep);
+  --color-danger-text-darkest: var(--wb-danger-text-darkest);
+  --color-danger-soft: var(--wb-danger-soft);
+  --color-danger-soft-hover: var(--wb-danger-soft-hover);
+  --color-danger-line: var(--wb-danger-line);
+  --color-danger-line-strong: var(--wb-danger-line-strong);
+
+  /* Info */
+  --color-info: var(--wb-info);
+  --color-info-strong: var(--wb-info-strong);
+  --color-info-soft: var(--wb-info-soft);
+  --color-info-soft-hover: var(--wb-info-soft-hover);
+  --color-info-line: var(--wb-info-line);
+  --color-info-line-strong: var(--wb-info-line-strong);
+  --color-info-text: var(--wb-info-text);
+  --color-info-text-strong: var(--wb-info-text-strong);
+  --color-info-text-deep: var(--wb-info-text-deep);
+  --color-info-focus: var(--wb-info-focus);
+
+  /* Secondary accent */
+  --color-secondary: var(--wb-secondary);
+  --color-secondary-hover: var(--wb-secondary-hover);
+  --color-secondary-bright: var(--wb-secondary-bright);
+  --color-secondary-text: var(--wb-secondary-text);
+  --color-secondary-text-strong: var(--wb-secondary-text-strong);
+  --color-secondary-text-deep: var(--wb-secondary-text-deep);
+  --color-secondary-soft: var(--wb-secondary-soft);
+  --color-secondary-soft-hover: var(--wb-secondary-soft-hover);
+  --color-secondary-line: var(--wb-secondary-line);
+  --color-secondary-line-strong: var(--wb-secondary-line-strong);
+
+  /* Caution */
+  --color-caution: var(--wb-caution);
+  --color-caution-soft: var(--wb-caution-soft);
+  --color-caution-soft-hover: var(--wb-caution-soft-hover);
+  --color-caution-line: var(--wb-caution-line);
+  --color-caution-text: var(--wb-caution-text);
+  --color-caution-text-deep: var(--wb-caution-text-deep);
+}
 
 @layer base {
+  html {
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--wb-canvas);
+    scrollbar-color: var(--wb-scrollbar-thumb) var(--wb-scrollbar-track);
+  }
+
   body {
+    max-width: 100%;
+    overflow-x: clip;
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--wb-canvas);
+    color: var(--wb-ink);
+  }
+
+  ::selection {
+    background-color: var(--wb-selection-bg);
+    color: var(--wb-selection-ink);
+  }
+
+  :focus-visible {
+    outline-color: var(--wb-focus);
+  }
+
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  progress {
+    accent-color: var(--wb-primary-solid);
   }
 
   button:not(:disabled),
@@ -21,7 +165,7 @@
   line-height: 1.25;
   margin-top: 0;
   margin-bottom: 0.75rem;
-  color: #0f172a;
+  color: var(--wb-ink);
 }
 
 .markdown-body h2 {
@@ -30,9 +174,9 @@
   line-height: 1.3;
   margin-top: 1.25rem;
   margin-bottom: 0.5rem;
-  color: #0f172a;
+  color: var(--wb-ink);
   padding-bottom: 0.25rem;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--wb-border);
 }
 
 .markdown-body h3 {
@@ -40,20 +184,20 @@
   font-weight: 600;
   margin-top: 1rem;
   margin-bottom: 0.35rem;
-  color: #1e293b;
+  color: var(--wb-ink-soft);
 }
 
 .markdown-body p {
   margin-bottom: 0.75rem;
   line-height: 1.65;
-  color: #334155;
+  color: var(--wb-ink-secondary);
 }
 
 .markdown-body ul,
 .markdown-body ol {
   margin-bottom: 0.75rem;
   padding-left: 1.5rem;
-  color: #334155;
+  color: var(--wb-ink-secondary);
 }
 
 .markdown-body ul {
@@ -72,8 +216,8 @@
 .markdown-body code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.875em;
-  background-color: #f1f5f9;
-  color: #0f172a;
+  background-color: var(--wb-surface-muted);
+  color: var(--wb-ink);
   padding: 0.125rem 0.35rem;
   border-radius: 0.25rem;
 }
@@ -85,8 +229,8 @@
 }
 
 .markdown-body pre {
-  background-color: #0f172a;
-  color: #e2e8f0;
+  background-color: var(--wb-inverse-surface);
+  color: var(--wb-inverse-ink);
   padding: 0.75rem 0.875rem;
   border-radius: 0.5rem;
   max-width: 100%;
@@ -101,25 +245,25 @@
 }
 
 .markdown-body blockquote {
-  border-left: 3px solid #cbd5e1;
+  border-left: 3px solid var(--wb-border-strong);
   padding-left: 0.875rem;
-  color: #475569;
+  color: var(--wb-ink-muted);
   margin-bottom: 0.75rem;
 }
 
 .markdown-body strong {
   font-weight: 600;
-  color: #0f172a;
+  color: var(--wb-ink);
 }
 
 .markdown-body a {
-  color: #4f46e5;
+  color: var(--wb-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .markdown-body hr {
   border: 0;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--wb-border);
   margin: 1rem 0;
 }

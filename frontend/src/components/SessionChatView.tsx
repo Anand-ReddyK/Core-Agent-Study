@@ -248,38 +248,38 @@ function ToolCallCard({
 
   const statusClass =
     tool.status === 'error'
-      ? 'bg-rose-100 text-rose-800'
+      ? 'bg-danger-soft-hover text-danger-text-deep'
       : tool.status === 'running'
-        ? 'bg-amber-100 text-amber-800'
+        ? 'bg-warning-soft-hover text-warning-text-deep'
         : tool.status === 'aborted'
-          ? 'bg-slate-200 text-slate-700'
-          : 'bg-emerald-100 text-emerald-800'
+          ? 'bg-surface-strong text-ink-secondary'
+          : 'bg-success-soft-hover text-success-text-deep'
 
   return (
-    <Collapsible.Root className="rounded-lg border border-slate-200 bg-slate-50/60">
+    <Collapsible.Root className="rounded-lg border border-line bg-surface-subtle/60">
       <Collapsible.Trigger className="group flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs">
-        <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-700">
+        <span className="flex min-w-0 items-center gap-1.5 font-medium text-ink-secondary">
           <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90" />
-          <Wrench className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+          <Wrench className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
           <span className="truncate font-mono">{tool.name}</span>
         </span>
         <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${statusClass}`}>
           {tool.status}
         </span>
       </Collapsible.Trigger>
-      <Collapsible.Panel className="space-y-2 border-t border-slate-200 px-3 py-2 text-[11px]">
+      <Collapsible.Panel className="space-y-2 border-t border-line px-3 py-2 text-[11px]">
         {tool.input !== undefined && (
           <div>
-            <p className="font-semibold text-slate-500">Input</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-white p-2 font-mono text-slate-700 ring-1 ring-slate-200">
+            <p className="font-semibold text-ink-subtle">Input</p>
+            <pre className="mt-0.5 overflow-x-auto rounded bg-surface p-2 font-mono text-ink-secondary ring-1 ring-line">
               {formatValue(tool.input)}
             </pre>
           </div>
         )}
         {tool.output !== undefined && (
           <div>
-            <p className="font-semibold text-slate-500">Output</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-white p-2 font-mono text-slate-700 ring-1 ring-slate-200">
+            <p className="font-semibold text-ink-subtle">Output</p>
+            <pre className="mt-0.5 overflow-x-auto rounded bg-surface p-2 font-mono text-ink-secondary ring-1 ring-line">
               {formatValue(tool.output)}
             </pre>
           </div>
@@ -293,18 +293,18 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
   const isVisual =
     artifact.kind === 'visual_artifact' || typeof artifact.html_content === 'string'
   return (
-    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
+    <div className="rounded-lg border border-primary-line bg-primary-soft/40 p-3">
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
-          <FileCode2 className="h-3.5 w-3.5 text-indigo-600" />
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-darker">
+          <FileCode2 className="h-3.5 w-3.5 text-primary" />
           {artifact.title || 'Artifact'}
         </span>
-        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 ring-1 ring-indigo-200">
+        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-primary-strong ring-1 ring-primary-line">
           {artifact.kind}
         </span>
       </div>
       {artifact.description && (
-        <p className="mb-2 text-[11px] text-indigo-900/70">{artifact.description}</p>
+        <p className="mb-2 text-[11px] text-primary-darker/70">{artifact.description}</p>
       )}
       {isVisual ? (
         <VisualArtifactFrame
@@ -319,11 +319,11 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
           }}
         />
       ) : (
-        <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
+        <div className="markdown-body rounded bg-surface p-2.5 text-xs ring-1 ring-primary-line-subtle">
           {artifact.kind === 'markdown' ? (
             <ReactMarkdown>{artifact.content}</ReactMarkdown>
           ) : (
-            <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
+            <pre className="overflow-x-auto font-mono text-ink-soft">{artifact.content}</pre>
           )}
         </div>
       )}
@@ -386,22 +386,22 @@ function AssistantMessageBody({
 
   return (
     <div className="flex min-w-0 justify-start">
-      <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-          <span className="font-semibold text-slate-700">Assistant</span>
+      <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-line/80 bg-surface p-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-subtle">
+          <span className="font-semibold text-ink-secondary">Assistant</span>
           <div className="flex items-center gap-1.5">
             {aborted && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+              <span className="rounded-full bg-warning-soft-hover px-2 py-0.5 font-medium text-warning-text-deep">
                 {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
               </span>
             )}
             {errorCode && (
-              <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-800">
+              <span className="rounded-full bg-danger-soft-hover px-2 py-0.5 font-mono text-[10px] font-medium text-danger-text-deep">
                 {errorCode}
               </span>
             )}
             {modelBadge && (
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">
+              <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] text-ink-muted">
                 {modelBadge}
               </span>
             )}
@@ -1443,21 +1443,21 @@ export function SessionChatView({
       aria-label={`Session chat for ${session.id}`}
       className={
         fullHeight
-          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[#eef2f6]'
-          : 'flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#eef2f6] shadow-xs'
+          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-col bg-chat-surface'
+          : 'flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-line bg-chat-surface shadow-xs'
       }
     >
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           {headerLeading}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold capitalize text-slate-900">
+              <h3 className="text-sm font-semibold capitalize text-ink">
                 {session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`}
               </h3>
               {streaming ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft-hover px-2 py-0.5 text-[11px] font-medium text-primary-deep">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary-solid" />
                   {live?.currentStage?.label ?? 'Running'}
                 </span>
               ) : (
@@ -1476,18 +1476,18 @@ export function SessionChatView({
                 }}
                 effectiveStatus={effectiveStatus}
                 testId="session-active-duration"
-                className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted"
               />
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
-              <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
+              <p className="font-mono text-[11px] text-ink-faint">{session.id}</p>
               {session.targets.length > 0 && (
-                <span className="text-[11px] text-slate-300">·</span>
+                <span className="text-[11px] text-ink-ghost">·</span>
               )}
               {session.targets.map((t) => (
                 <span
                   key={t}
-                  className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                  className="max-w-full truncate rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
                 >
                   {t}
                 </span>
@@ -1501,7 +1501,7 @@ export function SessionChatView({
                     visualTargetTouchedRef.current = true
                     setVisualArtifactTarget(artifactId)
                   }}
-                  className="max-w-full rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-900 ring-1 ring-sky-200 focus:border-sky-500 focus:outline-none"
+                  className="max-w-full rounded bg-info-soft px-1.5 py-0.5 text-[10px] text-info-text-deep ring-1 ring-info-line focus:border-info-focus focus:outline-none"
                 />
               )}
             </div>
@@ -1518,21 +1518,21 @@ export function SessionChatView({
             : 'max-h-[480px] min-h-[220px] min-w-0 space-y-3 overflow-x-hidden overflow-y-auto p-4'
         }
         style={{
-          backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
+          backgroundImage: 'radial-gradient(var(--wb-dot-grid) 1px, transparent 1px)',
           backgroundSize: '18px 18px',
         }}
       >
         {loadingTurns ? (
-          <p className="py-6 text-center text-xs text-slate-500">Loading conversation…</p>
+          <p className="py-6 text-center text-xs text-ink-subtle">Loading conversation…</p>
         ) : turns.length === 0 && !live && !streaming ? (
-          <p className="py-8 text-center text-xs text-slate-400">
+          <p className="py-8 text-center text-xs text-ink-faint">
             No turns yet. Select a model below and send a message to start.
           </p>
         ) : (
           turns.map((turn) =>
             turn.role === 'user' ? (
               <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-xs">
+                <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
                   <p className="whitespace-pre-wrap">{turn.content}</p>
                 </div>
               </div>
@@ -1597,15 +1597,15 @@ export function SessionChatView({
           effectiveStatus !== 'closed' && (
             <div
               data-testid="stalled-recovery-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-line-strong bg-warning-soft p-3.5 text-xs text-warning-text-darkest"
             >
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                 <div>
                   <p className="font-semibold">
                     Run paused mid-way at {stalledAt.join(', ')}.
                   </p>
-                  <p className="text-amber-800">
+                  <p className="text-warning-text-deep">
                     Resume from the saved checkpoint without restarting completed steps.
                   </p>
                 </div>
@@ -1613,7 +1613,7 @@ export function SessionChatView({
               <button
                 type="button"
                 onClick={() => void handleResumeCheckpoint()}
-                className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                className="shrink-0 rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover"
               >
                 Resume from Checkpoint
               </button>
@@ -1640,13 +1640,13 @@ export function SessionChatView({
           ) : (
             <form
               onSubmit={(e) => void handleResumeInterrupt(e)}
-              className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4"
+              className="space-y-2.5 rounded-xl border border-warning-line-strong bg-warning-soft p-4"
             >
-              <div className="flex items-start gap-2 text-amber-900">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div className="flex items-start gap-2 text-warning-text-darker">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                 <div className="space-y-1 text-xs">
                   <p className="font-semibold">Action required to continue</p>
-                  <p className="whitespace-pre-wrap text-amber-800">{interruptPromptText}</p>
+                  <p className="whitespace-pre-wrap text-warning-text-deep">{interruptPromptText}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -1656,12 +1656,12 @@ export function SessionChatView({
                   value={interruptReply}
                   onChange={(e) => setInterruptReply(e.target.value)}
                   placeholder="Type response to resume…"
-                  className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm focus:border-amber-500 focus:outline-none"
+                  className="min-w-0 flex-1 rounded-lg border border-warning-line-strong bg-surface px-3 py-1.5 text-sm focus:border-warning focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={streaming || !interruptReply.trim()}
-                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                  className="rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover disabled:opacity-50"
                 >
                   Resume Turn
                 </button>
@@ -1682,7 +1682,7 @@ export function SessionChatView({
                 <button
                   type="button"
                   onClick={() => onOpenSettings(isSearchError ? 'search' : 'providers')}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
                 >
                   <Settings className="h-3.5 w-3.5" />
                   {isSearchError ? 'Open Search Settings' : 'Open Settings'}
@@ -1699,7 +1699,7 @@ export function SessionChatView({
           e.preventDefault()
           void runSend(draft)
         }}
-        className="shrink-0 space-y-2 border-t border-slate-200 bg-white p-3"
+        className="shrink-0 space-y-2 border-t border-line bg-surface p-3"
       >
         <textarea
           aria-label="Chat message"
@@ -1720,7 +1720,7 @@ export function SessionChatView({
                 ? 'Resolve the pending interrupt above before sending a new message.'
                 : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
           }
-          className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
+          className="w-full resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1739,7 +1739,7 @@ export function SessionChatView({
               type="button"
               disabled={stopping}
               onClick={() => void handleStop()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-danger-hover disabled:opacity-60"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               {stopping ? 'Stopping…' : 'Stop'}
@@ -1748,7 +1748,7 @@ export function SessionChatView({
             <button
               type="submit"
               disabled={effectiveStatus === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               Send

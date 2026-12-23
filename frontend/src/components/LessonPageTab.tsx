@@ -126,7 +126,7 @@ export function LessonPageTab({
 
   if (subtopics.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+      <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
         Add a topic and subtopic in the <strong>Curriculum</strong> tab before building a Lesson Page.
       </div>
     )
@@ -136,11 +136,11 @@ export function LessonPageTab({
 
   return (
     <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-      <aside className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <aside className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
+        <div className="border-b border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
           Lesson Pages · {subject.title}
         </div>
-        <ul className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
+        <ul className="max-h-[70vh] divide-y divide-line-subtle overflow-y-auto">
           {subtopics.map((sub) => {
             const active = selectedSubId === sub.id
             return (
@@ -151,14 +151,14 @@ export function LessonPageTab({
                   onClick={() => setSelectedSubId(sub.id)}
                   className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition ${
                     active
-                      ? 'bg-indigo-50 font-medium text-indigo-900'
-                      : 'text-slate-700 hover:bg-slate-50'
+                      ? 'bg-primary-soft font-medium text-primary-darker'
+                      : 'text-ink-secondary hover:bg-surface-subtle'
                   }`}
                 >
                   <span className="truncate">{sub.title}</span>
                   <BookOpen
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      active ? 'text-indigo-600' : 'text-slate-300'
+                      active ? 'text-primary' : 'text-ink-ghost'
                     }`}
                   />
                 </button>
@@ -189,7 +189,7 @@ export function LessonPageTab({
         )}
 
         {loading && !page ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
             Loading Lesson Page…
           </div>
         ) : page ? (
@@ -202,7 +202,7 @@ export function LessonPageTab({
           />
         ) : (
           !error && (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+            <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
               {selectedSubtopic
                 ? 'No Lesson Page yet. Use Generate / Refresh Lesson Page to build one.'
                 : 'Select a subtopic to view its Lesson Page.'}

@@ -37,27 +37,27 @@ const ENTITY_META: Record<
 > = {
   teaching_anchor: {
     label: 'Teaching Anchor',
-    badgeClass: 'bg-amber-100 text-amber-800',
-    borderClass: 'border-amber-200',
-    bgClass: 'bg-amber-50/50',
+    badgeClass: 'bg-warning-soft-hover text-warning-text-deep',
+    borderClass: 'border-warning-line',
+    bgClass: 'bg-warning-soft/50',
   },
   note: {
     label: 'Note',
-    badgeClass: 'bg-sky-100 text-sky-800',
-    borderClass: 'border-sky-200',
-    bgClass: 'bg-sky-50/50',
+    badgeClass: 'bg-info-soft-hover text-info-text-strong',
+    borderClass: 'border-info-line',
+    bgClass: 'bg-info-soft/50',
   },
   flashcard: {
     label: 'Flashcard',
-    badgeClass: 'bg-violet-100 text-violet-800',
-    borderClass: 'border-violet-200',
-    bgClass: 'bg-violet-50/50',
+    badgeClass: 'bg-secondary-soft-hover text-secondary-text-strong',
+    borderClass: 'border-secondary-line',
+    bgClass: 'bg-secondary-soft/50',
   },
   glossary_term: {
     label: 'Glossary Term',
-    badgeClass: 'bg-emerald-100 text-emerald-800',
-    borderClass: 'border-emerald-200',
-    bgClass: 'bg-emerald-50/50',
+    badgeClass: 'bg-success-soft-hover text-success-text-deep',
+    borderClass: 'border-success-line',
+    bgClass: 'bg-success-soft/50',
   },
 }
 
@@ -142,13 +142,13 @@ export function parseStudyToolResult(tool: ToolCallSummary): StudyToolResult | n
 function EntityIcon({ entityType }: { entityType: StudyToolEntityType }) {
   switch (entityType) {
     case 'teaching_anchor':
-      return <Anchor className="h-3.5 w-3.5 text-amber-700" />
+      return <Anchor className="h-3.5 w-3.5 text-warning-text-strong" />
     case 'note':
-      return <FileText className="h-3.5 w-3.5 text-sky-700" />
+      return <FileText className="h-3.5 w-3.5 text-info-text" />
     case 'flashcard':
-      return <Layers className="h-3.5 w-3.5 text-violet-700" />
+      return <Layers className="h-3.5 w-3.5 text-secondary-text" />
     case 'glossary_term':
-      return <BookOpen className="h-3.5 w-3.5 text-emerald-700" />
+      return <BookOpen className="h-3.5 w-3.5 text-success-text-strong" />
   }
 }
 
@@ -374,27 +374,27 @@ export function StudyToolCard({
       data-testid={`study-tool-card-${tool.name}`}
       data-entity-type={result.entity_type}
       className={`rounded-lg border p-3 text-xs ${
-        isUndone ? 'border-slate-200 bg-slate-50 opacity-80' : `${meta.borderClass} ${meta.bgClass}`
+        isUndone ? 'border-line bg-surface-subtle opacity-80' : `${meta.borderClass} ${meta.bgClass}`
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <EntityIcon entityType={result.entity_type} />
-          <span className="font-semibold text-slate-800">{meta.label}</span>
+          <span className="font-semibold text-ink-soft">{meta.label}</span>
           <span
             className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium capitalize ${
-              isUndone ? 'bg-slate-200 text-slate-700' : meta.badgeClass
+              isUndone ? 'bg-surface-strong text-ink-secondary' : meta.badgeClass
             }`}
           >
             {isUndone ? 'undone' : result.action}
           </span>
           {result.subtopic_id && (
-            <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200">
+            <span className="rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted ring-1 ring-line">
               {result.subtopic_id}
             </span>
           )}
           {savedNotice && !editing && !isUndone && (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-success-soft-hover px-1.5 py-0.5 text-[10px] font-medium text-success-text-deep">
               <Check className="h-3 w-3" />
               Saved
             </span>
@@ -407,7 +407,7 @@ export function StudyToolCard({
               type="button"
               disabled={busy}
               onClick={startEditing}
-              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
             >
               <Pencil className="h-3 w-3" />
               Edit
@@ -416,7 +416,7 @@ export function StudyToolCard({
               type="button"
               disabled={busy}
               onClick={handleUndo}
-              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded border border-danger-line bg-surface px-2 py-0.5 text-[11px] font-medium text-danger-text-strong hover:bg-danger-soft disabled:opacity-50"
             >
               <RotateCcw className="h-3 w-3" />
               Undo
@@ -426,54 +426,54 @@ export function StudyToolCard({
       </div>
 
       {error && (
-        <p role="alert" className="mt-2 rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700 ring-1 ring-rose-200">
+        <p role="alert" className="mt-2 rounded bg-danger-soft px-2 py-1 text-[11px] text-danger-text-strong ring-1 ring-danger-line">
           {error}
         </p>
       )}
 
       {isUndone ? (
-        <p className="mt-2 text-[11px] italic text-slate-600">{undoneMessage}</p>
+        <p className="mt-2 text-[11px] italic text-ink-muted">{undoneMessage}</p>
       ) : editing ? (
-        <div className="mt-2.5 space-y-2 rounded bg-white p-2.5 ring-1 ring-slate-200">
+        <div className="mt-2.5 space-y-2 rounded bg-surface p-2.5 ring-1 ring-line">
           {result.entity_type === 'teaching_anchor' && (
             <>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Title</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Title</span>
                 <input
                   aria-label="Title"
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Scenario</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Scenario</span>
                 <textarea
                   aria-label="Scenario"
                   rows={2}
                   value={draftScenario}
                   onChange={(e) => setDraftScenario(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Explanation Hook</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Explanation Hook</span>
                 <textarea
                   aria-label="Explanation Hook"
                   rows={2}
                   value={draftHook}
                   onChange={(e) => setDraftHook(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Mental Model</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Mental Model</span>
                 <textarea
                   aria-label="Mental Model"
                   rows={2}
                   value={draftMentalModel}
                   onChange={(e) => setDraftMentalModel(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
             </>
@@ -482,22 +482,22 @@ export function StudyToolCard({
           {result.entity_type === 'note' && (
             <>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Title</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Title</span>
                 <input
                   aria-label="Title"
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Content</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Content</span>
                 <textarea
                   aria-label="Content"
                   rows={4}
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px] text-ink-soft"
                 />
               </label>
             </>
@@ -506,23 +506,23 @@ export function StudyToolCard({
           {result.entity_type === 'flashcard' && (
             <>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Front</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Front</span>
                 <textarea
                   aria-label="Front"
                   rows={2}
                   value={draftFront}
                   onChange={(e) => setDraftFront(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Back</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Back</span>
                 <textarea
                   aria-label="Back"
                   rows={2}
                   value={draftBack}
                   onChange={(e) => setDraftBack(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
             </>
@@ -532,21 +532,21 @@ export function StudyToolCard({
             <>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <label className="block sm:col-span-2">
-                  <span className="text-[10px] font-semibold text-slate-500">Term</span>
+                  <span className="text-[10px] font-semibold text-ink-subtle">Term</span>
                   <input
                     aria-label="Term"
                     value={draftTerm}
                     onChange={(e) => setDraftTerm(e.target.value)}
-                    className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                    className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[10px] font-semibold text-slate-500">Tier</span>
+                  <span className="text-[10px] font-semibold text-ink-subtle">Tier</span>
                   <select
                     aria-label="Tier"
                     value={draftTier}
                     onChange={(e) => setDraftTier(asGlossaryTier(e.target.value))}
-                    className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                    className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                   >
                     {GLOSSARY_TIERS.map((tier) => (
                       <option key={tier} value={tier}>
@@ -557,35 +557,35 @@ export function StudyToolCard({
                 </label>
               </div>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">Definition</span>
+                <span className="text-[10px] font-semibold text-ink-subtle">Definition</span>
                 <textarea
                   aria-label="Definition"
                   rows={2}
                   value={draftDefinition}
                   onChange={(e) => setDraftDefinition(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">
+                <span className="text-[10px] font-semibold text-ink-subtle">
                   Aliases (comma-separated)
                 </span>
                 <input
                   aria-label="Aliases"
                   value={draftAliases}
                   onChange={(e) => setDraftAliases(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-semibold text-slate-500">
+                <span className="text-[10px] font-semibold text-ink-subtle">
                   Avoid terms (comma-separated)
                 </span>
                 <input
                   aria-label="Avoid terms"
                   value={draftAvoid}
                   onChange={(e) => setDraftAvoid(e.target.value)}
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
             </>
@@ -599,7 +599,7 @@ export function StudyToolCard({
                 setEditing(false)
                 setError(null)
               }}
-              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
             >
               <X className="h-3 w-3" />
               Cancel
@@ -608,7 +608,7 @@ export function StudyToolCard({
               type="button"
               disabled={busy}
               onClick={handleSave}
-              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded bg-primary-solid px-2.5 py-1 text-[11px] font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Check className="h-3 w-3" />
               Save
@@ -616,25 +616,25 @@ export function StudyToolCard({
           </div>
         </div>
       ) : (
-        <div className="mt-2 space-y-1 text-slate-700">
+        <div className="mt-2 space-y-1 text-ink-secondary">
           {result.entity_type === 'teaching_anchor' && (
             <>
-              <p className="font-semibold text-slate-900">{asString(currentState.title)}</p>
+              <p className="font-semibold text-ink">{asString(currentState.title)}</p>
               {asString(currentState.scenario) && (
                 <p>
-                  <span className="font-medium text-slate-500">Scenario:</span>{' '}
+                  <span className="font-medium text-ink-subtle">Scenario:</span>{' '}
                   {asString(currentState.scenario)}
                 </p>
               )}
               {asString(currentState.explanation_hook) && (
                 <p>
-                  <span className="font-medium text-slate-500">Hook:</span>{' '}
+                  <span className="font-medium text-ink-subtle">Hook:</span>{' '}
                   {asString(currentState.explanation_hook)}
                 </p>
               )}
               {asString(currentState.mental_model) && (
                 <p>
-                  <span className="font-medium text-slate-500">Mental model:</span>{' '}
+                  <span className="font-medium text-ink-subtle">Mental model:</span>{' '}
                   {asString(currentState.mental_model)}
                 </p>
               )}
@@ -643,9 +643,9 @@ export function StudyToolCard({
 
           {result.entity_type === 'note' && (
             <>
-              <p className="font-semibold text-slate-900">{asString(currentState.title)}</p>
+              <p className="font-semibold text-ink">{asString(currentState.title)}</p>
               {asString(currentState.content_markdown) && (
-                <pre className="whitespace-pre-wrap rounded bg-white/80 p-2 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200/70">
+                <pre className="whitespace-pre-wrap rounded bg-surface/80 p-2 font-mono text-[11px] text-ink-secondary ring-1 ring-line/70">
                   {asString(currentState.content_markdown)}
                 </pre>
               )}
@@ -655,11 +655,11 @@ export function StudyToolCard({
           {result.entity_type === 'flashcard' && (
             <>
               <p>
-                <span className="font-medium text-slate-500">Front:</span>{' '}
-                <span className="font-medium text-slate-900">{asString(currentState.front)}</span>
+                <span className="font-medium text-ink-subtle">Front:</span>{' '}
+                <span className="font-medium text-ink">{asString(currentState.front)}</span>
               </p>
               <p>
-                <span className="font-medium text-slate-500">Back:</span>{' '}
+                <span className="font-medium text-ink-subtle">Back:</span>{' '}
                 {asString(currentState.back)}
               </p>
             </>
@@ -668,17 +668,17 @@ export function StudyToolCard({
           {result.entity_type === 'glossary_term' && (
             <>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-slate-900">{asString(currentState.term)}</span>
-                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 ring-1 ring-slate-200">
+                <span className="font-semibold text-ink">{asString(currentState.term)}</span>
+                <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted ring-1 ring-line">
                   {asGlossaryTier(currentState.tier)}
                 </span>
               </div>
               <p>{asString(currentState.definition)}</p>
               {aliases.length > 0 && (
-                <p className="text-[11px] text-slate-500">Aliases: {aliases.join(', ')}</p>
+                <p className="text-[11px] text-ink-subtle">Aliases: {aliases.join(', ')}</p>
               )}
               {avoidTerms.length > 0 && (
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-ink-subtle">
                   Avoid: {avoidTerms.map((item) => item.term).join(', ')}
                 </p>
               )}

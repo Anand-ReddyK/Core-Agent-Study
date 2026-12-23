@@ -20,9 +20,11 @@ import { VisualArtifactStandaloneView } from './components/VisualArtifactStandal
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
 import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
+import { useThemePreference } from './theme/useThemePreference'
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
+  const [theme, setTheme] = useThemePreference()
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthError, setHealthError] = useState<string | null>(null)
   const [subjects, setSubjects] = useState<SubjectResponse[]>([])
@@ -30,12 +32,14 @@ export default function App() {
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [creatorOpen, setCreatorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>(
-    () => parseSettingsHash(window.location.hash) ?? 'providers',
-  )
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'providers' | 'search' | 'appearance'
+  >(() => parseSettingsHash(window.location.hash) ?? 'providers')
   const [providersVersion, setProvidersVersion] = useState(0)
 
-  const openSettingsModal = (tab: 'providers' | 'search' = 'providers') => {
+  const openSettingsModal = (
+    tab: 'providers' | 'search' | 'appearance' = 'providers',
+  ) => {
     setSettingsInitialTab(tab)
     setSettingsOpen(true)
   }
@@ -314,7 +318,7 @@ export default function App() {
             }}
           />
         ) : (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
             {subjectsLoading
               ? 'Loading Subject workspace…'
               : `Subject “${route.subjectId}” was not found.`}
@@ -336,6 +340,8 @@ export default function App() {
         onOpenChange={setSettingsOpen}
         initialTab={settingsInitialTab}
         onProvidersChanged={() => setProvidersVersion((v) => v + 1)}
+        theme={theme}
+        onThemeChange={setTheme}
       />
     </AppShell>
   )

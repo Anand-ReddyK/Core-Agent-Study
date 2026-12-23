@@ -123,6 +123,29 @@ describe('Core Study Workbench UI', () => {
     expect(screen.getByRole('button', { name: 'Dijkstra Shortest Path' })).toBeInTheDocument()
   })
 
+  it('renders milestone thresholds and prerequisite chips as separate stacked rows', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+
+    const row = await screen.findByTestId('subtopic-row-algo-dijkstra')
+    const thresholds = within(row).getByTestId('milestone-thresholds-algo-dijkstra')
+    const prereqs = within(row).getByTestId('prerequisite-chips-algo-dijkstra')
+
+    expect(thresholds).toHaveTextContent('Round Ready: 2.5')
+    expect(thresholds).not.toHaveTextContent(/prereq/i)
+    expect(prereqs).toHaveTextContent(/Prereqs:/)
+    expect(prereqs).toHaveTextContent('Breadth-First Search')
+    expect(thresholds.contains(prereqs)).toBe(false)
+    expect(prereqs.contains(thresholds)).toBe(false)
+    expect(thresholds.parentElement).toBe(prereqs.parentElement)
+    expect(thresholds.parentElement?.className).toContain('space-y-1.5')
+    expect(prereqs.className).toContain('flex-wrap')
+    expect(prereqs.className).not.toContain('inline-flex')
+  })
+
   it('views rendered markdown, edits, saves (PUT), and deletes (DELETE) a subtopic note', async () => {
     const server = installMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))

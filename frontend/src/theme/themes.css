@@ -1,0 +1,528 @@
+/*
+ * Workbench theme tokens — single source of truth.
+ *
+ * Every color in the UI is referenced through the semantic --wb-* tokens below.
+ * Tailwind utilities exposed in index.css map those tokens to classes such as
+ * `bg-surface`, `text-ink`, `border-line`, `bg-primary-soft`, etc.
+ *
+ * Hex/rgb palette values belong in this file only. Components never hard-code
+ * theme-specific colors. The nested `[data-theme]` selector also lets Settings
+ * render accurate miniature previews of each palette without duplicating values.
+ */
+
+:root,
+[data-theme='default'] {
+  color-scheme: light;
+
+  /* Surfaces and neutral chrome */
+  --wb-canvas: #f8fafc;
+  --wb-surface: #ffffff;
+  --wb-surface-elevated: #ffffff;
+  --wb-surface-subtle: #f8fafc;
+  --wb-surface-muted: #f1f5f9;
+  --wb-surface-strong: #e2e8f0;
+  --wb-surface-active: #cbd5e1;
+  --wb-solid-neutral: #1e293b;
+  --wb-solid-neutral-strong: #0f172a;
+  --wb-inverse-surface: #0f172a;
+  --wb-inverse-ink: #e2e8f0;
+  --wb-chat-surface: #eef2f6;
+  --wb-overlay: rgba(15, 23, 42, 0.4);
+  --wb-dot-grid: rgba(148, 163, 184, 0.2);
+
+  /* Ink and borders */
+  --wb-ink: #0f172a;
+  --wb-ink-soft: #1e293b;
+  --wb-ink-secondary: #334155;
+  --wb-ink-muted: #475569;
+  --wb-ink-subtle: #64748b;
+  --wb-ink-faint: #94a3b8;
+  --wb-ink-ghost: #cbd5e1;
+  --wb-border-subtle: #f1f5f9;
+  --wb-border: #e2e8f0;
+  --wb-border-strong: #cbd5e1;
+  --wb-on-accent: #ffffff;
+
+  /* Browser surfaces */
+  --wb-selection-bg: #e0e7ff;
+  --wb-selection-ink: #312e81;
+  --wb-scrollbar-thumb: #cbd5e1;
+  --wb-scrollbar-track: #f1f5f9;
+  --wb-focus: #6366f1;
+
+  /* Primary action / accent (Indigo) */
+  --wb-primary: #4f46e5;
+  --wb-primary-solid: #4f46e5;
+  --wb-primary-solid-hover: #4338ca;
+  --wb-primary-bright: #6366f1;
+  --wb-primary-strong: #4338ca;
+  --wb-primary-deep: #3730a3;
+  --wb-primary-darker: #312e81;
+  --wb-primary-darkest: #1e1b4b;
+  --wb-primary-soft: #eef2ff;
+  --wb-primary-soft-hover: #e0e7ff;
+  --wb-primary-line-subtle: #e0e7ff;
+  --wb-primary-line: #c7d2fe;
+  --wb-primary-line-strong: #a5b4fc;
+  --wb-primary-line-emphasis: #818cf8;
+  --wb-primary-focus: #6366f1;
+
+  /* Success (Emerald) */
+  --wb-success: #10b981;
+  --wb-success-text: #059669;
+  --wb-success-text-strong: #047857;
+  --wb-success-text-deep: #065f46;
+  --wb-success-text-darkest: #064e3b;
+  --wb-success-soft: #ecfdf5;
+  --wb-success-soft-hover: #d1fae5;
+  --wb-success-line: #a7f3d0;
+  --wb-success-line-strong: #6ee7b7;
+
+  /* Warning (Amber) */
+  --wb-warning: #f59e0b;
+  --wb-warning-strong: #d97706;
+  --wb-warning-hover: #b45309;
+  --wb-warning-bright: #fbbf24;
+  --wb-warning-text: #d97706;
+  --wb-warning-text-strong: #b45309;
+  --wb-warning-text-deep: #92400e;
+  --wb-warning-text-darker: #78350f;
+  --wb-warning-text-darkest: #451a03;
+  --wb-warning-soft: #fffbeb;
+  --wb-warning-soft-hover: #fef3c7;
+  --wb-warning-line: #fde68a;
+  --wb-warning-line-strong: #fcd34d;
+  --wb-warning-line-emphasis: #fbbf24;
+
+  /* Danger (Rose) */
+  --wb-danger: #e11d48;
+  --wb-danger-hover: #be123c;
+  --wb-danger-bright: #f43f5e;
+  --wb-danger-text: #e11d48;
+  --wb-danger-text-strong: #be123c;
+  --wb-danger-text-deep: #9f1239;
+  --wb-danger-text-darkest: #881337;
+  --wb-danger-soft: #fff1f2;
+  --wb-danger-soft-hover: #ffe4e6;
+  --wb-danger-line: #fecdd3;
+  --wb-danger-line-strong: #fda4af;
+
+  /* Info (Sky) */
+  --wb-info: #0ea5e9;
+  --wb-info-strong: #0284c7;
+  --wb-info-soft: #f0f9ff;
+  --wb-info-soft-hover: #e0f2fe;
+  --wb-info-line: #bae6fd;
+  --wb-info-line-strong: #7dd3fc;
+  --wb-info-text: #0369a1;
+  --wb-info-text-strong: #075985;
+  --wb-info-text-deep: #0c4a6e;
+  --wb-info-focus: #0ea5e9;
+
+  /* Secondary accent (Violet) */
+  --wb-secondary: #7c3aed;
+  --wb-secondary-hover: #6d28d9;
+  --wb-secondary-bright: #8b5cf6;
+  --wb-secondary-text: #6d28d9;
+  --wb-secondary-text-strong: #5b21b6;
+  --wb-secondary-text-deep: #4c1d95;
+  --wb-secondary-soft: #f5f3ff;
+  --wb-secondary-soft-hover: #ede9fe;
+  --wb-secondary-line: #ddd6fe;
+  --wb-secondary-line-strong: #c4b5fd;
+
+  /* Caution (Orange, used by low-confidence flashcard rating) */
+  --wb-caution: #f97316;
+  --wb-caution-soft: #fff7ed;
+  --wb-caution-soft-hover: #ffedd5;
+  --wb-caution-line: #fdba74;
+  --wb-caution-text: #ea580c;
+  --wb-caution-text-deep: #9a3412;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces and neutral chrome */
+  --wb-canvas: #0b1120;
+  --wb-surface: #111827;
+  --wb-surface-elevated: #172033;
+  --wb-surface-subtle: #172033;
+  --wb-surface-muted: #1e293b;
+  --wb-surface-strong: #334155;
+  --wb-surface-active: #475569;
+  --wb-solid-neutral: #334155;
+  --wb-solid-neutral-strong: #475569;
+  --wb-inverse-surface: #020617;
+  --wb-inverse-ink: #e2e8f0;
+  --wb-chat-surface: #0b1120;
+  --wb-overlay: rgba(2, 6, 23, 0.72);
+  --wb-dot-grid: rgba(148, 163, 184, 0.16);
+
+  /* Ink and borders */
+  --wb-ink: #f1f5f9;
+  --wb-ink-soft: #e2e8f0;
+  --wb-ink-secondary: #cbd5e1;
+  --wb-ink-muted: #a8b3c4;
+  --wb-ink-subtle: #94a3b8;
+  --wb-ink-faint: #8492a8;
+  --wb-ink-ghost: #64748b;
+  --wb-border-subtle: #1e293b;
+  --wb-border: #2c3a4f;
+  --wb-border-strong: #3b4a61;
+  --wb-on-accent: #ffffff;
+
+  /* Browser surfaces */
+  --wb-selection-bg: #312e81;
+  --wb-selection-ink: #e0e7ff;
+  --wb-scrollbar-thumb: #475569;
+  --wb-scrollbar-track: #111827;
+  --wb-focus: #818cf8;
+
+  /* Primary action / accent (Indigo, lifted for dark surfaces) */
+  --wb-primary: #a5b4fc;
+  --wb-primary-solid: #4f46e5;
+  --wb-primary-solid-hover: #4338ca;
+  --wb-primary-bright: #818cf8;
+  --wb-primary-strong: #c7d2fe;
+  --wb-primary-deep: #ddd6fe;
+  --wb-primary-darker: #ede9fe;
+  --wb-primary-darkest: #f5f3ff;
+  --wb-primary-soft: #1e1b4b;
+  --wb-primary-soft-hover: #312e81;
+  --wb-primary-line-subtle: #312e81;
+  --wb-primary-line: #3730a3;
+  --wb-primary-line-strong: #4338ca;
+  --wb-primary-line-emphasis: #6366f1;
+  --wb-primary-focus: #818cf8;
+
+  /* Success */
+  --wb-success: #10b981;
+  --wb-success-text: #34d399;
+  --wb-success-text-strong: #6ee7b7;
+  --wb-success-text-deep: #a7f3d0;
+  --wb-success-text-darkest: #d1fae5;
+  --wb-success-soft: #082a23;
+  --wb-success-soft-hover: #0b3a2f;
+  --wb-success-line: #0f513f;
+  --wb-success-line-strong: #047857;
+
+  /* Warning */
+  --wb-warning: #f59e0b;
+  --wb-warning-strong: #b45309;
+  --wb-warning-hover: #92400e;
+  --wb-warning-bright: #fbbf24;
+  --wb-warning-text: #fbbf24;
+  --wb-warning-text-strong: #fcd34d;
+  --wb-warning-text-deep: #fde68a;
+  --wb-warning-text-darker: #fef3c7;
+  --wb-warning-text-darkest: #fffbeb;
+  --wb-warning-soft: #2e220b;
+  --wb-warning-soft-hover: #3d2c0c;
+  --wb-warning-line: #5c3d10;
+  --wb-warning-line-strong: #78350f;
+  --wb-warning-line-emphasis: #b45309;
+
+  /* Danger */
+  --wb-danger: #be123c;
+  --wb-danger-hover: #9f1239;
+  --wb-danger-bright: #fb7185;
+  --wb-danger-text: #fb7185;
+  --wb-danger-text-strong: #fda4af;
+  --wb-danger-text-deep: #fecdd3;
+  --wb-danger-text-darkest: #ffe4e6;
+  --wb-danger-soft: #35111b;
+  --wb-danger-soft-hover: #451521;
+  --wb-danger-line: #6b1d2e;
+  --wb-danger-line-strong: #881337;
+
+  /* Info */
+  --wb-info: #0ea5e9;
+  --wb-info-strong: #38bdf8;
+  --wb-info-soft: #0b2536;
+  --wb-info-soft-hover: #0e3046;
+  --wb-info-line: #0c344d;
+  --wb-info-line-strong: #075985;
+  --wb-info-text: #38bdf8;
+  --wb-info-text-strong: #7dd3fc;
+  --wb-info-text-deep: #bae6fd;
+  --wb-info-focus: #38bdf8;
+
+  /* Secondary accent */
+  --wb-secondary: #a78bfa;
+  --wb-secondary-hover: #c4b5fd;
+  --wb-secondary-bright: #c4b5fd;
+  --wb-secondary-text: #c4b5fd;
+  --wb-secondary-text-strong: #ddd6fe;
+  --wb-secondary-text-deep: #ede9fe;
+  --wb-secondary-soft: #211a3d;
+  --wb-secondary-soft-hover: #2b214f;
+  --wb-secondary-line: #4b3787;
+  --wb-secondary-line-strong: #5b46a0;
+
+  /* Caution */
+  --wb-caution: #fb923c;
+  --wb-caution-soft: #301a0d;
+  --wb-caution-soft-hover: #41210f;
+  --wb-caution-line: #7c2d12;
+  --wb-caution-text: #fdba74;
+  --wb-caution-text-deep: #fed7aa;
+}
+
+[data-theme='forest'] {
+  color-scheme: light;
+
+  /* Surfaces and neutral chrome — muted sage paper, never stark white */
+  --wb-canvas: #e5ece2;
+  --wb-surface: #eef3eb;
+  --wb-surface-elevated: #f2f6f0;
+  --wb-surface-subtle: #e5ede2;
+  --wb-surface-muted: #d8e3d8;
+  --wb-surface-strong: #c6d6c9;
+  --wb-surface-active: #adc3b2;
+  --wb-solid-neutral: #264435;
+  --wb-solid-neutral-strong: #183026;
+  --wb-inverse-surface: #1a2c24;
+  --wb-inverse-ink: #dbe7dd;
+  --wb-chat-surface: #dfe8df;
+  --wb-overlay: rgba(16, 36, 27, 0.42);
+  --wb-dot-grid: rgba(47, 107, 79, 0.16);
+
+  /* Ink and borders */
+  --wb-ink: #13261d;
+  --wb-ink-soft: #1c382a;
+  --wb-ink-secondary: #2f4d3e;
+  --wb-ink-muted: #405e4e;
+  --wb-ink-subtle: #4f6b5b;
+  --wb-ink-faint: #6a8474;
+  --wb-ink-ghost: #9ab2a1;
+  --wb-border-subtle: #d7e2d7;
+  --wb-border: #c2d3c4;
+  --wb-border-strong: #a9c0ad;
+  --wb-on-accent: #f6faf3;
+
+  /* Browser surfaces */
+  --wb-selection-bg: #c4d9c8;
+  --wb-selection-ink: #16392b;
+  --wb-scrollbar-thumb: #a9c0ad;
+  --wb-scrollbar-track: #d8e3d8;
+  --wb-focus: #33705a;
+
+  /* Primary action / accent (Muted pine) */
+  --wb-primary: #2b5943;
+  --wb-primary-solid: #2b5943;
+  --wb-primary-solid-hover: #214736;
+  --wb-primary-bright: #3d7358;
+  --wb-primary-strong: #234b39;
+  --wb-primary-deep: #1b3c2e;
+  --wb-primary-darker: #143024;
+  --wb-primary-darkest: #0d2118;
+  --wb-primary-soft: #d6e4d8;
+  --wb-primary-soft-hover: #c8dacb;
+  --wb-primary-line-subtle: #c4d8c9;
+  --wb-primary-line: #b0cab6;
+  --wb-primary-line-strong: #8faf98;
+  --wb-primary-line-emphasis: #5d8c72;
+  --wb-primary-focus: #33705a;
+
+  /* Success */
+  --wb-success: #2f8f6f;
+  --wb-success-text: #1f6f56;
+  --wb-success-text-strong: #175c47;
+  --wb-success-text-deep: #114a39;
+  --wb-success-text-darkest: #0c3a2d;
+  --wb-success-soft: #d1e7db;
+  --wb-success-soft-hover: #c1ddcf;
+  --wb-success-line: #a4cdb8;
+  --wb-success-line-strong: #6aa98a;
+
+  /* Warning */
+  --wb-warning: #b7791f;
+  --wb-warning-strong: #9a5b13;
+  --wb-warning-hover: #7c4510;
+  --wb-warning-bright: #c48a2c;
+  --wb-warning-text: #8a4f0f;
+  --wb-warning-text-strong: #75400d;
+  --wb-warning-text-deep: #5f340c;
+  --wb-warning-text-darker: #472607;
+  --wb-warning-text-darkest: #2f1804;
+  --wb-warning-soft: #efe3c8;
+  --wb-warning-soft-hover: #e6d5b2;
+  --wb-warning-line: #d9c297;
+  --wb-warning-line-strong: #c7a76d;
+  --wb-warning-line-emphasis: #b7791f;
+
+  /* Danger */
+  --wb-danger: #a8323f;
+  --wb-danger-hover: #8a2735;
+  --wb-danger-bright: #c14a56;
+  --wb-danger-text: #9f2f3c;
+  --wb-danger-text-strong: #852433;
+  --wb-danger-text-deep: #6c1d2a;
+  --wb-danger-text-darkest: #531621;
+  --wb-danger-soft: #eed6d8;
+  --wb-danger-soft-hover: #e6c5c8;
+  --wb-danger-line: #d9b0b4;
+  --wb-danger-line-strong: #c48f96;
+
+  /* Info */
+  --wb-info: #4a7f92;
+  --wb-info-strong: #396a7c;
+  --wb-info-soft: #d5e4e8;
+  --wb-info-soft-hover: #c7dbe1;
+  --wb-info-line: #b2cdd5;
+  --wb-info-line-strong: #88b1bd;
+  --wb-info-text: #356577;
+  --wb-info-text-strong: #2b5565;
+  --wb-info-text-deep: #234653;
+  --wb-info-focus: #4a7f92;
+
+  /* Secondary accent (Muted lake blue) */
+  --wb-secondary: #3d657b;
+  --wb-secondary-hover: #315264;
+  --wb-secondary-bright: #4e788e;
+  --wb-secondary-text: #345f75;
+  --wb-secondary-text-strong: #2b4e60;
+  --wb-secondary-text-deep: #223e4d;
+  --wb-secondary-soft: #d3e0e6;
+  --wb-secondary-soft-hover: #c4d5dd;
+  --wb-secondary-line: #afc5cf;
+  --wb-secondary-line-strong: #88a9b8;
+
+  /* Caution */
+  --wb-caution: #b35c2e;
+  --wb-caution-soft: #efe0d2;
+  --wb-caution-soft-hover: #e6d1bd;
+  --wb-caution-line: #d5b297;
+  --wb-caution-text: #9a4b25;
+  --wb-caution-text-deep: #7d3c1f;
+}
+
+[data-theme='amethyst'] {
+  color-scheme: light;
+
+  /* Surfaces and neutral chrome — muted lilac paper, never stark white */
+  --wb-canvas: #e9e4f0;
+  --wb-surface: #f0ecf4;
+  --wb-surface-elevated: #f4f1f7;
+  --wb-surface-subtle: #e6e0ef;
+  --wb-surface-muted: #dbd3e7;
+  --wb-surface-strong: #c9bed9;
+  --wb-surface-active: #b4a4ca;
+  --wb-solid-neutral: #3b2d4f;
+  --wb-solid-neutral-strong: #281c38;
+  --wb-inverse-surface: #241b33;
+  --wb-inverse-ink: #e8e0f1;
+  --wb-chat-surface: #e3ddeb;
+  --wb-overlay: rgba(32, 22, 47, 0.42);
+  --wb-dot-grid: rgba(92, 63, 128, 0.16);
+
+  /* Ink and borders */
+  --wb-ink: #251c32;
+  --wb-ink-soft: #322543;
+  --wb-ink-secondary: #443457;
+  --wb-ink-muted: #57456e;
+  --wb-ink-subtle: #65527c;
+  --wb-ink-faint: #7d6a92;
+  --wb-ink-ghost: #ac9bba;
+  --wb-border-subtle: #e2daec;
+  --wb-border: #d0c5df;
+  --wb-border-strong: #b8a9ce;
+  --wb-on-accent: #f9f6fc;
+
+  /* Browser surfaces */
+  --wb-selection-bg: #d4c5e7;
+  --wb-selection-ink: #35244d;
+  --wb-scrollbar-thumb: #b8a9ce;
+  --wb-scrollbar-track: #dbd3e7;
+  --wb-focus: #765398;
+
+  /* Primary action / accent (Muted plum violet) */
+  --wb-primary: #674088;
+  --wb-primary-solid: #674088;
+  --wb-primary-solid-hover: #55336f;
+  --wb-primary-bright: #7c5a9f;
+  --wb-primary-strong: #5b3877;
+  --wb-primary-deep: #4b2f61;
+  --wb-primary-darker: #3b244d;
+  --wb-primary-darkest: #2a1937;
+  --wb-primary-soft: #d9cde5;
+  --wb-primary-soft-hover: #cdbfdc;
+  --wb-primary-line-subtle: #cbbcdc;
+  --wb-primary-line: #b9a6cf;
+  --wb-primary-line-strong: #9e89b9;
+  --wb-primary-line-emphasis: #81699f;
+  --wb-primary-focus: #765398;
+
+  /* Success */
+  --wb-success: #3c8a6e;
+  --wb-success-text: #236b53;
+  --wb-success-text-strong: #1c5944;
+  --wb-success-text-deep: #164736;
+  --wb-success-text-darkest: #10372a;
+  --wb-success-soft: #d3e6dd;
+  --wb-success-soft-hover: #c4dcd1;
+  --wb-success-line: #a7cebc;
+  --wb-success-line-strong: #76ac94;
+
+  /* Warning */
+  --wb-warning: #b7791f;
+  --wb-warning-strong: #9a5b13;
+  --wb-warning-hover: #7c4510;
+  --wb-warning-bright: #c48a2c;
+  --wb-warning-text: #8a4f0f;
+  --wb-warning-text-strong: #75400d;
+  --wb-warning-text-deep: #5f340c;
+  --wb-warning-text-darker: #472607;
+  --wb-warning-text-darkest: #2f1804;
+  --wb-warning-soft: #efe4d0;
+  --wb-warning-soft-hover: #e6d6b8;
+  --wb-warning-line: #dac49d;
+  --wb-warning-line-strong: #c8aa76;
+  --wb-warning-line-emphasis: #b7791f;
+
+  /* Danger */
+  --wb-danger: #a63347;
+  --wb-danger-hover: #88283a;
+  --wb-danger-bright: #bf4b5c;
+  --wb-danger-text: #9d2f41;
+  --wb-danger-text-strong: #832536;
+  --wb-danger-text-deep: #6a1d2c;
+  --wb-danger-text-darkest: #521622;
+  --wb-danger-soft: #edd7db;
+  --wb-danger-soft-hover: #e5c6cb;
+  --wb-danger-line: #d7b1b8;
+  --wb-danger-line-strong: #c2909a;
+
+  /* Info */
+  --wb-info: #557e99;
+  --wb-info-strong: #446b84;
+  --wb-info-soft: #d5e1ea;
+  --wb-info-soft-hover: #c7d7e4;
+  --wb-info-line: #b3c8d7;
+  --wb-info-line-strong: #8daec4;
+  --wb-info-text: #3f647d;
+  --wb-info-text-strong: #34556c;
+  --wb-info-text-deep: #2b4659;
+  --wb-info-focus: #557e99;
+
+  /* Secondary accent (Muted berry) */
+  --wb-secondary: #8f4567;
+  --wb-secondary-hover: #743754;
+  --wb-secondary-bright: #a55a79;
+  --wb-secondary-text: #864060;
+  --wb-secondary-text-strong: #6e3550;
+  --wb-secondary-text-deep: #592b41;
+  --wb-secondary-soft: #ebd6de;
+  --wb-secondary-soft-hover: #e2c7d1;
+  --wb-secondary-line: #d8b8c4;
+  --wb-secondary-line-strong: #c296a8;
+
+  /* Caution */
+  --wb-caution: #b35c2e;
+  --wb-caution-soft: #efe1d4;
+  --wb-caution-soft-hover: #e6d2c0;
+  --wb-caution-line: #d5b49b;
+  --wb-caution-text: #9a4b25;
+  --wb-caution-text-deep: #7d3c1f;
+}

@@ -3,9 +3,11 @@ import { Dialog } from '@base-ui/react/dialog'
 import { Switch } from '@base-ui/react/switch'
 import { Tabs } from '@base-ui/react/tabs'
 import {
+  Check,
   CheckCircle2,
   FlaskConical,
   KeyRound,
+  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -25,12 +27,23 @@ import type {
   SearchTestResult,
 } from '../api/runtimeTypes'
 import { FeedbackBanner } from './ui/FeedbackBanner'
+import {
+  applyTheme,
+  persistTheme,
+  readStoredTheme,
+  THEMES,
+  type ThemeId,
+} from '../theme/theme'
+
+type SettingsTab = 'providers' | 'search' | 'appearance'
 
 interface SettingsModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  initialTab?: 'providers' | 'search'
+  initialTab?: SettingsTab
   onProvidersChanged?: () => void
+  theme?: ThemeId
+  onThemeChange?: (theme: ThemeId) => void
 }
 
 interface HeaderRow {
@@ -78,8 +91,21 @@ export function SettingsModal({
   onOpenChange,
   initialTab = 'providers',
   onProvidersChanged,
+  theme: controlledTheme,
+  onThemeChange,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'providers' | 'search'>(initialTab)
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+  const [localTheme, setLocalTheme] = useState<ThemeId>(() => readStoredTheme())
+  const activeTheme = controlledTheme ?? localTheme
+  const handleThemeChange = (next: ThemeId) => {
+    if (onThemeChange) {
+      onThemeChange(next)
+      return
+    }
+    applyTheme(next)
+    persistTheme(next)
+    setLocalTheme(next)
+  }
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [loadingProviders, setLoadingProviders] = useState(false)
   const [providerError, setProviderError] = useState<string | null>(null)
@@ -620,21 +646,21 @@ export function SettingsModal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px]" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay backdrop-blur-[1px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <Dialog.Popup className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none">
-            <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
+          <Dialog.Popup className="flex max-h-[90vh] w-full min-w-0 max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none">
+            <div className="flex items-start justify-between border-b border-line px-6 py-4">
               <div>
-                <Dialog.Title className="text-lg font-semibold text-slate-900">
+                <Dialog.Title className="text-lg font-semibold text-ink">
                   Settings
                 </Dialog.Title>
-                <Dialog.Description className="mt-0.5 text-xs text-slate-500">
-                  Manage LLM provider profiles and web search API keys stored locally in SQLite. Keys are always masked after saving.
+                <Dialog.Description className="mt-0.5 text-xs text-ink-subtle">
+                  Manage LLM provider profiles, web search API keys, and workspace appearance. Keys are always masked after saving.
                 </Dialog.Description>
               </div>
               <Dialog.Close
                 aria-label="Close settings modal"
-                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-md p-1.5 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary"
               >
                 <X className="h-4 w-4" />
               </Dialog.Close>
@@ -642,23 +668,30 @@ export function SettingsModal({
 
             <Tabs.Root
               value={activeTab}
-              onValueChange={(v) => setActiveTab(v as 'providers' | 'search')}
-              className="flex min-h-0 flex-1 flex-col"
+              onValueChange={(v) => setActiveTab(v as SettingsTab)}
+              className="flex min-h-0 min-w-0 flex-1 flex-col"
             >
-              <Tabs.List className="flex gap-1 border-b border-slate-200 bg-slate-50/70 px-6 pt-2">
+              <Tabs.List className="flex gap-1 overflow-x-auto border-b border-line bg-surface-subtle/70 px-4 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-6">
                 <Tabs.Tab
                   value="providers"
-                  className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3.5 py-2 text-sm font-medium text-slate-600 transition hover:text-slate-900 data-[active]:border-indigo-600 data-[active]:text-indigo-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-ink-muted transition hover:text-ink data-[active]:border-primary data-[active]:text-primary-strong sm:px-3.5"
                 >
                   <KeyRound className="h-4 w-4" />
                   LLM Providers
                 </Tabs.Tab>
                 <Tabs.Tab
                   value="search"
-                  className="inline-flex items-center gap-1.5 border-b-2 border-transparent px-3.5 py-2 text-sm font-medium text-slate-600 transition hover:text-slate-900 data-[active]:border-indigo-600 data-[active]:text-indigo-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-ink-muted transition hover:text-ink data-[active]:border-primary data-[active]:text-primary-strong sm:px-3.5"
                 >
                   <Search className="h-4 w-4" />
                   Web Search
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="appearance"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-ink-muted transition hover:text-ink data-[active]:border-primary data-[active]:text-primary-strong sm:px-3.5"
+                >
+                  <Palette className="h-4 w-4" />
+                  Appearance
                 </Tabs.Tab>
               </Tabs.List>
 
@@ -682,14 +715,14 @@ export function SettingsModal({
                 )}
 
                 <div className="flex items-center justify-between">
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-ink-subtle">
                     {providers.length} configured {providers.length === 1 ? 'provider' : 'providers'}
                   </p>
                   {formMode === 'closed' && (
                     <button
                       type="button"
                       onClick={openCreateForm}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-primary-solid-hover"
                     >
                       <Plus className="h-4 w-4" />
                       Add Provider
@@ -700,10 +733,10 @@ export function SettingsModal({
                 {formMode !== 'closed' && (
                   <form
                     onSubmit={(e) => void handleSaveProvider(e)}
-                    className="space-y-4 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4"
+                    className="space-y-4 rounded-xl border border-primary-line bg-primary-soft/40 p-4"
                   >
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-slate-900">
+                      <h3 className="text-sm font-semibold text-ink">
                         {formMode === 'create' ? 'Add Provider Profile' : `Edit ${editingProvider?.name ?? editingId}`}
                       </h3>
                       <button
@@ -714,7 +747,7 @@ export function SettingsModal({
                           setEditingId(null)
                           setFormError(null)
                         }}
-                        className="rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-white"
+                        className="rounded px-2 py-1 text-xs font-medium text-ink-muted hover:bg-surface"
                       >
                         Cancel
                       </button>
@@ -730,12 +763,12 @@ export function SettingsModal({
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Provider Kind</span>
+                        <span className="font-medium text-ink-secondary">Provider Kind</span>
                         <select
                           aria-label="Provider Kind"
                           value={kind}
                           onChange={(e) => setKind(e.target.value as ProviderKind)}
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
                         >
                           {PROVIDER_KIND_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -746,20 +779,20 @@ export function SettingsModal({
                       </label>
 
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Display Name</span>
+                        <span className="font-medium text-ink-secondary">Display Name</span>
                         <input
                           required
                           type="text"
                           value={name}
                           onChange={(e) => setName(e.target.value)}
                           placeholder="e.g. OpenCode Zen"
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
 
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">
-                          Provider ID <span className="font-normal text-slate-400">(optional slug)</span>
+                        <span className="font-medium text-ink-secondary">
+                          Provider ID <span className="font-normal text-ink-faint">(optional slug)</span>
                         </span>
                         <input
                           type="text"
@@ -767,13 +800,13 @@ export function SettingsModal({
                           value={providerId}
                           onChange={(e) => setProviderId(e.target.value)}
                           placeholder="opencode-zen"
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-muted disabled:text-ink-subtle"
                         />
                       </label>
 
                       <div className="space-y-1.5 sm:col-span-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-slate-700">
+                          <span className="text-sm font-medium text-ink-secondary">
                             Default Model
                           </span>
                           <div className="flex items-center gap-2">
@@ -781,7 +814,7 @@ export function SettingsModal({
                               <button
                                 type="button"
                                 onClick={() => setCustomDefaultModel((prev) => !prev)}
-                                className="text-xs font-medium text-indigo-700 hover:underline"
+                                className="text-xs font-medium text-primary-strong hover:underline"
                               >
                                 {customDefaultModel
                                   ? 'Choose from fetched list'
@@ -808,7 +841,7 @@ export function SettingsModal({
                                   })
                                 }
                               }}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
                             >
                               <RefreshCw
                                 className={`h-3 w-3 ${loadingFormModels ? 'animate-spin' : ''}`}
@@ -831,14 +864,14 @@ export function SettingsModal({
                                 value={modelFilter}
                                 onChange={(e) => setModelFilter(e.target.value)}
                                 placeholder={`Filter ${formModels.length} models…`}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                                className="w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
                               />
                             )}
                             <select
                               aria-label="Default Model"
                               value={defaultModel}
                               onChange={(e) => setDefaultModel(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                              className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none"
                             >
                               <option value="">— No default model —</option>
                               {(() => {
@@ -879,16 +912,16 @@ export function SettingsModal({
                             value={defaultModel}
                             onChange={(e) => setDefaultModel(e.target.value)}
                             placeholder="e.g. gpt-4o-mini or qwen3-coder"
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none"
                           />
                         )}
 
                         {formModelsError ? (
-                          <p className="text-xs text-rose-700" role="alert">
+                          <p className="text-xs text-danger-text-strong" role="alert">
                             {formModelsError}
                           </p>
                         ) : formModels.length > 0 ? (
-                          <p className="text-xs text-slate-500">
+                          <p className="text-xs text-ink-subtle">
                             {formModels.length}{' '}
                             {formModels.length === 1 ? 'model' : 'models'} loaded
                             {formModelsStatus === 'cached' ? ' (cached)' : ''}.
@@ -899,12 +932,12 @@ export function SettingsModal({
 
                     <div className="space-y-1.5">
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">
+                        <span className="font-medium text-ink-secondary">
                           Base URL{' '}
                           {isCompatibleKind(kind) ? (
-                            <span className="text-rose-600">*</span>
+                            <span className="text-danger-text">*</span>
                           ) : (
-                            <span className="font-normal text-slate-400">(optional)</span>
+                            <span className="font-normal text-ink-faint">(optional)</span>
                           )}
                         </span>
                         <input
@@ -923,18 +956,18 @@ export function SettingsModal({
                             }
                           }}
                           placeholder="https://opencode.ai/zen/v1"
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                       {isCompatibleKind(kind) && (
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-subtle">
                           <span>Presets:</span>
                           {COMPAT_PRESETS.map((preset) => (
                             <button
                               key={preset.label}
                               type="button"
                               onClick={() => setBaseUrl(preset.url)}
-                              className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+                              className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:border-primary-line-strong hover:text-primary-strong"
                             >
                               {preset.label}
                             </button>
@@ -945,7 +978,7 @@ export function SettingsModal({
 
                     <div className="space-y-1.5">
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">API Key</span>
+                        <span className="font-medium text-ink-secondary">API Key</span>
                         <input
                           type="password"
                           autoComplete="new-password"
@@ -966,11 +999,11 @@ export function SettingsModal({
                               ? `Saved (${editingProvider.api_key_masked}) — leave blank to keep`
                               : 'Paste API key (optional for keyless Ollama)'
                           }
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-muted"
                         />
                       </label>
                       {formMode === 'edit' && editingProvider?.has_key && (
-                        <label className="inline-flex items-center gap-2 text-xs text-slate-600">
+                        <label className="inline-flex items-center gap-2 text-xs text-ink-muted">
                           <input
                             type="checkbox"
                             checked={clearSavedKey}
@@ -978,7 +1011,7 @@ export function SettingsModal({
                               setClearSavedKey(e.target.checked)
                               if (e.target.checked) setApiKeyInput('')
                             }}
-                            className="rounded border-slate-300"
+                            className="rounded border-line-strong"
                           />
                           Clear saved key ({editingProvider.api_key_masked})
                         </label>
@@ -987,11 +1020,11 @@ export function SettingsModal({
 
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-medium text-slate-700">Extra Headers</span>
+                        <span className="text-sm font-medium text-ink-secondary">Extra Headers</span>
                         <button
                           type="button"
                           onClick={() => setHeaders((prev) => [...prev, { key: '', value: '' }])}
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                         >
                           <Plus className="h-3 w-3" />
                           Add Header
@@ -1011,7 +1044,7 @@ export function SettingsModal({
                               )
                             }
                             placeholder="Header name"
-                            className="w-1/2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            className="w-1/2 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs"
                           />
                           <input
                             type="text"
@@ -1025,7 +1058,7 @@ export function SettingsModal({
                               )
                             }
                             placeholder="Value"
-                            className="w-1/2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            className="w-1/2 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs"
                           />
                           <button
                             type="button"
@@ -1033,7 +1066,7 @@ export function SettingsModal({
                             onClick={() =>
                               setHeaders((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            className="rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1042,13 +1075,13 @@ export function SettingsModal({
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
-                      <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-700">
+                      <label className="inline-flex items-center gap-2.5 text-sm font-medium text-ink-secondary">
                         <Switch.Root
                           checked={isEnabled}
                           onCheckedChange={setIsEnabled}
-                          className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300 transition data-[checked]:bg-indigo-600"
+                          className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-surface-active transition data-[checked]:bg-primary-solid"
                         >
-                          <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow transition data-[checked]:translate-x-[18px]" />
+                          <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-on-accent shadow transition data-[checked]:translate-x-[18px]" />
                         </Switch.Root>
                         Enabled
                       </label>
@@ -1056,7 +1089,7 @@ export function SettingsModal({
                       <button
                         type="submit"
                         disabled={savingProvider}
-                        className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                        className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                       >
                         {savingProvider ? 'Saving…' : 'Save Provider'}
                       </button>
@@ -1065,9 +1098,9 @@ export function SettingsModal({
                 )}
 
                 {loadingProviders ? (
-                  <p className="py-6 text-center text-sm text-slate-500">Loading providers…</p>
+                  <p className="py-6 text-center text-sm text-ink-subtle">Loading providers…</p>
                 ) : providers.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+                  <div className="rounded-xl border border-dashed border-line-strong p-8 text-center text-sm text-ink-subtle">
                     No providers configured yet. Add an LLM provider to start chatting.
                   </div>
                 ) : (
@@ -1078,34 +1111,34 @@ export function SettingsModal({
                         <li
                           key={provider.id}
                           data-testid={`provider-card-${provider.id}`}
-                          className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+                          className="rounded-xl border border-line bg-surface p-4 shadow-xs"
                         >
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-semibold text-slate-900">
+                                <span className="font-semibold text-ink">
                                   {provider.name}
                                 </span>
-                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                                   {KIND_BADGE_LABELS[provider.kind]}
                                 </span>
-                                <span className="font-mono text-xs text-slate-400">
+                                <span className="font-mono text-xs text-ink-faint">
                                   {provider.id}
                                 </span>
                               </div>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-subtle">
                                 <span className="font-mono">
                                   {provider.has_key && provider.api_key_masked
                                     ? provider.api_key_masked
                                     : 'No key'}
                                 </span>
                                 {provider.default_model && (
-                                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-700">
+                                  <span className="rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] text-primary-strong">
                                     {provider.default_model}
                                   </span>
                                 )}
                                 {provider.base_url && (
-                                  <span className="truncate font-mono text-[11px] text-slate-400">
+                                  <span className="truncate font-mono text-[11px] text-ink-faint">
                                     {provider.base_url}
                                   </span>
                                 )}
@@ -1120,16 +1153,16 @@ export function SettingsModal({
                                 onCheckedChange={(checked) =>
                                   void handleToggleEnabled(provider, checked)
                                 }
-                                className="relative mr-1 inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300 transition data-[checked]:bg-indigo-600 disabled:opacity-50"
+                                className="relative mr-1 inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-surface-active transition data-[checked]:bg-primary-solid disabled:opacity-50"
                               >
-                                <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow transition data-[checked]:translate-x-[18px]" />
+                                <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-on-accent shadow transition data-[checked]:translate-x-[18px]" />
                               </Switch.Root>
 
                               <button
                                 type="button"
                                 disabled={testingId === provider.id}
                                 onClick={() => void handleTestProvider(provider)}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
                               >
                                 <FlaskConical className="h-3.5 w-3.5" />
                                 {testingId === provider.id ? 'Testing…' : 'Test'}
@@ -1138,7 +1171,7 @@ export function SettingsModal({
                               <button
                                 type="button"
                                 onClick={() => openEditForm(provider)}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                                 Edit
@@ -1150,14 +1183,14 @@ export function SettingsModal({
                                     type="button"
                                     disabled={busyId === provider.id}
                                     onClick={() => void handleDeleteProvider(provider.id)}
-                                    className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                                    className="rounded-md bg-danger px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-danger-hover disabled:opacity-50"
                                   >
                                     Confirm Delete
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteId(null)}
-                                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                    className="rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-muted hover:bg-surface-subtle"
                                   >
                                     Cancel
                                   </button>
@@ -1167,7 +1200,7 @@ export function SettingsModal({
                                   type="button"
                                   aria-label={`Delete ${provider.name}`}
                                   onClick={() => setConfirmDeleteId(provider.id)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                                  className="inline-flex items-center gap-1 rounded-md border border-danger-line bg-danger-soft px-2 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft-hover"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                   Delete
@@ -1181,8 +1214,8 @@ export function SettingsModal({
                               role={testRes.ok ? 'status' : 'alert'}
                               className={`mt-2.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
                                 testRes.ok
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                                  ? 'border-success-line bg-success-soft text-success-text-deep'
+                                  : 'border-danger-line bg-danger-soft text-danger-text-deep'
                               }`}
                             >
                               {testRes.ok && (
@@ -1222,14 +1255,14 @@ export function SettingsModal({
                 )}
 
                 {loadingSearch ? (
-                  <p className="py-6 text-center text-sm text-slate-500">
+                  <p className="py-6 text-center text-sm text-ink-subtle">
                     Loading search settings…
                   </p>
                 ) : (
                   <form onSubmit={(e) => void handleSaveSearch(e)} className="space-y-4">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+                    <div className="rounded-xl border border-line bg-surface-subtle/70 px-4 py-3 text-xs text-ink-muted">
                       Current saved key:{' '}
-                      <span className="font-mono font-semibold text-slate-900">
+                      <span className="font-mono font-semibold text-ink">
                         {searchSettings?.has_key && searchSettings.api_key_masked
                           ? searchSettings.api_key_masked
                           : 'No key saved'}
@@ -1238,7 +1271,7 @@ export function SettingsModal({
 
                     <div className="grid gap-4 sm:grid-cols-2">
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Search Provider</span>
+                        <span className="font-medium text-ink-secondary">Search Provider</span>
                         <select
                           aria-label="Search Provider"
                           value={searchProvider}
@@ -1246,7 +1279,7 @@ export function SettingsModal({
                             setSearchProvider(e.target.value as SearchProvider)
                             setSearchTestResult(null)
                           }}
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
                         >
                           {SEARCH_PROVIDER_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -1257,8 +1290,8 @@ export function SettingsModal({
                       </label>
 
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">
-                          Base URL <span className="font-normal text-slate-400">(optional)</span>
+                        <span className="font-medium text-ink-secondary">
+                          Base URL <span className="font-normal text-ink-faint">(optional)</span>
                         </span>
                         <input
                           type="url"
@@ -1268,13 +1301,13 @@ export function SettingsModal({
                             setSearchTestResult(null)
                           }}
                           placeholder="Default provider endpoint"
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                     </div>
 
                     <label className="block text-sm">
-                      <span className="font-medium text-slate-700">Search API Key</span>
+                      <span className="font-medium text-ink-secondary">Search API Key</span>
                       <input
                         type="password"
                         autoComplete="new-password"
@@ -1288,37 +1321,37 @@ export function SettingsModal({
                             ? `Saved (${searchSettings.api_key_masked}) — leave blank to keep`
                             : 'Paste search API key'
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                        className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none"
                       />
                     </label>
 
-                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+                    <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle/70 p-3 text-xs text-ink-secondary">
                       <Switch.Root
                         aria-label="Enable DuckDuckGo fallback when primary search fails or is unconfigured"
                         checked={searchFallbackEnabled}
                         onCheckedChange={setSearchFallbackEnabled}
-                        className="relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300 transition data-[checked]:bg-indigo-600"
+                        className="relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-surface-active transition data-[checked]:bg-primary-solid"
                       >
-                        <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow transition data-[checked]:translate-x-[18px]" />
+                        <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-on-accent shadow transition data-[checked]:translate-x-[18px]" />
                       </Switch.Root>
                       <span>
-                        <span className="block font-medium text-slate-800">
+                        <span className="block font-medium text-ink-soft">
                           Enable DuckDuckGo fallback when primary search fails or is unconfigured
                         </span>
-                        <span className="text-slate-500">
+                        <span className="text-ink-subtle">
                           Uses zero-key HTML search only when the primary provider returns an error or has no API key saved.
                         </span>
                       </span>
                     </label>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-700">
+                      <label className="inline-flex items-center gap-2.5 text-sm font-medium text-ink-secondary">
                         <Switch.Root
                           checked={searchEnabled}
                           onCheckedChange={setSearchEnabled}
-                          className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300 transition data-[checked]:bg-indigo-600"
+                          className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-surface-active transition data-[checked]:bg-primary-solid"
                         >
-                          <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow transition data-[checked]:translate-x-[18px]" />
+                          <Switch.Thumb className="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-on-accent shadow transition data-[checked]:translate-x-[18px]" />
                         </Switch.Root>
                         Enabled
                       </label>
@@ -1328,7 +1361,7 @@ export function SettingsModal({
                           type="button"
                           disabled={testingSearch || savingSearch}
                           onClick={() => void handleTestSearch()}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
                         >
                           <FlaskConical className="h-4 w-4" />
                           {testingSearch ? 'Testing…' : 'Test Search'}
@@ -1338,7 +1371,7 @@ export function SettingsModal({
                             type="button"
                             disabled={savingSearch}
                             onClick={() => void handleClearSearchKey()}
-                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-sm font-medium text-danger-text-strong hover:bg-danger-soft-hover disabled:opacity-50"
                           >
                             Clear Saved Key
                           </button>
@@ -1346,7 +1379,7 @@ export function SettingsModal({
                         <button
                           type="submit"
                           disabled={savingSearch}
-                          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                          className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                         >
                           {savingSearch ? 'Saving…' : 'Save Search Settings'}
                         </button>
@@ -1358,8 +1391,8 @@ export function SettingsModal({
                         role={searchTestResult.ok ? 'status' : 'alert'}
                         className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
                           searchTestResult.ok
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                            ? 'border-success-line bg-success-soft text-success-text-deep'
+                            : 'border-danger-line bg-danger-soft text-danger-text-deep'
                         }`}
                       >
                         {searchTestResult.ok && (
@@ -1375,10 +1408,112 @@ export function SettingsModal({
                   </form>
                 )}
               </Tabs.Panel>
+
+              <Tabs.Panel
+                value="appearance"
+                className="min-w-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6"
+              >
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-ink">Color theme</h3>
+                  <p className="text-xs text-ink-subtle">
+                    Choose how the workbench looks. Your selection applies instantly and is saved in this browser.
+                  </p>
+                </div>
+
+                <fieldset className="space-y-2.5">
+                  <legend className="sr-only">Color theme</legend>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {THEMES.map((option) => {
+                      const selected = activeTheme === option.id
+                      return (
+                        <label
+                          key={option.id}
+                          className={`group relative flex cursor-pointer flex-col gap-3 rounded-xl border p-3.5 transition focus-within:ring-2 focus-within:ring-primary-focus focus-within:ring-offset-2 focus-within:ring-offset-surface ${
+                            selected
+                              ? 'border-primary-line-strong bg-primary-soft/40 ring-1 ring-primary-line'
+                              : 'border-line bg-surface hover:border-line-strong hover:bg-surface-subtle/60'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="workbench-theme"
+                            value={option.id}
+                            checked={selected}
+                            onChange={() => handleThemeChange(option.id)}
+                            aria-labelledby={`theme-name-${option.id}`}
+                            aria-describedby={`theme-description-${option.id}`}
+                            className="sr-only"
+                          />
+                          <span className="flex items-start justify-between gap-2">
+                            <span className="min-w-0">
+                              <span
+                                id={`theme-name-${option.id}`}
+                                className="block text-sm font-semibold text-ink"
+                              >
+                                {option.name}
+                              </span>
+                              <span
+                                id={`theme-description-${option.id}`}
+                                className="mt-0.5 block text-xs leading-relaxed text-ink-subtle"
+                              >
+                                {option.description}
+                              </span>
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                selected
+                                  ? 'border-primary-solid bg-primary-solid text-on-accent'
+                                  : 'border-line-strong bg-surface'
+                              }`}
+                            >
+                              {selected && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                            </span>
+                          </span>
+
+                          <div
+                            data-theme={option.id}
+                            aria-hidden="true"
+                            className="overflow-hidden rounded-lg border border-line bg-canvas"
+                          >
+                            <div className="flex items-center gap-1.5 border-b border-line bg-surface px-2.5 py-2">
+                              <span className="h-2.5 w-2.5 rounded-full bg-primary-solid" />
+                              <span className="h-2.5 w-2.5 rounded-full bg-secondary" />
+                              <span className="h-2.5 w-2.5 rounded-full bg-info" />
+                              <span className="ml-auto h-2 w-12 rounded-full bg-surface-muted" />
+                            </div>
+                            <div className="space-y-1.5 p-2.5">
+                              <div className="flex items-center gap-2">
+                                <span className="h-4 w-4 rounded-md bg-primary-soft ring-1 ring-inset ring-primary-line" />
+                                <span className="h-1.5 w-20 rounded-full bg-ink" />
+                                <span className="ml-auto h-3 w-10 rounded-full bg-success-soft ring-1 ring-inset ring-success-line" />
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="h-1.5 w-24 rounded-full bg-ink-subtle" />
+                                <span className="ml-auto h-3 w-8 rounded-full bg-warning-soft ring-1 ring-inset ring-warning-line" />
+                                <span className="h-3 w-8 rounded-full bg-danger-soft ring-1 ring-inset ring-danger-line" />
+                              </div>
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                <span className="h-3 w-12 rounded-md bg-primary-solid" />
+                                <span className="h-3 w-9 rounded-md border border-line bg-surface-elevated" />
+                                <span className="ml-auto h-2 w-2 rounded-full bg-secondary" />
+                              </div>
+                            </div>
+                          </div>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+
+                <p className="rounded-lg border border-line bg-surface-subtle/70 px-3 py-2 text-xs text-ink-subtle">
+                  Theme choice is stored locally on this device. It does not change your Subjects, data, or provider settings.
+                </p>
+              </Tabs.Panel>
             </Tabs.Root>
 
-            <div className="flex justify-end border-t border-slate-200 bg-slate-50/70 px-6 py-3">
-              <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            <div className="flex justify-end border-t border-line bg-surface-subtle/70 px-6 py-3">
+              <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                 Done
               </Dialog.Close>
             </div>

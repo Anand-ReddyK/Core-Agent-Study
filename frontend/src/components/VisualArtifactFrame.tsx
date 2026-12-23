@@ -106,7 +106,7 @@ export function VisualArtifactFrame({
       referrerPolicy="no-referrer"
       scrolling="no"
       srcDoc={srcDoc}
-      className={`block w-full rounded-lg border border-slate-200 bg-white ${className}`.trim()}
+      className={`block w-full rounded-lg border border-line bg-surface ${className}`.trim()}
       style={{ height: `${height}px` }}
     />
   )

@@ -121,7 +121,7 @@ export function NotesTab({
 
   if (subtopics.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+      <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
         Add a topic and subtopic in the <strong>Curriculum</strong> tab before creating notes.
       </div>
     )
@@ -130,11 +130,11 @@ export function NotesTab({
   return (
     <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
       {/* Left: Subtopic list */}
-      <aside className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <aside className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
+        <div className="border-b border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
           Subtopics ({notes.length}/{subtopics.length} noted)
         </div>
-        <ul className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
+        <ul className="max-h-[70vh] divide-y divide-line-subtle overflow-y-auto">
           {subtopics.map((sub) => {
             const hasNote = notesBySubtopic.has(sub.id)
             const active = selectedSubId === sub.id
@@ -145,14 +145,14 @@ export function NotesTab({
                   onClick={() => setSelectedSubId(sub.id)}
                   className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition ${
                     active
-                      ? 'bg-indigo-50 font-medium text-indigo-900'
-                      : 'text-slate-700 hover:bg-slate-50'
+                      ? 'bg-primary-soft font-medium text-primary-darker'
+                      : 'text-ink-secondary hover:bg-surface-subtle'
                   }`}
                 >
                   <span className="truncate">{sub.title}</span>
                   <FileText
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      hasNote ? 'text-indigo-600' : 'text-slate-300'
+                      hasNote ? 'text-primary' : 'text-ink-ghost'
                     }`}
                   />
                 </button>
@@ -163,21 +163,21 @@ export function NotesTab({
       </aside>
 
       {/* Right: Editor & Markdown Preview */}
-      <section className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
+      <section className="flex flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-subtle/70 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-semibold text-slate-900">
+            <span className="truncate text-sm font-semibold text-ink">
               {selectedSubtopic?.title ?? 'Select a subtopic'}
             </span>
             {isDirty && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+              <span className="rounded-full bg-warning-soft-hover px-2 py-0.5 text-[11px] font-medium text-warning-text-deep">
                 Unsaved
               </span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+            <div className="inline-flex rounded-md border border-line bg-surface p-0.5 text-xs">
               {(['edit', 'split', 'preview'] as const).map((m) => (
                 <button
                   key={m}
@@ -185,8 +185,8 @@ export function NotesTab({
                   onClick={() => setMode(m)}
                   className={`rounded px-2 py-1 capitalize font-medium transition ${
                     mode === m
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-solid-neutral-strong text-on-accent'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
                   {m}
@@ -199,7 +199,7 @@ export function NotesTab({
                 type="button"
                 disabled={saving}
                 onClick={() => void handleDelete()}
-                className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md border border-danger-line bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong hover:bg-danger-soft disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Delete Note
@@ -210,7 +210,7 @@ export function NotesTab({
               type="button"
               disabled={saving || !selectedSubId}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               Save Note
@@ -233,20 +233,20 @@ export function NotesTab({
           </div>
         )}
 
-        <div className="border-b border-slate-100 px-4 py-2.5">
+        <div className="border-b border-line-subtle px-4 py-2.5">
           <input
             type="text"
             aria-label="Note title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Note title"
-            className="w-full text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            className="w-full text-base font-semibold text-ink placeholder:text-ink-subtle focus:outline-none"
           />
         </div>
 
         <div
           className={`grid min-h-[420px] flex-1 ${
-            mode === 'split' ? 'md:grid-cols-2 md:divide-x md:divide-slate-200' : 'grid-cols-1'
+            mode === 'split' ? 'md:grid-cols-2 md:divide-x md:divide-line' : 'grid-cols-1'
           }`}
         >
           {(mode === 'edit' || mode === 'split') && (
@@ -255,18 +255,18 @@ export function NotesTab({
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="Write your markdown note here…"
-              className="h-full min-h-[380px] w-full resize-none p-4 font-mono text-sm leading-relaxed text-slate-800 focus:outline-none"
+              className="h-full min-h-[380px] w-full resize-none p-4 font-mono text-sm leading-relaxed text-ink-soft focus:outline-none"
             />
           )}
           {(mode === 'preview' || mode === 'split') && (
             <div
               data-testid="note-preview"
-              className="markdown-body overflow-y-auto bg-slate-50/40 p-4 text-sm"
+              className="markdown-body overflow-y-auto bg-surface-subtle/40 p-4 text-sm"
             >
               {content.trim() ? (
                 <ReactMarkdown>{content}</ReactMarkdown>
               ) : (
-                <p className="italic text-slate-400">
+                <p className="italic text-ink-faint">
                   Nothing to preview yet. Start writing markdown to see it rendered here.
                 </p>
               )}

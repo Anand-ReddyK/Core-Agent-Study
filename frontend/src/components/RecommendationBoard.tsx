@@ -90,12 +90,12 @@ function BoardDecisionEvent({ msg }: { msg: CoachHistoryMessage }) {
       data-testid="board-decision-event"
       className="flex items-center justify-center gap-2 py-0.5"
     >
-      <span className="h-px flex-1 bg-slate-200/80" aria-hidden="true" />
+      <span className="h-px flex-1 bg-surface-strong/80" aria-hidden="true" />
       <span
         className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-0.5 text-xs font-medium ${
           isDeclined
-            ? 'bg-slate-100 text-slate-600'
-            : 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200/80'
+            ? 'bg-surface-muted text-ink-muted'
+            : 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line/80'
         }`}
       >
         {isDeclined ? (
@@ -105,7 +105,7 @@ function BoardDecisionEvent({ msg }: { msg: CoachHistoryMessage }) {
         )}
         {msg.content}
       </span>
-      <span className="h-px flex-1 bg-slate-200/80" aria-hidden="true" />
+      <span className="h-px flex-1 bg-surface-strong/80" aria-hidden="true" />
     </div>
   )
 }
@@ -178,15 +178,15 @@ function BoardUpdateReviewCard({
     dotClass: string,
   ) => (
     <div className="space-y-1">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
+      <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
         <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
         <span>{label}</span>
-        <span className="text-slate-400">({items.length})</span>
+        <span className="text-ink-faint">({items.length})</span>
       </div>
       {items.length === 0 ? (
-        <p className="pl-3 text-[11px] text-slate-400">None</p>
+        <p className="pl-3 text-[11px] text-ink-faint">None</p>
       ) : (
-        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200/80 bg-slate-50/50">
+        <ul className="divide-y divide-line-subtle rounded-lg border border-line/80 bg-surface-subtle/50">
           {items.map((item) => (
             <li key={item.id} className="px-2.5 py-1.5 text-xs">
               {editingItemId === item.id ? (
@@ -196,7 +196,7 @@ function BoardUpdateReviewCard({
                     aria-label="Edit proposed title"
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-400 focus:outline-none"
+                    className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-xs text-ink focus:border-primary-line-emphasis focus:outline-none"
                   />
                   <input
                     type="text"
@@ -204,20 +204,20 @@ function BoardUpdateReviewCard({
                     value={draftReason}
                     onChange={(e) => setDraftReason(e.target.value)}
                     placeholder="Reason"
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-indigo-400 focus:outline-none"
+                    className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink-secondary focus:border-primary-line-emphasis focus:outline-none"
                   />
                   <div className="flex justify-end gap-1">
                     <button
                       type="button"
                       onClick={() => setEditingItemId(null)}
-                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                      className="rounded border border-line-strong bg-surface px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-surface-subtle"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={() => saveEditItem(lane, item.id)}
-                      className="rounded bg-indigo-600 px-1.5 py-0.5 text-[11px] text-white hover:bg-indigo-700"
+                      className="rounded bg-primary-solid px-1.5 py-0.5 text-[11px] text-on-accent hover:bg-primary-solid-hover"
                     >
                       Save
                     </button>
@@ -226,8 +226,8 @@ function BoardUpdateReviewCard({
               ) : (
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium text-slate-800">{item.title}</p>
-                    <p className="truncate text-xs text-slate-500">
+                    <p className="truncate text-[13px] font-medium text-ink-soft">{item.title}</p>
+                    <p className="truncate text-xs text-ink-subtle">
                       {item.subject_title}
                       {item.estimated_minutes != null ? ` · ${item.estimated_minutes}m` : ''}
                       {item.reason ? ` · ${item.reason}` : ''}
@@ -238,7 +238,7 @@ function BoardUpdateReviewCard({
                       type="button"
                       onClick={() => beginEditItem(item)}
                       aria-label={`Edit proposed ${item.title}`}
-                      className="rounded p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                      className="rounded p-1 text-ink-faint hover:bg-surface hover:text-ink-secondary"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -250,7 +250,7 @@ function BoardUpdateReviewCard({
                           ? `Move proposed ${item.title} to gentle nudge`
                           : `Move proposed ${item.title} to priority`
                       }
-                      className="rounded px-1 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-white"
+                      className="rounded px-1 py-0.5 text-[10px] font-medium text-primary hover:bg-surface"
                     >
                       {lane === 'priority' ? '→ Nudge' : '← Priority'}
                     </button>
@@ -258,7 +258,7 @@ function BoardUpdateReviewCard({
                       type="button"
                       onClick={() => removeItem(lane, item.id)}
                       aria-label={`Remove proposed ${item.title}`}
-                      className="rounded p-1 text-slate-400 hover:bg-white hover:text-rose-600"
+                      className="rounded p-1 text-ink-faint hover:bg-surface hover:text-danger-text"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -275,15 +275,15 @@ function BoardUpdateReviewCard({
   return (
     <div
       data-testid="board-update-card"
-      className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+      className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs"
     >
-      <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-2.5">
-        <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-          <Sparkles className="h-4 w-4 text-indigo-600" />
+      <div className="border-b border-line-subtle bg-surface-subtle/70 px-3.5 py-2.5">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+          <Sparkles className="h-4 w-4 text-primary" />
           Proposed Board Update
         </p>
         {payload.reason && (
-          <p className="mt-0.5 text-xs leading-snug text-slate-600">{payload.reason}</p>
+          <p className="mt-0.5 text-xs leading-snug text-ink-muted">{payload.reason}</p>
         )}
       </div>
 
@@ -301,20 +301,20 @@ function BoardUpdateReviewCard({
               setNote(e.target.value)
               setEdited(true)
             }}
-            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
+            className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink-soft placeholder:text-ink-subtle focus:border-primary-line-emphasis focus:outline-none"
           />
         </div>
 
-        {renderProposedLane('priority', 'Priority / Must-Do', priority, 'bg-rose-500')}
-        {renderProposedLane('nudge', 'Been a While / Gentle Nudge', nudge, 'bg-emerald-500')}
+        {renderProposedLane('priority', 'Priority / Must-Do', priority, 'bg-danger-bright')}
+        {renderProposedLane('nudge', 'Been a While / Gentle Nudge', nudge, 'bg-success')}
       </div>
 
-      <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/50 px-3 py-2">
+      <div className="flex items-center justify-end gap-2 border-t border-line-subtle bg-surface-subtle/50 px-3 py-2">
         <button
           type="button"
           disabled={busy}
           onClick={onDismiss}
-          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+          className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:bg-surface-subtle hover:text-ink disabled:opacity-50"
         >
           Dismiss
         </button>
@@ -329,7 +329,7 @@ function BoardUpdateReviewCard({
               coach_note: note,
             })
           }
-          className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover disabled:opacity-50"
         >
           <Check className="h-3.5 w-3.5" />
           {edited ? 'Apply Edited' : 'Approve Changes'}
@@ -732,11 +732,11 @@ export function RecommendationBoard({
     emptyText: string,
   ) => {
     if (loading) {
-      return <p className="py-3 text-xs text-slate-400">Loading recommendations…</p>
+      return <p className="py-3 text-xs text-ink-faint">Loading recommendations…</p>
     }
     if (items.length === 0) {
       return (
-        <p className="rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-3 text-center text-xs text-slate-500">
+        <p className="rounded-lg border border-dashed border-line bg-surface/70 px-3 py-3 text-center text-xs text-ink-subtle">
           {emptyText}
         </p>
       )
@@ -746,7 +746,7 @@ export function RecommendationBoard({
         {items.map((item, idx) => (
           <li
             key={item.id}
-            className="group rounded-lg border border-slate-200/90 bg-white px-3 py-2 transition hover:border-slate-300"
+            className="group rounded-lg border border-line/90 bg-surface px-3 py-2 transition hover:border-line-strong"
           >
             {editingBoardItemId === item.id ? (
               <div className="space-y-1.5">
@@ -755,7 +755,7 @@ export function RecommendationBoard({
                   aria-label="Edit item title"
                   value={boardItemTitleDraft}
                   onChange={(e) => setBoardItemTitleDraft(e.target.value)}
-                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-400 focus:outline-none"
+                  className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-xs text-ink focus:border-primary-line-emphasis focus:outline-none"
                 />
                 <input
                   type="text"
@@ -763,13 +763,13 @@ export function RecommendationBoard({
                   value={boardItemReasonDraft}
                   onChange={(e) => setBoardItemReasonDraft(e.target.value)}
                   placeholder="Reason"
-                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-indigo-400 focus:outline-none"
+                  className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink-secondary focus:border-primary-line-emphasis focus:outline-none"
                 />
                 <div className="flex justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setEditingBoardItemId(null)}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600"
+                    className="rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
                   >
                     Cancel
                   </button>
@@ -777,7 +777,7 @@ export function RecommendationBoard({
                     type="button"
                     disabled={saving}
                     onClick={() => handleSaveBoardItemEdit(lane, item.id)}
-                    className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] text-white"
+                    className="rounded bg-primary-solid px-2 py-0.5 text-[11px] text-on-accent"
                   >
                     Save
                   </button>
@@ -787,24 +787,24 @@ export function RecommendationBoard({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium text-slate-900">
+                    <span className="truncate text-[13px] font-medium text-ink">
                       {item.title}
                     </span>
                     <span
                       className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
                         lane === 'priority'
                           ? urgencyBadgeClass(item.urgency)
-                          : 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+                          : 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line'
                       }`}
                     >
                       {actionLabel(item.action)}
                     </span>
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500">
-                    <span className="font-medium text-slate-600">{item.subject_title}</span>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-subtle">
+                    <span className="font-medium text-ink-muted">{item.subject_title}</span>
                     {item.estimated_minutes != null && (
                       <>
-                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-ink-ghost" aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Clock className="h-2.5 w-2.5" aria-hidden="true" />
                           {item.estimated_minutes}m
@@ -813,7 +813,7 @@ export function RecommendationBoard({
                     )}
                   </div>
                   {item.reason && (
-                    <p className="mt-0.5 truncate text-[11px] text-slate-500">{item.reason}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-ink-subtle">{item.reason}</p>
                   )}
                 </div>
 
@@ -827,7 +827,7 @@ export function RecommendationBoard({
                       setBoardItemReasonDraft(item.reason)
                     }}
                     aria-label={`Edit ${item.title}`}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                    className="rounded p-1 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary disabled:opacity-30"
                   >
                     <Pencil className="h-3 w-3" />
                   </button>
@@ -840,7 +840,7 @@ export function RecommendationBoard({
                         ? `Move ${item.title} to gentle nudge`
                         : `Move ${item.title} to priority`
                     }
-                    className="rounded px-1 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-30"
+                    className="rounded px-1 py-0.5 text-[10px] font-medium text-primary hover:bg-primary-soft disabled:opacity-30"
                   >
                     {lane === 'priority' ? '→ Nudge' : '← Priority'}
                   </button>
@@ -849,7 +849,7 @@ export function RecommendationBoard({
                     disabled={saving || idx === 0}
                     onClick={() => handleMoveItem(lane, idx, -1)}
                     aria-label={`Move up ${item.title}`}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                    className="rounded p-1 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary disabled:opacity-30"
                   >
                     <ArrowUp className="h-3 w-3" />
                   </button>
@@ -858,7 +858,7 @@ export function RecommendationBoard({
                     disabled={saving || idx === items.length - 1}
                     onClick={() => handleMoveItem(lane, idx, 1)}
                     aria-label={`Move down ${item.title}`}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                    className="rounded p-1 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary disabled:opacity-30"
                   >
                     <ArrowDown className="h-3 w-3" />
                   </button>
@@ -867,14 +867,14 @@ export function RecommendationBoard({
                     disabled={saving}
                     onClick={() => handleRemoveItem(lane, item.id)}
                     aria-label={`Remove ${item.title}`}
-                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                    className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text disabled:opacity-30"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => openBoardItem(item)}
-                    className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+                    className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-surface-muted px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-primary-soft hover:text-primary-strong"
                   >
                     Open
                     <ArrowRight className="h-3 w-3" />
@@ -897,14 +897,14 @@ export function RecommendationBoard({
       }
     >
       {/* Left: Compact Two-Lane Recommendation Board */}
-      <div className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+      <div className="flex min-w-0 flex-col rounded-xl border border-line bg-surface p-3.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              <Sparkles className="h-4 w-4 shrink-0 text-indigo-600" />
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+              <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               Recommendation Board
             </h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">
+            <p className="mt-0.5 text-[11px] text-ink-subtle">
               Urgent goals stay separate from gentle nudges
               {board.updated_at ? ` · Updated ${formatRelativeDate(board.updated_at)}` : ''}
             </p>
@@ -915,7 +915,7 @@ export function RecommendationBoard({
               type="button"
               disabled={refreshing}
               onClick={() => void handleRefresh()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               Refresh Board
@@ -926,8 +926,8 @@ export function RecommendationBoard({
               onClick={() => setChatOpen((prev) => !prev)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                 chatOpen
-                  ? 'border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                  ? 'border border-line bg-surface-muted text-ink-secondary hover:bg-surface-strong'
+                  : 'bg-primary-solid text-on-accent hover:bg-primary-solid-hover'
               }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
@@ -943,7 +943,7 @@ export function RecommendationBoard({
         )}
 
         {/* Editable Coach Note */}
-        <div className="mt-3 rounded-lg bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+        <div className="mt-3 rounded-lg bg-surface-subtle px-3 py-1.5 text-xs text-ink-secondary">
           {editingNote ? (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <input
@@ -951,7 +951,7 @@ export function RecommendationBoard({
                 value={noteDraft}
                 onChange={(e) => setNoteDraft(e.target.value)}
                 placeholder="Write a focus note for today…"
-                className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-indigo-400 focus:outline-none"
+                className="flex-1 rounded-md border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink focus:border-primary-line-emphasis focus:outline-none"
               />
               <div className="flex items-center gap-1.5">
                 <button
@@ -964,7 +964,7 @@ export function RecommendationBoard({
                       coach_note: noteDraft,
                     })
                   }
-                  className="rounded-md bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="rounded-md bg-primary-solid px-2 py-1 text-[11px] font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                 >
                   Save Note
                 </button>
@@ -974,7 +974,7 @@ export function RecommendationBoard({
                     setNoteDraft(board.coach_note)
                     setEditingNote(false)
                   }}
-                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100"
+                  className="rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink-muted hover:bg-surface-muted"
                 >
                   Cancel
                 </button>
@@ -982,7 +982,7 @@ export function RecommendationBoard({
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2">
-              <p className="min-w-0 flex-1 truncate text-slate-600">
+              <p className="min-w-0 flex-1 truncate text-ink-muted">
                 {board.coach_note || 'Click Refresh Board or chat with the coach to plan your focus.'}
               </p>
               <button
@@ -992,7 +992,7 @@ export function RecommendationBoard({
                   setEditingNote(true)
                 }}
                 aria-label="Edit coach note"
-                className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                className="shrink-0 rounded p-1 text-ink-faint hover:bg-surface-strong hover:text-ink-secondary"
               >
                 <Pencil className="h-3 w-3" />
               </button>
@@ -1004,14 +1004,14 @@ export function RecommendationBoard({
         <div className={chatOpen ? 'mt-3 flex-1 space-y-2.5' : 'mt-4 grid gap-4 md:grid-cols-2'}>
           <div
             data-testid="lane-priority"
-            className="rounded-lg border border-rose-200/70 bg-rose-50/30 p-2.5"
+            className="rounded-lg border border-danger-line/70 bg-danger-soft/30 p-2.5"
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-rose-900">
-                <Flame className="h-3.5 w-3.5 text-rose-600" />
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-danger-text-darkest">
+                <Flame className="h-3.5 w-3.5 text-danger-text" />
                 Priority / Must-Do
               </h3>
-              <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+              <span className="rounded-full bg-danger-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-danger-text-deep">
                 {board.priority_items.length}
               </span>
             </div>
@@ -1024,14 +1024,14 @@ export function RecommendationBoard({
 
           <div
             data-testid="lane-nudge"
-            className="rounded-lg border border-emerald-200/70 bg-emerald-50/30 p-2.5"
+            className="rounded-lg border border-success-line/70 bg-success-soft/30 p-2.5"
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
-                <Coffee className="h-3.5 w-3.5 text-emerald-600" />
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-success-text-darkest">
+                <Coffee className="h-3.5 w-3.5 text-success-text" />
                 Been a While / Gentle Nudge
               </h3>
-              <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+              <span className="rounded-full bg-success-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-success-text-deep">
                 {board.nudge_items.length}
               </span>
             </div>
@@ -1049,17 +1049,17 @@ export function RecommendationBoard({
         <aside
           data-testid="coach-chat-pane"
           aria-label="Coach Chat"
-          className="flex h-[660px] min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:h-[calc(100dvh-10rem)] lg:min-h-[640px] lg:max-h-[780px] lg:sticky lg:top-4"
+          className="flex h-[660px] min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs lg:h-[calc(100dvh-10rem)] lg:min-h-[640px] lg:max-h-[780px] lg:sticky lg:top-4"
         >
           {/* Chat Header */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3">
+          <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
                 <Sparkles className="h-4 w-4" />
               </span>
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-slate-900">Coach</p>
-                <p className="truncate text-xs text-slate-500">Live board planner</p>
+                <p className="truncate text-sm font-semibold text-ink">Coach</p>
+                <p className="truncate text-xs text-ink-subtle">Live board planner</p>
               </div>
             </div>
 
@@ -1070,7 +1070,7 @@ export function RecommendationBoard({
                 onClick={() => void handleResetChat()}
                 aria-label="New coach chat"
                 title="Start a fresh coach conversation"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:bg-surface-subtle hover:text-ink disabled:opacity-40"
               >
                 <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
                 Fresh
@@ -1079,7 +1079,7 @@ export function RecommendationBoard({
                 type="button"
                 onClick={() => setChatOpen(false)}
                 aria-label="Close coach panel"
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1.5 text-ink-faint transition hover:bg-surface-muted hover:text-ink-secondary"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1087,8 +1087,8 @@ export function RecommendationBoard({
           </div>
 
           {/* Model Picker Subbar */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2">
-            <span className="text-xs text-slate-500">Model</span>
+          <div className="flex items-center justify-between gap-2 border-b border-line-subtle bg-surface-subtle/70 px-4 py-2">
+            <span className="text-xs text-ink-subtle">Model</span>
             <ModelPickerPopover
               providers={providers}
               providersVersion={providersVersion}
@@ -1108,19 +1108,19 @@ export function RecommendationBoard({
             ref={transcriptRef}
             className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-4 py-3.5"
             style={{
-              backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.2) 1px, transparent 1px)',
+              backgroundImage: 'radial-gradient(var(--wb-dot-grid) 1px, transparent 1px)',
               backgroundSize: '18px 18px',
             }}
           >
             {messages.length === 0 && !streaming && !pendingInterrupt && (
               <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-muted text-ink-faint">
                   <MessageSquare className="h-5 w-5" />
                 </span>
-                <p className="mt-3 text-sm font-medium text-slate-700">
+                <p className="mt-3 text-sm font-medium text-ink-secondary">
                   Plan today with your coach
                 </p>
-                <p className="mt-1 max-w-[300px] text-xs leading-relaxed text-slate-500">
+                <p className="mt-1 max-w-[300px] text-xs leading-relaxed text-ink-subtle">
                   Share a deadline, energy level, or constraint (e.g., “Interview in 3 days, keep today light”) to reshape your active board.
                 </p>
               </div>
@@ -1133,7 +1133,7 @@ export function RecommendationBoard({
               if (msg.role === 'user') {
                 return (
                   <div key={msg.id} className="flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm leading-relaxed text-white shadow-xs">
+                    <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm leading-relaxed text-on-accent shadow-xs">
                       <p className="whitespace-pre-wrap">{msg.content}</p>
                     </div>
                   </div>
@@ -1141,7 +1141,7 @@ export function RecommendationBoard({
               }
               return (
                 <div key={msg.id} className="flex min-w-0 justify-start">
-                  <div className="w-full min-w-0 max-w-[94%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white px-4 py-3 shadow-xs">
+                  <div className="w-full min-w-0 max-w-[94%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-line/80 bg-surface px-4 py-3 shadow-xs">
                     <AgentWorkTrace
                       active={false}
                       thinking={msg.thinking}
@@ -1158,7 +1158,7 @@ export function RecommendationBoard({
 
             {streaming && (
               <div className="flex min-w-0 justify-start">
-                <div className="w-full min-w-0 max-w-[94%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white px-4 py-3 shadow-xs">
+                <div className="w-full min-w-0 max-w-[94%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-line/80 bg-surface px-4 py-3 shadow-xs">
                   <AgentWorkTrace
                     active
                     thinking={liveThinking}
@@ -1187,7 +1187,7 @@ export function RecommendationBoard({
           {/* Composer Footer */}
           <form
             onSubmit={handleSendMessage}
-            className="flex items-center gap-2 border-t border-slate-200 bg-white px-3.5 py-3"
+            className="flex items-center gap-2 border-t border-line bg-surface px-3.5 py-3"
           >
             <input
               type="text"
@@ -1195,13 +1195,13 @@ export function RecommendationBoard({
               disabled={streaming || Boolean(pendingInterrupt)}
               onChange={(e) => setChatInput(e.target.value)}
               placeholder="Tell the coach about deadlines or energy level…"
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none disabled:bg-slate-100"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-surface-subtle px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-primary-line-emphasis focus:bg-surface focus:outline-none disabled:bg-surface-muted"
             />
             <button
               type="submit"
               disabled={streaming || Boolean(pendingInterrupt) || !chatInput.trim()}
               aria-label="Send"
-              className="inline-flex shrink-0 items-center justify-center rounded-lg bg-indigo-600 p-2.5 text-white transition hover:bg-indigo-700 disabled:opacity-40"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg bg-primary-solid p-2.5 text-on-accent transition hover:bg-primary-solid-hover disabled:opacity-40"
             >
               <Send className="h-4 w-4" />
             </button>

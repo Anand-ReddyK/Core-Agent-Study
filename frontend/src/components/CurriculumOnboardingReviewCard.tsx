@@ -189,18 +189,18 @@ export function CurriculumOnboardingReviewCard({
   return (
     <div
       data-testid="curriculum-onboarding-review-card"
-      className="space-y-4 rounded-xl border border-indigo-300 bg-white p-4 shadow-sm"
+      className="space-y-4 rounded-xl border border-primary-line-strong bg-surface p-4 shadow-sm"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line pb-3">
         <div>
-          <h4 className="text-sm font-semibold text-slate-900">
+          <h4 className="text-sm font-semibold text-ink">
             Review AI-Generated Subject Curriculum
           </h4>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-ink-subtle">
             Edit Subject metadata, Subject Goal, Mastery Milestones, Study Cadence, Topics, and Sources before creating this isolated Subject.
           </p>
         </div>
-        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
+        <span className="rounded-full bg-primary-soft px-2.5 py-0.5 text-[11px] font-medium text-primary-strong ring-1 ring-primary-line">
           Draft Review
         </span>
       </div>
@@ -213,7 +213,7 @@ export function CurriculumOnboardingReviewCard({
       {payload.validation_errors && payload.validation_errors.length > 0 && (
         <div
           role="alert"
-          className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
+          className="rounded-lg border border-danger-line bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text-deep"
         >
           <p className="font-semibold">Validation Errors</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-4">
@@ -225,56 +225,56 @@ export function CurriculumOnboardingReviewCard({
       )}
 
       {/* Subject Metadata, Goal, Cadence */}
-      <section className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
-        <h5 className="text-xs font-semibold text-slate-800">Subject &amp; Goal</h5>
+      <section className="space-y-3 rounded-lg border border-line bg-surface-subtle/50 p-3">
+        <h5 className="text-xs font-semibold text-ink-soft">Subject &amp; Goal</h5>
         <div className="grid gap-2.5 sm:grid-cols-2">
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Subject Title</span>
+            <span className="font-medium text-ink-secondary">Subject Title</span>
             <input
               type="text"
               aria-label="Draft Subject Title"
               value={subject.title ?? ''}
               onChange={(e) => setSubject((prev) => ({ ...prev, title: e.target.value }))}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Subject ID</span>
+            <span className="font-medium text-ink-secondary">Subject ID</span>
             <input
               type="text"
               aria-label="Draft Subject ID"
               value={subject.id ?? ''}
               onChange={(e) => setSubject((prev) => ({ ...prev, id: e.target.value }))}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs sm:col-span-2">
-            <span className="font-medium text-slate-700">Description</span>
+            <span className="font-medium text-ink-secondary">Description</span>
             <input
               type="text"
               aria-label="Draft Subject Description"
               value={subject.description ?? ''}
               onChange={(e) => setSubject((prev) => ({ ...prev, description: e.target.value }))}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs sm:col-span-2">
-            <span className="font-medium text-slate-700">Subject Goal Purpose</span>
+            <span className="font-medium text-ink-secondary">Subject Goal Purpose</span>
             <input
               type="text"
               aria-label="Draft Subject Goal Purpose"
               value={subject.goal?.purpose ?? ''}
               onChange={(e) => updateGoal({ purpose: e.target.value })}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Urgency</span>
+            <span className="font-medium text-ink-secondary">Urgency</span>
             <select
               aria-label="Draft Subject Goal Urgency"
               value={subject.goal?.urgency ?? 'medium'}
               onChange={(e) => updateGoal({ urgency: e.target.value })}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             >
               <option value="low">low</option>
               <option value="medium">medium</option>
@@ -282,39 +282,39 @@ export function CurriculumOnboardingReviewCard({
             </select>
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Target Depth</span>
+            <span className="font-medium text-ink-secondary">Target Depth</span>
             <select
               aria-label="Draft Subject Goal Target Depth"
               value={subject.goal?.target_depth ?? 'practical'}
               onChange={(e) => updateGoal({ target_depth: e.target.value })}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             >
               <option value="practical">practical</option>
               <option value="deep">deep</option>
             </select>
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Target Date</span>
+            <span className="font-medium text-ink-secondary">Target Date</span>
             <input
               type="date"
               aria-label="Draft Subject Goal Target Date"
               value={subject.goal?.target_date ?? ''}
               onChange={(e) => updateGoal({ target_date: e.target.value || null })}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Study Cadence Frequency</span>
+            <span className="font-medium text-ink-secondary">Study Cadence Frequency</span>
             <input
               type="text"
               aria-label="Draft Study Cadence Frequency"
               value={subject.cadence?.frequency ?? ''}
               onChange={(e) => updateCadence({ frequency: e.target.value })}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Session Minutes</span>
+            <span className="font-medium text-ink-secondary">Session Minutes</span>
             <input
               type="number"
               min={5}
@@ -323,7 +323,7 @@ export function CurriculumOnboardingReviewCard({
               onChange={(e) =>
                 updateCadence({ target_session_minutes: Number(e.target.value) || 30 })
               }
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
           </label>
         </div>
@@ -331,7 +331,7 @@ export function CurriculumOnboardingReviewCard({
         {/* Mastery Milestones */}
         <div className="space-y-1.5 pt-1">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-700">
+            <span className="text-xs font-semibold text-ink-secondary">
               Mastery Milestones ({subject.milestones?.length ?? 0})
             </span>
             <button
@@ -350,7 +350,7 @@ export function CurriculumOnboardingReviewCard({
                   ],
                 }))
               }
-              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
             >
               <Plus className="h-3 w-3" />
               Add Milestone
@@ -359,7 +359,7 @@ export function CurriculumOnboardingReviewCard({
           {(subject.milestones ?? []).map((m, mIdx) => (
             <div
               key={`${m.id ?? mIdx}-${mIdx}`}
-              className="grid gap-2 rounded border border-slate-200 bg-white p-2 sm:grid-cols-[1fr_1.5fr_auto]"
+              className="grid gap-2 rounded border border-line bg-surface p-2 sm:grid-cols-[1fr_1.5fr_auto]"
             >
               <input
                 type="text"
@@ -367,7 +367,7 @@ export function CurriculumOnboardingReviewCard({
                 placeholder="Label"
                 value={m.label ?? ''}
                 onChange={(e) => updateMilestone(mIdx, { label: e.target.value })}
-                className="rounded border border-slate-300 px-2 py-1 text-xs"
+                className="rounded border border-line-strong px-2 py-1 text-xs"
               />
               <input
                 type="text"
@@ -375,7 +375,7 @@ export function CurriculumOnboardingReviewCard({
                 placeholder="Description"
                 value={m.description ?? ''}
                 onChange={(e) => updateMilestone(mIdx, { description: e.target.value })}
-                className="rounded border border-slate-300 px-2 py-1 text-xs"
+                className="rounded border border-line-strong px-2 py-1 text-xs"
               />
               <button
                 type="button"
@@ -386,7 +386,7 @@ export function CurriculumOnboardingReviewCard({
                     milestones: (prev.milestones ?? []).filter((_, i) => i !== mIdx),
                   }))
                 }
-                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -398,13 +398,13 @@ export function CurriculumOnboardingReviewCard({
       {/* Topic / Subtopic Tree */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h5 className="text-xs font-semibold text-slate-800">
+          <h5 className="text-xs font-semibold text-ink-soft">
             Topics &amp; Subtopics ({topics.length})
           </h5>
           <button
             type="button"
             onClick={addTopic}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
           >
             <Plus className="h-3 w-3" />
             Add Topic
@@ -413,38 +413,38 @@ export function CurriculumOnboardingReviewCard({
         {topics.map((topic, tIdx) => (
           <div
             key={tIdx}
-            className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/40 p-3"
+            className="space-y-2 rounded-lg border border-line bg-surface-subtle/40 p-3"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="grid flex-1 gap-2 sm:grid-cols-3">
                 <label className="block text-xs">
-                  <span className="font-medium text-slate-700">Topic ID</span>
+                  <span className="font-medium text-ink-secondary">Topic ID</span>
                   <input
                     type="text"
                     aria-label={`Topic ID ${tIdx + 1}`}
                     value={topic.id ?? ''}
                     onChange={(e) => updateTopic(tIdx, { id: e.target.value })}
-                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2 py-1 font-mono text-xs focus:border-primary-focus focus:outline-none"
                   />
                 </label>
                 <label className="block text-xs">
-                  <span className="font-medium text-slate-700">Topic Title</span>
+                  <span className="font-medium text-ink-secondary">Topic Title</span>
                   <input
                     type="text"
                     aria-label={`Topic title for ${topic.id}`}
                     value={topic.title ?? ''}
                     onChange={(e) => updateTopic(tIdx, { title: e.target.value })}
-                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium focus:border-indigo-500 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2.5 py-1 text-xs font-medium focus:border-primary-focus focus:outline-none"
                   />
                 </label>
                 <label className="block text-xs">
-                  <span className="font-medium text-slate-700">Topic Description</span>
+                  <span className="font-medium text-ink-secondary">Topic Description</span>
                   <input
                     type="text"
                     aria-label={`Topic description for ${topic.id}`}
                     value={topic.description ?? ''}
                     onChange={(e) => updateTopic(tIdx, { description: e.target.value })}
-                    className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                    className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2.5 py-1 text-xs focus:border-primary-focus focus:outline-none"
                   />
                 </label>
               </div>
@@ -452,7 +452,7 @@ export function CurriculumOnboardingReviewCard({
                 type="button"
                 aria-label={`Remove topic ${topic.id || tIdx + 1}`}
                 onClick={() => removeTopic(tIdx)}
-                className="mt-4 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                className="mt-4 rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -462,22 +462,22 @@ export function CurriculumOnboardingReviewCard({
               {topic.subtopics.map((sub, sIdx) => (
                 <div
                   key={sIdx}
-                  className="space-y-1.5 rounded border border-slate-200 bg-white p-2.5"
+                  className="space-y-1.5 rounded border border-line bg-surface p-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="grid flex-1 gap-2 sm:grid-cols-3">
                       <label className="block text-[11px]">
-                        <span className="font-medium text-slate-600">Subtopic ID</span>
+                        <span className="font-medium text-ink-muted">Subtopic ID</span>
                         <input
                           type="text"
                           aria-label={`Subtopic ID ${tIdx + 1}-${sIdx + 1}`}
                           value={sub.id ?? ''}
                           onChange={(e) => updateSubtopic(tIdx, sIdx, { id: e.target.value })}
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px] focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                       <label className="block text-[11px]">
-                        <span className="font-medium text-slate-600">
+                        <span className="font-medium text-ink-muted">
                           Subtopic Title ({sub.id})
                         </span>
                         <input
@@ -485,16 +485,16 @@ export function CurriculumOnboardingReviewCard({
                           aria-label={`Subtopic title for ${sub.id}`}
                           value={sub.title ?? ''}
                           onChange={(e) => updateSubtopic(tIdx, sIdx, { title: e.target.value })}
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                       <label className="block text-[11px]">
-                        <span className="font-medium text-slate-600">Tier</span>
+                        <span className="font-medium text-ink-muted">Tier</span>
                         <select
                           aria-label={`Tier for ${sub.id}`}
                           value={sub.tier ?? 'core'}
                           onChange={(e) => updateSubtopic(tIdx, sIdx, { tier: e.target.value })}
-                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-indigo-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] focus:border-primary-focus focus:outline-none"
                         >
                           <option value="core">core</option>
                           <option value="prepared">prepared</option>
@@ -506,14 +506,14 @@ export function CurriculumOnboardingReviewCard({
                       type="button"
                       aria-label={`Remove subtopic ${sub.id || sIdx + 1}`}
                       onClick={() => removeSubtopic(tIdx, sIdx)}
-                      className="mt-4 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="mt-4 rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2">
                     <label className="block text-[11px]">
-                      <span className="font-medium text-slate-600">
+                      <span className="font-medium text-ink-muted">
                         Prerequisites (comma-separated)
                       </span>
                       <input
@@ -525,11 +525,11 @@ export function CurriculumOnboardingReviewCard({
                             prerequisites: splitCommaList(e.target.value),
                           })
                         }
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px] focus:border-primary-focus focus:outline-none"
                       />
                     </label>
                     <label className="block text-[11px]">
-                      <span className="font-medium text-slate-600">
+                      <span className="font-medium text-ink-muted">
                         Source IDs (comma-separated)
                       </span>
                       <input
@@ -541,12 +541,12 @@ export function CurriculumOnboardingReviewCard({
                             source_ids: splitCommaList(e.target.value),
                           })
                         }
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px] focus:border-primary-focus focus:outline-none"
                       />
                     </label>
                   </div>
                   <label className="block text-[11px]">
-                    <span className="font-medium text-slate-600">Outcomes (key: text per line)</span>
+                    <span className="font-medium text-ink-muted">Outcomes (key: text per line)</span>
                     <OutcomesTextarea
                       rows={1}
                       ariaLabel={`Outcomes for ${sub.id}`}
@@ -559,7 +559,7 @@ export function CurriculumOnboardingReviewCard({
               <button
                 type="button"
                 onClick={() => addSubtopic(tIdx)}
-                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
               >
                 <Plus className="h-3 w-3" />
                 Add Subtopic
@@ -570,22 +570,22 @@ export function CurriculumOnboardingReviewCard({
       </section>
 
       {/* Sources */}
-      <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+      <section className="space-y-2 rounded-lg border border-line bg-surface-subtle/50 p-3">
         <div className="flex items-center justify-between">
-          <h5 className="text-xs font-semibold text-slate-800">
+          <h5 className="text-xs font-semibold text-ink-soft">
             Candidate Sources ({sources.length})
           </h5>
           <button
             type="button"
             onClick={addSource}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
           >
             <Plus className="h-3 w-3" />
             Add Source
           </button>
         </div>
         {sources.length === 0 ? (
-          <p className="text-xs text-slate-500">No sources attached.</p>
+          <p className="text-xs text-ink-subtle">No sources attached.</p>
         ) : (
           <ul className="space-y-1.5">
             {sources.map((src, sIdx) => {
@@ -593,7 +593,7 @@ export function CurriculumOnboardingReviewCard({
               return (
                 <li
                   key={sIdx}
-                  className="space-y-1.5 rounded border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                  className="space-y-1.5 rounded border border-line bg-surface px-2.5 py-2 text-xs"
                 >
                   <div className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto]">
                     <input
@@ -602,7 +602,7 @@ export function CurriculumOnboardingReviewCard({
                       placeholder="SRC-ID"
                       value={src.id ?? ''}
                       onChange={(e) => updateSource(sIdx, { id: e.target.value })}
-                      className="rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                      className="rounded border border-line-strong px-2 py-1 font-mono text-[11px]"
                     />
                     <input
                       type="text"
@@ -610,13 +610,13 @@ export function CurriculumOnboardingReviewCard({
                       placeholder="Title"
                       value={src.title ?? ''}
                       onChange={(e) => updateSource(sIdx, { title: e.target.value })}
-                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                      className="rounded border border-line-strong px-2 py-1 text-xs"
                     />
                     <button
                       type="button"
                       aria-label={`Remove onboarding source ${src.id}`}
                       onClick={() => setSources((prev) => prev.filter((_, i) => i !== sIdx))}
-                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -628,7 +628,7 @@ export function CurriculumOnboardingReviewCard({
                       placeholder="https://..."
                       value={src.url ?? ''}
                       onChange={(e) => updateSource(sIdx, { url: e.target.value })}
-                      className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                      className="min-w-0 flex-1 rounded border border-line-strong px-2 py-1 font-mono text-[11px]"
                     />
                     {src.url &&
                       (safeHref ? (
@@ -636,12 +636,12 @@ export function CurriculumOnboardingReviewCard({
                           href={safeHref}
                           target="_blank"
                           rel="noreferrer"
-                          className="truncate font-mono text-[11px] text-indigo-600 hover:underline"
+                          className="truncate font-mono text-[11px] text-primary hover:underline"
                         >
                           Open
                         </a>
                       ) : (
-                        <span className="truncate font-mono text-[11px] text-slate-500">
+                        <span className="truncate font-mono text-[11px] text-ink-subtle">
                           Unsafe URL
                         </span>
                       ))}
@@ -653,12 +653,12 @@ export function CurriculumOnboardingReviewCard({
         )}
       </section>
 
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
         <button
           type="button"
           disabled={busy}
           onClick={onCancel}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
         >
           <XCircle className="h-3.5 w-3.5" />
           Cancel
@@ -667,7 +667,7 @@ export function CurriculumOnboardingReviewCard({
           type="button"
           disabled={busy}
           onClick={() => onApprove(subject, topics, sources)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-xs font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
         >
           <CheckCircle2 className="h-3.5 w-3.5" />
           {busy ? 'Creating…' : 'Approve & Create Subject'}

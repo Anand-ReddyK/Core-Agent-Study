@@ -124,14 +124,14 @@ export function SubjectWorkspace({
         />
       )}
       {/* Subject Header */}
-      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs sm:px-5">
+      <section className="rounded-xl border border-line bg-surface px-4 py-3.5 shadow-xs sm:px-5">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+              <h1 className="text-xl font-semibold tracking-tight text-ink">
                 {subject.title}
               </h1>
-              <span className="font-mono text-xs text-slate-400">{subject.id}</span>
+              <span className="font-mono text-xs text-ink-faint">{subject.id}</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${urgencyBadgeClass(
                   subject.goal.urgency,
@@ -141,17 +141,17 @@ export function SubjectWorkspace({
               </span>
             </div>
             {subject.description && (
-              <p className="text-sm text-slate-600">{subject.description}</p>
+              <p className="text-sm text-ink-muted">{subject.description}</p>
             )}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-ink-subtle">
               {subject.goal.purpose && (
                 <span className="inline-flex items-center gap-1">
-                  <Target className="h-3.5 w-3.5 text-slate-400" />
+                  <Target className="h-3.5 w-3.5 text-ink-faint" />
                   {subject.goal.purpose}
                 </span>
               )}
               <span className="inline-flex items-center gap-1">
-                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                <Clock className="h-3.5 w-3.5 text-ink-faint" />
                 {subject.cadence.frequency} · {subject.cadence.target_session_minutes} min
               </span>
               {subject.milestones.length > 0 && (
@@ -160,7 +160,7 @@ export function SubjectWorkspace({
                   {subject.milestones.map((m) => (
                     <span
                       key={m.id}
-                      className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700"
+                      className="rounded bg-surface-muted px-1.5 py-0.5 text-ink-secondary"
                     >
                       {m.label}
                     </span>
@@ -173,9 +173,9 @@ export function SubjectWorkspace({
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
           >
-            <Settings className="h-4 w-4 text-slate-500" />
+            <Settings className="h-4 w-4 text-ink-subtle" />
             Subject Settings
           </button>
         </div>
@@ -187,7 +187,7 @@ export function SubjectWorkspace({
         onValueChange={(v) => handleTabChange(v as WorkspaceTab)}
         className="min-w-0 space-y-3"
       >
-        <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-slate-200 pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-line pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
             { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
@@ -201,7 +201,7 @@ export function SubjectWorkspace({
               <Tabs.Tab
                 key={item.value}
                 value={item.value}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2 text-xs font-medium text-slate-500 transition hover:text-slate-800 data-[active]:border-indigo-600 data-[active]:text-indigo-700 sm:gap-1.5 sm:px-3 sm:text-sm"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2 text-xs font-medium text-ink-subtle transition hover:text-ink-soft data-[active]:border-primary data-[active]:text-primary-strong sm:gap-1.5 sm:px-3 sm:text-sm"
               >
                 <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 {item.label}

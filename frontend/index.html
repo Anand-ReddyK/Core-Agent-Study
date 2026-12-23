@@ -3,9 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>Core Study Workbench</title>
+    <script>
+      // Apply the stored palette before styles or React paint to prevent a theme flash.
+      // Keep the key and IDs in sync with src/theme/theme.ts.
+      (() => {
+        try {
+          const allowed = ['default', 'dark', 'forest', 'amethyst']
+          const stored = window.localStorage.getItem('core-study-theme')
+          const theme = allowed.includes(stored || '') ? stored : 'default'
+          document.documentElement.dataset.theme = theme
+        } catch {
+          document.documentElement.dataset.theme = 'default'
+        }
+      })()
+    </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">
+  <body class="bg-canvas text-ink antialiased selection:bg-primary-soft-hover selection:text-primary-darker">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

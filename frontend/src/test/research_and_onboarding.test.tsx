@@ -329,12 +329,22 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
 
     render(<App />)
 
-    // Wait for curriculum & pack status badges
+    // Wait for curriculum & Knowledge Pack status action
     const tcpRow = await screen.findByTestId('subtopic-row-cn.transport.tcp')
     await waitFor(() => {
-      expect(within(tcpRow).getByTestId('pack-badge-cn.transport.tcp')).toHaveTextContent(
-        'Needs Pack',
-      )
+      const packAction = within(tcpRow).getByTestId('pack-action-cn.transport.tcp')
+      expect(packAction).toHaveTextContent('+ Knowledge Pack')
+      expect(packAction.className).toContain('border-danger-line')
+      expect(within(tcpRow).queryByTestId('pack-badge-cn.transport.tcp')).not.toBeInTheDocument()
+      expect(within(tcpRow).queryByText(/needs pack|packed/i)).not.toBeInTheDocument()
+    })
+
+    // Knowledge Pack action opens the existing drawer, including its missing-pack research options
+    await user.click(within(tcpRow).getByRole('button', { name: /knowledge pack/i }))
+    expect(await screen.findByText('No Active Knowledge Pack')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /close knowledge pack drawer/i }))
+    await waitFor(() => {
+      expect(screen.queryByText('No Active Knowledge Pack')).not.toBeInTheDocument()
     })
 
     // Click Learn -> shows pack_missing prompt naming parent Topic and unpacked sibling
@@ -381,6 +391,146 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
 
     // Confirm final assistant message appears
     await screen.findByText('Approved and saved Knowledge Packs.')
+  })
+
+  it('renders an affirmative Knowledge Pack action beside Learn when a pack exists and opens its drawer', async () => {
+    const user = userEvent.setup()
+
+    const controller = installRuntimeMockFetch()
+    controller.baseState.subjects = [DEFAULT_SUBJECT]
+    controller.baseState.curriculum['cn'] = {
+      subject_id: 'cn',
+      topics: [
+        {
+          id: 'cn.transport',
+          subject_id: 'cn',
+          title: 'Transport Layer',
+          description: 'TCP and UDP fundamentals',
+          order_index: 0,
+          subtopics: [
+            {
+              id: 'cn.transport.tcp',
+              subject_id: 'cn',
+              topic_id: 'cn.transport',
+              title: 'TCP Reliability',
+              description: 'Handshake and retransmission',
+              order_index: 0,
+              tier: 'core',
+              outcomes: {},
+              source_ids: [],
+              prerequisites: [],
+              mastery: 0,
+              confidence: 0,
+              assessments: 0,
+              last_assessed_at: null,
+              next_review_at: null,
+              archived: false,
+              milestone_thresholds: {},
+              has_note: false,
+              flashcard_count: 0,
+            },
+          ],
+        },
+      ],
+    }
+    controller.baseState.notes['cn'] = []
+    controller.baseState.sources['cn'] = []
+    controller.baseState.glossaries['cn'] = {
+      subject_id: 'cn',
+      schema_version: 1,
+      updated_at: null,
+      terms: [],
+    }
+    controller.baseState.sessions = []
+
+    const claims = [
+      {
+        claim_id: 'c1',
+        statement: 'TCP uses a three-way handshake.',
+        claim_type: 'fact',
+        source_ids: ['rfc-9293'],
+        locators: [{ source_id: 'rfc-9293', section: '3.5' }],
+      },
+    ]
+    const activePack: KnowledgePackDetailResponse = {
+      pack_id: 'pack-tcp',
+      subject_id: 'cn',
+      subtopic_id: 'cn.transport.tcp',
+      status: 'active',
+      active_revision: 1,
+      latest_revision: 1,
+      revision: 1,
+      revision_id: 'rev-1',
+      content_digest: 'sha256:abc',
+      author: 'agent:research',
+      valid_until: null,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      pack: {
+        subtopic_id: 'cn.transport.tcp',
+        title: 'TCP Reliability',
+        version_scope: 'RFC 9293',
+        claims,
+        misconceptions: [],
+      },
+      claims,
+      dependencies: [],
+      revisions: [],
+    }
+
+    const baseFetch = controller.fetchMock
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subjects/cn/knowledge-packs' && method === 'GET') {
+        return makeJsonResponse({
+          subject_id: 'cn',
+          total_subtopics: 1,
+          packed_count: 1,
+          missing_count: 0,
+          items: [
+            {
+              subtopic_id: 'cn.transport.tcp',
+              topic_id: 'cn.transport',
+              topic_title: 'Transport Layer',
+              subtopic_title: 'TCP Reliability',
+              has_active_pack: true,
+              status: 'active',
+              pack_id: 'pack-tcp',
+              active_revision: 1,
+              latest_revision: 1,
+              updated_at: '2026-01-01T00:00:00Z',
+              claim_count: 1,
+              valid_until: null,
+            },
+          ],
+        })
+      }
+      if (parsed.pathname === '/api/subjects/cn/knowledge-packs/cn.transport.tcp' && method === 'GET') {
+        return makeJsonResponse(activePack)
+      }
+      return baseFetch(input, init)
+    })
+
+    render(<App />)
+
+    const tcpRow = await screen.findByTestId('subtopic-row-cn.transport.tcp')
+    const packAction = await waitFor(() =>
+      within(tcpRow).getByTestId('pack-action-cn.transport.tcp'),
+    )
+    await waitFor(() => {
+      expect(packAction).toHaveTextContent(/^Knowledge Pack$/)
+      expect(packAction).not.toHaveTextContent('+ Knowledge Pack')
+      expect(packAction.className).toContain('border-primary-line')
+      expect(packAction.className).not.toContain('danger')
+    })
+    expect(within(tcpRow).getByRole('button', { name: /learn/i })).toBeInTheDocument()
+    expect(within(tcpRow).queryByText(/needs pack|packed/i)).not.toBeInTheDocument()
+
+    await user.click(packAction)
+    expect(await screen.findByText('Knowledge Pack: TCP Reliability')).toBeInTheDocument()
+    expect(await screen.findByText('TCP uses a three-way handshake.')).toBeInTheDocument()
   })
 
   it('surfaces SearchErrorBanner in research interrupt and opens SettingsModal on Web Search tab with fallback toggle', async () => {
@@ -1102,7 +1252,7 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     )
 
     const statusBadge = await screen.findByText('draft')
-    expect(statusBadge.className).not.toContain('emerald')
+    expect(statusBadge.className).not.toContain('success')
 
     await user.click(screen.getByRole('button', { name: /edit pack/i }))
     await user.selectOptions(screen.getByLabelText('Claim type for c1'), 'invariant')

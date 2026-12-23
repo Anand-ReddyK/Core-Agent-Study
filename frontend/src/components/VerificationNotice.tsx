@@ -6,20 +6,20 @@ const VERIFICATION_STYLES: Record<
 > = {
   correction_needed: {
     label: 'Correction needed',
-    tone: 'border-rose-200 bg-rose-50/80 text-rose-900',
-    badgeTone: 'bg-rose-100 text-rose-800 ring-rose-200',
+    tone: 'border-danger-line bg-danger-soft/80 text-danger-text-darkest',
+    badgeTone: 'bg-danger-soft-hover text-danger-text-deep ring-danger-line',
     role: 'alert',
   },
   caution: {
     label: 'Caution',
-    tone: 'border-amber-200 bg-amber-50/80 text-amber-900',
-    badgeTone: 'bg-amber-100 text-amber-800 ring-amber-200',
+    tone: 'border-warning-line bg-warning-soft/80 text-warning-text-darker',
+    badgeTone: 'bg-warning-soft-hover text-warning-text-deep ring-warning-line',
     role: 'status',
   },
   verified: {
     label: 'Verified',
-    tone: 'border-emerald-200 bg-emerald-50/70 text-emerald-800',
-    badgeTone: 'bg-emerald-100 text-emerald-800 ring-emerald-200',
+    tone: 'border-success-line bg-success-soft/70 text-success-text-deep',
+    badgeTone: 'bg-success-soft-hover text-success-text-deep ring-success-line',
     role: 'status',
   },
 }

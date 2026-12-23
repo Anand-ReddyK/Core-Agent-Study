@@ -11,10 +11,10 @@ interface FeedbackBannerProps {
 export function FeedbackBanner({ tone, message, action, onDismiss }: FeedbackBannerProps) {
   const styles =
     tone === 'error'
-      ? 'border-rose-200 bg-rose-50 text-rose-800'
+      ? 'border-danger-line bg-danger-soft text-danger-text-deep'
       : tone === 'success'
-        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-        : 'border-sky-200 bg-sky-50 text-sky-800'
+        ? 'border-success-line bg-success-soft text-success-text-deep'
+        : 'border-info-line bg-info-soft text-info-text-strong'
 
   const Icon = tone === 'error' ? AlertCircle : CheckCircle2
 

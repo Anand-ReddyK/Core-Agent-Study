@@ -36,34 +36,34 @@ function ModeAvatar({ mode }: { mode: string }) {
   const m = mode.toLowerCase()
   if (m === 'research') {
     return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-700">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary-soft-hover text-secondary-text">
         <FlaskConical className="h-4 w-4" />
       </span>
     )
   }
   if (m === 'learn') {
     return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-soft-hover text-primary-strong">
         <BookOpen className="h-4 w-4" />
       </span>
     )
   }
   if (m === 'revise') {
     return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-warning-soft-hover text-warning-text-strong">
         <RefreshCw className="h-4 w-4" />
       </span>
     )
   }
   if (m === 'visualize') {
     return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sky-100 text-sky-700">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-info-soft-hover text-info-text">
         <FileCode2 className="h-4 w-4" />
       </span>
     )
   }
   return (
-    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-success-soft-hover text-success-text-strong">
       <MessageSquare className="h-4 w-4" />
     </span>
   )
@@ -238,7 +238,7 @@ export function SessionsTab({
                   subtopicId: closedLessonPages[0].subtopic_id,
                 })
               }
-              className="rounded-md border border-sky-200 bg-white px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-50"
+              className="rounded-md border border-info-line bg-surface px-2.5 py-1 text-xs font-medium text-info-text-strong hover:bg-info-soft"
             >
               View Lesson Page
             </button>
@@ -260,18 +260,18 @@ export function SessionsTab({
       )}
 
       {/* WhatsApp-style split layout: session list sidebar on left, chat pane on right */}
-      <div className="flex w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:h-[calc(100dvh-16rem)] md:min-h-[460px] md:max-h-[760px] md:flex-row">
+      <div className="flex w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-sm md:h-[calc(100dvh-16rem)] md:min-h-[460px] md:max-h-[760px] md:flex-row">
         {/* Left Sidebar */}
         {sidebarOpen && (
           <aside
             aria-label="Study sessions list"
-            className="flex max-h-[260px] w-full shrink-0 flex-col border-b border-slate-200 bg-white md:max-h-none md:w-[270px] md:border-r md:border-b-0 lg:w-[310px]"
+            className="flex max-h-[260px] w-full shrink-0 flex-col border-b border-line bg-surface md:max-h-none md:w-[270px] md:border-r md:border-b-0 lg:w-[310px]"
           >
             {/* Sidebar Header */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-subtle/90 px-3 py-2.5">
               <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-slate-900">Study Sessions</h2>
-                <p className="truncate text-[11px] text-slate-500">
+                <h2 className="truncate text-sm font-semibold text-ink">Study Sessions</h2>
+                <p className="truncate text-[11px] text-ink-subtle">
                   {nonEmptySessions.length} session{nonEmptySessions.length === 1 ? '' : 's'} · {subject.title}
                 </p>
               </div>
@@ -280,7 +280,7 @@ export function SessionsTab({
                 aria-label="Hide sessions sidebar"
                 title="Hide sessions sidebar"
                 onClick={() => setSidebarOpen(false)}
-                className="shrink-0 rounded-md p-1 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800"
+                className="shrink-0 rounded-md p-1 text-ink-subtle transition hover:bg-surface-strong/70 hover:text-ink-soft"
               >
                 <PanelLeftClose className="h-4 w-4" />
               </button>
@@ -289,14 +289,14 @@ export function SessionsTab({
             {/* Compact New Session Form */}
             <form
               onSubmit={(e) => void handleStart(e)}
-              className="shrink-0 space-y-1.5 border-b border-slate-200 bg-white p-2.5"
+              className="shrink-0 space-y-1.5 border-b border-line bg-surface p-2.5"
             >
               <div className="flex items-center gap-1.5">
                 <select
                   aria-label="Session mode"
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
-                  className="rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="rounded-lg border border-line-strong bg-surface-subtle px-2 py-1 text-xs font-medium text-ink-soft focus:border-primary-focus focus:bg-surface focus:outline-none"
                 >
                   <option value="learn">learn</option>
                   <option value="research">research</option>
@@ -311,7 +311,7 @@ export function SessionsTab({
                     busy ||
                     (mode === 'visualize' && splitCommaList(targetsText).length === 0)
                   }
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Start Session
@@ -326,13 +326,13 @@ export function SessionsTab({
                     ? 'Targets (comma-separated, required)'
                     : 'Targets (comma-separated)'
                 }
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                className="w-full rounded-lg border border-line bg-surface-subtle px-2.5 py-1 text-xs text-ink-soft placeholder:text-ink-subtle focus:border-primary-focus focus:bg-surface focus:outline-none"
               />
               {mode === 'visualize' && (
-                <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50/60 p-2">
+                <div className="space-y-1 rounded-lg border border-info-line bg-info-soft/60 p-2">
                   <label
                     htmlFor="visual-lab-artifact-select"
-                    className="block text-[10px] font-semibold uppercase tracking-wide text-sky-800"
+                    className="block text-[10px] font-semibold uppercase tracking-wide text-info-text-strong"
                   >
                     Visual Lab
                   </label>
@@ -342,7 +342,7 @@ export function SessionsTab({
                     placeholder="Search title or description"
                     value={visualArtifactQuery}
                     onChange={(e) => setVisualArtifactQuery(e.target.value)}
-                    className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-md border border-info-line-strong bg-surface px-2 py-1 text-[11px] text-ink-soft placeholder:text-ink-subtle focus:border-info-focus focus:outline-none"
                   />
                   <VisualArtifactSelect
                     id="visual-lab-artifact-select"
@@ -350,9 +350,9 @@ export function SessionsTab({
                     artifactId={visualArtifactId}
                     artifacts={visualArtifacts}
                     onChange={setVisualArtifactId}
-                    className="w-full rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-md border border-info-line-strong bg-surface px-2 py-1 text-[11px] text-ink-soft focus:border-info-focus focus:outline-none"
                   />
-                  <p className="text-[10px] text-sky-900/80">
+                  <p className="text-[10px] text-info-text-deep/80">
                     Generate a new interactive Visual Artifact or iterate on an existing one.
                   </p>
                 </div>
@@ -360,9 +360,9 @@ export function SessionsTab({
             </form>
 
             {/* Scrollable Session Chats List */}
-            <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
+            <div className="min-h-0 flex-1 divide-y divide-line-subtle overflow-y-auto">
               {visibleSessions.length === 0 ? (
-                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                <div className="px-4 py-8 text-center text-xs text-ink-subtle">
                   No sessions recorded for this Subject yet. Start one above to begin chatting.
                 </div>
               ) : (
@@ -376,8 +376,8 @@ export function SessionsTab({
                       data-testid={`session-row-${session.id}`}
                       className={`border-l-[3px] px-3 py-2.5 transition-colors ${
                         isSelected
-                          ? 'border-l-indigo-600 bg-indigo-50/60'
-                          : 'border-l-transparent bg-white hover:bg-slate-50'
+                          ? 'border-l-primary bg-primary-soft/60'
+                          : 'border-l-transparent bg-surface hover:bg-surface-subtle'
                       }`}
                     >
                       <button
@@ -388,19 +388,19 @@ export function SessionsTab({
                         <ModeAvatar mode={session.mode} />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-sm font-semibold capitalize text-slate-900">
+                            <span className="truncate text-sm font-semibold capitalize text-ink">
                               {session.mode}
                             </span>
                             <span
                               title={formatDateTime(session.started_at)}
-                              className="shrink-0 text-[10px] text-slate-400"
+                              className="shrink-0 text-[10px] text-ink-faint"
                             >
                               {formatShortTime(session.started_at)}
                             </span>
                           </div>
                           <p
                             title={targetsSummary}
-                            className="truncate font-mono text-[11px] text-slate-500"
+                            className="truncate font-mono text-[11px] text-ink-subtle"
                           >
                             {targetsSummary}
                           </p>
@@ -409,9 +409,9 @@ export function SessionsTab({
                               {session.is_running ? (
                                 <span
                                   data-testid={`session-status-${session.id}`}
-                                  className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-medium text-indigo-800"
+                                  className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-primary-soft-hover px-2 py-0.5 text-[10px] font-medium text-primary-deep"
                                 >
-                                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-600" />
+                                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary-solid" />
                                   <span className="truncate">
                                     {session.active_stage
                                       ? `Running · ${session.active_stage}`
@@ -431,10 +431,10 @@ export function SessionsTab({
                               <SessionActiveTime
                                 session={session}
                                 testId={`session-duration-${session.id}`}
-                                className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+                                className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted"
                               />
                             </div>
-                            <span className="min-w-0 truncate font-mono text-[10px] text-slate-400">
+                            <span className="min-w-0 truncate font-mono text-[10px] text-ink-faint">
                               {session.id}
                             </span>
                           </div>
@@ -449,7 +449,7 @@ export function SessionsTab({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleAction(session.id, 'pause')}
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-warning-line bg-surface px-2 py-0.5 text-[11px] font-medium text-warning-text-deep hover:bg-warning-soft disabled:opacity-50"
                             >
                               <Pause className="h-3 w-3" />
                               Pause
@@ -460,7 +460,7 @@ export function SessionsTab({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleAction(session.id, 'resume')}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-success-line bg-surface px-2 py-0.5 text-[11px] font-medium text-success-text-deep hover:bg-success-soft disabled:opacity-50"
                             >
                               <Play className="h-3 w-3" />
                               Resume
@@ -470,7 +470,7 @@ export function SessionsTab({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleAction(session.id, 'close')}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-danger-line bg-surface px-2 py-0.5 text-[11px] font-medium text-danger-text-deep hover:bg-danger-soft disabled:opacity-50"
                           >
                             <Square className="h-3 w-3" />
                             Close
@@ -486,7 +486,7 @@ export function SessionsTab({
         )}
 
         {/* Right Chat Pane */}
-        <main className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-[#eef2f6]">
+        <main className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-chat-surface">
           {selectedSession ? (
             <SessionChatView
               key={selectedSession.id}
@@ -499,7 +499,7 @@ export function SessionsTab({
                     aria-label="Show sessions sidebar"
                     title="Show sessions sidebar"
                     onClick={() => setSidebarOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                   >
                     <PanelLeftOpen className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Sessions</span>
@@ -524,17 +524,17 @@ export function SessionsTab({
                 <button
                   type="button"
                   onClick={() => setSidebarOpen(true)}
-                  className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+                  className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary shadow-xs hover:bg-surface-subtle"
                 >
                   <PanelLeftOpen className="h-4 w-4" />
                   Show Sessions
                 </button>
               )}
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-slate-200">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-surface text-ink-faint shadow-xs ring-1 ring-line">
                 <MessageSquare className="h-5 w-5" />
               </div>
-              <p className="text-sm font-medium text-slate-700">No session selected</p>
-              <p className="mt-1 max-w-xs text-xs text-slate-500">
+              <p className="text-sm font-medium text-ink-secondary">No session selected</p>
+              <p className="mt-1 max-w-xs text-xs text-ink-subtle">
                 Choose a study session on the left or start a new one to open the chat here.
               </p>
             </div>

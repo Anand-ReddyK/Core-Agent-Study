@@ -449,21 +449,21 @@ export function SubjectCreatorModal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px]" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay backdrop-blur-[1px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
-          <Dialog.Popup className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl outline-none">
-            <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+          <Dialog.Popup className="w-full max-w-2xl rounded-xl border border-line bg-surface shadow-xl outline-none">
+            <div className="flex items-start justify-between border-b border-line px-5 py-4">
               <div>
-                <Dialog.Title className="text-lg font-semibold text-slate-900">
+                <Dialog.Title className="text-lg font-semibold text-ink">
                   Create New Subject
                 </Dialog.Title>
-                <Dialog.Description className="mt-0.5 text-sm text-slate-500">
+                <Dialog.Description className="mt-0.5 text-sm text-ink-subtle">
                   Start an isolated workspace with its own Subject Goal, Study Cadence, and Mastery Milestones.
                 </Dialog.Description>
               </div>
               <Dialog.Close
                 aria-label="Close modal"
-                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-md p-1.5 text-ink-faint transition hover:bg-surface-muted hover:text-ink-secondary"
               >
                 <X className="h-4 w-4" />
               </Dialog.Close>
@@ -477,22 +477,22 @@ export function SubjectCreatorModal({
               }}
               className="px-5 pt-4 pb-5"
             >
-              <Tabs.List className="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+              <Tabs.List className="mb-4 inline-flex rounded-lg border border-line bg-surface-muted p-0.5">
                 <Tabs.Tab
                   value="manual"
-                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-slate-900 data-[active]:shadow-xs"
+                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-ink-muted transition data-[active]:bg-surface data-[active]:text-ink data-[active]:shadow-xs"
                 >
                   Manual Form
                 </Tabs.Tab>
                 <Tabs.Tab
                   value="import"
-                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-slate-900 data-[active]:shadow-xs"
+                  className="rounded-md px-3.5 py-1.5 text-sm font-medium text-ink-muted transition data-[active]:bg-surface data-[active]:text-ink data-[active]:shadow-xs"
                 >
                   JSON Import
                 </Tabs.Tab>
                 <Tabs.Tab
                   value="ai"
-                  className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium text-slate-600 transition data-[active]:bg-white data-[active]:text-indigo-700 data-[active]:shadow-xs"
+                  className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium text-ink-muted transition data-[active]:bg-surface data-[active]:text-primary-strong data-[active]:shadow-xs"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   AI Builder
@@ -521,7 +521,7 @@ export function SubjectCreatorModal({
                         <button
                           type="button"
                           onClick={() => onOpenSettings('providers')}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                          className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
                         >
                           <Settings className="h-3.5 w-3.5" />
                           Open Settings
@@ -537,18 +537,18 @@ export function SubjectCreatorModal({
                   <div className="max-h-[60vh] space-y-5 overflow-y-auto pr-1">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Subject Title *</span>
+                        <span className="font-medium text-ink-secondary">Subject Title *</span>
                         <input
                           required
                           type="text"
                           value={title}
                           onChange={(e) => handleTitleChange(e.target.value)}
                           placeholder="e.g., Rust Systems"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-2 text-sm text-ink shadow-xs focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
                         />
                       </label>
                       <label className="block text-sm">
-                        <span className="font-medium text-slate-700">Subject ID (slug) *</span>
+                        <span className="font-medium text-ink-secondary">Subject ID (slug) *</span>
                         <input
                           required
                           type="text"
@@ -559,17 +559,17 @@ export function SubjectCreatorModal({
                             setId(e.target.value)
                           }}
                           placeholder="e.g., rust-systems"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-sm text-ink shadow-xs focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
                         />
                       </label>
                       <label className="block text-sm sm:col-span-2">
-                        <span className="font-medium text-slate-700">Description</span>
+                        <span className="font-medium text-ink-secondary">Description</span>
                         <input
                           type="text"
                           value={description}
                           onChange={(e) => setDescription(e.target.value)}
                           placeholder="What does this Subject cover?"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-2 text-sm text-ink shadow-xs focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
                         />
                       </label>
                     </div>
@@ -586,14 +586,14 @@ export function SubjectCreatorModal({
                     />
                   </div>
 
-                  <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
-                    <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                  <div className="flex justify-end gap-2 border-t border-line pt-4">
+                    <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                       Cancel
                     </Dialog.Close>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                      className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover disabled:opacity-50"
                     >
                       {submitting ? 'Creating…' : 'Create Subject'}
                     </button>
@@ -604,14 +604,14 @@ export function SubjectCreatorModal({
               <Tabs.Panel value="import">
                 <form onSubmit={(e) => void handleImportSubmit(e)} className="space-y-4">
                   <div className="flex items-center justify-between gap-3">
-                    <p className="text-sm text-slate-600">
+                    <p className="text-sm text-ink-muted">
                       Paste or upload a JSON bundle matching{' '}
-                      <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">
+                      <code className="rounded bg-surface-muted px-1 py-0.5 text-xs">
                         POST /api/subjects/import
                       </code>
                       .
                     </p>
-                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle">
                       <Upload className="h-3.5 w-3.5" />
                       Upload .json
                       <input
@@ -629,17 +629,17 @@ export function SubjectCreatorModal({
                     value={jsonText}
                     onChange={(e) => setJsonText(e.target.value)}
                     placeholder={`{\n  "subject": {\n    "id": "python-prep",\n    "title": "Python Prep",\n    "goal": { "purpose": "Fluent idioms", "urgency": "medium" }\n  },\n  "topics": []\n}`}
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100 focus:outline-none"
+                    className="w-full rounded-lg border border-line-strong bg-surface-subtle p-3 font-mono text-xs text-ink focus:border-primary-focus focus:bg-surface focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
                   />
 
-                  <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
-                    <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                  <div className="flex justify-end gap-2 border-t border-line pt-4">
+                    <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                       Cancel
                     </Dialog.Close>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                      className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover disabled:opacity-50"
                     >
                       {submitting ? 'Importing…' : 'Import Subject'}
                     </button>
@@ -688,19 +688,19 @@ export function SubjectCreatorModal({
                   <form
                     onSubmit={handleSubmitAiQuestions}
                     data-testid="onboarding-questions-form"
-                    className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/60 p-4"
+                    className="space-y-3 rounded-xl border border-warning-line-strong bg-warning-soft/60 p-4"
                   >
                     <div className="space-y-0.5">
-                      <h3 className="text-sm font-semibold text-amber-950">
+                      <h3 className="text-sm font-semibold text-warning-text-darkest">
                         A few quick details before drafting
                       </h3>
-                      <p className="text-xs text-amber-800">
+                      <p className="text-xs text-warning-text-deep">
                         Answer these questions to complete your Subject brief.
                       </p>
                     </div>
                     {aiQuestions.questions.map((q) => (
                       <label key={q.field} className="block text-xs">
-                        <span className="font-medium text-slate-800">{q.question}</span>
+                        <span className="font-medium text-ink-soft">{q.question}</span>
                         <input
                           required
                           type="text"
@@ -712,7 +712,7 @@ export function SubjectCreatorModal({
                               [q.field]: e.target.value,
                             }))
                           }
-                          className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-warning-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                     ))}
@@ -721,14 +721,14 @@ export function SubjectCreatorModal({
                         type="button"
                         disabled={aiStreaming}
                         onClick={() => void runAiResume({ decision: 'reject' })}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
                         disabled={aiStreaming}
-                        className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                        className="rounded-lg bg-primary-solid px-4 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                       >
                         {aiStreaming ? 'Drafting…' : 'Continue to Draft'}
                       </button>
@@ -737,7 +737,7 @@ export function SubjectCreatorModal({
                 ) : (
                   <form onSubmit={(e) => void runAiStart(e)} className="space-y-3.5">
                     <label className="block text-sm">
-                      <span className="font-medium text-slate-700">
+                      <span className="font-medium text-ink-secondary">
                         What Subject do you want to learn? *
                       </span>
                       <textarea
@@ -747,14 +747,14 @@ export function SubjectCreatorModal({
                         value={aiPrompt}
                         onChange={(e) => setAiPrompt(e.target.value)}
                         placeholder="e.g., Distributed Systems for backend engineering interviews covering consensus, replication, and partitioning."
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                        className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-primary-focus focus:outline-none"
                       />
                     </label>
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block text-xs sm:col-span-2">
-                        <span className="font-medium text-slate-700">
-                          Subject Goal <span className="font-normal text-slate-400">(optional)</span>
+                        <span className="font-medium text-ink-secondary">
+                          Subject Goal <span className="font-normal text-ink-faint">(optional)</span>
                         </span>
                         <input
                           type="text"
@@ -762,12 +762,12 @@ export function SubjectCreatorModal({
                           value={aiGoal}
                           onChange={(e) => setAiGoal(e.target.value)}
                           placeholder="e.g., Pass staff-level system design interviews"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                       <label className="block text-xs">
-                        <span className="font-medium text-slate-700">
-                          Mastery Milestones <span className="font-normal text-slate-400">(optional)</span>
+                        <span className="font-medium text-ink-secondary">
+                          Mastery Milestones <span className="font-normal text-ink-faint">(optional)</span>
                         </span>
                         <input
                           type="text"
@@ -775,12 +775,12 @@ export function SubjectCreatorModal({
                           value={aiMilestones}
                           onChange={(e) => setAiMilestones(e.target.value)}
                           placeholder="e.g., Core, Interview-ready"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                       <label className="block text-xs">
-                        <span className="font-medium text-slate-700">
-                          Study Cadence <span className="font-normal text-slate-400">(optional)</span>
+                        <span className="font-medium text-ink-secondary">
+                          Study Cadence <span className="font-normal text-ink-faint">(optional)</span>
                         </span>
                         <input
                           type="text"
@@ -788,29 +788,29 @@ export function SubjectCreatorModal({
                           value={aiCadence}
                           onChange={(e) => setAiCadence(e.target.value)}
                           placeholder="e.g., 4x weekly, 45 min"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-line-strong px-3 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                         />
                       </label>
                     </div>
 
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
                       <input
                         type="checkbox"
                         checked={aiUseWebSearch}
                         onChange={(e) => setAiUseWebSearch(e.target.checked)}
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded border-line-strong text-primary focus:ring-primary-focus"
                       />
                       Use Web Search to discover canonical primary sources
                     </label>
 
-                    <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
-                      <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                    <div className="flex justify-end gap-2 border-t border-line pt-4">
+                      <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                         Cancel
                       </Dialog.Close>
                       <button
                         type="submit"
                         disabled={aiStreaming}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover disabled:opacity-50"
                       >
                         <Sparkles className="h-4 w-4" />
                         {aiStreaming ? 'Drafting Curriculum…' : 'Draft Subject Curriculum'}
