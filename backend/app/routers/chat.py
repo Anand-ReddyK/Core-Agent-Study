@@ -21,6 +21,7 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
+from app.runtime.live_verification import verify_learn_turn
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -88,6 +89,41 @@ def _get_run_registry(request: Request) -> SessionRunRegistry:
         registry = SessionRunRegistry()
         request.app.state.run_registry = registry
     return registry
+
+
+def _build_verification_runner(
+    request: Request,
+    db_path: Path,
+    session: sqlite3.Row,
+    *,
+    provider_id: str,
+    model_id: str,
+):
+    if str(session["mode"]) != "learn":
+        return None
+    subject_id = str(session["subject_id"])
+    raw_targets = load_json(session["targets_json"], [])
+    targets = (
+        [str(item) for item in raw_targets if str(item).strip()]
+        if isinstance(raw_targets, list)
+        else []
+    )
+    session_id = str(session["id"])
+    resolver = make_model_resolver(request, db_path)
+
+    async def _verify(assistant_text: str) -> dict[str, Any] | None:
+        return await verify_learn_turn(
+            db_path,
+            session_id,
+            assistant_text=assistant_text,
+            subject_id=subject_id,
+            subtopic_ids=targets,
+            provider_id=provider_id,
+            model_id=model_id,
+            model_resolver=resolver,
+        )
+
+    return _verify
 
 
 @router.post("/stream")
@@ -198,6 +234,13 @@ async def chat_stream(
             provider_id=provider.id,
             model_id=model_id,
             secrets=secrets,
+            verification_runner=_build_verification_runner(
+                request,
+                db_path,
+                session,
+                provider_id=provider.id,
+                model_id=model_id,
+            ),
         ),
     )
     return StreamingResponse(
@@ -276,6 +319,13 @@ async def chat_resume(
             provider_id=provider.id,
             model_id=model_id,
             secrets=secrets,
+            verification_runner=_build_verification_runner(
+                request,
+                db_path,
+                session,
+                provider_id=provider.id,
+                model_id=model_id,
+            ),
         ),
     )
     return StreamingResponse(

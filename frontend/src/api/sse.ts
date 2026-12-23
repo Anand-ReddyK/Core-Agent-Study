@@ -18,6 +18,7 @@ const KNOWN_EVENTS = new Set<string>([
   'tool:start',
   'tool:end',
   'artifact',
+  'verification',
   'interrupt',
   'final',
   'done',
