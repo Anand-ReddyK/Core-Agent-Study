@@ -86,6 +86,7 @@ def _build_learn_system_prompt(
     goal: dict[str, Any],
     milestones: list[dict[str, Any]],
     verification_pointers: list[dict[str, Any]] | None = None,
+    db_path: Path | None = None,
 ) -> str:
     purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
@@ -105,7 +106,7 @@ def _build_learn_system_prompt(
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
-        f"{teaching_pacing_prompt()}"
+        f"{teaching_pacing_prompt(db_path)}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
         f"{_format_verification_pointer_lines(verification_pointers)}"
@@ -231,6 +232,7 @@ def build_learn_graph(
             goal=first.subject.get("goal") if isinstance(first.subject.get("goal"), dict) else {},
             milestones=first.subject.get("milestones") if isinstance(first.subject.get("milestones"), list) else [],
             verification_pointers=list(state.get("verification_pointers") or []),
+            db_path=db_path,
         )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model

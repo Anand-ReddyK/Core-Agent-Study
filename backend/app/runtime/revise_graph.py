@@ -42,6 +42,7 @@ def _build_revise_system_prompt(
     goal: dict[str, Any],
     milestones: list[dict[str, Any]],
     stale_pack_subtopics: list[str] | None = None,
+    db_path: Path | None = None,
 ) -> str:
     purpose = str(goal.get("purpose") or "Retain and strengthen prior mastery").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
@@ -70,7 +71,7 @@ def _build_revise_system_prompt(
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
-        f"{teaching_pacing_prompt()}"
+        f"{teaching_pacing_prompt(db_path)}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
         f"{stale_note}"
@@ -131,6 +132,7 @@ def build_revise_graph(
             goal=goal,
             milestones=milestones,
             stale_pack_subtopics=stale_pack_subtopics,
+            db_path=db_path,
         )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model

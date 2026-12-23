@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import closing
-from datetime import date, datetime
 import json
 import logging
 from pathlib import Path
@@ -17,22 +16,17 @@ import uuid
 import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
 
-from app.db import connect_db, load_json
+from app.db import connect_db, load_json, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
 from app.runtime._llm_json import extract_text_content
+from app.runtime.json_safe import json_safe as _to_json_safe
 from app.runtime.model_usage import (
     aggregate_turn_usage,
     begin_usage_tracking,
     end_usage_tracking,
 )
-
-
-def utc_now_iso() -> str:
-    from app.db import utc_now_iso as current_now_iso
-
-    return current_now_iso()
 
 
 OPEN_THINK_TAG = "<think>"
@@ -209,25 +203,6 @@ def extract_chunk_deltas(chunk: Any) -> tuple[str, str]:
         think_parts.append(kw_think)
 
     return "".join(text_parts), "".join(think_parts)
-
-
-def _to_json_safe(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, dict):
-        return {str(k): _to_json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_to_json_safe(v) for v in value]
-    if hasattr(value, "model_dump") and callable(value.model_dump):
-        try:
-            return _to_json_safe(value.model_dump())
-        except Exception:
-            pass
-    if hasattr(value, "content") and not isinstance(value, type):
-        return _to_json_safe(getattr(value, "content"))
-    return str(value)
 
 
 def _serialize_tool_output(output: Any) -> Any:

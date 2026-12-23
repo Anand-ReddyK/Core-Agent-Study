@@ -17,6 +17,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import extract_text_content
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ SIDE_QUESTION_TITLE_SETTING_KEY = "side_question_title_model"
 _SIDE_QUESTION_GROUP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _QUOTE_MAX_CHARS = 16_000
 _TITLE_MAX_CHARS = 90
+SIDE_QUESTION_TITLE_TIMEOUT_SECONDS = 10.0
 
 _TITLE_SYSTEM_PROMPT = (
     "You name a learner's side question for a study chat sidebar. "
@@ -70,11 +72,14 @@ def build_side_question_model_content(question: str, quote: dict[str, Any] | Non
 
 
 def requested_side_question(body: Any) -> dict[str, Any] | None:
-    """Normalize supported request shapes into {group_id, quote}; None means main turn."""
+    """Normalize supported side-question request shapes; None means main turn.
+
+    A top-level ``quote`` alone is main-chat quoting metadata, not a side question.
+    """
     nested = getattr(body, "side_question", None)
     top_quote = getattr(body, "quote", None)
     top_group_id = getattr(body, "side_question_group_id", None)
-    if nested is None and top_quote is None and top_group_id is None:
+    if nested is None and top_group_id is None:
         return None
     if nested is not None:
         group_id = getattr(nested, "group_id", None)
@@ -86,6 +91,26 @@ def requested_side_question(body: Any) -> dict[str, Any] | None:
         "group_id": str(group_id).strip() if group_id is not None and str(group_id).strip() else None,
         "quote": quote,
     }
+
+
+def _quote_text(raw_quote: Any) -> str:
+    if isinstance(raw_quote, str):
+        return raw_quote.strip()
+    if isinstance(raw_quote, dict) or hasattr(raw_quote, "model_dump"):
+        payload = raw_quote.model_dump() if hasattr(raw_quote, "model_dump") else raw_quote
+        if isinstance(payload, dict):
+            raw_text = payload.get("text")
+            return raw_text.strip() if isinstance(raw_text, str) else ""
+    return ""
+
+
+def build_quoted_main_content(message: str, quote: dict[str, Any] | None) -> str:
+    """Model-facing learner turn for a main-chat reply quoting prior conversation text."""
+    quote_text = str((quote or {}).get("text") or "").strip()
+    if not quote_text:
+        return message
+    quoted = "\n".join(f"> {line}" for line in quote_text.splitlines() or [quote_text])
+    return f"Quoted from the conversation:\n{quoted}\n\n{message}"
 
 
 def normalize_side_question_quote(
@@ -134,30 +159,23 @@ def _mutate_groups(
     session_id: str,
     mutator: Callable[[dict[str, Any]], Any],
 ) -> Any:
-    with closing(connect_db(db_path)) as con:
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute(
-                "SELECT data_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
-            data = _row_data(row["data_json"])
-            raw_groups = data.get(SIDE_QUESTION_GROUPS_KEY)
-            groups = raw_groups if isinstance(raw_groups, dict) else {}
-            result = mutator(groups)
-            data[SIDE_QUESTION_GROUPS_KEY] = groups
-            con.execute(
-                "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(data), utc_now_iso(), session_id),
-            )
-            con.commit()
-            return result
-        except Exception:
-            if con.in_transaction:
-                con.rollback()
-            raise
+    def mutate(
+        data: dict[str, Any],
+        _row: sqlite3.Row,
+        _con: sqlite3.Connection,
+    ) -> SessionMutation:
+        raw_groups = data.get(SIDE_QUESTION_GROUPS_KEY)
+        groups = raw_groups if isinstance(raw_groups, dict) else {}
+        result = mutator(groups)
+        data[SIDE_QUESTION_GROUPS_KEY] = groups
+        return SessionMutation(result=result)
+
+    return mutate_session_row(
+        db_path,
+        session_id,
+        mutate,
+        raise_if_missing=True,
+    )
 
 
 def _public_group(group_id: str, record: dict[str, Any], *, session_status: str | None = None) -> dict[str, Any]:
@@ -257,6 +275,8 @@ def update_side_question_group_title(
     def mutate(groups: dict[str, Any]) -> dict[str, Any] | None:
         record = groups.get(group_id)
         if not isinstance(record, dict):
+            return None
+        if record.get("frozen_at"):
             return None
         record["title"] = cleaned
         record["title_source"] = source
@@ -404,18 +424,22 @@ async def generate_side_question_title(
     session_id: str,
     question: str,
     quote_text: str | None = None,
+    timeout: float = SIDE_QUESTION_TITLE_TIMEOUT_SECONDS,
 ) -> str | None:
-    """Use the configured title model; never fail the side turn when it is unavailable."""
+    """Use the configured title model; never fail or stall the side turn when it is unavailable."""
     prompt_lines = [f"Question: {question.strip()}"]
     if quote_text:
         prompt_lines.append(f"Quoted context: {quote_text.strip()}")
     try:
         model = model_resolver(provider_id, model_id, f"{session_id}:title")
-        response = await model.ainvoke(
-            [
-                SystemMessage(content=_TITLE_SYSTEM_PROMPT),
-                HumanMessage(content="\n".join(prompt_lines)),
-            ]
+        response = await asyncio.wait_for(
+            model.ainvoke(
+                [
+                    SystemMessage(content=_TITLE_SYSTEM_PROMPT),
+                    HumanMessage(content="\n".join(prompt_lines)),
+                ]
+            ),
+            timeout=timeout,
         )
         raw = " ".join(extract_text_content(response).split()).strip()
     except Exception:

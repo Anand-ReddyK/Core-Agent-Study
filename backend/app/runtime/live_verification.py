@@ -15,9 +15,10 @@ import uuid
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.db import connect_db, load_json, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness, get_pack_detail, is_pack_expired
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import dedupe_strs, extract_json_payload, extract_text_content
 from app.runtime.chat_graph import ModelResolver
 
@@ -354,37 +355,20 @@ def _mutate_session_data(
     db_path: Path,
     session_id: str,
     mutator: Callable[[dict[str, Any]], Any],
-) -> tuple[bool, Any]:
+) -> None:
     """Run an atomic JSON data_json read-modify-write on a session row."""
-    with closing(connect_db(db_path)) as con:
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute(
-                "SELECT data_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                con.rollback()
-                return False, None
-            data = load_json(row["data_json"], {})
-            if not isinstance(data, dict):
-                data = {}
-            result = mutator(data)
-            con.execute(
-                "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(data), utc_now_iso(), session_id),
-            )
-            con.commit()
-            return True, result
-        except Exception:
-            if con.in_transaction:
-                con.rollback()
-            logger.warning(
-                "Failed to update session data for session %s",
-                session_id,
-                exc_info=True,
-            )
-            return False, None
+
+    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation:
+        return SessionMutation(result=mutator(data))
+
+    try:
+        mutate_session_row(db_path, session_id, mutate, raise_if_missing=False)
+    except Exception:
+        logger.warning(
+            "Failed to update session data for session %s",
+            session_id,
+            exc_info=True,
+        )
 
 
 def _persist_verification_pointer(

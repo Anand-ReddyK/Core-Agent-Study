@@ -13,9 +13,11 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables.config import var_child_runnable_config
 
-from app import policy as application_policy
+from app.domain.application_policy import load_section_policy
 from app.db import connect_db, load_json, utc_now_iso
+from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import extract_text_content
+from app.runtime.json_safe import json_safe as _json_safe
 
 logger = logging.getLogger(__name__)
 
@@ -72,22 +74,6 @@ def _role(message: Any) -> str:
 
 def _is_human(message: Any) -> bool:
     return _role(message) == "user"
-
-
-def _json_safe(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe(item) for item in value]
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        try:
-            return _json_safe(model_dump())
-        except Exception:
-            pass
-    return str(value)
 
 
 def _message_content_text(message: Any) -> str:
@@ -314,41 +300,17 @@ def detect_model_limits(
 
 
 def load_compaction_policy(db_path: Path | None = None) -> dict[str, int]:
-    defaults = application_policy.DEFAULT_COMPACTION_POLICY
+    persisted = load_section_policy(db_path, "compaction")
     cfg = {
-        "trigger_input_tokens": _positive_int(defaults.get("trigger_input_tokens")) or 150_000,
+        "trigger_input_tokens": _positive_int(persisted.get("trigger_input_tokens")) or 150_000,
         "reserved_output_tokens": _positive_int(
-            defaults.get("reserved_output_tokens")
+            persisted.get("reserved_output_tokens")
         )
-        or _positive_int(defaults.get("output_reserve_tokens"))
+        or _positive_int(persisted.get("output_reserve_tokens"))
         or 2048,
-        "keep_recent_turns": _positive_int(defaults.get("keep_recent_turns")) or 3,
+        "keep_recent_turns": _positive_int(persisted.get("keep_recent_turns")) or 3,
     }
-    if db_path is None:
-        return cfg
-    try:
-        with closing(connect_db(db_path)) as con:
-            row = con.execute(
-                "SELECT value_json FROM policy_config WHERE key = 'compaction'"
-            ).fetchone()
-    except Exception:
-        return cfg
-    if row is None:
-        return cfg
-    parsed = load_json(row["value_json"], {})
-    if not isinstance(parsed, Mapping):
-        return cfg
-    for key in ("trigger_input_tokens", "keep_recent_turns"):
-        value = _positive_int(parsed.get(key))
-        if value is not None:
-            cfg[key] = value
-    reserve = _positive_int(parsed.get("reserved_output_tokens")) or _positive_int(
-        parsed.get("output_reserve_tokens")
-    )
-    if reserve is not None:
-        cfg["reserved_output_tokens"] = reserve
     return cfg
-
 
 def effective_input_budget(policy: Mapping[str, int], limits: Mapping[str, int | None]) -> int:
     trigger = max(1, int(policy["trigger_input_tokens"]))
@@ -402,33 +364,22 @@ def save_compaction_state(
     compacted_message_count: int,
 ) -> None:
     now_iso = utc_now_iso()
-    with closing(connect_db(db_path)) as con:
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute(
-                "SELECT data_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                con.rollback()
-                return
-            data = load_json(row["data_json"], {})
-            if not isinstance(data, dict):
-                data = {}
-            data[COMPACTION_STATE_KEY] = {
-                "summary": summary,
-                "compacted_message_count": max(0, int(compacted_message_count)),
-                "updated_at": now_iso,
-            }
-            con.execute(
-                "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(data, ensure_ascii=False), now_iso, session_id),
-            )
-            con.commit()
-        except Exception:
-            if con.in_transaction:
-                con.rollback()
-            raise
+
+    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation:
+        data[COMPACTION_STATE_KEY] = {
+            "summary": summary,
+            "compacted_message_count": max(0, int(compacted_message_count)),
+            "updated_at": now_iso,
+        }
+        return SessionMutation()
+
+    mutate_session_row(
+        db_path,
+        session_id,
+        mutate,
+        now_iso=now_iso,
+        raise_if_missing=False,
+    )
 
 
 def last_reported_input_tokens(

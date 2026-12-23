@@ -288,6 +288,19 @@ def test_lesson_page_export_is_self_contained_static_html(
     with TestClient(create_app()) as client:
         _seed_subject_context(client, db_path)
 
+        # Exporting a missing Lesson Page returns 404 and does not generate one.
+        absent = client.get("/api/lessons/sub-a.t1.s1/export")
+        assert absent.status_code == 404, absent.text
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s1'"
+                ).fetchone()
+                is None
+            )
+        refreshed = client.post("/api/lessons/sub-a.t1.s1/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+
         exported = client.get("/api/lessons/sub-a.t1.s1/export")
         assert exported.status_code == 200, exported.text
         assert exported.headers["content-type"].startswith("text/html")
@@ -556,7 +569,7 @@ def test_close_with_multiple_targets_generates_only_below_threshold_and_no_empty
 
 
 
-def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content(
+def test_export_get_requires_stored_page_and_escapes_artifact_content(
     temp_db_paths: dict[str, Path],
 ) -> None:
     db_path = temp_db_paths["workbench_db"]
@@ -575,6 +588,18 @@ def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content
         )
         assert artifact.status_code == 201, artifact.text
 
+        absent = client.get("/api/lessons/sub-a.t1.s2/export")
+        assert absent.status_code == 404, absent.text
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
+                ).fetchone()
+                is None
+            )
+
+        refreshed = client.post("/api/lessons/sub-a.t1.s2/refresh")
+        assert refreshed.status_code == 200, refreshed.text
         exported = client.get("/api/lessons/sub-a.t1.s2/export")
         assert exported.status_code == 200, exported.text
         html = exported.text
@@ -583,24 +608,9 @@ def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content
         assert "</STYLE" not in html
         assert "</SCRIPT" not in html
 
-        with closing(connect_db(db_path)) as con:
-            assert (
-                con.execute(
-                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
-                ).fetchone()
-                is None
-            )
-        missing = client.get("/api/lessons/sub-a.t1.s2")
-        assert missing.status_code == 404, missing.text
-        with closing(connect_db(db_path)) as con:
-            assert (
-                con.execute(
-                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
-                ).fetchone()
-                is None
-            )
+        stored = client.get("/api/lessons/sub-a.t1.s2")
+        assert stored.status_code == 200, stored.text
         assert client.post("/api/lessons/sub-a.t1.s2/generate").status_code == 404
-
 
 def test_deleted_embedded_artifact_is_pruned_from_lesson_page(
     temp_db_paths: dict[str, Path],

@@ -230,7 +230,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                 "goal": {"purpose": "Backend interviews", "urgency": "high", "target_depth": "deep"},
                 "milestones": [{"id": "basics", "label": "Basics", "default_level": 2.0}],
                 "cadence": {"frequency": "daily", "target_session_minutes": 45},
-                "use_web_search": False,
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -282,7 +282,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                         "order_index": 0,
                         "outcomes": {"o1": "Explain dunder methods"},
                         "prerequisites": [],
-                        "source_ids": ["PY-DOCS", "PY-TYPING"],
+                        "source_ids": ["PY-DOCS"],
                     },
                     {
                         "id": "python-prep.core.iterators",
@@ -344,7 +344,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
             "python-prep.core.iterators",
         ]
         assert subs[1]["prerequisites"] == ["python-prep.core.data-model"]
-        assert sorted(subs[0]["source_ids"]) == ["PY-DOCS", "PY-TYPING"]
+        assert subs[0]["source_ids"] == ["PY-DOCS"]
 
         # Verify isolation from existing subject
         existing_tree = client.get("/api/subjects/existing-db/curriculum").json()
@@ -372,6 +372,7 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
             "/api/onboarding/stream",
             json={
                 "prompt": "I want to learn Python for backend engineering.",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -489,6 +490,7 @@ def test_onboarding_cycle_and_invalid_dag_reinterrupt_without_partial_write(
                 "goal": "Test DAG validation",
                 "milestones": ["M1"],
                 "cadence": "weekly",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -587,6 +589,7 @@ def test_onboarding_duplicate_subject_id_reinterrupts_without_corrupting_existin
                 "goal": "Deep dive",
                 "milestones": ["Foundations"],
                 "cadence": "weekly",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -677,7 +680,7 @@ def test_builder_without_search_keeps_edits_and_blocks_create_until_retry(temp_d
         interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
         draft = interrupt["payload"]
         assert draft["grounding_ready"] is False
-        assert draft["search_errors"][0]["code"] == "missing_key"
+        assert draft["search_errors"] == []
         thread_id = interrupt["thread_id"]
         response = client.post("/api/onboarding/resume", json={
             "thread_id": thread_id, "value": {
@@ -711,7 +714,8 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
         "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
         encoding="utf-8",
     )
-    model = FakeOnboardingModel(response_text=_sample_draft_json())
+    local_draft = _sample_draft_json().replace("PY-DOCS", "local-iterators")
+    model = FakeOnboardingModel(response_text=local_draft)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.tavily.com":
@@ -725,7 +729,7 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
 
     with TestClient(app) as client:
         _seed_provider(client)
-        _seed_search(client)
+        # No search provider key: approved local material alone must ground creation.
         stream = client.post(
             "/api/onboarding/stream",
             json={

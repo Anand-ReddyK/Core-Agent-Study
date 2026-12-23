@@ -494,3 +494,50 @@ def test_side_question_interrupt_resumes_in_same_group_without_freezing(
         assert sum(
             1 for turn in history["turns"] if turn["metadata"].get("side_question_group_id") == "sq-interrupt"
         ) >= 2
+
+
+def test_top_level_quote_without_side_metadata_is_main_chat_quote(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = FakeSideQuestionModel(reply_text="Main answer.")
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, *, session_id=None: model
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        sid = _create_session(client)
+        first = client.post(
+            "/api/chat/stream", json={"session_id": sid, "message": "Start."}
+        )
+        first_final = next(data["turn"] for name, data in parse_sse(first.text) if name == "final")
+
+        quoted = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Can you expand that?",
+                "quote": {
+                    "text": "Main answer.",
+                    "turn_id": first_final["id"],
+                },
+            },
+        )
+        assert quoted.status_code == 200, quoted.text
+        quoted_final = next(
+            data["turn"] for name, data in parse_sse(quoted.text) if name == "final"
+        )
+        assert "side_question_group_id" not in quoted_final["metadata"]
+        history = client.get(f"/api/sessions/{sid}/turns").json()
+        assert history["side_question_groups"] == []
+        user_turn = next(
+            turn
+            for turn in history["turns"]
+            if turn["role"] == "user" and turn["content"] == "Can you expand that?"
+        )
+        assert user_turn["metadata"]["quote"] == {
+            "text": "Main answer.",
+            "turn_id": first_final["id"],
+        }
+        last_prompt = "\n".join(str(m.content) for m in model.recorded_messages[-1])
+        assert "Quoted from the conversation" in last_prompt
+        assert "Main answer." in last_prompt

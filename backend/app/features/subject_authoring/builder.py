@@ -24,6 +24,7 @@ from app.features.subject_authoring.drafts import (
     apply_section_value,
     load_draft_state,
     save_assistant_proposal,
+    scope_signature,
     update_draft_research_metadata,
     _canonical_json,
 )
@@ -32,12 +33,7 @@ from app.features.subject_authoring.subject_import import (
 )
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
-from app.runtime.acquisition import (
-    AcquisitionError,
-    fetch_url_markdown,
-    read_local_document,
-    web_search,
-)
+from app.runtime.acquisition import acquire_sources
 from app.runtime.chat_graph import ModelResolver
 
 _MAX_BUILDER_FETCH_URLS = 3
@@ -64,7 +60,7 @@ Return ONLY one JSON object (no prose outside JSON) matching:
     "value": {
       "goal": {"purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null, "coaching_profile": ""},
       "milestones": [{"id": "slug", "label": "Label", "description": "...", "default_level": 2.0}],
-      "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__, "preferred_days": []},
+      "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "sessions_per_week": __SESSIONS_PER_WEEK__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__, "preferred_days": []},
       "subject": {"id": "lowercase-slug", "title": "Human Title", "description": "..."},
       "sources": [{"id": "SRC-ID", "title": "Title", "url": "https://...", "authority_type": "reference", "evidence_quality": "reference"}],
       "topic": {"id": "<subject-id>.<topic-slug>", "title": "Topic Title", "description": "...", "order_index": 0, "subtopics": []},
@@ -76,9 +72,13 @@ Rules:
 - Propose at most one section per turn. If the learner only asked a question, return proposal: null and answer.
 - Keep Topic, Subtopic, and Prerequisite IDs scoped to this Subject; no cycles or external references.
 - Every subtopic source_id must refer to a source in the draft or proposed sources.
+- When proposing Study Cadence, ask about and include sessions_per_week.
 """.replace(
     "__TARGET_SESSION_MINUTES__",
     str(DEFAULT_STUDY_CADENCE["target_session_minutes"]),
+).replace(
+    "__SESSIONS_PER_WEEK__",
+    str(DEFAULT_STUDY_CADENCE["sessions_per_week"]),
 ).replace(
     "__DAYS_BETWEEN_NUDGES__",
     str(DEFAULT_STUDY_CADENCE["days_between_nudges"]),
@@ -87,11 +87,67 @@ Rules:
 _EDIT_BUILDER_INSTRUCTIONS = """
 You are editing an existing Subject. Start from the live configuration and creation handoff supplied in the payload.
 Preserve the Subject ID, learning history, notes, evidence, Knowledge Packs, and source links. Removed studied Subtopics are archived rather than hard-deleted; do not claim they will erase history.
+Archived subtopics are historical records, not active curriculum; preserve them and do not treat them as live proposals.
 Purely organizational edits (renaming, reordering, moving, removing/archiving, Study Cadence, Mastery Milestones, or goal wording) do not require new external research.
 Before proposing material factual additions (new Topic/Subtopic content or new Sources), use the supplied read source excerpts, cite only supplied source_ids, and never invent provenance.
 Use the handoff for the original intent, reasons actually given, and sources behind accepted choices.
 Use the latest draft values supplied in the payload; if the learner edited the draft while you were responding, treat their edit as authoritative.
 """
+
+
+def _proposal_cited_source_ids(proposal: Mapping[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    for sid in proposal.get("source_ids") or []:
+        if isinstance(sid, str) and sid.strip():
+            ids.add(sid.strip())
+    value = proposal.get("value")
+    items = value if isinstance(value, list) else [value]
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        for sid in item.get("source_ids") or []:
+            if isinstance(sid, str) and sid.strip():
+                ids.add(sid.strip())
+        for sub in item.get("subtopics") or []:
+            if isinstance(sub, Mapping):
+                for sid in sub.get("source_ids") or []:
+                    if isinstance(sid, str) and sid.strip():
+                        ids.add(sid.strip())
+    return ids
+
+
+def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any]) -> bool:
+    if not bool(state.get("grounding_ready")):
+        return False
+    cited = _proposal_cited_source_ids(proposal)
+    if not cited:
+        return bool(state.get("read_sources"))
+    draft = state.get("draft") or {}
+    sources_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in draft.get("sources") or []
+        if isinstance(src, Mapping) and src.get("id")
+    }
+    read_ids: set[str] = set()
+    read_urls: set[str] = set()
+    for item in state.get("read_sources") or []:
+        if not isinstance(item, Mapping):
+            continue
+        sid = str(item.get("source_id") or item.get("id") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if sid:
+            read_ids.add(sid)
+        if url:
+            read_urls.add(url)
+    for sid in cited:
+        source = sources_by_id.get(sid)
+        source_url = str((source or {}).get("url") or "").strip()
+        if sid in read_ids:
+            continue
+        if source_url and source_url in read_urls:
+            continue
+        return False
+    return True
 
 
 def message_requests_material_research(message: str | None, action: str | None) -> bool:
@@ -140,7 +196,7 @@ def proposal_requires_material_research(
         for topic in draft.get("topics") or []
         if isinstance(topic, Mapping)
         for sub in topic.get("subtopics") or []
-        if isinstance(sub, Mapping)
+        if isinstance(sub, Mapping) and not sub.get("archived")
     }
     if section == "topic":
         items = value if isinstance(value, list) else [value]
@@ -156,7 +212,7 @@ def proposal_requires_material_research(
                     if sid and sid not in existing_subs:
                         return True
         return False
-    if section == "subtopic":
+    elif section == "subtopic":
         items = value if isinstance(value, list) else [value]
         for item in items:
             if isinstance(item, Mapping):
@@ -182,18 +238,6 @@ def proposal_research_hint(proposal: Mapping[str, Any] | None, message: str | No
     return " ".join(part for part in parts if part.strip())[:240]
 
 
-def scope_signature(draft: Mapping[str, Any]) -> str:
-    subject = draft.get("subject") or {}
-    goal = subject.get("goal") or {}
-    scope = {
-        "title": subject.get("title") or "",
-        "description": subject.get("description") or "",
-        "purpose": goal.get("purpose") or "",
-        "target_depth": goal.get("target_depth") or "",
-    }
-    return _canonical_json(scope)
-
-
 def _build_query(draft: Mapping[str, Any], hint: str) -> str:
     subject = draft.get("subject") or {}
     goal = subject.get("goal") or {}
@@ -215,30 +259,6 @@ def _source_slug(title: str, idx: int) -> str:
     return f"WEB-{slugify(title, str(idx + 1), max_len=32).upper()}"
 
 
-def _mark_read_flags(
-    sources: list[dict[str, Any]],
-    read_sources: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    read_ids = {
-        str(item.get("source_id") or item.get("id")).strip()
-        for item in read_sources
-        if str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    read_urls = {
-        str(item.get("url")).strip()
-        for item in read_sources
-        if isinstance(item.get("url"), str) and item.get("url").strip()
-    }
-    marked: list[dict[str, Any]] = []
-    for source in sources:
-        entry = dict(source)
-        sid = str(entry.get("id") or "").strip()
-        url = str(entry.get("url") or "").strip()
-        entry["read"] = bool((sid and sid in read_ids) or (url and url in read_urls))
-        marked.append(entry)
-    return marked
-
-
 async def research_builder_sources(
     draft: Mapping[str, Any],
     *,
@@ -249,144 +269,60 @@ async def research_builder_sources(
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> dict[str, Any]:
-    """Run Builder acquisition using the shared #44 web-search/fetch/local readers."""
+    """Run Builder acquisition using the shared search, local, fetch, and read pipeline."""
     query = _build_query(draft, query_hint)
-    search_errors: list[dict[str, Any]] = []
-    discovered: list[dict[str, Any]] = []
-    read_sources: list[dict[str, Any]] = []
-    primary_ok = not use_web_search
-    search_attempted = bool(use_web_search)
-    search_provider: str | None = None
-    used_fallback = False
-
-    if use_web_search:
-        try:
-            outcome = await web_search(
-                query,
-                db_path=db_path,
-                max_results=5,
-                http_transport=http_transport,
-            )
-            primary_error = outcome.get("primary_error")
-            primary_ok = not bool(primary_error)
-            search_provider = str(outcome.get("provider") or "") or None
-            used_fallback = bool(outcome.get("used_fallback"))
-            if primary_error and isinstance(primary_error, Mapping):
-                search_errors.append(dict(primary_error))
-            raw_results = outcome.get("results") or []
-            seen_ids: set[str] = set()
-            for idx, item in enumerate(raw_results):
-                if not isinstance(item, Mapping):
-                    continue
-                url = str(item.get("url") or "").strip()
-                title = str(item.get("title") or url).strip()
-                if not url or not url.startswith(("http://", "https://")):
-                    continue
-                sid = _source_slug(title, idx)
-                if sid in seen_ids:
-                    sid = f"{sid}-{idx + 1}"
-                seen_ids.add(sid)
-                discovered.append(
-                    {
-                        "id": sid,
-                        "title": title,
-                        "url": url,
-                        "authority_type": "reference",
-                        "evidence_quality": "reference",
-                        "status": "draft",
-                        "read": False,
-                    }
-                )
-        except AcquisitionError as exc:
-            search_errors.append(exc.to_dict())
-
-    for raw_path in local_paths or []:
-        try:
-            doc = read_local_document(raw_path, allowed_roots=allowed_roots)
-            local_src_id = f"local-{slugify(Path(doc['path']).stem, 'doc')}"
-            discovered.append(
-                {
-                    "id": local_src_id,
-                    "title": doc["title"],
-                    "url": None,
-                    "local_path": doc["path"],
-                    "authority_type": "reference",
-                    "evidence_quality": "reference",
-                    "status": "draft",
-                    "read": True,
-                }
-            )
-            if doc["text"].strip():
-                read_sources.append(
-                    {
-                        "id": local_src_id,
-                        "source_id": local_src_id,
-                        "title": doc["title"],
-                        "url": None,
-                        "local_path": doc["path"],
-                        "kind": "local_document",
-                        "excerpt": doc["text"][:_EXCERPT_CHAR_LIMIT],
-                    }
-                )
-        except AcquisitionError as exc:
-            err = exc.to_dict()
-            err.setdefault("provider", "local_document")
-            search_errors.append(err)
-
-    fetch_pairs = [
-        (str(src["url"]), str(src["id"]))
-        for src in discovered
-        if isinstance(src.get("url"), str)
-        and src["url"].startswith(("http://", "https://"))
-    ][:_MAX_BUILDER_FETCH_URLS]
-    for url, source_id in fetch_pairs:
-        try:
-            page = await fetch_url_markdown(
-                url,
-                http_transport=http_transport,
-                max_chars=_EXCERPT_CHAR_LIMIT,
-            )
-            excerpt = str(page.get("markdown") or "")[:_EXCERPT_CHAR_LIMIT]
-            if excerpt.strip():
-                for src in discovered:
-                    if src.get("id") == source_id:
-                        src["read"] = True
-                read_sources.append(
-                    {
-                        "id": source_id,
-                        "source_id": source_id,
-                        "title": page.get("title") or url,
-                        "url": page.get("url") or url,
-                        "kind": "web_page",
-                        "excerpt": excerpt,
-                    }
-                )
-        except AcquisitionError as exc:
-            err = exc.to_dict()
-            err["provider"] = err.get("provider") or "fetch"
-            err["settings_url"] = None
-            search_errors.append(err)
-
-    local_read = any(
-        isinstance(item, Mapping) and item.get("kind") == "local_document"
-        for item in read_sources
+    draft_sources = [
+        dict(src)
+        for src in (draft.get("sources") or [])
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    ]
+    acquired = await acquire_sources(
+        db_path=db_path,
+        query=query,
+        use_web_search=use_web_search,
+        local_paths=local_paths,
+        seed_sources=draft_sources,
+        source_id_prefix="WEB-",
+        max_search_results=5,
+        max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
+        excerpt_chars=_EXCERPT_CHAR_LIMIT,
+        http_transport=http_transport,
+        allowed_roots=allowed_roots,
     )
-    grounding_ready = bool(read_sources) and (primary_ok or local_read)
-    marked = _mark_read_flags(discovered, read_sources)
     return {
         "query": query,
         "scope_signature": scope_signature(draft),
-        "search_sources": marked,
-        "read_sources": read_sources,
-        "search_errors": search_errors,
-        "search_primary_ok": bool(primary_ok),
-        "grounding_ready": bool(grounding_ready),
+        "search_sources": acquired["sources"],
+        "read_sources": acquired["read_sources"],
+        "search_errors": acquired["search_errors"],
+        "search_primary_ok": acquired["search_primary_ok"],
+        "grounding_ready": acquired["grounding_ready"],
         "local_paths": list(local_paths or []),
         "use_web_search": bool(use_web_search),
-        "search_attempted": search_attempted,
-        "provider": search_provider,
-        "used_fallback": used_fallback,
+        "search_attempted": acquired["search_attempted"],
+        "provider": acquired["provider"],
+        "used_fallback": acquired["used_fallback"],
     }
+
+
+def _without_archived_subtopics(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy a Subject document without archived historical subtopics in active curriculum."""
+    cloned = json.loads(json.dumps(doc))
+    topics = cloned.get("topics")
+    if isinstance(topics, list):
+        for topic in topics:
+            if isinstance(topic, dict) and isinstance(topic.get("subtopics"), list):
+                topic["subtopics"] = [
+                    sub
+                    for sub in topic["subtopics"]
+                    if not (isinstance(sub, dict) and sub.get("archived"))
+                ]
+    return cloned
+
+
+def _handoff_without_archived_topics(handoff: Mapping[str, Any]) -> dict[str, Any]:
+    # Handoff snapshots carry active topic/subtopic ids; archived history stays in draft state.
+    return dict(handoff)
 
 
 def build_builder_model_payload(
@@ -402,7 +338,7 @@ def build_builder_model_payload(
     Reused by #46 for edit Builder turns: pass ``mode="edit"``,
     ``existing_subject`` and the stored creation ``handoff``.
     """
-    draft = state.get("draft") or {}
+    draft = _without_archived_subtopics(state.get("draft") or {})
     research = state.get("research") or {}
     messages = state.get("messages") or []
     payload: dict[str, Any] = {
@@ -443,9 +379,9 @@ def build_builder_model_payload(
         "learner_message": user_message,
     }
     if handoff is not None:
-        payload["handoff"] = handoff
+        payload["handoff"] = _handoff_without_archived_topics(handoff)
     if existing_subject is not None:
-        payload["existing_subject"] = existing_subject
+        payload["existing_subject"] = _without_archived_subtopics(existing_subject)
     return payload
 
 
@@ -650,6 +586,11 @@ def normalize_proposal(
     target_id = raw.get("target_id")
     if target_id is None and isinstance(value, Mapping) and value.get("id"):
         target_id = value.get("id")
+    if section in {"topic", "subtopic"}:
+        if isinstance(value, list) and len(value) > 1:
+            return None
+        if isinstance(value, Mapping) and isinstance(value.get("topics"), list) and len(value["topics"]) > 1:
+            return None
     return {
         "section": section,
         "value": value,
@@ -779,50 +720,8 @@ async def run_builder_turn(
         )
         state = load_draft_state(db_path, draft_id) or state
 
-    # Capture base revision immediately before the model call. Concurrent learner
-    # edits are reloaded when the response is saved and overlapping proposals go stale.
-    state = load_draft_state(db_path, draft_id) or state
-    base_revision = state["revision"]
-    base_doc = json.loads(json.dumps(state.get("draft") or {}))
-    system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
-    payload = build_builder_model_payload(
-        state,
-        mode=mode,
-        existing_subject=existing_subject,
-        handoff=handoff,
-        user_message=clean_message,
-    )
-    messages_payload = [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
-    ]
-    await stage(
-        "draft_section",
-        "Drafting Draft Section",
-        "running",
-        f"Generating the next section with {model_id}...",
-    )
-    model = model_resolver(provider_id, model_id, draft_id)
-    response = await model.ainvoke(messages_payload)
-    raw_text = extract_text_content(response)
-    assistant_message, proposal_raw = parse_builder_response(raw_text, state)
-
-    # Edit turns that were not clearly organizational still research material
-    # factual additions before the proposal is saved, then re-draft from read sources.
-    if (
-        is_edit
-        and not pre_research
-        and not force_research
-        and proposal_requires_material_research(proposal_raw, state.get("draft") or {})
-    ):
-        hint = proposal_research_hint(proposal_raw, clean_message)
-        state = await perform_research(hint)
-        await stage(
-            "draft_section",
-            "Drafting Draft Section",
-            "running",
-            f"Generating the next section with {model_id}...",
-        )
+    async def invoke_builder_model() -> tuple[int, dict[str, Any], str, dict[str, Any] | None]:
+        nonlocal state
         state = load_draft_state(db_path, draft_id) or state
         base_revision = state["revision"]
         base_doc = json.loads(json.dumps(state.get("draft") or {}))
@@ -837,11 +736,44 @@ async def run_builder_turn(
             SystemMessage(content=system_prompt),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
         ]
+        await stage(
+            "draft_section",
+            "Drafting Draft Section",
+            "running",
+            f"Generating the next section with {model_id}...",
+        )
         model = model_resolver(provider_id, model_id, draft_id)
         response = await model.ainvoke(messages_payload)
         raw_text = extract_text_content(response)
-        assistant_message, proposal_raw = parse_builder_response(raw_text, state)
+        message, proposal = parse_builder_response(raw_text, state)
+        return base_revision, base_doc, message, proposal
 
+    system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
+    # Capture base revision immediately before the model call. Concurrent learner
+    # edits are reloaded when the response is saved and overlapping proposals go stale.
+    base_revision, base_doc, assistant_message, proposal_raw = await invoke_builder_model()
+
+    # Edit turns that were not clearly organizational still research material
+    # factual additions before the proposal is saved, then re-draft from read sources.
+    if (
+        is_edit
+        and not pre_research
+        and not force_research
+        and proposal_requires_material_research(proposal_raw, state.get("draft") or {})
+    ):
+        hint = proposal_research_hint(proposal_raw, clean_message)
+        state = await perform_research(hint)
+        base_revision, base_doc, assistant_message, proposal_raw = await invoke_builder_model()
+
+    if is_edit and proposal_raw is not None:
+        has_citations = bool(_proposal_cited_source_ids(proposal_raw))
+        if proposal_requires_material_research(proposal_raw, state.get("draft") or {}) or has_citations:
+            if not _proposal_is_grounded(proposal_raw, state):
+                proposal_raw = None
+                assistant_message = (
+                    "I could not ground this factual addition in successfully read source material, "
+                    "so I have not saved an applicable proposal. Configure or retry research first."
+                )
     state, proposal = save_assistant_proposal(
         db_path,
         draft_id,

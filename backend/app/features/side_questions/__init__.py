@@ -3,6 +3,7 @@
 from .groups import (
     SIDE_QUESTION_GROUPS_KEY,
     SIDE_QUESTION_TITLE_SETTING_KEY,
+    build_quoted_main_content,
     build_side_question_model_content,
     derive_side_question_title,
     freeze_after_successful_main_stream,
@@ -22,6 +23,7 @@ from .groups import (
 __all__ = [
     "SIDE_QUESTION_GROUPS_KEY",
     "SIDE_QUESTION_TITLE_SETTING_KEY",
+    "build_quoted_main_content",
     "build_side_question_model_content",
     "derive_side_question_title",
     "freeze_after_successful_main_stream",

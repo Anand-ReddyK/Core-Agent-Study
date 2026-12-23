@@ -8,33 +8,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, model_validator
-
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.providers import redact_secrets
-from app.errors import ApiProblem
-from app.routers.common import get_db_path
-
-router = APIRouter(tags=["diagnostics"])
+from app.features.live_study.session_policy import SessionMutation, mutate_session_row
+from app.runtime.json_safe import json_safe as _json_safe_value
 
 PROMPT_CAPTURE_KEY = "opening_prompt_capture"
 DEBUG_MODE_META_KEY = "debug_mode"
 PROMPT_CAPTURE_META_KEY = "prompt_capture_enabled"
 DIAGNOSTICS_META_KEYS = (DEBUG_MODE_META_KEY, PROMPT_CAPTURE_META_KEY)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
-
-
-class DiagnosticsSettingsUpdate(BaseModel):
-    debug_mode: bool | None = None
-    prompt_capture_enabled: bool | None = None
-
-    @model_validator(mode="after")
-    def _no_nulls(self) -> "DiagnosticsSettingsUpdate":
-        for name in ("debug_mode", "prompt_capture_enabled"):
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"Field '{name}' cannot be null")
-        return self
 
 
 def _meta_bool(con, key: str) -> bool:
@@ -88,22 +71,6 @@ def update_diagnostics_settings(
                     (key, "1" if value else "0", now_iso),
                 )
         return _settings_from_connection(con)
-
-
-def _json_safe_value(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _json_safe_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe_value(v) for v in value]
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        try:
-            return _json_safe_value(model_dump())
-        except Exception:
-            pass
-    return str(value)
 
 
 def _redact_value(value: Any, secrets: Iterable[str | None]) -> Any:
@@ -173,40 +140,40 @@ def capture_opening_learn_prompt(
     if not serialized:
         return False
     now_iso = utc_now_iso()
-    with closing(connect_db(db_path)) as con:
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            session = con.execute(
-                "SELECT id, mode, data_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if session is None or str(session["mode"]) != "learn":
-                con.rollback()
-                return False
-            if not _meta_bool(con, PROMPT_CAPTURE_META_KEY):
-                con.rollback()
-                return False
-            raw_data = load_json(session["data_json"], {})
-            data = raw_data if isinstance(raw_data, dict) else {}
-            if isinstance(data.get(PROMPT_CAPTURE_KEY), dict):
-                con.rollback()
-                return False
-            data[PROMPT_CAPTURE_KEY] = {
-                "captured_at": now_iso,
-                "provider_id": provider_id,
-                "model_id": model_id,
-                "messages": serialized,
-            }
-            con.execute(
-                "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(data), now_iso, session_id),
-            )
-            con.commit()
-            return True
-        except Exception:
-            if con.in_transaction:
-                con.rollback()
-            return False
+    stored = False
+
+    def mutate(
+        data: dict[str, Any],
+        row: Any,
+        con: Any,
+    ) -> SessionMutation | None:
+        nonlocal stored
+        if str(row["mode"]) != "learn":
+            return None
+        if not _meta_bool(con, PROMPT_CAPTURE_META_KEY):
+            return None
+        if isinstance(data.get(PROMPT_CAPTURE_KEY), dict):
+            return None
+        data[PROMPT_CAPTURE_KEY] = {
+            "captured_at": now_iso,
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "messages": serialized,
+        }
+        stored = True
+        return SessionMutation(result=True)
+
+    try:
+        mutate_session_row(
+            db_path,
+            session_id,
+            mutate,
+            now_iso=now_iso,
+            raise_if_missing=False,
+        )
+    except Exception:
+        return False
+    return stored
 
 
 def _message_text(message: Mapping[str, Any]) -> str:
@@ -362,49 +329,3 @@ def get_opening_prompt_capture(db_path: Path, session_id: str) -> dict[str, Any]
     data = load_json(row["data_json"], {})
     capture = data.get(PROMPT_CAPTURE_KEY) if isinstance(data, dict) else None
     return build_prompt_capture_response(session_id, capture)
-
-
-@router.get("/api/settings/diagnostics")
-def get_diagnostics(db_path: Path = Depends(get_db_path)) -> dict[str, Any]:
-    return get_diagnostics_settings(db_path)
-
-
-def _update_diagnostics_endpoint(
-    payload: DiagnosticsSettingsUpdate,
-    db_path: Path,
-) -> dict[str, Any]:
-    fields = payload.model_fields_set
-    return update_diagnostics_settings(
-        db_path,
-        debug_mode=payload.debug_mode if "debug_mode" in fields else None,
-        prompt_capture_enabled=(
-            payload.prompt_capture_enabled if "prompt_capture_enabled" in fields else None
-        ),
-    )
-
-
-@router.put("/api/settings/diagnostics")
-def put_diagnostics(
-    payload: DiagnosticsSettingsUpdate,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    return _update_diagnostics_endpoint(payload, db_path)
-
-
-@router.patch("/api/settings/diagnostics")
-def patch_diagnostics(
-    payload: DiagnosticsSettingsUpdate,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    return _update_diagnostics_endpoint(payload, db_path)
-
-
-@router.get("/api/sessions/{session_id}/opening-prompt")
-def get_session_opening_prompt(
-    session_id: str,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    response = get_opening_prompt_capture(db_path, session_id)
-    if response is None:
-        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
-    return response
