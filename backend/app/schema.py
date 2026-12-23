@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -546,4 +546,32 @@ CREATE TABLE IF NOT EXISTS model_usage (
 
 CREATE INDEX IF NOT EXISTS idx_model_usage_session ON model_usage (session_id, id);
 CREATE INDEX IF NOT EXISTS idx_model_usage_turn ON model_usage (turn_id);
+"""
+
+SCHEMA_V5_SQL = """
+CREATE TABLE IF NOT EXISTS session_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('assessment', 'visual_artifact', 'lesson_page')),
+    status TEXT NOT NULL DEFAULT '',
+    subtopic_id TEXT REFERENCES subtopics(id) ON DELETE SET NULL,
+    subtopic_title TEXT NOT NULL DEFAULT '',
+    artifact_id TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    proposed_score REAL,
+    recorded_score REAL,
+    mastery REAL,
+    rationale TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    dedupe_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (session_id, position),
+    UNIQUE (session_id, dedupe_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events (session_id, position);
+CREATE INDEX IF NOT EXISTS idx_session_events_artifact ON session_events (artifact_id);
 """

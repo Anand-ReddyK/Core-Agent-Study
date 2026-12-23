@@ -33,8 +33,12 @@ A self-contained interactive diagram or simulation with a unique ID and descript
 _Avoid_: static lesson file, HTML dump
 
 **Lesson Page**:
-A rich, compact revision view for a subtopic combining **Agent Notes**, **Teaching Anchors**, and embedded **Visual Artifacts** so the learner can review by reading without starting a full relearning session.
-_Avoid_: dashboard page, transcript
+A focused revision snapshot for a subtopic combining its **Agent Notes**, a concise subtopic explanation, sandboxed **Visual Artifacts**, and links to relevant **Teaching Anchors** without duplicated session takeaways or embedded anchor details, so the learner can review without starting a full relearning session.
+_Avoid_: dashboard page, transcript, copied takeaways, anchor dump
+
+**Study Timeline**:
+The durable chronological record of a study session's assessment proposals and decisions, generated **Visual Artifacts**, and generated **Lesson Pages**, shown alongside the **Session Summary** when revisiting history.
+_Avoid_: chat log, audit dump
 
 **Subject**:
 An isolated area of study with its own curriculum tree, **Subject Goal**, **Mastery Milestones**, sources, **Agent Notes**, **Knowledge Packs**, **Visual Artifacts**, **Lesson Pages**, and session history.

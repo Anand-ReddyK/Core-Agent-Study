@@ -5,6 +5,7 @@ from __future__ import annotations
 from html import escape
 import re
 from typing import Any
+from urllib.parse import quote
 
 from app.domain.artifact_sandbox import SHARED_CSS_TOKENS, build_artifact_srcdoc
 
@@ -21,6 +22,8 @@ body { background: #f1f5f9; padding: 24px 16px; }
 .anchor-grid, .artifact-list { display: grid; gap: 12px; }
 .anchor-card, .artifact-card { border: 1px solid var(--wb-border); border-radius: 12px; padding: 14px; background: #ffffff; }
 .anchor-card h3, .artifact-card h3 { margin: 0 0 6px; font-size: 0.98rem; }
+.anchor-links { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.anchor-link { color: var(--wb-accent); font-weight: 600; }
 .muted { color: var(--wb-muted); font-size: 0.85rem; }
 .mono { font-family: var(--wb-font-mono); font-size: 0.78rem; }
 .artifact-card iframe { width: 100%; min-height: 80px; border: 1px solid var(--wb-border); border-radius: 8px; background: #ffffff; }
@@ -49,6 +52,31 @@ _EXPORT_RESIZE_LISTENER = """<script>
 </script>"""
 
 _MARKDOWN_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_LEGACY_LESSON_SECTION_TITLES = frozenset(
+    {"recent session takeaways", "teaching anchors"}
+)
+
+
+def strip_legacy_lesson_sections(markdown: str) -> str:
+    """Remove copied takeaways and full anchor sections from saved/generated Lesson Pages."""
+    lines = (markdown or "").splitlines()
+    kept: list[str] = []
+    skip_level: int | None = None
+    for line in lines:
+        heading = _MARKDOWN_HEADING_RE.match(line.strip())
+        if skip_level is not None:
+            if heading is not None and len(heading.group(1)) <= skip_level:
+                skip_level = None
+            else:
+                continue
+        if heading is not None:
+            title = heading.group(2).strip().rstrip(":").strip().lower()
+            if title in _LEGACY_LESSON_SECTION_TITLES:
+                skip_level = len(heading.group(1))
+                continue
+        kept.append(line)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return f"{cleaned}\n" if cleaned else ""
 
 
 def _render_inline_markdown(text: str) -> str:
@@ -113,25 +141,22 @@ def render_lesson_page_html(page: dict[str, Any]) -> str:
     """Render a Lesson Page and its resolved artifacts as one self-contained HTML document."""
     title = str(page.get("subtopic_title") or page.get("subtopic_id") or "Lesson Page")
     reason = str(page.get("generated_reason") or "")
-    summary_html = markdown_to_html(str(page.get("summary_markdown") or ""))
-    anchors_html_parts: list[str] = []
+    summary_html = markdown_to_html(
+        strip_legacy_lesson_sections(str(page.get("summary_markdown") or ""))
+    )
+    subject_id = str(page.get("subject_id") or "")
+    subtopic_id = str(page.get("subtopic_id") or "")
+    anchor_links: list[str] = []
     for anchor in page.get("anchors") or []:
         anchor_title = escape(str(anchor.get("title") or "Teaching Anchor"))
-        parts = [f"<h3>{anchor_title}</h3>"]
-        for field, label in (
-            ("scenario", "Scenario"),
-            ("explanation_hook", "Hook"),
-            ("mental_model", "Mental model"),
-        ):
-            value = str(anchor.get(field) or "").strip()
-            if value:
-                parts.append(
-                    f'<p class="muted"><strong>{label}:</strong> {escape(value)}</p>'
-                )
-        anchors_html_parts.append(
-            f'<article class="anchor-card" data-anchor-id="{escape(str(anchor.get("id") or ""))}">'
-            + "".join(parts)
-            + "</article>"
+        anchor_id = str(anchor.get("id") or "")
+        href = (
+            f"#/subjects/{quote(subject_id, safe='')}/anchors"
+            f"?subtopic={quote(subtopic_id, safe='')}"
+        )
+        anchor_links.append(
+            f'<li><a class="anchor-link" href="{escape(href, quote=True)}" '
+            f'data-anchor-id="{escape(anchor_id)}">{anchor_title}</a></li>'
         )
 
     artifacts_html_parts: list[str] = []
@@ -157,9 +182,9 @@ def render_lesson_page_html(page: dict[str, Any]) -> str:
         )
 
     anchors_section = (
-        '<section class="lesson-card"><h2 class="lesson-section-title">Teaching Anchors</h2>'
-        f'<div class="anchor-grid">{"".join(anchors_html_parts)}</div></section>'
-        if anchors_html_parts
+        '<section class="lesson-card"><h2 class="lesson-section-title">Related Anchors</h2>'
+        f'<ul class="anchor-links">{"".join(anchor_links)}</ul></section>'
+        if anchor_links
         else ""
     )
     artifacts_section = (

@@ -13,6 +13,7 @@ from app.schema import (
     SCHEMA_V2_SQL,
     SCHEMA_V3_SQL,
     SCHEMA_V4_SQL,
+    SCHEMA_V5_SQL,
     SCHEMA_VERSION,
 )
 
@@ -21,6 +22,7 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (2, "multi_provider_and_search_settings", SCHEMA_V2_SQL),
     (3, "search_settings_fallback_enabled", SCHEMA_V3_SQL),
     (4, "model_usage_tracking", SCHEMA_V4_SQL),
+    (5, "session_study_events", SCHEMA_V5_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"

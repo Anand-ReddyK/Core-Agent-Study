@@ -30,6 +30,7 @@ from app.routers import (
     visual_artifacts,
 )
 from app.features.subject_authoring import onboarding_router, subjects_router
+from app.features.study_history.router import router as study_history_router
 from app.runtime.runs import SessionRunRegistry
 
 
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge_packs.router)
     app.include_router(evidence.router)
     app.include_router(sessions.router)
+    app.include_router(study_history_router)
     app.include_router(continuity.router)
     app.include_router(providers.router)
     app.include_router(models.router)
