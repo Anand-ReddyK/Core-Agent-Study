@@ -25,6 +25,13 @@ import type {
   SessionTurnsResponse,
   SessionUsageResponse,
   StudyTimelineResponse,
+  SubjectDraftCreateRequest,
+  SubjectDraftCreateSubjectRequest,
+  SubjectDraftCreateSubjectResponse,
+  SubjectDraftProposalResolveRequest,
+  SubjectDraftResearchRequest,
+  SubjectDraftState,
+  SubjectDraftUpdateRequest,
   SubjectMilestoneProgress,
   TeachingAnchorCreate,
   TeachingAnchorOut,
@@ -779,6 +786,90 @@ export const api = {
   onboarding: {
     getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
       return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
+    },
+  },
+
+  subjectDrafts: {
+    list(status?: string, signal?: AbortSignal): Promise<SubjectDraftState[]> {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+      return request<SubjectDraftState[]>(`/api/subject-drafts${qs}`, { signal })
+    },
+    get(draftId: string, signal?: AbortSignal): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}`, { signal })
+    },
+    create(
+      payload: SubjectDraftCreateRequest = {},
+      signal?: AbortSignal,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>('/api/subject-drafts', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    update(
+      draftId: string,
+      payload: SubjectDraftUpdateRequest,
+      signal?: AbortSignal,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    acceptProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/accept`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    declineProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/decline`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    editProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/edit`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    research(
+      draftId: string,
+      payload: SubjectDraftResearchRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}/research`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    createSubject(
+      draftId: string,
+      payload: SubjectDraftCreateSubjectRequest = {},
+    ): Promise<SubjectDraftCreateSubjectResponse> {
+      return request<SubjectDraftCreateSubjectResponse>(
+        `/api/subject-drafts/${enc(draftId)}/create`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    handoff(draftId: string): Promise<Record<string, unknown>> {
+      return request<Record<string, unknown>>(
+        `/api/subject-drafts/${enc(draftId)}/handoff`,
+      )
     },
   },
 
