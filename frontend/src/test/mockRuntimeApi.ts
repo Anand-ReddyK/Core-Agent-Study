@@ -10,6 +10,7 @@ import type {
   SearchSettingsOut,
   SessionTurnOut,
   SessionTurnsResponse,
+  SideQuestionGroupOut,
 } from '../api/runtimeTypes'
 import { installMockFetch, type MockState, type RecordedCall } from './mockApi'
 import { jsonResponse } from './fixtures'
@@ -54,6 +55,12 @@ export interface RuntimeMockState {
   >
   activeRunBySession?: Record<string, ActiveRunInfo | null>
   stalledAtBySession?: Record<string, string[]>
+  sideQuestionGroupsBySession?: Record<string, SideQuestionGroupOut[]>
+  sideQuestionTitleSettings?: {
+    provider_id: string | null
+    model_id: string | null
+    configured: boolean
+  }
   onRunStream?: (
     sessionId: string,
     signal: AbortSignal | undefined,
@@ -68,6 +75,10 @@ export interface RuntimeMockState {
       artifact_id?: string | null
       resume_checkpoint?: boolean
       opener?: boolean
+      side_question?: {
+        group_id?: string | null
+        quote?: { text?: string; turn_id?: string | null } | string | null
+      } | null
     },
     signal: AbortSignal | undefined,
     runtime: RuntimeMockController,
@@ -314,6 +325,12 @@ export function createDefaultRuntimeState(): RuntimeMockState {
     },
     turnsBySession: {},
     pendingInterruptBySession: {},
+    sideQuestionGroupsBySession: {},
+    sideQuestionTitleSettings: {
+      provider_id: null,
+      model_id: null,
+      configured: false,
+    },
   }
 }
 
@@ -332,6 +349,12 @@ export function installRuntimeMockFetch(
       pendingInterruptBySession: runtimeInitial.pendingInterruptBySession,
       activeRunBySession: runtimeInitial.activeRunBySession ?? {},
       stalledAtBySession: runtimeInitial.stalledAtBySession ?? {},
+      sideQuestionGroupsBySession: runtimeInitial.sideQuestionGroupsBySession ?? {},
+      sideQuestionTitleSettings: runtimeInitial.sideQuestionTitleSettings ?? {
+        provider_id: null,
+        model_id: null,
+        configured: false,
+      },
     }),
     onRunStream: runtimeInitial.onRunStream,
     onChatStream: runtimeInitial.onChatStream,
@@ -792,6 +815,7 @@ export function installRuntimeMockFetch(
           session_status: session.status,
           active_run: activeRun,
           stalled_at: stalledAt,
+          side_question_groups: runtime.sideQuestionGroupsBySession?.[sessionId] ?? [],
         }
         return jsonResponse(resp)
       }
@@ -811,6 +835,49 @@ export function installRuntimeMockFetch(
         if ('summary' in patch) session.summary = patch.summary as string | null
         session.updated_at = now
         return jsonResponse(session)
+      }
+
+      if (path === '/api/settings/side-question-title' && method === 'GET') {
+        base.calls.push({ method, url: fullUrl, body })
+        const settings = runtime.sideQuestionTitleSettings ?? {
+          provider_id: null,
+          model_id: null,
+          configured: false,
+        }
+        return jsonResponse(settings)
+      }
+
+      if (path === '/api/settings/side-question-title' && method === 'PUT') {
+        base.calls.push({ method, url: fullUrl, body })
+        const payload = body as { provider_id?: string | null; model_id?: string | null }
+        const providerId = payload.provider_id?.trim() || null
+        if (!providerId) {
+          runtime.sideQuestionTitleSettings = {
+            provider_id: null,
+            model_id: null,
+            configured: false,
+          }
+          return jsonResponse(runtime.sideQuestionTitleSettings)
+        }
+        const provider = runtime.providers.find((item) => item.id === providerId)
+        if (!provider) {
+          return apiErrorResponse(400, 'PROVIDER_NOT_FOUND', `Provider '${providerId}' was not found.`, {
+            provider_id: providerId,
+          })
+        }
+        const modelId = payload.model_id?.trim() || provider.default_model?.trim() || null
+        if (!modelId) {
+          return apiErrorResponse(400, 'MODEL_NOT_SPECIFIED', 'Choose a title model.', {
+            provider_id: providerId,
+            field: 'model_id',
+          })
+        }
+        runtime.sideQuestionTitleSettings = {
+          provider_id: providerId,
+          model_id: modelId,
+          configured: true,
+        }
+        return jsonResponse(runtime.sideQuestionTitleSettings)
       }
 
       // --- Chat SSE stream / resume ---

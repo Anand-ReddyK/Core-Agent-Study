@@ -29,6 +29,7 @@ from app.routers import (
     sources,
     visual_artifacts,
 )
+from app.features.side_questions.router import router as side_questions_router
 from app.features.study_history.router import router as study_history_router
 from app.features.subject_authoring import (
     onboarding_drafts_router,
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(coach.router)
     app.include_router(onboarding_drafts_router)
     app.include_router(onboarding_router)
+    app.include_router(side_questions_router)
     app.include_router(subject_drafts_router)
     app.include_router(visual_artifacts.subject_router)
     app.include_router(visual_artifacts.global_router)
