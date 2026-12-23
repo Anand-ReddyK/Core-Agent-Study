@@ -185,6 +185,40 @@ export interface SubjectImportRequest {
   }>
 }
 
+export interface VisualArtifactCreate {
+  title: string
+  description?: string
+  subtopic_id?: string | null
+  html_content: string
+  css_content?: string
+  js_content?: string
+  shared_css_tokens_enabled?: boolean
+}
+
+export interface VisualArtifactUpdate {
+  title?: string
+  description?: string
+  subtopic_id?: string | null
+  html_content?: string
+  css_content?: string
+  js_content?: string
+  shared_css_tokens_enabled?: boolean
+}
+
+export interface VisualArtifactResponse {
+  artifact_id: string
+  subject_id: string
+  subtopic_id: string | null
+  title: string
+  description: string
+  html_content: string
+  css_content: string
+  js_content: string
+  shared_css_tokens_enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
 export interface TopicCreate {
   id: string
   subject_id: string

@@ -3,6 +3,7 @@ export type WorkspaceTab = 'curriculum' | 'notes' | 'flashcards' | 'glossary' | 
 export type AppRoute =
   | { view: 'home' }
   | { view: 'flashcards' }
+  | { view: 'artifact'; artifactId: string }
   | { view: 'subject'; subjectId: string; tab: WorkspaceTab; subtopicId?: string }
 
 const VALID_TABS = new Set<WorkspaceTab>([
@@ -33,6 +34,9 @@ export function parseHash(hash: string): AppRoute {
   if (segments[0] === 'flashcards') {
     return { view: 'flashcards' }
   }
+  if (segments[0] === 'artifacts' && segments[1]) {
+    return { view: 'artifact', artifactId: segments[1] }
+  }
   if (segments[0] === 'subjects' && segments[1]) {
     const tabCandidate = (segments[2] || 'curriculum') as WorkspaceTab
     const tab: WorkspaceTab = VALID_TABS.has(tabCandidate) ? tabCandidate : 'curriculum'
@@ -57,6 +61,9 @@ export function parseSettingsHash(hash: string): 'providers' | 'search' | null {
 export function buildHash(route: AppRoute): string {
   if (route.view === 'home') return '#/'
   if (route.view === 'flashcards') return '#/flashcards'
+  if (route.view === 'artifact') {
+    return `#/artifacts/${encodeURIComponent(route.artifactId)}`
+  }
   const base = `#/subjects/${encodeURIComponent(route.subjectId)}/${route.tab}`
   if (route.subtopicId) {
     return `${base}?subtopic=${encodeURIComponent(route.subtopicId)}`
