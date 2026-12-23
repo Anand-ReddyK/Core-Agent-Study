@@ -24,6 +24,8 @@ import {
   type SessionTurnOut,
   type StageEvent,
   type ToolCallSummary,
+  type TurnUsageCallOut,
+  type TurnUsageOut,
   type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
@@ -220,6 +222,81 @@ function readVerification(metadata: Record<string, unknown>): VerificationItem |
     source_ids: sourceIds,
     locator: item.locator ?? null,
   }
+}
+
+function readNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function readUsage(metadata: Record<string, unknown>): TurnUsageOut | null {
+  const raw = metadata.usage
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const calls: TurnUsageCallOut[] | undefined = Array.isArray(item.calls)
+    ? item.calls
+        .filter((call): call is Record<string, unknown> => Boolean(call && typeof call === 'object'))
+        .map((call) => ({
+          provider_id: optionalString(call.provider_id) ?? null,
+          model_id: optionalString(call.model_id) ?? null,
+          role: optionalString(call.role),
+          kind: optionalString(call.kind),
+          input_tokens: readNullableNumber(call.input_tokens),
+          output_tokens: readNullableNumber(call.output_tokens),
+          cached_input_tokens: readNullableNumber(call.cached_input_tokens),
+          total_tokens: readNullableNumber(call.total_tokens),
+          cache_read_percent: readNullableNumber(call.cache_read_percent),
+        }))
+    : undefined
+  const inputTokens = readNullableNumber(item.input_tokens)
+  const outputTokens = readNullableNumber(item.output_tokens)
+  const cachedInputTokens = readNullableNumber(item.cached_input_tokens)
+  return {
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cached_input_tokens: cachedInputTokens,
+    total_tokens: readNullableNumber(item.total_tokens),
+    cache_read_percent: readNullableNumber(item.cache_read_percent),
+    input_complete:
+      typeof item.input_complete === 'boolean' ? item.input_complete : inputTokens !== null,
+    output_complete:
+      typeof item.output_complete === 'boolean'
+        ? item.output_complete
+        : outputTokens !== null,
+    cached_input_complete:
+      typeof item.cached_input_complete === 'boolean'
+        ? item.cached_input_complete
+        : cachedInputTokens !== null,
+    total_complete:
+      typeof item.total_complete === 'boolean'
+        ? item.total_complete
+        : readNullableNumber(item.total_tokens) !== null,
+    call_count:
+      typeof item.call_count === 'number' && Number.isFinite(item.call_count)
+        ? item.call_count
+        : calls?.length,
+    calls,
+  }
+}
+
+function latestTutorUsage(turns: SessionTurnOut[]): TurnUsageOut | null {
+  for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+    const turn = turns[idx]
+    if (turn.role !== 'assistant') continue
+    const usage = readUsage(turn.metadata ?? {})
+    if (usage) return usage
+  }
+  return null
+}
+
+function formatUsageTokens(value: number | null, complete?: boolean): string {
+  if (value === null || complete === false) return '—'
+  return value.toLocaleString('en-US')
+}
+
+function formatUsageCache(percent: number | null, complete?: boolean): string {
+  if (percent === null || complete === false) return '—'
+  const text = Number.isInteger(percent) ? percent.toFixed(0) : percent.toFixed(1)
+  return `${text}%`
 }
 
 function ToolCallCard({
@@ -802,13 +879,21 @@ export function SessionChatView({
       if (event.type === 'final') {
         const finalTurn = event.data.turn
         const liveVerification = liveRef.current?.verification
-        const mergedTurn =
-          liveVerification && !finalTurn.metadata?.verification
+        const finalUsage = finalTurn.metadata?.usage ?? event.data.usage
+        const withUsage =
+          finalUsage && !finalTurn.metadata?.usage
             ? {
                 ...finalTurn,
-                metadata: { ...finalTurn.metadata, verification: liveVerification },
+                metadata: { ...finalTurn.metadata, usage: finalUsage },
               }
             : finalTurn
+        const mergedTurn =
+          liveVerification && !withUsage.metadata?.verification
+            ? {
+                ...withUsage,
+                metadata: { ...withUsage.metadata, verification: liveVerification },
+              }
+            : withUsage
         setTurns((prev) => [
           ...prev.filter((t) => t.id !== mergedTurn.id),
           mergedTurn,
@@ -1431,6 +1516,8 @@ export function SessionChatView({
     Boolean(onOpenSettings) &&
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
+  const latestUsage = latestTutorUsage(turns)
+
   const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1756,6 +1843,42 @@ export function SessionChatView({
           )}
         </div>
       </form>
+
+      {latestUsage && (
+        <div
+          data-testid="usage-footer"
+          aria-label="Latest tutor reply usage"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-surface-subtle px-3 py-1.5 text-[11px] text-ink-muted"
+        >
+          <span>
+            Input:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.input_tokens, latestUsage.input_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Output:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.output_tokens, latestUsage.output_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Cached:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageCache(
+                latestUsage.cache_read_percent,
+                Boolean(latestUsage.input_complete) && Boolean(latestUsage.cached_input_complete),
+              )}
+            </span>
+          </span>
+        </div>
+      )}
     </section>
   )
 }

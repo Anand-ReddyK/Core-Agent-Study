@@ -587,11 +587,46 @@ export interface ChatInterruptEventData {
   turn_id: string
 }
 
+export interface TurnUsageCallOut {
+  provider_id?: string | null
+  model_id?: string | null
+  role?: string
+  kind?: string
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cached_input_tokens?: number | null
+  total_tokens?: number | null
+  cache_read_percent?: number | null
+}
+
+export interface TurnUsageOut {
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens?: number | null
+  cache_read_percent: number | null
+  input_complete?: boolean
+  output_complete?: boolean
+  cached_input_complete?: boolean
+  total_complete?: boolean
+  call_count?: number
+  calls?: TurnUsageCallOut[]
+}
+
+export interface SessionUsageResponse {
+  session_id: string
+  calls: Array<Record<string, unknown>>
+  groups: Array<Record<string, unknown>>
+  totals: Record<string, unknown>
+  by_kind: Record<string, Record<string, unknown>>
+}
+
 export interface ChatFinalEventData {
   turn: SessionTurnOut
   provider_id: string
   model_id: string
   thread_id: string
+  usage?: TurnUsageOut | null
 }
 
 export interface ChatDoneEventData {

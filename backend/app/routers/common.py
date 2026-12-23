@@ -97,10 +97,20 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
         )
         factory = getattr(request.app.state, "model_factory", None)
         if factory is not None:
-            return factory(provider, model_id, session_id=session_id)
-        from app.runtime.model_factory import build_chat_model
+            model = factory(provider, model_id, session_id=session_id)
+        else:
+            from app.runtime.model_factory import build_chat_model
 
-        return build_chat_model(provider, model_id, session_id=session_id)
+            model = build_chat_model(provider, model_id, session_id=session_id)
+        from app.runtime.model_usage import wrap_model_with_usage
+
+        return wrap_model_with_usage(
+            model,
+            db_path=db_path,
+            provider_id=provider_id,
+            model_id=model_id,
+            session_id=session_id,
+        )
 
     return resolve
 

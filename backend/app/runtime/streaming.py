@@ -21,6 +21,11 @@ from app.db import ACTIVE_SEGMENT_KEY, connect_db, load_json, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
 from app.runtime._llm_json import extract_text_content
+from app.runtime.model_usage import (
+    aggregate_turn_usage,
+    begin_usage_tracking,
+    end_usage_tracking,
+)
 
 OPEN_THINK_TAG = "<think>"
 CLOSE_THINK_TAG = "</think>"
@@ -574,6 +579,7 @@ async def stream_graph_events(
     """
     persist_turns = bool(session_id and db_path is not None)
     assistant_turn_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    usage_context, usage_token = begin_usage_tracking(session_id, assistant_turn_id)
     frame_scope = (
         {"turn_id": assistant_turn_id} if session_id is not None else {"thread_id": thread_id}
     )
@@ -645,6 +651,9 @@ async def stream_graph_events(
             meta["stages"] = [dict(s) for s in stages]
         if verification is not None:
             meta["verification"] = dict(verification)
+        turn_usage = aggregate_turn_usage(usage_context.calls)
+        if turn_usage is not None:
+            meta["usage"] = turn_usage
         meta.update(extra)
         return meta
 
@@ -1004,15 +1013,16 @@ async def stream_graph_events(
             )
             await _notify_turn_persisted()
             verification_task = _maybe_start_verification(final_content)
-            yield format_sse(
-                "final",
-                {
-                    "turn": turn_out,
-                    "provider_id": provider_id,
-                    "model_id": model_id,
-                    "thread_id": thread_id,
-                },
-            )
+            final_payload = {
+                "turn": turn_out,
+                "provider_id": provider_id,
+                "model_id": model_id,
+                "thread_id": thread_id,
+            }
+            turn_usage = (turn_out.get("metadata") or {}).get("usage")
+            if turn_usage is not None:
+                final_payload["usage"] = turn_usage
+            yield format_sse("final", final_payload)
 
         yield _done_frame(state_snapshot, interrupted=False)
         completed = True
@@ -1054,3 +1064,4 @@ async def stream_graph_events(
                 force_persist=True,
                 **extra_meta,
             )
+        end_usage_tracking(usage_token)
