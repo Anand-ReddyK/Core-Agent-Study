@@ -28,6 +28,11 @@ describe('Core Study Workbench UI', () => {
     await user.click(screen.getByRole('button', { name: /new subject/i }))
 
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText(/study frequency/i)).toHaveValue('weekly')
+    const sessionMinutes = within(dialog).getByLabelText(/target session/i)
+    expect(sessionMinutes).toHaveValue(30)
+    await user.clear(sessionMinutes)
+    await user.type(sessionMinutes, '45')
     await user.type(within(dialog).getByLabelText(/subject title/i), 'Rust Systems')
     await user.clear(within(dialog).getByLabelText(/subject id/i))
     await user.type(within(dialog).getByLabelText(/subject id/i), 'rust-systems')
@@ -53,6 +58,12 @@ describe('Core Study Workbench UI', () => {
       id: 'rust-systems',
       title: 'Rust Systems',
       goal: { purpose: 'Ship safe systems services' },
+      cadence: {
+        frequency: 'weekly',
+        target_session_minutes: 45,
+        days_between_nudges: 7,
+        preferred_days: [],
+      },
       milestones: [expect.objectContaining({ label: 'Production Ready' })],
     })
   })

@@ -16,11 +16,6 @@ from app.runtime.model_discovery import (
     extract_upstream_error_detail,
 )
 
-DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com"
-DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
-DEFAULT_SERPER_BASE_URL = "https://google.serper.dev"
-DEFAULT_EXA_BASE_URL = "https://api.exa.ai"
-
 
 def _count_search_results(provider: str, payload: Any) -> int | None:
     if not isinstance(payload, dict):

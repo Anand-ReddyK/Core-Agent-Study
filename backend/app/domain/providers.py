@@ -33,6 +33,12 @@ PROVIDER_KINDS: tuple[ProviderKind, ...] = (
     "anthropic_compatible",
 )
 SEARCH_PROVIDERS: tuple[SearchProvider, ...] = ("tavily", "brave", "serper", "exa")
+SEARCH_DEFAULT_BASE_URLS: dict[SearchProvider, str] = {
+    "tavily": "https://api.tavily.com",
+    "brave": "https://api.search.brave.com",
+    "serper": "https://google.serper.dev",
+    "exa": "https://api.exa.ai",
+}
 
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 COMPATIBLE_KINDS: frozenset[str] = frozenset(
