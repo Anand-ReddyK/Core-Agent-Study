@@ -50,6 +50,9 @@ import { FeedbackBanner } from './ui/FeedbackBanner'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 import { SessionInspector } from '../features/live_study/SessionInspector'
+import { ContinuePrompt } from '../features/live_study/ContinuePrompt'
+import { GrowingTextarea } from '../features/live_study/GrowingTextarea'
+import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
 
 interface SessionChatViewProps {
   session: SessionResponse
@@ -943,12 +946,12 @@ export function SessionChatView({
   }, [session.id])
 
   const runSend = useCallback(
-    async (text: string) => {
+    async (text: string, options: { preserveDraft?: boolean } = {}) => {
       const trimmed = text.trim()
       if (!trimmed || streaming || effectiveStatus === 'closed' || pendingInterrupt) return
 
       setError(null)
-      setDraft('')
+      if (!options.preserveDraft) setDraft('')
 
       const tempId = `user-${Date.now()}`
       setTurns((prev) => [
@@ -995,7 +998,7 @@ export function SessionChatView({
           turnModel: effectiveModelId,
           onPreStreamError: () => {
             setTurns((prev) => prev.filter((t) => t.id !== tempId))
-            setDraft(trimmed)
+            if (!options.preserveDraft) setDraft(trimmed)
           },
           onCompleted: ({ providerId, modelId }) => {
             if (providerId !== session.provider_id || modelId !== session.model_id) {
@@ -1291,6 +1294,20 @@ export function SessionChatView({
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
   const latestUsage = latestTutorUsage(turns)
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null
+  const pendingContinuation =
+    (session.mode === 'learn' || session.mode === 'revise') &&
+    !streaming &&
+    !stopping &&
+    !pendingInterrupt &&
+    effectiveStatus !== 'closed' &&
+    Boolean(
+      lastTurn &&
+        lastTurn.role === 'assistant' &&
+        !lastTurn.metadata?.aborted &&
+        !lastTurn.metadata?.error_code &&
+        hasPendingContinuation(lastTurn.content),
+    )
 
   const transcriptRef = useRef<HTMLDivElement | null>(null)
 
@@ -1391,6 +1408,7 @@ export function SessionChatView({
       {/* Transcript */}
       <div
         ref={transcriptRef}
+        data-testid="session-transcript"
         className={
           fullHeight
             ? 'max-h-[440px] min-h-[240px] min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-4 py-3 md:max-h-none md:min-h-0'
@@ -1550,6 +1568,13 @@ export function SessionChatView({
           ))}
       </div>
 
+      {pendingContinuation && (
+        <ContinuePrompt
+          onContinue={() => void runSend('Continue', { preserveDraft: true })}
+          disabled={streaming || effectiveStatus === 'closed' || Boolean(pendingInterrupt)}
+        />
+      )}
+
       {/* Inline error banner */}
       {error && (
         <div className="px-4 pb-2">
@@ -1581,7 +1606,7 @@ export function SessionChatView({
         }}
         className="shrink-0 space-y-2 border-t border-line bg-surface p-3"
       >
-        <textarea
+        <GrowingTextarea
           aria-label="Chat message"
           rows={2}
           disabled={effectiveStatus === 'closed' || streaming || Boolean(pendingInterrupt)}

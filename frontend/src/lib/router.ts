@@ -3,6 +3,7 @@ export type WorkspaceTab =
   | 'notes'
   | 'flashcards'
   | 'glossary'
+  | 'anchors'
   | 'lessons'
   | 'artifacts'
   | 'sessions'
@@ -19,6 +20,7 @@ const VALID_TABS = new Set<WorkspaceTab>([
   'notes',
   'flashcards',
   'glossary',
+  'anchors',
   'lessons',
   'artifacts',
   'sessions',
@@ -53,7 +55,8 @@ export function parseHash(hash: string): AppRoute {
       const sessionId = segments[3] || params.get('session') || undefined
       return { view: 'live', subjectId: segments[1], sessionId }
     }
-    const tabCandidate = (segments[2] || 'curriculum') as WorkspaceTab
+    const rawTab = segments[2] || 'curriculum'
+    const tabCandidate = (rawTab === 'teaching-anchors' ? 'anchors' : rawTab) as WorkspaceTab
     const tab: WorkspaceTab = VALID_TABS.has(tabCandidate) ? tabCandidate : 'curriculum'
     const params = new URLSearchParams(queryPart || '')
     const subtopicId = params.get('subtopic') || undefined

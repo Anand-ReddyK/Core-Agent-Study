@@ -9,6 +9,8 @@ import type {
   OnboardingResumeRequest,
   OnboardingStreamEvent,
   OnboardingStreamRequest,
+  SubjectDraftMessageRequest,
+  SubjectDraftStreamEvent,
 } from './runtimeTypes'
 
 const KNOWN_EVENTS = new Set<string>([
@@ -213,6 +215,28 @@ export function resumeOnboarding(
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
   return postSse<OnboardingStreamEvent>('/api/onboarding/resume', req, handlers, signal)
+}
+
+export function streamSubjectDraft(
+  req: SubjectDraftMessageRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>('/api/subject-drafts/stream', req, handlers, signal)
+}
+
+export function streamSubjectDraftMessage(
+  draftId: string,
+  req: SubjectDraftMessageRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>(
+    `/api/subject-drafts/${encodeURIComponent(draftId)}/messages`,
+    req,
+    handlers,
+    signal,
+  )
 }
 
 export function streamCoach(
