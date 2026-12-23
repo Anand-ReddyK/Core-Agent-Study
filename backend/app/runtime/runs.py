@@ -157,8 +157,14 @@ class SessionRunRegistry:
         return run
 
     def get_active_run_info(self, session_id: str) -> dict[str, Any] | None:
-        run = self.get_active_run(session_id)
+        run = self.get_live_run(session_id)
         return run.to_info() if run is not None else None
+
+    def get_live_run(self, session_id: str) -> SessionRun | None:
+        run = self._runs.get(session_id)
+        if run is None or run.status != "running":
+            return None
+        return run
 
     async def start_run(
         self,
@@ -208,6 +214,17 @@ class SessionRunRegistry:
                     event_name, payload = _parse_sse_frame(frame)
                     if event_name == "stage" and payload is not None:
                         run.record_stage(payload)
+                    elif event_name == "verification" and payload is not None:
+                        for stage in run.stages:
+                            if stage.get("stage") == "verification":
+                                stage["status"] = (
+                                    "error"
+                                    if payload.get("status") == "unavailable"
+                                    else "done"
+                                )
+                                stage["detail"] = str(
+                                    payload.get("note") or payload.get("error_code") or ""
+                                ) or None
                     elif event_name == "error":
                         saw_error = True
                     elif event_name == "interrupt":
