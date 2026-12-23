@@ -11,6 +11,7 @@ from app.domain.providers import (
     ProviderRecord,
     get_provider_record,
     list_provider_records,
+    provider_secrets,
     validate_usable_provider,
 )
 from app.errors import ApiProblem
@@ -111,6 +112,7 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
             provider_id=provider_id,
             model_id=model_id,
             session_id=session_id,
+            secrets=provider_secrets(provider),
         )
         has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
         if has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):

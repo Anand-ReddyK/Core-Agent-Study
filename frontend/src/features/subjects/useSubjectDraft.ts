@@ -6,12 +6,18 @@ import type {
   SubjectDraftProposal,
   SubjectDraftState,
   SubjectDraftStreamEvent,
+  SubjectEditApplyResponse,
   StageEvent,
 } from '../../api/runtimeTypes'
-import { streamSubjectDraft, streamSubjectDraftMessage } from '../../api/sse'
+import {
+  streamSubjectDraft,
+  streamSubjectDraftMessage,
+  streamSubjectEditMessage,
+} from '../../api/sse'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
+export const SUBJECT_EDIT_STORAGE_KEY = 'workbench.subject-edit-id'
 
 function cloneDoc(doc: SubjectDraftDocument): SubjectDraftDocument {
   return JSON.parse(JSON.stringify(doc)) as SubjectDraftDocument
@@ -256,7 +262,10 @@ function writeStorage(key: string, value: string | null): void {
 
 export interface UseSubjectDraftOptions {
   enabled: boolean
-  onCreated: (subject: any) => void
+  onCreated?: (subject: any) => void
+  mode?: 'create' | 'edit'
+  subjectId?: string
+  onApplied?: (result: SubjectEditApplyResponse) => void
 }
 
 export interface UseSubjectDraftResult {
@@ -285,13 +294,20 @@ export interface UseSubjectDraftResult {
   regenerateProposal: () => Promise<void>
   retryResearch: () => Promise<void>
   createSubject: () => Promise<boolean>
+  applyChanges: () => Promise<boolean>
   resetDraft: () => void
 }
 
 export function useSubjectDraft({
   enabled,
   onCreated,
+  mode = 'create',
+  subjectId,
+  onApplied,
 }: UseSubjectDraftOptions): UseSubjectDraftResult {
+  const isEdit = mode === 'edit'
+  const storageKey = isEdit && subjectId ? `${SUBJECT_EDIT_STORAGE_KEY}:${subjectId}` : SUBJECT_DRAFT_STORAGE_KEY
+  const activeApi = isEdit ? api.subjectEdits : api.subjectDrafts
   const [draft, setDraftState] = useState<SubjectDraftState | null>(null)
   const [localDoc, setLocalDocState] = useState<SubjectDraftDocument | null>(null)
   const [loading, setLoading] = useState(false)
@@ -340,7 +356,7 @@ export function useSubjectDraft({
       if (mountedRef.current) {
         setDraftState(state)
       }
-      writeStorage(SUBJECT_DRAFT_STORAGE_KEY, state.draft_id)
+      writeStorage(storageKey, state.draft_id)
       if (!options.preserveLocal || !dirtyRef.current) {
         const nextDoc = cloneDoc(state.draft)
         localDocRef.current = nextDoc
@@ -349,7 +365,7 @@ export function useSubjectDraft({
         if (mountedRef.current) setLocalDocState(nextDoc)
       }
     },
-    [],
+    [storageKey],
   )
 
   const resetDraft = useCallback(() => {
@@ -366,7 +382,7 @@ export function useSubjectDraft({
     dirtyRef.current = false
     streamingRef.current = false
     savePromiseRef.current = null
-    writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+    writeStorage(storageKey, null)
     if (mountedRef.current) {
       setDraftState(null)
       setLocalDocState(null)
@@ -381,14 +397,45 @@ export function useSubjectDraft({
       setStreamingText('')
       setPendingUserMessage(null)
     }
-  }, [setBusy])
+  }, [setBusy, storageKey])
 
   const restore = useCallback(async () => {
     if (restoreAttemptedRef.current) return
     restoreAttemptedRef.current = true
     setLoading(true)
-    const stored = readStorage(SUBJECT_DRAFT_STORAGE_KEY)
+    const stored = readStorage(storageKey)
     try {
+      if (isEdit) {
+        if (!subjectId) {
+          if (mountedRef.current) setLoading(false)
+          return
+        }
+        if (stored) {
+          try {
+            const state = await api.subjectEdits.get(stored)
+            if (state.status === 'editing') {
+              if (mountedRef.current) syncFromServer(state)
+              return
+            }
+            writeStorage(storageKey, null)
+          } catch (err) {
+            if (!(err instanceof ApiError) || err.status !== 404) throw err
+            writeStorage(storageKey, null)
+          }
+        }
+        try {
+          const list = await api.subjectEdits.list(subjectId, 'editing')
+          if (Array.isArray(list) && list.length > 0) {
+            if (mountedRef.current) syncFromServer(list[0])
+            return
+          }
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.status !== 404) throw err
+        }
+        const created = await api.subjectEdits.create(subjectId)
+        if (mountedRef.current) syncFromServer(created)
+        return
+      }
       if (stored) {
         try {
           const state = await api.subjectDrafts.get(stored)
@@ -414,7 +461,7 @@ export function useSubjectDraft({
     } finally {
       if (mountedRef.current) setLoading(false)
     }
-  }, [syncFromServer])
+  }, [isEdit, storageKey, subjectId, syncFromServer])
 
   useEffect(() => {
     if (!enabled) {
@@ -448,7 +495,7 @@ export function useSubjectDraft({
       const docToSave = cloneDoc(localDocRef.current!)
       if (!baseDraft) return null
       try {
-        const updated = await api.subjectDrafts.update(baseDraft.draft_id, {
+        const updated = await activeApi.update(baseDraft.draft_id, {
           revision: baseDraft.revision,
           draft: docToSave,
         })
@@ -456,18 +503,22 @@ export function useSubjectDraft({
         return updated
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          const latest = await api.subjectDrafts.get(baseDraft.draft_id)
+          const latest = await activeApi.get(baseDraft.draft_id)
           const merged = mergeLocalChangesIntoLatest(
             docToSave,
             baselineDocRef.current,
             latest.draft,
           )
-          const updated = await api.subjectDrafts.update(latest.draft_id, {
+          const updated = await activeApi.update(latest.draft_id, {
             revision: latest.revision,
             draft: merged,
           })
           syncFromServer(updated)
-          setStatusNote('Draft changed elsewhere; your edit was preserved on the latest revision.')
+          setStatusNote(
+            isEdit
+              ? 'Staged edit changed elsewhere; your edit was preserved on the latest revision.'
+              : 'Draft changed elsewhere; your edit was preserved on the latest revision.',
+          )
           return updated
         }
         throw err
@@ -485,7 +536,7 @@ export function useSubjectDraft({
     } finally {
       savePromiseRef.current = null
     }
-  }, [syncFromServer])
+  }, [activeApi, isEdit, syncFromServer])
 
   const scheduleSave = useCallback(() => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -507,7 +558,7 @@ export function useSubjectDraft({
       const active = draftRef.current
       if (!active) break
       try {
-        const updated = await api.subjectDrafts.editProposal(active.draft_id, proposalId, {
+        const updated = await activeApi.editProposal(active.draft_id, proposalId, {
           revision: active.revision,
           value,
         })
@@ -526,7 +577,7 @@ export function useSubjectDraft({
         throw err
       }
     }
-  }, [syncFromServer])
+  }, [activeApi, syncFromServer])
 
   const editProposalValue = useCallback(
     (proposalId: string, value: unknown) => {
@@ -749,12 +800,21 @@ export function useSubjectDraft({
         streamCode: { value: null as string | null },
       }
       try {
-        await streamSubjectDraftMessage(
-          latest.draft_id,
-          { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
-          { onEvent: (event) => handleEvent(event, context) },
-          controller.signal,
-        )
+        if (isEdit) {
+          await streamSubjectEditMessage(
+            latest.draft_id,
+            { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
+            { onEvent: (event) => handleEvent(event, context) },
+            controller.signal,
+          )
+        } else {
+          await streamSubjectDraftMessage(
+            latest.draft_id,
+            { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
+            { onEvent: (event) => handleEvent(event, context) },
+            controller.signal,
+          )
+        }
         if (context.streamError.value) {
           if (mountedRef.current) {
             setError(context.streamError.value)
@@ -793,7 +853,7 @@ export function useSubjectDraft({
         }
       }
     },
-    [flushEdits, flushProposalEdits, handleEvent, setBusy],
+    [flushEdits, flushProposalEdits, handleEvent, isEdit, setBusy],
   )
 
   const applyActionResult = useCallback(
@@ -819,7 +879,7 @@ export function useSubjectDraft({
             const active = draftRef.current
             if (active) {
               try {
-                const latest = await api.subjectDrafts.get(active.draft_id)
+                const latest = await activeApi.get(active.draft_id)
                 syncFromServer(latest, { preserveLocal: true })
                 if (dirtyRef.current) await flushEdits()
               } catch {
@@ -834,7 +894,7 @@ export function useSubjectDraft({
         setBusy(false)
       }
     },
-    [flushEdits, flushProposalEdits, syncFromServer, setBusy],
+    [activeApi, flushEdits, flushProposalEdits, syncFromServer, setBusy],
   )
 
   const acceptProposal = useCallback(
@@ -845,10 +905,10 @@ export function useSubjectDraft({
         const current = draftRef.current ?? active
         const payload: Record<string, unknown> = { revision: current.revision }
         if (hasValue) payload.value = value
-        return api.subjectDrafts.acceptProposal(current.draft_id, proposal.id, payload)
+        return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
       })
     },
-    [applyActionResult],
+    [activeApi, applyActionResult],
   )
 
   const declineProposal = useCallback(
@@ -857,12 +917,12 @@ export function useSubjectDraft({
       if (!active) return
       await applyActionResult(async () => {
         const current = draftRef.current ?? active
-        return api.subjectDrafts.declineProposal(current.draft_id, proposal.id, {
+        return activeApi.declineProposal(current.draft_id, proposal.id, {
           revision: current.revision,
         })
       })
     },
-    [applyActionResult],
+    [activeApi, applyActionResult],
   )
 
   const regenerateProposal = useCallback(async () => {
@@ -874,12 +934,12 @@ export function useSubjectDraft({
     if (!active) return
     await applyActionResult(async () => {
       const current = draftRef.current ?? active
-      return api.subjectDrafts.research(current.draft_id, {
+      return activeApi.research(current.draft_id, {
         revision: current.revision,
         use_web_search: true,
       })
     })
-  }, [applyActionResult])
+  }, [activeApi, applyActionResult])
 
   const createSubject = useCallback(async (): Promise<boolean> => {
     const active = draftRef.current
@@ -900,7 +960,7 @@ export function useSubjectDraft({
       })
       const subject = result.subject ?? (result as unknown as Record<string, unknown>)
       writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
-      onCreated(subject)
+      onCreated?.(subject)
       resetDraft()
       return true
     } catch (err) {
@@ -915,6 +975,41 @@ export function useSubjectDraft({
       setBusy(false)
     }
   }, [flushEdits, onCreated, resetDraft, setBusy])
+
+  const applyChanges = useCallback(async (): Promise<boolean> => {
+    const active = draftRef.current
+    if (!active || !isEdit) return false
+    setError(null)
+    setErrorCode(null)
+    try {
+      await flushEdits()
+      await flushProposalEdits()
+    } catch {
+      return false
+    }
+    const current = draftRef.current
+    if (!current) return false
+    setBusy(true)
+    try {
+      const result = await api.subjectEdits.apply(current.draft_id, {
+        revision: current.revision,
+      })
+      writeStorage(storageKey, null)
+      onApplied?.(result)
+      resetDraft()
+      return true
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorCode(err.code ?? null)
+        setError(err.detail)
+      } else {
+        setError(getErrorMessage(err))
+      }
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }, [flushEdits, flushProposalEdits, isEdit, onApplied, resetDraft, setBusy, storageKey])
 
   const clearError = useCallback(() => {
     setError(null)
@@ -949,6 +1044,7 @@ export function useSubjectDraft({
     regenerateProposal,
     retryResearch,
     createSubject,
+    applyChanges,
     resetDraft,
   }
 }

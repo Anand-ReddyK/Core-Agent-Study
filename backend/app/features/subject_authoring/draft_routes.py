@@ -133,6 +133,11 @@ def _interrupt_payload(
             "search_errors": state.get("search_errors") or [],
             "validation_errors": [],
             "status": state.get("status"),
+            "mode": state.get("mode"),
+            "subject_id": state.get("subject_id"),
+            "diff": state.get("diff"),
+            "has_changes": bool(state.get("has_changes")),
+            "can_apply": bool(state.get("can_apply")),
         },
     }
 
@@ -278,7 +283,7 @@ async def _stream_draft_research(
     state = load_draft_state(db_path, draft_id)
     if state is None:
         raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-    if state["status"] != "draft":
+    if state["status"] not in {"draft", "editing"}:
         raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
     yield format_sse(
         "stage",

@@ -13,6 +13,7 @@ from typing import Any
 from langchain_core.callbacks import AsyncCallbackHandler
 
 from app.db import connect_db, utc_now_iso
+from app.features.live_study.diagnostics import capture_opening_learn_prompt
 
 USAGE_ROLE_SUFFIXES: tuple[tuple[str, str, str], ...] = (
     (":verification", "verifier", "background"),
@@ -569,12 +570,66 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         provider_id: str | None,
         model_id: str | None,
         session_id: str | None,
+        secrets: Sequence[str | None] = (),
     ) -> None:
         self._db_path = db_path
         self._provider_id = provider_id
         self._model_id = model_id
         self._session_id = session_id
+        self._secrets = tuple(secret for secret in secrets if secret)
         self._chunk_usages: list[NormalizedUsage] = []
+
+    async def on_chat_model_start(
+        self,
+        serialized: dict[str, Any],
+        messages: Any,
+        **kwargs: Any,
+    ) -> None:
+        del serialized, kwargs
+        try:
+            await self._maybe_capture_prompt(messages)
+        except Exception:
+            # Prompt capture is diagnostic and must never fail a model call.
+            return
+
+    async def _maybe_capture_prompt(self, messages: Any) -> None:
+        resolved_session_id, role, kind = _classify_session(self._session_id)
+        if (
+            role != "tutor"
+            or kind != "foreground"
+            or not resolved_session_id
+            or resolved_session_id != (self._session_id or "").strip()
+        ):
+            return
+        if not messages:
+            return
+        batches = messages if isinstance(messages, (list, tuple)) else [messages]
+        flattened: list[Any] = []
+        for batch in batches:
+            if isinstance(batch, (list, tuple)):
+                flattened.extend(batch)
+            else:
+                flattened.append(batch)
+        if not flattened:
+            return
+        for message in flattened:
+            raw_type = (
+                getattr(message, "type", None)
+                or getattr(message, "role", None)
+                or (message.get("role") if isinstance(message, Mapping) else None)
+            )
+            if str(raw_type or "").lower() != "system":
+                # Only the first opening request has no conversation history.
+                return
+        await asyncio.to_thread(
+            capture_opening_learn_prompt,
+            self._db_path,
+            session_id=resolved_session_id,
+            messages=flattened,
+            provider_id=self._provider_id,
+            model_id=self._model_id,
+            secrets=self._secrets,
+        )
 
     async def on_llm_new_token(self, token: str, **kwargs: Any) -> None:
         chunk = kwargs.get("chunk")
@@ -665,6 +720,11 @@ class _TrackedModelProxy:
             finally:
                 inner.callbacks = previous
             return response
+        if isinstance(input, (list, tuple)):
+            try:
+                await self._handler._maybe_capture_prompt(input)
+            except Exception:
+                pass
         response = await inner.ainvoke(input, **kwargs)
         await self._handler._record_usage(extract_usage_from_message(response))
         return response
@@ -677,6 +737,7 @@ def wrap_model_with_usage(
     provider_id: str | None,
     model_id: str | None,
     session_id: str | None,
+    secrets: Sequence[str | None] = (),
 ) -> Any:
     """Attach scoped usage capture to a resolved chat model without altering model state."""
     if model is None:
@@ -688,5 +749,6 @@ def wrap_model_with_usage(
         provider_id=provider_id,
         model_id=model_id,
         session_id=session_id,
+        secrets=secrets,
     )
     return _TrackedModelProxy(model, handler)

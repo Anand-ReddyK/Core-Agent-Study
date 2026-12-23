@@ -425,6 +425,14 @@ export interface SubjectDraftState {
   thread_id: string
   status: string
   revision: number
+  mode?: 'create' | 'edit'
+  edit_id?: string | null
+  subject_id?: string | null
+  base_draft?: SubjectDraftDocument | null
+  base_fingerprint?: string | null
+  diff?: SubjectEditDiff | null
+  has_changes?: boolean
+  can_apply?: boolean
   draft: SubjectDraftDocument
   subject: OnboardingSubjectDraft
   topics: OnboardingTopicDraft[]
@@ -483,6 +491,11 @@ export interface SubjectDraftMessageRequest {
   local_paths?: string[] | null
   provider_id?: string | null
   model_id?: string | null
+}
+
+export interface SubjectEditStreamRequest extends SubjectDraftMessageRequest {
+  subject_id?: string | null
+  edit_id?: string | null
 }
 
 export interface SubjectDraftProposalResolveRequest {
@@ -553,6 +566,63 @@ export interface SubjectDraftCreateSubjectResponse extends Partial<SubjectRespon
   subject_id?: string
   idempotent: boolean
   draft: SubjectDraftState
+  handoff: Record<string, unknown> | null
+  handoff_error?: string | null
+}
+
+// --- AI-assisted Subject editing (#46) ---
+
+export interface SubjectEditDiffChange {
+  kind: 'subject' | 'topic' | 'subtopic' | 'source' | string
+  action: 'added' | 'updated' | 'removed' | string
+  path?: string
+  label?: string
+  id?: string
+  topic_id?: string | null
+  title?: string
+  before?: unknown
+  after?: unknown
+  archived_on_apply?: boolean | null
+}
+
+export interface SubjectEditDiff {
+  changes: SubjectEditDiffChange[]
+  has_changes: boolean
+  counts?: Record<string, number>
+}
+
+export interface SubjectEditState extends SubjectDraftState {
+  mode: 'edit'
+  edit_id: string
+  subject_id: string
+  diff: SubjectEditDiff
+  has_changes: boolean
+  can_apply: boolean
+}
+
+export interface SubjectEditCreateRequest {
+  message?: string | null
+  prompt?: string | null
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SubjectEditApplyRequest {
+  revision?: number
+  expected_revision?: number
+}
+
+export interface SubjectEditApplyResponse extends Partial<SubjectResponse> {
+  subject_id: string
+  subject: SubjectResponse
+  edit_id: string
+  idempotent: boolean
+  applied: boolean
+  diff: SubjectEditDiff | null
+  draft: SubjectEditState
+  edit: SubjectEditState
   handoff: Record<string, unknown> | null
   handoff_error?: string | null
 }
@@ -878,12 +948,81 @@ export interface TurnUsageOut {
   calls?: TurnUsageCallOut[]
 }
 
+export interface UsageAggregate {
+  call_count: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens: number | null
+  input_complete: boolean
+  output_complete: boolean
+  cached_input_complete: boolean
+  total_complete: boolean
+  cache_read_percent: number | null
+}
+
+export interface UsageCallOut extends UsageAggregate {
+  id: number | null
+  session_id: string | null
+  turn_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+  created_at: string | null
+}
+
+export interface UsageGroupOut extends UsageAggregate {
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+}
+
 export interface SessionUsageResponse {
   session_id: string
-  calls: Array<Record<string, unknown>>
-  groups: Array<Record<string, unknown>>
-  totals: Record<string, unknown>
-  by_kind: Record<string, Record<string, unknown>>
+  calls: UsageCallOut[]
+  groups: UsageGroupOut[]
+  totals: UsageAggregate
+  by_kind: {
+    foreground: UsageAggregate
+    background: UsageAggregate
+    [kind: string]: UsageAggregate
+  }
+}
+
+export interface DiagnosticsSettings {
+  debug_mode: boolean
+  prompt_capture_enabled: boolean
+  updated_at: string | null
+}
+
+export interface DiagnosticsSettingsUpdate {
+  debug_mode?: boolean
+  prompt_capture_enabled?: boolean
+}
+
+export interface OpeningPromptMessage {
+  role: string
+  content: unknown
+  name?: string
+}
+
+export interface OpeningPromptSection {
+  id: string
+  title: string
+  content: string
+}
+
+export interface OpeningPromptResponse {
+  session_id: string
+  captured: boolean
+  captured_at: string | null
+  provider_id: string | null
+  model_id: string | null
+  messages: OpeningPromptMessage[]
+  raw_text: string
+  sections: OpeningPromptSection[]
 }
 
 export interface ChatFinalEventData {
