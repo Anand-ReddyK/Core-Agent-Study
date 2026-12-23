@@ -734,7 +734,9 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     read_sources = list(research.get("read_sources") or [])
     search_errors = list(research.get("search_errors") or [])
     grounding_ready = bool(research.get("grounding_ready"))
-    return {
+    edit_meta = research.get("edit") if isinstance(research.get("edit"), Mapping) else None
+    is_edit = bool(edit_meta) or row["status"] in {"editing", "applied"}
+    state: dict[str, Any] = {
         "id": row["id"],
         "draft_id": row["id"],
         "thread_id": row["thread_id"],
@@ -762,6 +764,41 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "updated_at": row["updated_at"],
         "created_subject_at": row["created_subject_at"],
     }
+    if is_edit:
+        meta = edit_meta or {}
+        base_doc = meta.get("base_document")
+        diff: dict[str, Any] = {"changes": [], "has_changes": False, "counts": {}}
+        if isinstance(base_doc, Mapping):
+            from app.features.subject_authoring.edits import compute_edit_diff
+
+            with closing(connect_db(db_path)) as diff_con:
+                diff = compute_edit_diff(dict(base_doc), doc, con=diff_con)
+        state.update(
+            {
+                "mode": "edit",
+                "edit_id": row["id"],
+                "subject_id": str(meta.get("subject_id") or row["created_subject_id"] or ""),
+                "base_draft": base_doc,
+                "base_fingerprint": meta.get("base_fingerprint"),
+                "diff": diff,
+                "has_changes": bool(diff.get("has_changes")),
+                "can_apply": row["status"] == "editing" and bool(diff.get("has_changes")),
+            }
+        )
+    else:
+        state.update(
+            {
+                "mode": "create",
+                "edit_id": None,
+                "subject_id": None,
+                "base_draft": None,
+                "base_fingerprint": None,
+                "diff": None,
+                "has_changes": False,
+                "can_apply": False,
+            }
+        )
+    return state
 
 
 def list_draft_states(
@@ -993,7 +1030,7 @@ def apply_draft_patch(
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-            if row["status"] != "draft":
+            if row["status"] not in {"draft", "editing"}:
                 raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             current_revision = int(row["revision"])
             if expected_revision is not None and expected_revision != current_revision:
@@ -1352,7 +1389,7 @@ def resolve_proposal(
             draft_row = _fetch_draft_row(con, draft_id)
             if draft_row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-            if draft_row["status"] != "draft":
+            if draft_row["status"] not in {"draft", "editing"}:
                 raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             proposal_row = _get_proposal_row(con, draft_id, proposal_id)
             proposal = _row_to_proposal(proposal_row)

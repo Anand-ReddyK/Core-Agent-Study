@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   MessageSquare,
   Plus,
@@ -20,6 +21,8 @@ import type {
   SubjectDraftMessage,
   SubjectDraftProposal,
   SubjectDraftState,
+  SubjectEditDiff,
+  SubjectEditDiffChange,
   StageEvent,
 } from '../../api/runtimeTypes'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
@@ -34,6 +37,7 @@ interface SubjectDraftWorkspaceProps {
   draft: SubjectDraftState
   localDoc: SubjectDraftDocument
   busy: boolean
+  mode?: 'create' | 'edit'
   error: string | null
   errorCode?: string | null
   statusNote: string | null
@@ -57,6 +61,7 @@ interface SubjectDraftWorkspaceProps {
   onRegenerateProposal: () => Promise<void>
   onRetryResearch: () => Promise<void>
   onCreateSubject: () => Promise<boolean>
+  onApplyChanges?: () => Promise<boolean>
   onOpenSearchSettings?: (tab?: 'providers' | 'search') => void
 }
 
@@ -808,10 +813,128 @@ function TopicEditor({
   )
 }
 
+function editChangeTitle(change: SubjectEditDiffChange): string {
+  if (change.kind === 'subject') {
+    return change.label || change.path || 'Subject'
+  }
+  if (change.kind === 'topic') return `Topic: ${change.title || change.id || ''}`
+  if (change.kind === 'subtopic') return `Subtopic: ${change.title || change.id || ''}`
+  if (change.kind === 'source') return `Source: ${change.title || change.id || ''}`
+  return change.title || change.id || change.path || change.kind
+}
+
+function formatEditPreview(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'string') return value || '—'
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function EditDiffPanel({ diff }: { diff: SubjectEditDiff }) {
+  const changes = diff.changes ?? []
+  return (
+    <section
+      data-testid="subject-edit-diff"
+      aria-label="Staged Subject changes"
+      className="space-y-2 rounded-xl border border-line bg-surface-subtle/50 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold text-ink">Staged changes</h4>
+          <p className="text-xs text-ink-subtle">
+            Nothing changes in the Subject until you click Apply changes.
+          </p>
+        </div>
+        <span
+          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${
+            changes.length > 0
+              ? 'bg-warning-soft-hover text-warning-text-darker ring-warning-line'
+              : 'bg-surface-muted text-ink-muted ring-line'
+          }`}
+        >
+          {changes.length > 0 ? `${changes.length} staged` : 'No changes'}
+        </span>
+      </div>
+      {changes.length === 0 ? (
+        <p className="text-xs text-ink-subtle">
+          Ask the Builder to propose a change, then accept it to stage it for review.
+        </p>
+      ) : (
+        <ul className="space-y-1.5">
+          {changes.map((change, idx) => {
+            const archived = change.kind === 'subtopic' && change.action === 'removed'
+            return (
+              <li
+                key={`${change.kind}-${change.action}-${change.path ?? change.id ?? idx}`}
+                data-diff-kind={change.kind}
+                data-diff-action={change.action}
+                className="rounded-lg border border-line bg-surface px-2.5 py-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                      change.action === 'removed'
+                        ? 'bg-danger-soft text-danger-text-strong'
+                        : change.action === 'added'
+                          ? 'bg-success-soft text-success-text-strong'
+                          : 'bg-warning-soft text-warning-text-darkest'
+                    }`}
+                  >
+                    {change.action}
+                  </span>
+                  <span className="font-medium text-ink-secondary">
+                    {editChangeTitle(change)}
+                  </span>
+                  {change.kind !== 'subject' && change.id && (
+                    <span className="font-mono text-[10px] text-ink-faint">{change.id}</span>
+                  )}
+                </div>
+                {archived && change.archived_on_apply ? (
+                  <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-warning-text-darker">
+                    <Archive className="h-3 w-3" />
+                    Will be archived on apply — learning history, notes, evidence, packs, and
+                    sources are preserved.
+                  </p>
+                ) : archived ? (
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    Unstudied subtopic will be removed on apply.
+                  </p>
+                ) : (
+                  <div className="mt-1 gap-1 text-[11px] text-ink-muted">
+                    {change.action === 'updated' && (
+                      <p>
+                        <span className="font-medium">Before:</span>{' '}
+                        <span className="break-words">{formatEditPreview(change.before)}</span>
+                      </p>
+                    )}
+                    {change.action !== 'removed' && (
+                      <p>
+                        <span className="font-medium">
+                          {change.action === 'added' ? 'New:' : 'After:'}
+                        </span>{' '}
+                        <span className="break-words">{formatEditPreview(change.after)}</span>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function SubjectDraftWorkspace({
   draft,
   localDoc,
   busy,
+  mode = 'create',
   error,
   errorCode,
   statusNote,
@@ -831,11 +954,13 @@ export function SubjectDraftWorkspace({
   onRegenerateProposal,
   onRetryResearch,
   onCreateSubject,
+  onApplyChanges,
   onOpenSearchSettings,
 }: SubjectDraftWorkspaceProps) {
   const [message, setMessage] = useState('')
   const [proposalEdits, setProposalEdits] = useState<Record<string, unknown>>({})
   const [showFullForm, setShowFullForm] = useState(true)
+  const isEdit = mode === 'edit' || draft.mode === 'edit' || Boolean(draft.edit_id)
 
   const subject = (localDoc.subject ?? {}) as AnyRecord
   const goal = (subject.goal ?? {}) as AnyRecord
@@ -944,7 +1069,7 @@ export function SubjectDraftWorkspace({
   }
 
   const messages = draft.messages ?? []
-  const hasGroundingBlock = !draft.grounding_ready && draft.status === 'draft'
+  const hasGroundingBlock = !draft.grounding_ready && draft.status === 'draft' && !isEdit
 
   return (
     <div className="space-y-4" data-testid="subject-draft-workspace">
@@ -995,19 +1120,41 @@ export function SubjectDraftWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle/60 px-3 py-2 text-xs text-ink-muted">
         <span className="inline-flex items-center gap-1.5">
           <MessageSquare className="h-3.5 w-3.5 text-primary" />
-          Subject Draft <span className="font-mono">{draft.draft_id}</span> • revision{' '}
-          {draft.revision} • {draft.status}
+          {isEdit ? (
+            <>
+              Subject Edit <span className="font-mono">{draft.edit_id || draft.draft_id}</span> for{' '}
+              <span className="font-mono">{String(draft.subject_id || subject.id || '')}</span> •
+              revision {draft.revision} • {draft.status}
+            </>
+          ) : (
+            <>
+              Subject Draft <span className="font-mono">{draft.draft_id}</span> • revision{' '}
+              {draft.revision} • {draft.status}
+            </>
+          )}
         </span>
         <div className="flex items-center gap-2">
-          <span
-            className={
-              draft.grounding_ready
-                ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
-                : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
-            }
-          >
-            {draft.grounding_ready ? 'Grounded' : 'Needs sourced research'}
-          </span>
+          {isEdit ? (
+            <span
+              className={
+                draft.has_changes
+                  ? 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest'
+                  : 'rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted'
+              }
+            >
+              {draft.has_changes ? 'Staged changes' : 'No staged changes'}
+            </span>
+          ) : (
+            <span
+              className={
+                draft.grounding_ready
+                  ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
+                  : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
+              }
+            >
+              {draft.grounding_ready ? 'Grounded' : 'Needs sourced research'}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setShowFullForm((v) => !v)}
@@ -1018,6 +1165,8 @@ export function SubjectDraftWorkspace({
           </button>
         </div>
       </div>
+
+      {isEdit && draft.diff && <EditDiffPanel diff={draft.diff} />}
 
       <div
         className={`grid gap-4 ${
@@ -1063,9 +1212,11 @@ export function SubjectDraftWorkspace({
                   type="text"
                   aria-label="Draft Subject ID"
                   value={String(subject.id ?? '')}
+                  disabled={isEdit}
+                  title={isEdit ? 'Subject ID cannot change while editing an existing Subject.' : undefined}
                   onChange={(e) => updateSubjectField({ id: e.target.value })}
                   onBlur={onFlushEdits}
-                  className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-sm"
+                  className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-sm disabled:opacity-60"
                 />
                 <PendingNotice
                   paths={['subject.id']}
@@ -1508,20 +1659,39 @@ export function SubjectDraftWorkspace({
                 Refresh research
               </button>
               <div className="flex items-center gap-2">
-                {!draft.grounding_ready && (
-                  <span className="text-[11px] text-warning-text-darker">
-                    Grounding required before creation
-                  </span>
+                {isEdit ? (
+                  <>
+                    {!draft.has_changes && (
+                      <span className="text-[11px] text-ink-subtle">No staged changes</span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || !draft.has_changes || draft.status !== 'editing'}
+                      onClick={() => void onApplyChanges?.()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      Apply changes
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {!draft.grounding_ready && (
+                      <span className="text-[11px] text-warning-text-darker">
+                        Grounding required before creation
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || !draft.grounding_ready || draft.status !== 'draft'}
+                      onClick={() => void onCreateSubject()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      Create Subject
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  disabled={busy || !draft.grounding_ready || draft.status !== 'draft'}
-                  onClick={() => void onCreateSubject()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Create Subject
-                </button>
               </div>
             </div>
           </section>

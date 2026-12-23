@@ -887,3 +887,27 @@ class SubjectDraftCreateSubjectRequest(BaseModel):
     @property
     def expected_rev(self) -> int | None:
         return self.expected_revision if self.expected_revision is not None else self.revision
+
+
+# --- Subject Edits ---
+
+class SubjectEditCreateRequest(BaseModel):
+    subject_id: str | None = None
+    message: str | None = None
+    prompt: str | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+    @property
+    def initial_prompt(self) -> str | None:
+        for value in (self.message, self.prompt):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+
+class SubjectEditStreamRequest(SubjectDraftMessageRequest):
+    subject_id: str | None = None
+    edit_id: str | None = None

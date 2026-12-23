@@ -37,6 +37,11 @@ import type {
   SubjectDraftResearchRequest,
   SubjectDraftState,
   SubjectDraftUpdateRequest,
+  SubjectEditApplyRequest,
+  SubjectEditApplyResponse,
+  SubjectEditCreateRequest,
+  SubjectEditDiff,
+  SubjectEditState,
   SubjectMilestoneProgress,
   TeachingAnchorCreate,
   TeachingAnchorOut,
@@ -907,6 +912,112 @@ export const api = {
     handoff(draftId: string): Promise<Record<string, unknown>> {
       return request<Record<string, unknown>>(
         `/api/subject-drafts/${enc(draftId)}/handoff`,
+      )
+    },
+  },
+
+  subjectEdits: {
+    list(
+      subjectId?: string,
+      status?: string,
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState[]> {
+      const params = new URLSearchParams()
+      if (subjectId) params.set('subject_id', subjectId)
+      if (status) params.set('status', status)
+      const qs = params.toString()
+      return request<SubjectEditState[]>(`/api/subject-edits${qs ? `?${qs}` : ''}`, { signal })
+    },
+    listForSubject(
+      subjectId: string,
+      status?: string,
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState[]> {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+      return request<SubjectEditState[]>(
+        `/api/subjects/${enc(subjectId)}/edits${qs}`,
+        { signal },
+      )
+    },
+    get(editId: string, signal?: AbortSignal): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, { signal })
+    },
+    create(
+      subjectId: string,
+      payload: SubjectEditCreateRequest = {},
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>('/api/subject-edits', {
+        method: 'POST',
+        body: JSON.stringify({ subject_id: subjectId, ...payload }),
+        signal,
+      })
+    },
+    update(
+      editId: string,
+      payload: SubjectDraftUpdateRequest,
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    acceptProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/accept`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    declineProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/decline`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    editProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/edit`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    research(
+      editId: string,
+      payload: SubjectDraftResearchRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}/research`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    apply(
+      editId: string,
+      payload: SubjectEditApplyRequest = {},
+    ): Promise<SubjectEditApplyResponse> {
+      return request<SubjectEditApplyResponse>(`/api/subject-edits/${enc(editId)}/apply`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    diff(editId: string): Promise<SubjectEditDiff> {
+      return request<SubjectEditDiff>(`/api/subject-edits/${enc(editId)}/diff`)
+    },
+    handoff(editId: string): Promise<Record<string, unknown>> {
+      return request<Record<string, unknown>>(
+        `/api/subject-edits/${enc(editId)}/handoff`,
       )
     },
   },

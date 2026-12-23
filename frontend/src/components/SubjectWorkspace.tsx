@@ -10,6 +10,7 @@ import {
   FileText,
   Layers,
   Settings,
+  Sparkles,
   Target,
 } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
@@ -39,6 +40,7 @@ import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
+import { SubjectEditModal } from '../features/subjects/SubjectEditModal'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {
@@ -85,6 +87,7 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
   const [researchContextBySession, setResearchContextBySession] = useState<
@@ -188,14 +191,24 @@ export function SubjectWorkspace({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
-          >
-            <Settings className="h-4 w-4 text-ink-subtle" />
-            Subject Settings
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
+            >
+              <Sparkles className="h-4 w-4 text-primary" />
+              Edit with AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
+            >
+              <Settings className="h-4 w-4 text-ink-subtle" />
+              Subject Settings
+            </button>
+          </div>
         </div>
       </section>
 
@@ -332,6 +345,18 @@ export function SubjectWorkspace({
         )}
         onUpdated={onSubjectUpdated}
         onDeleted={onSubjectDeleted}
+      />
+
+      <SubjectEditModal
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        subject={subject}
+        onApplied={(updated) => {
+          onSubjectUpdated(updated)
+          setEditOpen(false)
+          void onRefreshWorkspace()
+        }}
+        onOpenSettings={onOpenSettings}
       />
     </div>
   )
