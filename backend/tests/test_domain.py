@@ -22,7 +22,9 @@ def test_application_policy_defaults_have_one_owner() -> None:
         "max_credited_interval_seconds": 300
     }
     assert DEFAULT_APPLICATION_POLICY["compaction"] == {
-        "trigger_input_tokens": 150_000
+        "trigger_input_tokens": 150_000,
+        "reserved_output_tokens": 2_048,
+        "keep_recent_turns": 3,
     }
 
 
