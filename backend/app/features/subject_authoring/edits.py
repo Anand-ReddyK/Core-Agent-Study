@@ -32,6 +32,7 @@ from app.features.subject_authoring.drafts import (
     load_draft_state,
     normalize_draft_document,
     save_handoff,
+    scope_signature,
 )
 from app.features.subject_authoring.subject_import import (
     normalize_onboarding_draft,
@@ -376,7 +377,7 @@ def create_edit_draft(
                 "local_paths": list(local_paths or []),
                 "use_web_search": True if use_web_search is None else bool(use_web_search),
                 "query": None,
-                "scope_signature": None,
+                "scope_signature": scope_signature(doc),
             }
             con.execute(
                 """

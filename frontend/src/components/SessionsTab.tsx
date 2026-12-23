@@ -25,6 +25,7 @@ import type {
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
 import { navigate } from '../lib/router'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { isLiveWorkspaceSession } from '../features/live_study/sessionSelection'
 import { SessionHistoryPanel } from '../features/study_history/SessionHistoryPanel'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -145,10 +146,6 @@ export function SessionsTab({
   const visibleSessions = sessions.filter(
     (s) => !isEmptySession(s) || s.id === selectedSessionId,
   )
-
-  const isLiveWorkspaceSession = (s: SessionResponse): boolean =>
-    (s.mode === 'learn' || s.mode === 'revise') &&
-    (s.status === 'active' || s.status === 'paused')
 
   const selectedSession =
     visibleSessions.find((s) => s.id === selectedSessionId) ??

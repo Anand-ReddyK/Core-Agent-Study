@@ -350,6 +350,7 @@ export interface SubjectDraftState {
   conversation: SubjectDraftMessage[]
   research?: SubjectDraftResearchState
   grounding_ready: boolean
+  search_primary_ok?: boolean
   read_sources: ReadSourcePayload[]
   search_sources?: CandidateSource[]
   search_errors: SearchErrorPayload[]

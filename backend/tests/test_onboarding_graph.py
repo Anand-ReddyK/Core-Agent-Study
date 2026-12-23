@@ -306,7 +306,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
             },
         ]
 
-        resume_resp = client.post(
+        stale_resp = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": thread_id,
@@ -318,6 +318,37 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                     "sources": edited_sources,
                 },
             },
+        )
+        assert stale_resp.status_code == 200, stale_resp.text
+        stale_intr = next(
+            data for name, data in _parse_sse(stale_resp.text) if name == "interrupt"
+        )
+        assert any(
+            "stale" in err.lower()
+            for err in stale_intr["payload"]["validation_errors"]
+        )
+        assert stale_intr["payload"]["subject"]["goal"]["purpose"] == (
+            "Senior backend systems interviews"
+        )
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        # Material scope changed, so refresh research before approving.
+        retry_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "retry_research"}},
+        )
+        assert retry_resp.status_code == 200, retry_resp.text
+        retry_events = _parse_sse(retry_resp.text)
+        refreshed = next(data for name, data in retry_events if name == "interrupt")
+        assert refreshed["payload"]["kind"] == "curriculum_onboarding_review"
+        assert refreshed["payload"]["search_primary_ok"] is True
+        assert refreshed["payload"]["subject"]["goal"]["purpose"] == (
+            "Senior backend systems interviews"
+        )
+
+        resume_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "approve"}},
         )
         assert resume_resp.status_code == 200, resume_resp.text
         resume_events = _parse_sse(resume_resp.text)
@@ -607,14 +638,32 @@ def test_onboarding_duplicate_subject_id_reinterrupts_without_corrupting_existin
         assert any("already exists" in err.lower() for err in retry_intr["payload"]["validation_errors"])
         assert client.get("/api/subjects/existing-db").json()["title"] == "Databases"
 
-        # Renaming ID to a unique slug succeeds
+        # Renaming ID/title is a scope change; refresh research before approving.
         renamed_subject = dict(retry_intr["payload"]["subject"], id="db-v2", title="Databases V2")
-        ok_resp = client.post(
+        stale_resp = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": thread_id,
                 "value": {"decision": "approve", "subject": renamed_subject},
             },
+        )
+        stale_intr = next(
+            data for name, data in _parse_sse(stale_resp.text) if name == "interrupt"
+        )
+        assert any(
+            "stale" in err.lower() for err in stale_intr["payload"]["validation_errors"]
+        )
+        retry_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "retry_research"}},
+        )
+        refreshed = next(
+            data for name, data in _parse_sse(retry_resp.text) if name == "interrupt"
+        )
+        assert refreshed["payload"]["subject"]["id"] == "db-v2"
+        ok_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "approve"}},
         )
         final_data = next(data for name, data in _parse_sse(ok_resp.text) if name == "final")
         assert final_data["created_subject_id"] == "db-v2"
@@ -729,7 +778,8 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
 
     with TestClient(app) as client:
         _seed_provider(client)
-        # No search provider key: approved local material alone must ground creation.
+        # No search provider key: local material grounds research reads, but AI
+        # creation additionally requires a successful keyed web search.
         stream = client.post(
             "/api/onboarding/stream",
             json={
@@ -746,18 +796,25 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
         interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
         draft = interrupt["payload"]
         assert draft["grounding_ready"] is True
+        assert draft["search_primary_ok"] is False
         assert draft["search_errors"] == []
         local_read = next(r for r in draft["read_sources"] if r.get("kind") == "local_document")
         assert "iterator protocol" in local_read["excerpt"]
-        response = client.post(
+        denied = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": interrupt["thread_id"],
                 "value": {"decision": "approve"},
             },
         )
-        assert any(name == "final" for name, _ in _parse_sse(response.text))
-        assert client.get("/api/subjects/python-prep").status_code == 200
+        denied_events = _parse_sse(denied.text)
+        assert not any(name == "final" for name, _ in denied_events)
+        denied_intr = next(data for name, data in denied_events if name == "interrupt")
+        assert any(
+            "keyed web search" in err.lower()
+            for err in denied_intr["payload"]["validation_errors"]
+        )
+        assert client.get("/api/subjects/python-prep").status_code == 404
 
 
 def test_onboarding_web_search_errors_and_candidates(temp_db_paths: dict[str, Path]) -> None:

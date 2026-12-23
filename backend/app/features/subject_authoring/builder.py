@@ -367,6 +367,7 @@ def build_builder_model_payload(
         ],
         "grounding": {
             "ready": bool(state.get("grounding_ready")),
+            "keyed_search_ok": bool(state.get("search_primary_ok")),
             "read_sources": state.get("read_sources") or [],
             "candidate_sources": draft.get("sources") or [],
             "search_errors": state.get("search_errors") or [],
@@ -689,13 +690,16 @@ async def run_builder_turn(
             allowed_roots=allowed_roots,
         )
         state = apply_research_result(db_path, draft_id, result)
+        research_ready = bool(state.get("grounding_ready")) and (
+            is_edit or bool(state.get("search_primary_ok"))
+        )
         detail = (
             f"Grounded with {len(state.get('read_sources') or [])} read source(s)."
-            if state.get("grounding_ready")
+            if research_ready
             else (
                 "Source grounding incomplete; factual additions remain ungrounded."
                 if is_edit
-                else "Source grounding incomplete; creation stays blocked until research succeeds."
+                else "Source grounding incomplete; creation stays blocked until a keyed search succeeds."
             )
         )
         await stage("research_sources", "Researching Grounded Sources", "done", detail)

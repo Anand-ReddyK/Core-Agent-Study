@@ -38,6 +38,7 @@ from app.routers.subjects import (
 )
 from app.schemas import StudyCadence, SubjectGoal
 from app.runtime._llm_json import slugify
+from app.runtime.acquisition import dedupe_read_sources
 
 _DEFAULT_MILESTONES: list[dict[str, Any]] = [
     {
@@ -93,6 +94,7 @@ def _research_after_draft_change(
     updated = dict(research)
     if _is_material_draft_change(changed_keys):
         updated["grounding_ready"] = False
+        updated["search_primary_ok"] = False
     return updated
 
 
@@ -817,6 +819,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     read_sources = list(research.get("read_sources") or [])
     search_errors = list(research.get("search_errors") or [])
     grounding_ready = bool(research.get("grounding_ready"))
+    search_primary_ok = bool(research.get("search_primary_ok"))
     edit_meta = research.get("edit") if isinstance(research.get("edit"), Mapping) else None
     is_edit = bool(edit_meta) or row["status"] in {"editing", "applied"}
     state: dict[str, Any] = {
@@ -836,6 +839,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "conversation": messages,
         "research": research,
         "grounding_ready": grounding_ready,
+        "search_primary_ok": search_primary_ok,
         "read_sources": read_sources,
         "search_sources": list(research.get("search_sources") or []),
         "search_errors": search_errors,
@@ -1220,44 +1224,49 @@ def apply_research_result(
             old_sig = old_research.get("scope_signature")
             result_sig = result.get("scope_signature")
             same_scope_as_old = old_sig is not None and old_sig == result_sig
-            refresh_grounded = bool(result.get("grounding_ready")) or (
-                bool(new_read_sources)
-                and bool(same_scope_as_old)
-                and bool(old_research.get("grounding_ready"))
+            result_search_ok = bool(result.get("search_primary_ok"))
+            old_search_ok = bool(old_research.get("search_primary_ok"))
+            old_grounding_ready = bool(old_research.get("grounding_ready"))
+            result_grounding_ready = bool(result.get("grounding_ready"))
+
+            # Preserve previously successful keyed-search evidence for the same
+            # scope when a refresh fails (or only finds local/registered reads).
+            preserve_old_keyed = (
+                not result_search_ok
+                and same_scope_as_old
+                and old_search_ok
+                and (old_grounding_ready or bool(old_read_sources))
             )
-            if bool(result.get("grounding_ready")):
-                merged_read_sources = new_read_sources
+            if result_grounding_ready and not preserve_old_keyed:
+                merged_read_sources = dedupe_read_sources(new_read_sources)
             elif new_read_sources:
-                merged_read_sources = []
-                seen_keys: set[str] = set()
-                for item in [*old_read_sources, *new_read_sources]:
-                    if not isinstance(item, Mapping):
-                        continue
-                    key = str(
-                        item.get("source_id")
-                        or item.get("id")
-                        or item.get("url")
-                        or ""
-                    ).strip()
-                    if key and key in seen_keys:
-                        continue
-                    if key:
-                        seen_keys.add(key)
-                    merged_read_sources.append(dict(item))
+                # Merge failed/partial refreshes with earlier read provenance.
+                merged_read_sources = dedupe_read_sources(
+                    [*old_read_sources, *new_read_sources]
+                )
             else:
                 # A failed refresh must not erase earlier read provenance.
-                merged_read_sources = [dict(item) for item in old_read_sources if isinstance(item, Mapping)]
-            preserved_grounding = bool(result.get("grounding_ready"))
-            if (
-                not preserved_grounding
-                and not new_read_sources
-                and bool(old_research.get("grounding_ready"))
+                merged_read_sources = dedupe_read_sources(old_read_sources)
+
+            effective_search_ok = result_search_ok or (
+                preserve_old_keyed and bool(merged_read_sources)
+            )
+            if result_grounding_ready:
+                effective_grounded = True
+            elif new_read_sources and same_scope_as_old and old_grounding_ready:
+                effective_grounded = True
+            elif (
+                not new_read_sources
+                and old_grounding_ready
                 and same_scope_as_old
-                and merged_read_sources
+                and bool(merged_read_sources)
             ):
-                preserved_grounding = True
-            elif new_read_sources and not preserved_grounding and same_scope_as_old:
-                preserved_grounding = bool(old_read_sources) and bool(old_research.get("grounding_ready"))
+                effective_grounded = True
+            elif preserve_old_keyed and old_grounding_ready and bool(merged_read_sources):
+                effective_grounded = True
+            else:
+                effective_grounded = False
+
             new_doc["sources"] = _merge_draft_sources(
                 new_doc.get("sources") or [],
                 discovered,
@@ -1276,8 +1285,8 @@ def apply_research_result(
                 "read_sources": merged_read_sources,
                 "search_sources": new_doc["sources"],
                 "search_errors": list(result.get("search_errors") or []),
-                "search_primary_ok": bool(result.get("search_primary_ok")),
-                "grounding_ready": bool(preserved_grounding or refresh_grounded),
+                "search_primary_ok": bool(effective_search_ok),
+                "grounding_ready": bool(effective_grounded),
                 "fetched_at": ts,
             }
             new_revision = int(row["revision"]) + (1 if changed_keys else 0)
@@ -1826,7 +1835,15 @@ def _creation_grounding_errors(
     if not isinstance(stored_sig, str) or stored_sig != current_sig:
         errors.append("Source grounding is stale for the current Subject scope; rerun research.")
     if not bool(research.get("grounding_ready")):
-        errors.append("Source grounding is not ready; rerun research with a working provider or approved local source.")
+        errors.append(
+            "Source grounding is not ready; rerun research with a working keyed search "
+            "provider and successfully read source material."
+        )
+    if not bool(research.get("search_primary_ok")):
+        errors.append(
+            "AI creation requires a successful keyed web search for the current Subject scope; "
+            "configure a search provider in Settings and rerun research."
+        )
     read_sources = research.get("read_sources")
     if not isinstance(read_sources, list) or not read_sources:
         errors.append("No successfully read source material is stored.")

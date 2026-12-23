@@ -729,6 +729,101 @@ def test_research_local_document_source_persists_without_url_error(
         assert saved_local["url"] is None
 
 
+def test_research_local_document_grounds_and_activates_offline_without_search_key(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "networking-notes.md"
+    doc_path.write_text(
+        "# Local Notes\n\nFive layers separate concerns cleanly.\n",
+        encoding="utf-8",
+    )
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [
+                    _sample_pack(
+                        "cn.foundations.models",
+                        source_id="local-networking-notes",
+                    )
+                ],
+            }
+        )
+    )
+
+    def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected network request while offline: {request.url}")
+
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = httpx.MockTransport(no_network)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        assert client.delete("/api/settings/search").status_code == 200
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Research from my local notes.",
+                "local_paths": [str(doc_path)],
+            },
+        )
+        intr = next(
+            data for name, data in _parse_sse(stream_resp.text) if name == "interrupt"
+        )["payload"]
+        assert intr["grounding_ready"] is True
+        assert intr["search_errors"][0]["code"] == "missing_key"
+        local_read = next(
+            r
+            for r in intr["read_sources"]
+            if r.get("source_id") == "local-networking-notes"
+        )
+        assert local_read["kind"] == "local_document"
+        assert "Five layers separate concerns" in local_read["excerpt"]
+        local_source = next(
+            s for s in intr["sources"] if s["id"] == "local-networking-notes"
+        )
+        assert local_source["read"] is True
+
+        approved = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": sid,
+                "value": {
+                    "decision": "approve",
+                    "packs": [
+                        _sample_pack(
+                            "cn.foundations.models",
+                            source_id="local-networking-notes",
+                        )
+                    ],
+                    "sources": intr["sources"],
+                },
+            },
+        )
+        assert approved.status_code == 200, approved.text
+        assert [name for name, _ in _parse_sse(approved.text)][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
+
+
 def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
     allowed_dir = temp_db_paths["tmp_path"] / "allowed_docs"
     allowed_dir.mkdir()

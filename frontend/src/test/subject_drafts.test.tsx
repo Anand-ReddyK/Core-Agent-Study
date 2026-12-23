@@ -97,6 +97,7 @@ interface MockDraftServer {
   requests: Array<{ method: string; path: string; body: any }>
   scriptedProposals: Array<Record<string, any> | null>
   grounded: boolean
+  searchPrimaryOk: boolean
   createCount: number
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   startStreamResponse: () => Response
@@ -104,13 +105,14 @@ interface MockDraftServer {
 }
 
 function createDraftServer(
-  options: { groundedInitially?: boolean } = {},
+  options: { groundedInitially?: boolean; searchPrimaryOk?: boolean } = {},
 ): MockDraftServer {
   const server: MockDraftServer = {
     state: null,
     requests: [],
     scriptedProposals: [],
     grounded: Boolean(options.groundedInitially),
+    searchPrimaryOk: options.searchPrimaryOk !== false,
     createCount: 0,
     fetch: async () => json({ detail: 'Not found' }, 404),
     startStreamResponse: () => new Response('', { status: 500 }),
@@ -209,6 +211,7 @@ function createDraftServer(
                 revision: state.revision,
                 messages: state.messages,
                 grounding_ready: state.grounding_ready,
+                search_primary_ok: state.search_primary_ok,
                 read_sources: state.read_sources,
                 search_errors: state.search_errors,
                 status: state.status,
@@ -245,6 +248,7 @@ function createDraftServer(
     conversation: [],
     research: {
       grounding_ready: server.grounded,
+      search_primary_ok: server.grounded && server.searchPrimaryOk,
       read_sources: server.grounded
         ? [
             {
@@ -270,6 +274,7 @@ function createDraftServer(
           ],
     },
     grounding_ready: server.grounded,
+    search_primary_ok: server.grounded && server.searchPrimaryOk,
     read_sources: server.grounded
       ? [
           {
@@ -489,7 +494,23 @@ function createDraftServer(
       const state = JSON.parse(JSON.stringify(server.state)) as SubjectDraftState
       if (server.grounded) {
         state.grounding_ready = true
-        state.search_errors = []
+        state.search_primary_ok = server.searchPrimaryOk
+        state.research = {
+          ...(state.research ?? {}),
+          grounding_ready: true,
+          search_primary_ok: server.searchPrimaryOk,
+        }
+        state.search_errors = server.searchPrimaryOk
+          ? []
+          : [
+              {
+                code: 'missing_key',
+                provider: 'tavily',
+                status_code: null,
+                message: 'No API key configured for search provider tavily.',
+                settings_url: '#/settings/search',
+              },
+            ]
         state.read_sources = [
           {
             source_id: 'PY-DOCS',
@@ -506,11 +527,11 @@ function createDraftServer(
     }
     if (parsed.pathname === '/api/subject-drafts/draft-1/create' && method === 'POST') {
       if (!server.state) return json({ detail: 'Not found' }, 404)
-      if (!server.state.grounding_ready) {
+      if (!server.state.grounding_ready || !server.state.search_primary_ok) {
         return json(
           {
             detail:
-              'Create Subject requires grounded source material. Configure a working search provider or approved local source and retry research before creating the Subject.',
+              'Create Subject requires grounded source material from a successful keyed web search for the current scope. Configure a working search provider and retry research before creating the Subject.',
             error: { code: 'GROUNDING_REQUIRED', message: 'Grounding required' },
           },
           409,
@@ -805,6 +826,41 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(server.requests.filter((r) => r.path.endsWith('/create'))).toHaveLength(1)
     expect(server.createCount).toBe(1)
     expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBeNull()
+  })
+
+  it('keeps Create Subject blocked for local-only research until keyed search succeeds', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true, searchPrimaryOk: false })
+    server.scriptedProposals = [goalProposal()]
+    vi.stubGlobal('fetch', server.fetch)
+    const onOpenSettings = vi.fn()
+
+    render(
+      <SubjectCreatorModal
+        open
+        onOpenChange={() => {}}
+        onCreated={() => {}}
+        onOpenSettings={onOpenSettings}
+      />,
+    )
+    await user.type(screen.getByLabelText('Curriculum prompt'), 'Python iterators')
+    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+
+    await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(screen.getByTestId('subject-draft-grounding-blocked')).toHaveTextContent(
+      /keyed search provider/i,
+    )
+    expect(screen.getByText('Needs keyed search')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.getByTestId('subject-draft-read-sources')).toHaveTextContent('iterator protocol')
+
+    await user.click(screen.getByRole('button', { name: /open search settings/i }))
+    expect(onOpenSettings).toHaveBeenCalledWith('search')
+
+    server.searchPrimaryOk = true
+    await user.click(screen.getByRole('button', { name: /retry research/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
+    expect(screen.getByText('Grounded')).toBeInTheDocument()
   })
 
   it('opens chat-first by default, keeps manual form secondary, and calls only the Subject Draft stream', async () => {

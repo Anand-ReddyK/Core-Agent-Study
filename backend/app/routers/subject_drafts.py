@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.memory import MemorySaver
 
-from app.db import utc_now_iso
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import (
-    research_builder_sources,
-    run_builder_turn,
-)
+from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
@@ -32,7 +30,7 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.streaming import format_sse, map_stream_error
+from app.runtime.streaming import stream_graph_events
 from app.schemas import (
     SubjectDraftCreateRequest,
     SubjectDraftCreateSubjectRequest,
@@ -125,6 +123,7 @@ def _interrupt_payload(
             "messages": state.get("messages") or [],
             "conversation": state.get("conversation") or [],
             "grounding_ready": bool(state.get("grounding_ready")),
+            "search_primary_ok": bool(state.get("search_primary_ok")),
             "read_sources": state.get("read_sources") or [],
             "search_errors": state.get("search_errors") or [],
             "validation_errors": [],
@@ -149,125 +148,104 @@ async def _stream_draft_turn(
     secrets: tuple[str, ...],
     action: str | None = None,
 ) -> AsyncIterator[str]:
-    started = asyncio.get_running_loop().time()
-    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-
-    async def on_stage(stage: str, label: str, status: str, detail: str | None = None) -> None:
-        payload: dict[str, Any] = {
-            "stage": stage,
-            "label": label,
-            "status": status,
-            "timestamp": utc_now_iso(),
-            "thread_id": draft_id,
-        }
-        if detail is not None:
-            payload["detail"] = detail
-        await queue.put(("stage", payload))
-
-    async def worker() -> None:
-        try:
-            result = await run_builder_turn(
-                db_path,
-                draft_id,
-                model_resolver=make_model_resolver(request, db_path),
-                provider_id=provider_id,
-                model_id=model_id,
-                message=body.message_text,
-                action=action or body.action,
-                use_web_search=body.use_web_search,
-                local_paths=body.local_paths,
-                http_transport=getattr(request.app.state, "http_transport", None),
-                allowed_roots=get_allowed_doc_roots(request) or None,
-                on_stage=on_stage,
-            )
-            await queue.put(("result", result))
-        except Exception as exc:  # noqa: BLE001 - mapped to safe SSE error below
-            await queue.put(("error", exc))
-        finally:
-            await queue.put(("__end__", None))
-
-    yield format_sse(
-        "stage",
-        {
-            "stage": "builder",
-            "label": "Subject Builder",
-            "status": "running",
-            "detail": "Preparing the next Builder turn...",
-            "timestamp": utc_now_iso(),
-            "thread_id": draft_id,
-        },
+    """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
+    # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
+    # keeps them out of the study-session checkpoint threads entirely.
+    graph = build_builder_turn_graph(
+        MemorySaver(),
+        db_path=db_path,
+        model_resolver=make_model_resolver(request, db_path),
+        http_transport=getattr(request.app.state, "http_transport", None),
+        allowed_roots=get_allowed_doc_roots(request) or None,
     )
-    task = asyncio.create_task(worker())
-    try:
-        while True:
-            kind, payload = await queue.get()
-            if kind == "__end__":
-                break
-            if kind == "stage":
-                yield format_sse("stage", payload)
-            elif kind == "error":
-                code, message = map_stream_error(payload, secrets=secrets)
-                yield format_sse(
-                    "error",
-                    {"code": code, "message": message, "detail": message},
-                )
-                yield format_sse(
-                    "done",
+    turn_thread_id = f"builder-turn-{draft_id}-{uuid.uuid4().hex[:12]}"
+    config = {"configurable": {"thread_id": turn_thread_id}}
+    graph_input = {
+        "draft_id": draft_id,
+        "message": body.message_text,
+        "action": action or body.action,
+        "use_web_search": body.use_web_search,
+        "local_paths": body.local_paths,
+        "provider_id": provider_id,
+        "model_id": model_id,
+    }
+
+    def _result_from_snapshot(state_snapshot: Any) -> dict[str, Any]:
+        values = getattr(state_snapshot, "values", None)
+        if not isinstance(values, dict):
+            return {}
+        result = values.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _final_payload_builder(state_snapshot: Any) -> dict[str, Any]:
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        return _final_payload(
+            state,
+            provider_id=provider_id,
+            model_id=model_id,
+            assistant_message=result.get("assistant_message") or "",
+            proposal=result.get("proposal"),
+        )
+
+    def _pre_final_frames(state_snapshot: Any) -> list[tuple[str, dict[str, Any]]]:
+        result = _result_from_snapshot(state_snapshot)
+        if not result:
+            return []
+        state = result.get("state") or {}
+        assistant_message = result.get("assistant_message") or ""
+        proposal = result.get("proposal")
+        frames: list[tuple[str, dict[str, Any]]] = []
+        chunk_size = 180
+        for idx in range(0, len(assistant_message), chunk_size):
+            frames.append(
+                (
+                    "token",
                     {
+                        "text": assistant_message[idx : idx + chunk_size],
                         "thread_id": draft_id,
                         "draft_id": draft_id,
-                        "interrupted": False,
-                        "aborted": True,
-                        "created_subject_id": None,
                     },
                 )
-                await task
-                return
-            elif kind == "result":
-                state = payload["state"]
-                assistant_message = payload.get("assistant_message") or ""
-                proposal = payload.get("proposal")
-                chunk_size = 180
-                for idx in range(0, len(assistant_message), chunk_size):
-                    yield format_sse(
-                        "token",
-                        {
-                            "text": assistant_message[idx : idx + chunk_size],
-                            "thread_id": draft_id,
-                            "draft_id": draft_id,
-                        },
-                    )
-                if proposal is not None:
-                    yield format_sse("interrupt", _interrupt_payload(state, proposal))
-                yield format_sse(
-                    "final",
-                    _final_payload(
-                        state,
-                        provider_id=provider_id,
-                        model_id=model_id,
-                        assistant_message=assistant_message,
-                        proposal=proposal,
-                    ),
-                )
-                duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
-                yield format_sse(
-                    "done",
-                    {
-                        "thread_id": draft_id,
-                        "draft_id": draft_id,
-                        "interrupted": proposal is not None,
-                        "aborted": False,
-                        "created_subject_id": state.get("created_subject_id"),
-                        "duration_ms": duration_ms,
-                    },
-                )
-    finally:
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except BaseException:
-                pass
+            )
+        if proposal is not None:
+            frames.append(("interrupt", _interrupt_payload(state, proposal)))
+        return frames
+
+    def _done_extra(state_snapshot: Any, interrupted: bool) -> dict[str, Any]:
+        if state_snapshot is None:
+            return {
+                "draft_id": draft_id,
+                "interrupted": False,
+                "aborted": True,
+                "created_subject_id": None,
+            }
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        proposal = result.get("proposal")
+        return {
+            "draft_id": draft_id,
+            "interrupted": proposal is not None or bool(interrupted),
+            "aborted": False,
+            "created_subject_id": state.get("created_subject_id"),
+        }
+
+    async for frame in stream_graph_events(
+        graph,
+        graph_input,
+        config,
+        db_path=None,
+        session_id=None,
+        thread_id=draft_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        secrets=secrets,
+        model_text_stream=False,
+        pre_final_frames_builder=_pre_final_frames,
+        final_payload_builder=_final_payload_builder,
+        done_extra_builder=_done_extra,
+    ):
+        yield frame
 
 
 def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRouter:

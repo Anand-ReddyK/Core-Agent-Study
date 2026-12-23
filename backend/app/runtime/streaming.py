@@ -542,6 +542,8 @@ async def stream_graph_events(
     secrets: Iterable[str | None] = (),
     final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
     done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
+    pre_final_frames_builder: Callable[[Any], Iterable[tuple[str, dict[str, Any]]]] | None = None,
+    model_text_stream: bool = True,
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     turn_metadata: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
@@ -684,6 +686,8 @@ async def stream_graph_events(
             data = event.get("data") or {}
 
             if kind == "on_chat_model_stream":
+                if not model_text_stream:
+                    continue
                 chunk = data.get("chunk")
                 text_raw, think_raw = extract_chunk_deltas(chunk)
                 if text_raw or think_raw:
@@ -692,13 +696,14 @@ async def stream_graph_events(
                     yield frame
 
             elif kind == "on_chat_model_end":
-                if run_id not in streamed_run_ids:
-                    output = data.get("output")
-                    text_raw, think_raw = extract_chunk_deltas(output)
-                    for frame in _emit_normalized_deltas(text_raw, think_raw):
+                if model_text_stream:
+                    if run_id not in streamed_run_ids:
+                        output = data.get("output")
+                        text_raw, think_raw = extract_chunk_deltas(output)
+                        for frame in _emit_normalized_deltas(text_raw, think_raw):
+                            yield frame
+                    for frame in _flush_sanitizer():
                         yield frame
-                for frame in _flush_sanitizer():
-                    yield frame
 
             elif kind == "on_tool_start":
                 call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
@@ -1028,6 +1033,10 @@ async def stream_graph_events(
                 content_parts.append(trailing_text)
                 final_content = trailing_text
                 yield format_sse("token", {"text": trailing_text, **frame_scope})
+
+        if pre_final_frames_builder is not None:
+            for event_name, payload in pre_final_frames_builder(state_snapshot) or ():
+                yield format_sse(event_name, payload)
 
         verification_task: asyncio.Task[dict[str, Any] | None] | None = None
         verification_stage = (

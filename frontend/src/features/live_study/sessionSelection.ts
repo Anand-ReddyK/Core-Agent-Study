@@ -10,6 +10,13 @@ export function sameStudyTargets(a: string[] | undefined, b: string[] | undefine
   return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
+export function isLiveWorkspaceSession(session: SessionResponse): boolean {
+  return (
+    (session.mode === 'learn' || session.mode === 'revise') &&
+    (session.status === 'active' || session.status === 'paused')
+  )
+}
+
 export function findResumableLearnSession(
   sessions: SessionResponse[],
   subjectId: string,

@@ -1055,6 +1055,26 @@ def apply_read_provenance(
     return marked_sources, read_list
 
 
+def dedupe_read_sources(
+    read_sources: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deduplicate read provenance entries by source id/url while preserving order."""
+    deduped: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for item in read_sources:
+        if not isinstance(item, Mapping):
+            continue
+        key = str(
+            item.get("source_id") or item.get("id") or item.get("url") or ""
+        ).strip()
+        if key and key in seen_keys:
+            continue
+        if key:
+            seen_keys.add(key)
+        deduped.append(dict(item))
+    return deduped
+
+
 async def acquire_sources(
     *,
     db_path: Path,
@@ -1097,13 +1117,15 @@ async def acquire_sources(
     context_sections: list[str] = []
     read_sources: list[dict[str, Any]] = []
     search_errors: list[dict[str, Any]] = []
-    primary_ok = not use_web_search
-    search_attempted = bool(use_web_search)
+    # A keyed primary search only counts as successful when it actually ran and
+    # returned without a primary error. Skipped/fallback/local searches do not.
+    primary_ok = False
     search_provider: str | None = None
     used_fallback = False
 
     cleaned_query = (query or "").strip()
-    if use_web_search and cleaned_query:
+    search_attempted = bool(use_web_search and cleaned_query)
+    if search_attempted:
         call_id = f"search-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1361,9 +1383,10 @@ async def acquire_sources(
         and isinstance(item.get("url"), str)
         and str(item.get("url") or "").strip()
     }
-    # Successful keyed search or approved local material grounds AI creation.
-    # Registered/seed source fetches are still returned and researched, but do
-    # not by themselves satisfy the Builder gate when live search failed.
+    # ``grounding_ready`` tracks whether readable research material exists
+    # (including approved local/registered material for Research and factual
+    # edits). AI creation additionally requires ``search_primary_ok`` for the
+    # latest scope; fallback or local-only reads cannot satisfy that gate.
     grounding_ready = bool(mirrored_read_sources) and (primary_ok or local_read)
     result: dict[str, Any] = {
         "sources": marked_sources,

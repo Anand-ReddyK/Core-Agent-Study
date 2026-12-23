@@ -235,7 +235,26 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         _seed_provider(client)
         _seed_search(client)
         draft_id, final, events = _start_grounded_draft(client, model)
-        assert any(name == "interrupt" for name, _ in events)
+        names = [name for name, _ in events]
+        assert names[0] == "stage"
+        assert "token" in names
+        assert "interrupt" in names
+        assert names[-2:] == ["final", "done"]
+        token_text = "".join(data["text"] for name, data in events if name == "token")
+        assert token_text == final["assistant_message"]
+        assert all(
+            data.get("thread_id") == draft_id and data.get("draft_id") == draft_id
+            for name, data in events
+            if name == "token"
+        )
+        stage_frames = [data for name, data in events if name == "stage"]
+        assert all("stage" in frame and "thread_id" in frame for frame in stage_frames)
+        done = next(data for name, data in events if name == "done")
+        assert done["interrupted"] is True
+        assert done["aborted"] is False
+        assert done["draft_id"] == draft_id
+        assert isinstance(done["duration_ms"], int)
+        assert client.get("/api/sessions").json() == []
         assert final["thread_id"] == draft_id
         assert final["grounding_ready"] is True
         assert final["read_sources"][0]["excerpt"].startswith("Python implements")
@@ -699,6 +718,168 @@ def test_create_subject_revalidates_grounding_after_material_scope_change(
         assert refreshed.json()["grounding_ready"] is True
         created = client.post(f"/api/subject-drafts/{draft_id}/create")
         assert created.status_code == 201, created.text
+
+
+def test_local_only_research_keeps_draft_usable_but_blocks_ai_creation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "iterators.md"
+    doc_path.write_text(
+        "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
+        encoding="utf-8",
+    )
+    model = SequenceBuilderModel(responses=["I reviewed the approved local notes."])
+    app = _app_with_model(model)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        # No search provider key: local material grounds research reads only.
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": False,
+                "local_paths": [str(doc_path)],
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={
+                "message": "Use my local notes about iterators.",
+                "use_web_search": False,
+                "local_paths": [str(doc_path)],
+            },
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        assert final["grounding_ready"] is True
+        assert final["search_primary_ok"] is False
+        local_read = next(
+            r for r in final["read_sources"] if r.get("kind") == "local_document"
+        )
+        assert "iterator protocol" in local_read["excerpt"]
+        assert any(
+            src["id"] == "local-iterators" and src.get("read")
+            for src in final["draft"]["sources"]
+        )
+
+        # Topic/id edits do not change material scope; grounding stays readable.
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        doc["topics"] = [
+            {
+                "id": "python-prep.core",
+                "title": "Core Language",
+                "description": "Syntax and runtime fundamentals",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "python-prep.core.iterators",
+                        "title": "Iterators",
+                        "description": "Lazy iteration",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {"o1": "Explain iteration protocol"},
+                        "prerequisites": [],
+                        "source_ids": ["local-iterators"],
+                    }
+                ],
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["grounding_ready"] is True
+        assert patched.json()["search_primary_ok"] is False
+
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        assert "keyed web search" in blocked.json()["detail"].lower()
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+
+def test_failed_same_scope_refresh_preserves_keyed_search_evidence(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": True,
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Find official Python documentation."},
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        assert final["grounding_ready"] is True
+        assert final["search_primary_ok"] is True
+        original_read = final["read_sources"][0]
+        assert "iterator protocol" in original_read["excerpt"]
+
+        # Remove the search key and fail a same-scope refresh.
+        _seed_search(client, api_key=None)
+        refreshed = client.post(
+            f"/api/subject-drafts/{draft_id}/research",
+            json={"use_web_search": True},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["search_errors"][0]["code"] == "missing_key"
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        assert any(
+            r.get("source_id") == original_read["source_id"]
+            and "iterator protocol" in (r.get("excerpt") or "")
+            for r in state["read_sources"]
+        )
+
+        # Preserved same-scope keyed evidence still satisfies creation.
+        doc = json.loads(json.dumps(state["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        doc["topics"] = [
+            {
+                "id": "python-prep.core",
+                "title": "Core Language",
+                "description": "Syntax and runtime fundamentals",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "python-prep.core.iterators",
+                        "title": "Iterators",
+                        "description": "Lazy iteration",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {"o1": "Explain iteration protocol"},
+                        "prerequisites": [],
+                        "source_ids": [original_read["source_id"]],
+                    }
+                ],
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": state["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"
 
 
 def test_topic_proposal_conflicts_with_learner_subtopic_edit(

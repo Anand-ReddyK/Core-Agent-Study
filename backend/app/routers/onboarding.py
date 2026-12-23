@@ -75,6 +75,7 @@ def _stream_onboarding(
             "search_errors": list(values.get("search_errors") or []),
             "validation_errors": list(values.get("validation_errors") or []),
             "grounding_ready": bool(values.get("grounding_ready")),
+            "search_primary_ok": bool(values.get("search_primary_ok")),
             "read_sources": list(values.get("read_sources") or []),
             "provider_id": provider_id,
             "model_id": model_id,
@@ -249,5 +250,6 @@ async def get_onboarding_state(
         search_errors=list(values.get("search_errors") or []),
         validation_errors=list(values.get("validation_errors") or []),
         grounding_ready=bool(values.get("grounding_ready")),
+        search_primary_ok=bool(values.get("search_primary_ok")),
         read_sources=list(values.get("read_sources") or []),
     )

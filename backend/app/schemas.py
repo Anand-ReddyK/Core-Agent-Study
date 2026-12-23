@@ -798,6 +798,7 @@ class OnboardingStateResponse(BaseModel):
     search_errors: list[dict[str, Any]] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
     grounding_ready: bool = False
+    search_primary_ok: bool = False
     read_sources: list[dict[str, Any]] = Field(default_factory=list)
 
 

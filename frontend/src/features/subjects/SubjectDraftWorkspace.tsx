@@ -1125,7 +1125,8 @@ export function SubjectDraftWorkspace({
   }
 
   const messages = draft.messages ?? []
-  const hasGroundingBlock = !draft.grounding_ready && draft.status === 'draft' && !isEdit
+  const creationReady = Boolean(draft.grounding_ready && draft.search_primary_ok)
+  const hasGroundingBlock = !creationReady && draft.status === 'draft' && !isEdit
 
   return (
     <div className="space-y-4" data-testid="subject-draft-workspace">
@@ -1203,12 +1204,16 @@ export function SubjectDraftWorkspace({
           ) : (
             <span
               className={
-                draft.grounding_ready
+                creationReady
                   ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
                   : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
               }
             >
-              {draft.grounding_ready ? 'Grounded' : 'Needs sourced research'}
+              {creationReady
+                ? 'Grounded'
+                : draft.grounding_ready
+                  ? 'Needs keyed search'
+                  : 'Needs sourced research'}
             </span>
           )}
           <button
@@ -1694,8 +1699,10 @@ export function SubjectDraftWorkspace({
                   <div className="space-y-1">
                     <p className="font-semibold">Create Subject blocked: source grounding required</p>
                     <p className="text-warning-text-deep">
-                      AI creation requires a working search provider or approved local source material
-                      that was actually read. Your draft is preserved; fix search settings and retry
+                      AI creation requires a working keyed search provider and successfully read
+                      relevant source material. Approved local material can ground research and
+                      factual edits, but live search must succeed for the latest scope before
+                      creating the Subject. Your draft is preserved; fix search settings and retry
                       research before creating the Subject.
                     </p>
                     <div className="flex flex-wrap gap-2 pt-1">
@@ -1752,14 +1759,14 @@ export function SubjectDraftWorkspace({
                   </>
                 ) : (
                   <>
-                    {!draft.grounding_ready && (
+                    {!creationReady && (
                       <span className="text-[11px] text-warning-text-darker">
-                        Grounding required before creation
+                        Keyed search grounding required before creation
                       </span>
                     )}
                     <button
                       type="button"
-                      disabled={busy || !draft.grounding_ready || draft.status !== 'draft'}
+                      disabled={busy || !creationReady || draft.status !== 'draft'}
                       onClick={() => void onCreateSubject()}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
                     >

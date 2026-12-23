@@ -85,6 +85,9 @@ function normalizeDraftState(
     messages,
     conversation: messages,
     grounding_ready: Boolean(incoming.grounding_ready ?? previous?.grounding_ready ?? false),
+    search_primary_ok: Boolean(
+      incoming.search_primary_ok ?? previous?.search_primary_ok ?? false,
+    ),
     read_sources:
       (incoming.read_sources as SubjectDraftState['read_sources'] | undefined) ??
       previous?.read_sources ??

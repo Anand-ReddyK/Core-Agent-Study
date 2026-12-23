@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from app.features.subject_authoring.drafts import scope_signature
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
     import_subject_atomic,
@@ -27,7 +28,11 @@ from app.runtime._llm_json import (
     extract_text_content,
     slugify,
 )
-from app.runtime.acquisition import acquire_sources, apply_read_provenance
+from app.runtime.acquisition import (
+    acquire_sources,
+    apply_read_provenance,
+    dedupe_read_sources,
+)
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
@@ -105,6 +110,7 @@ class OnboardingState(TypedDict, total=False):
     brief_ready: bool
     search_primary_ok: bool
     grounding_ready: bool
+    research_scope_signature: str | None
     search_sources: list[dict[str, Any]]
     read_sources: list[dict[str, Any]]
     search_errors: list[dict[str, Any]]
@@ -176,6 +182,29 @@ def _build_search_query(prompt: str, goal: Any) -> str:
         parts.append(purpose)
     parts.append("official documentation syllabus reference")
     return " ".join(p for p in parts if p)[:240]
+
+
+def _onboarding_scope_signature(subject: Mapping[str, Any] | None, prompt: str) -> str:
+    """Canonical material-scope signature for legacy onboarding research."""
+    subject_dict = dict(subject or {})
+    return json.dumps(
+        {
+            "prompt": (prompt or "").strip(),
+            "scope": scope_signature({"subject": subject_dict}),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _scope_subject_from_state(state: Mapping[str, Any]) -> dict[str, Any]:
+    draft_subject = state.get("draft_subject")
+    subject = dict(draft_subject) if isinstance(draft_subject, Mapping) else {}
+    if not subject.get("goal") and state.get("goal") is not None:
+        goal = state.get("goal")
+        subject["goal"] = dict(goal) if isinstance(goal, Mapping) else {"purpose": str(goal)}
+    return subject
 
 
 def _merge_sources(
@@ -314,7 +343,8 @@ def build_onboarding_graph(
         return "research_sources"
 
     async def research_sources(state: OnboardingState) -> dict[str, Any]:
-        prompt_text = str(state.get("prompt") or "")
+        original_prompt = str(state.get("prompt") or "")
+        prompt_text = original_prompt
         goal_scope = state.get("goal")
         draft_subject = state.get("draft_subject")
         if isinstance(draft_subject, Mapping):
@@ -336,6 +366,12 @@ def build_onboarding_graph(
             else []
         )
         use_web = bool(state.get("use_web_search", False))
+        scope_sig = _onboarding_scope_signature(_scope_subject_from_state(state), original_prompt)
+        old_sig = state.get("research_scope_signature")
+        old_search_ok = bool(state.get("search_primary_ok"))
+        old_grounding_ready = bool(state.get("grounding_ready"))
+        old_read_sources = [dict(item) for item in (state.get("read_sources") or []) if isinstance(item, Mapping)]
+        same_scope = bool(old_sig) and old_sig == scope_sig
         await emit_stage(
             "research_sources",
             "Researching Grounded Sources",
@@ -356,13 +392,34 @@ def build_onboarding_graph(
             allowed_roots=allowed_roots,
             on_tool_activity=emit_tool_activity,
         )
-        marked_sources = acquired["sources"]
-        read_sources = acquired["read_sources"]
-        grounding_ready = bool(acquired["grounding_ready"])
+        new_read_sources = list(acquired["read_sources"])
+        new_search_ok = bool(acquired["search_primary_ok"])
+        new_grounding_ready = bool(acquired["grounding_ready"])
+        preserve_old_keyed = (
+            not new_search_ok
+            and same_scope
+            and old_search_ok
+            and (old_grounding_ready or bool(old_read_sources))
+        )
+        if preserve_old_keyed or (not new_read_sources and same_scope and old_read_sources):
+            read_sources = dedupe_read_sources([*old_read_sources, *new_read_sources])
+        else:
+            read_sources = dedupe_read_sources(new_read_sources)
+        marked_sources, read_sources = apply_read_provenance(
+            list(acquired["sources"]), read_sources
+        )
+        effective_search_ok = new_search_ok or (preserve_old_keyed and bool(read_sources))
+        grounding_ready = new_grounding_ready or (
+            same_scope and old_grounding_ready and bool(read_sources)
+        )
         detail = (
             f"Grounded with {len(read_sources)} read source(s)."
-            if grounding_ready
-            else "Source grounding incomplete; creation stays blocked until research succeeds."
+            if grounding_ready and effective_search_ok
+            else (
+                f"Read {len(read_sources)} source(s), but AI creation requires a successful keyed web search."
+                if grounding_ready
+                else "Source grounding incomplete; creation stays blocked until a keyed search succeeds."
+            )
         )
         await emit_stage(
             "research_sources",
@@ -374,8 +431,9 @@ def build_onboarding_graph(
             "search_sources": marked_sources,
             "read_sources": read_sources,
             "search_errors": acquired["search_errors"],
-            "search_primary_ok": acquired["search_primary_ok"],
+            "search_primary_ok": effective_search_ok,
             "grounding_ready": grounding_ready,
+            "research_scope_signature": scope_sig,
         }
         if seed_sources:
             result["draft_sources"] = marked_sources
@@ -463,6 +521,9 @@ def build_onboarding_graph(
             "validation_errors": validation_errors,
             "search_errors": list(state.get("search_errors") or []),
             "read_sources": read_sources,
+            "research_scope_signature": _onboarding_scope_signature(
+                norm_subject, str(state.get("prompt") or "")
+            ),
         }
 
     async def review_draft(state: OnboardingState) -> dict[str, Any]:
@@ -481,6 +542,7 @@ def build_onboarding_graph(
                 "search_errors": state.get("search_errors") or [],
                 "validation_errors": state.get("validation_errors") or [],
                 "grounding_ready": bool(state.get("grounding_ready")),
+                "search_primary_ok": bool(state.get("search_primary_ok")),
                 "read_sources": state.get("read_sources") or [],
             }
         )
@@ -562,7 +624,20 @@ def build_onboarding_graph(
         )
         all_errors = list(errors or [])
         read_sources = list(state.get("read_sources") or [])
-        if not bool(state.get("grounding_ready")) or not read_sources:
+        current_scope_sig = _onboarding_scope_signature(
+            norm_subject, str(state.get("prompt") or "")
+        )
+        stored_scope_sig = state.get("research_scope_signature")
+        if not isinstance(stored_scope_sig, str) or stored_scope_sig != current_scope_sig:
+            all_errors.append(
+                "Source research is stale for the current Subject scope; retry research before creating the Subject."
+            )
+        if not bool(state.get("search_primary_ok")):
+            all_errors.append(
+                "AI creation requires a successful keyed web search for the current Subject scope. "
+                "Configure a working search provider and retry source research before creating the Subject."
+            )
+        elif not bool(state.get("grounding_ready")) or not read_sources:
             all_errors.append(
                 "AI creation requires grounded source material. Configure a working search provider "
                 "and retry source research before creating the Subject."
@@ -589,6 +664,10 @@ def build_onboarding_graph(
         for sid, src in sources_by_id.items():
             url = str(src.get("url") or "").strip()
             actual_read[sid] = sid in read_by_id or (bool(url) and url in read_by_url)
+        if not any(actual_read.values()):
+            all_errors.append(
+                "Stored read provenance does not match any source in the current draft."
+            )
         cited_sources: set[str] = set()
         for topic in norm_topics:
             for sub in topic.get("subtopics") or []:
