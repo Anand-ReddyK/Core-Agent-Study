@@ -1167,6 +1167,20 @@ def test_build_chat_model_scopes_provider_affinity_headers() -> None:
     assert isinstance(cc_compaction, ChatOpenAI)
     assert cc_compaction.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
 
+    for suffix in (":verification", ":title", ":summary", ":visualize"):
+        background = build_chat_model(
+            _make_provider(
+                id="command-code-oai",
+                kind="openai_compatible",
+                base_url="https://api.commandcode.ai/provider/v1",
+                api_key="sk-cc-openai-1234",
+            ),
+            "gpt-4o",
+            session_id=f"sess-stable-1{suffix}",
+        )
+        assert isinstance(background, ChatOpenAI)
+        assert background.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
+
     cc_anthropic = build_chat_model(
         _make_provider(
             id="command-code-ant",

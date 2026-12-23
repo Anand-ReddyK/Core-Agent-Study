@@ -18,6 +18,7 @@ from app.domain.providers import (
     validate_usable_provider,
 )
 from app.errors import ApiProblem
+from app.runtime.role_suffix import strip_role_suffix
 
 _DEFAULT_ANTHROPIC_THINKING_BUDGET = 1024
 _DEFAULT_OPENAI_REASONING_EFFORT = "medium"
@@ -152,8 +153,7 @@ def _build_headers(
     session_id: str | None,
 ) -> dict[str, str]:
     headers = dict(provider.extra_headers)
-    if session_id and session_id.endswith(":compaction"):
-        session_id = session_id[: -len(":compaction")] or None
+    session_id = strip_role_suffix(session_id)
     if not session_id:
         return headers
     if session_id and _is_opencode_provider(provider, base_url) and provider.kind == "openai_compatible":

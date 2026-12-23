@@ -230,7 +230,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                 "goal": {"purpose": "Backend interviews", "urgency": "high", "target_depth": "deep"},
                 "milestones": [{"id": "basics", "label": "Basics", "default_level": 2.0}],
                 "cadence": {"frequency": "daily", "target_session_minutes": 45},
-                "use_web_search": False,
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -282,7 +282,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                         "order_index": 0,
                         "outcomes": {"o1": "Explain dunder methods"},
                         "prerequisites": [],
-                        "source_ids": ["PY-DOCS", "PY-TYPING"],
+                        "source_ids": ["PY-DOCS"],
                     },
                     {
                         "id": "python-prep.core.iterators",
@@ -306,7 +306,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
             },
         ]
 
-        resume_resp = client.post(
+        stale_resp = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": thread_id,
@@ -318,6 +318,37 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
                     "sources": edited_sources,
                 },
             },
+        )
+        assert stale_resp.status_code == 200, stale_resp.text
+        stale_intr = next(
+            data for name, data in _parse_sse(stale_resp.text) if name == "interrupt"
+        )
+        assert any(
+            "stale" in err.lower()
+            for err in stale_intr["payload"]["validation_errors"]
+        )
+        assert stale_intr["payload"]["subject"]["goal"]["purpose"] == (
+            "Senior backend systems interviews"
+        )
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        # Material scope changed, so refresh research before approving.
+        retry_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "retry_research"}},
+        )
+        assert retry_resp.status_code == 200, retry_resp.text
+        retry_events = _parse_sse(retry_resp.text)
+        refreshed = next(data for name, data in retry_events if name == "interrupt")
+        assert refreshed["payload"]["kind"] == "curriculum_onboarding_review"
+        assert refreshed["payload"]["search_primary_ok"] is True
+        assert refreshed["payload"]["subject"]["goal"]["purpose"] == (
+            "Senior backend systems interviews"
+        )
+
+        resume_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "approve"}},
         )
         assert resume_resp.status_code == 200, resume_resp.text
         resume_events = _parse_sse(resume_resp.text)
@@ -344,7 +375,7 @@ def test_onboarding_stream_review_edit_and_approve_persists_isolated_subject(
             "python-prep.core.iterators",
         ]
         assert subs[1]["prerequisites"] == ["python-prep.core.data-model"]
-        assert sorted(subs[0]["source_ids"]) == ["PY-DOCS", "PY-TYPING"]
+        assert subs[0]["source_ids"] == ["PY-DOCS"]
 
         # Verify isolation from existing subject
         existing_tree = client.get("/api/subjects/existing-db/curriculum").json()
@@ -372,6 +403,7 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
             "/api/onboarding/stream",
             json={
                 "prompt": "I want to learn Python for backend engineering.",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -489,6 +521,7 @@ def test_onboarding_cycle_and_invalid_dag_reinterrupt_without_partial_write(
                 "goal": "Test DAG validation",
                 "milestones": ["M1"],
                 "cadence": "weekly",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -587,6 +620,7 @@ def test_onboarding_duplicate_subject_id_reinterrupts_without_corrupting_existin
                 "goal": "Deep dive",
                 "milestones": ["Foundations"],
                 "cadence": "weekly",
+                "use_web_search": True,
                 "provider_id": "openai",
                 "model_id": "gpt-4o-mini",
             },
@@ -604,14 +638,32 @@ def test_onboarding_duplicate_subject_id_reinterrupts_without_corrupting_existin
         assert any("already exists" in err.lower() for err in retry_intr["payload"]["validation_errors"])
         assert client.get("/api/subjects/existing-db").json()["title"] == "Databases"
 
-        # Renaming ID to a unique slug succeeds
+        # Renaming ID/title is a scope change; refresh research before approving.
         renamed_subject = dict(retry_intr["payload"]["subject"], id="db-v2", title="Databases V2")
-        ok_resp = client.post(
+        stale_resp = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": thread_id,
                 "value": {"decision": "approve", "subject": renamed_subject},
             },
+        )
+        stale_intr = next(
+            data for name, data in _parse_sse(stale_resp.text) if name == "interrupt"
+        )
+        assert any(
+            "stale" in err.lower() for err in stale_intr["payload"]["validation_errors"]
+        )
+        retry_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "retry_research"}},
+        )
+        refreshed = next(
+            data for name, data in _parse_sse(retry_resp.text) if name == "interrupt"
+        )
+        assert refreshed["payload"]["subject"]["id"] == "db-v2"
+        ok_resp = client.post(
+            "/api/onboarding/resume",
+            json={"thread_id": thread_id, "value": {"decision": "approve"}},
         )
         final_data = next(data for name, data in _parse_sse(ok_resp.text) if name == "final")
         assert final_data["created_subject_id"] == "db-v2"
@@ -677,7 +729,7 @@ def test_builder_without_search_keeps_edits_and_blocks_create_until_retry(temp_d
         interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
         draft = interrupt["payload"]
         assert draft["grounding_ready"] is False
-        assert draft["search_errors"][0]["code"] == "missing_key"
+        assert draft["search_errors"] == []
         thread_id = interrupt["thread_id"]
         response = client.post("/api/onboarding/resume", json={
             "thread_id": thread_id, "value": {
@@ -711,7 +763,8 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
         "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
         encoding="utf-8",
     )
-    model = FakeOnboardingModel(response_text=_sample_draft_json())
+    local_draft = _sample_draft_json().replace("PY-DOCS", "local-iterators")
+    model = FakeOnboardingModel(response_text=local_draft)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.tavily.com":
@@ -725,7 +778,8 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
 
     with TestClient(app) as client:
         _seed_provider(client)
-        _seed_search(client)
+        # No search provider key: local material grounds research reads, but AI
+        # creation additionally requires a successful keyed web search.
         stream = client.post(
             "/api/onboarding/stream",
             json={
@@ -742,18 +796,25 @@ def test_builder_can_ground_in_approved_local_source_material(temp_db_paths: dic
         interrupt = next(data for name, data in _parse_sse(stream.text) if name == "interrupt")
         draft = interrupt["payload"]
         assert draft["grounding_ready"] is True
+        assert draft["search_primary_ok"] is False
         assert draft["search_errors"] == []
         local_read = next(r for r in draft["read_sources"] if r.get("kind") == "local_document")
         assert "iterator protocol" in local_read["excerpt"]
-        response = client.post(
+        denied = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": interrupt["thread_id"],
                 "value": {"decision": "approve"},
             },
         )
-        assert any(name == "final" for name, _ in _parse_sse(response.text))
-        assert client.get("/api/subjects/python-prep").status_code == 200
+        denied_events = _parse_sse(denied.text)
+        assert not any(name == "final" for name, _ in denied_events)
+        denied_intr = next(data for name, data in denied_events if name == "interrupt")
+        assert any(
+            "keyed web search" in err.lower()
+            for err in denied_intr["payload"]["validation_errors"]
+        )
+        assert client.get("/api/subjects/python-prep").status_code == 404
 
 
 def test_onboarding_web_search_errors_and_candidates(temp_db_paths: dict[str, Path]) -> None:

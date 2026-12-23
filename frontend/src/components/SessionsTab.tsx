@@ -7,11 +7,8 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
-  Square,
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
@@ -20,16 +17,15 @@ import type {
   KnowledgePackStatusItem,
   ReadinessResult,
   ResearchBatchContext,
-  SessionSummaryOut,
 } from '../api/runtimeTypes'
 import type {
-  LessonPageResponse,
   SessionResponse,
   SubjectResponse,
 } from '../api/types'
 import { formatDateTime, isEmptySession, splitCommaList, statusBadgeClass } from '../lib/format'
 import { navigate } from '../lib/router'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { isLiveWorkspaceSession } from '../features/live_study/sessionSelection'
 import { SessionHistoryPanel } from '../features/study_history/SessionHistoryPanel'
 import { PackMissingBanner } from './PackMissingBanner'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -124,8 +120,6 @@ export function SessionsTab({
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [closedSummary, setClosedSummary] = useState<SessionSummaryOut | null>(null)
-  const [closedLessonPages, setClosedLessonPages] = useState<LessonPageResponse[]>([])
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
   const [knowledgePackStatuses, setKnowledgePackStatuses] = useState<
     Record<string, KnowledgePackStatusItem>
@@ -155,9 +149,11 @@ export function SessionsTab({
 
   const selectedSession =
     visibleSessions.find((s) => s.id === selectedSessionId) ??
-    visibleSessions.find((s) => s.is_running || s.status === 'active' || s.status === 'paused') ??
+    visibleSessions.find((s) => s.status === 'closed') ??
+    visibleSessions.find((s) => !isLiveWorkspaceSession(s)) ??
     visibleSessions[0] ??
     null
+  const selectedIsHistoryOnly = selectedSession ? isLiveWorkspaceSession(selectedSession) : false
 
   const needsPackStatuses = mode === 'revise' || selectedSession?.mode === 'revise'
   useEffect(() => {
@@ -229,72 +225,10 @@ export function SessionsTab({
     }
   }
 
-  const handleAction = async (
-    sessionId: string,
-    action: 'pause' | 'resume' | 'close',
-  ) => {
-    setBusy(true)
-    setError(null)
-    setClosedSummary(null)
-    setClosedLessonPages([])
-    try {
-      if (action === 'pause') await api.sessions.pause(sessionId)
-      else if (action === 'resume') await api.sessions.resume(sessionId)
-      else {
-        const closed = await api.sessions.close(sessionId)
-        if (closed.session_summary) {
-          setClosedSummary(closed.session_summary)
-        }
-        if (closed.lesson_pages && closed.lesson_pages.length > 0) {
-          setClosedLessonPages(closed.lesson_pages)
-        }
-      }
-      await onRefresh()
-    } catch (err) {
-      setError(getErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div className="space-y-3">
       {error && (
         <FeedbackBanner tone="error" message={error} onDismiss={() => setError(null)} />
-      )}
-
-      {closedSummary && (
-        <FeedbackBanner
-          tone="success"
-          message={`Session closed — ${closedSummary.summary_text}`}
-          onDismiss={() => setClosedSummary(null)}
-        />
-      )}
-
-      {closedLessonPages.length > 0 && (
-        <FeedbackBanner
-          tone="info"
-          message={`Lesson Page generated for ${
-            closedLessonPages[0].subtopic_title || closedLessonPages[0].subtopic_id
-          }.`}
-          action={
-            <button
-              type="button"
-              onClick={() =>
-                navigate({
-                  view: 'subject',
-                  subjectId: subject.id,
-                  tab: 'lessons',
-                  subtopicId: closedLessonPages[0].subtopic_id,
-                })
-              }
-              className="rounded-md border border-info-line bg-surface px-2.5 py-1 text-xs font-medium text-info-text-strong hover:bg-info-soft"
-            >
-              View Lesson Page
-            </button>
-          }
-          onDismiss={() => setClosedLessonPages([])}
-        />
       )}
 
       {staleReviseTargets.length > 0 && (
@@ -514,39 +448,22 @@ export function SessionsTab({
                         </div>
                       </button>
 
-                      {/* Compact Session Controls */}
+                      {/* Active sessions continue in the dedicated workspace */}
                       {session.status !== 'closed' && (
                         <div className="mt-1.5 flex items-center justify-end gap-1.5 pl-[48px]">
-                          {session.status === 'active' && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleAction(session.id, 'pause')}
-                              className="inline-flex items-center gap-1 rounded-md border border-warning-line bg-surface px-2 py-0.5 text-[11px] font-medium text-warning-text-deep hover:bg-warning-soft disabled:opacity-50"
-                            >
-                              <Pause className="h-3 w-3" />
-                              Pause
-                            </button>
-                          )}
-                          {session.status === 'paused' && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleAction(session.id, 'resume')}
-                              className="inline-flex items-center gap-1 rounded-md border border-success-line bg-surface px-2 py-0.5 text-[11px] font-medium text-success-text-deep hover:bg-success-soft disabled:opacity-50"
-                            >
-                              <Play className="h-3 w-3" />
-                              Resume
-                            </button>
-                          )}
                           <button
                             type="button"
-                            disabled={busy}
-                            onClick={() => void handleAction(session.id, 'close')}
-                            className="inline-flex items-center gap-1 rounded-md border border-danger-line bg-surface px-2 py-0.5 text-[11px] font-medium text-danger-text-deep hover:bg-danger-soft disabled:opacity-50"
+                            data-testid={`open-live-workspace-${session.id}`}
+                            onClick={() =>
+                              navigate({
+                                view: 'live',
+                                subjectId: subject.id,
+                                sessionId: session.id,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-primary-line bg-surface px-2 py-0.5 text-[11px] font-medium text-primary-strong hover:bg-primary-soft"
                           >
-                            <Square className="h-3 w-3" />
-                            Close
+                            Open live workspace
                           </button>
                         </div>
                       )}
@@ -564,18 +481,39 @@ export function SessionsTab({
             <>
               <SessionHistoryPanel
                 session={selectedSession}
-                summary={
-                  closedSummary?.session_id === selectedSession.id
-                    ? closedSummary
-                    : undefined
-                }
                 refreshKey={`${selectedSession.updated_at}-${selectedSession.status}`}
               />
+              {selectedIsHistoryOnly && (
+                <div
+                  data-testid="sessions-live-workspace-link"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-primary-soft/40 px-4 py-2.5 text-xs text-primary-darker"
+                >
+                  <span>
+                    Live {selectedSession.mode} sessions continue in the dedicated study workspace.
+                    This history view is read-only.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate({
+                        view: 'live',
+                        subjectId: subject.id,
+                        sessionId: selectedSession.id,
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-[11px] font-medium text-on-accent hover:bg-primary-solid-hover"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Open live workspace
+                  </button>
+                </div>
+              )}
               <div className="flex min-h-[420px] flex-1 flex-col">
                 <SessionChatView
                   key={selectedSession.id}
                   session={selectedSession}
                   fullHeight
+                  readOnly={selectedIsHistoryOnly}
                   headerLeading={
                     !sidebarOpen ? (
                       <button

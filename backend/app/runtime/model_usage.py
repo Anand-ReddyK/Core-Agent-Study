@@ -14,14 +14,7 @@ from langchain_core.callbacks import AsyncCallbackHandler
 
 from app.db import connect_db, utc_now_iso
 from app.features.live_study.diagnostics import capture_opening_learn_prompt
-
-USAGE_ROLE_SUFFIXES: tuple[tuple[str, str, str], ...] = (
-    (":verification", "verifier", "background"),
-    (":summary", "summary", "background"),
-    (":visualize", "visualize", "background"),
-    (":title", "title", "background"),
-    (":compaction", "compaction", "background"),
-)
+from app.runtime.role_suffix import USAGE_ROLE_SUFFIXES, strip_role_suffix
 
 
 @dataclass(frozen=True)
@@ -362,12 +355,13 @@ def normalize_streamed_usage(
 
 def _classify_session(session_id: str | None) -> tuple[str | None, str, str]:
     raw = (session_id or "").strip()
-    for suffix, role, kind in USAGE_ROLE_SUFFIXES:
-        if raw.endswith(suffix):
-            base = raw[: -len(suffix)].strip()
-            return base or None, role, kind
     if not raw:
         return None, "tutor", "foreground"
+    base = strip_role_suffix(raw)
+    if base != raw:
+        for suffix, role, kind in USAGE_ROLE_SUFFIXES:
+            if raw.endswith(suffix):
+                return base, role, kind
     if raw.startswith("onboarding-"):
         return raw, "onboarding", "foreground"
     if raw == "coach-board" or raw.startswith("coach-"):

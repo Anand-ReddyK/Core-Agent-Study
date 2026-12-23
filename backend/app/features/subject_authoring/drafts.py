@@ -32,12 +32,13 @@ from app.features.subject_authoring.subject_import import (
     normalize_onboarding_draft,
     validate_onboarding_draft,
 )
-from app.features.subject_authoring.subjects import (
+from app.routers.subjects import (
     _build_subject_response,
     _compute_stats_map,
 )
 from app.schemas import StudyCadence, SubjectGoal
 from app.runtime._llm_json import slugify
+from app.runtime.acquisition import dedupe_read_sources
 
 _DEFAULT_MILESTONES: list[dict[str, Any]] = [
     {
@@ -62,7 +63,70 @@ _DEFAULT_MILESTONES: list[dict[str, Any]] = [
 
 _SOURCE_META_KEYS = ("read", "local_path", "snippet", "kind", "provenance")
 _SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description", "subject.id"})
+_MATERIAL_SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description"})
 _DEPENDENT_SECTIONS = frozenset({"milestones", "cadence", "topic", "subtopic", "sources"})
+
+
+def scope_signature(draft: Mapping[str, Any]) -> str:
+    """Canonical material-scope signature used to validate research freshness."""
+    subject = draft.get("subject") or {}
+    goal = subject.get("goal") or {}
+    scope = {
+        "title": subject.get("title") or "",
+        "description": subject.get("description") or "",
+        "purpose": goal.get("purpose") or "",
+        "target_depth": goal.get("target_depth") or "",
+    }
+    return _canonical_json(scope)
+
+
+def _is_material_draft_change(changed_keys: set[str]) -> bool:
+    return any(
+        key in _MATERIAL_SCOPE_KEYS or key == "sources" or key.startswith("sources.")
+        for key in changed_keys
+    )
+
+
+def _research_after_draft_change(
+    research: Mapping[str, Any],
+    changed_keys: set[str],
+) -> dict[str, Any]:
+    updated = dict(research)
+    if _is_material_draft_change(changed_keys):
+        updated["grounding_ready"] = False
+        updated["search_primary_ok"] = False
+    return updated
+
+
+def _read_provenance_maps(
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    by_url: dict[str, dict[str, Any]] = {}
+    for item in read_sources or []:
+        if not isinstance(item, Mapping):
+            continue
+        entry = dict(item)
+        sid = str(item.get("source_id") or item.get("id") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if sid:
+            by_id[sid] = entry
+        if url:
+            by_url[url] = entry
+    return by_id, by_url
+
+
+def _read_record_for_source(
+    source: Mapping[str, Any],
+    by_id: Mapping[str, Mapping[str, Any]],
+    by_url: Mapping[str, Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    sid = str(source.get("id") or "").strip()
+    url = str(source.get("url") or "").strip()
+    record = by_id.get(sid) if sid else None
+    if record is None and url:
+        record = by_url.get(url)
+    return record
 
 
 def empty_draft_document() -> dict[str, Any]:
@@ -161,6 +225,7 @@ def _normalize_topic(raw: Mapping[str, Any], idx: int, subject_id: str) -> dict[
                 "prerequisites": [
                     str(x).strip() for x in (sub.get("prerequisites") or []) if str(x).strip()
                 ],
+                **({"archived": bool(sub.get("archived"))} if "archived" in sub else {}),
             }
         )
     return {
@@ -229,22 +294,14 @@ def _merge_draft_sources(
                 by_id[str(entry["id"])] = len(result) - 1
             if entry.get("url"):
                 by_url[str(entry["url"])] = len(result) - 1
-    if read_sources:
-        read_ids = {
-            str(item.get("source_id") or item.get("id")).strip()
-            for item in read_sources
-            if str(item.get("source_id") or item.get("id") or "").strip()
-        }
-        read_urls = {
-            str(item.get("url")).strip()
-            for item in read_sources
-            if isinstance(item.get("url"), str) and item.get("url").strip()
-        }
+    if read_sources is not None:
+        read_by_id, read_by_url = _read_provenance_maps(read_sources)
         for src in result:
             sid = str(src.get("id") or "").strip()
             url = str(src.get("url") or "").strip()
-            if (sid and sid in read_ids) or (url and url in read_urls):
-                src["read"] = True
+            src["read"] = bool(
+                (sid and sid in read_by_id) or (url and url in read_by_url)
+            )
     return result
 
 
@@ -284,16 +341,24 @@ def _proposal_keys(
         keys = {f"sources.{sid}" for sid in ids}
         return keys or {"sources"}
     if section == "topic":
-        ids = set()
-        if target_id:
-            ids.add(str(target_id))
-        if isinstance(value, Mapping) and value.get("id"):
-            ids.add(str(value["id"]))
+        topic_ids = set()
+        subtopic_ids: set[str] = set()
+        items: list[Any] = []
+        if isinstance(value, Mapping):
+            items = value.get("topics") if isinstance(value.get("topics"), list) else [value]
         elif isinstance(value, list):
-            for item in value:
-                if isinstance(item, Mapping) and item.get("id"):
-                    ids.add(str(item["id"]))
-        keys = {f"topics.{tid}" for tid in ids}
+            items = value
+        for item in items:
+            if isinstance(item, Mapping):
+                if item.get("id"):
+                    topic_ids.add(str(item["id"]))
+                for sub in item.get("subtopics") or []:
+                    if isinstance(sub, Mapping) and sub.get("id"):
+                        subtopic_ids.add(str(sub["id"]))
+        if target_id:
+            topic_ids.add(str(target_id))
+        keys = {f"topics.{tid}" for tid in topic_ids}
+        keys.update(f"subtopics.{sid}" for sid in subtopic_ids)
         return keys or {"topics"}
     if section == "subtopic":
         ids = set()
@@ -355,13 +420,7 @@ def _snapshot_for_keys(doc: dict[str, Any], keys: set[str]) -> dict[str, Any]:
                 (t for t in doc.get("topics") or [] if str(t.get("id")) == tid),
                 None,
             )
-            snapshot[key] = (
-                {
-                    k: v for k, v in topic.items() if k != "subtopics"
-                }
-                if isinstance(topic, dict)
-                else None
-            )
+            snapshot[key] = topic if isinstance(topic, dict) else None
         elif key == "subtopics":
             snapshot[key] = [
                 sub
@@ -519,6 +578,12 @@ def apply_section_value(
         incoming_topics = value if isinstance(value, list) else [value]
         if isinstance(value, Mapping) and isinstance(value.get("topics"), list):
             incoming_topics = value["topics"]
+        if len(incoming_topics) > 1:
+            raise ApiProblem(
+                400,
+                "CURRICULUM_PROPOSAL_TOO_LARGE",
+                "Curriculum proposals must add or update one Topic at a time.",
+            )
         for raw_topic in incoming_topics:
             if not isinstance(raw_topic, Mapping):
                 continue
@@ -537,7 +602,21 @@ def apply_section_value(
                 existing = updated["topics"][existing_idx]
                 merged_raw = {**existing, **raw_copy}
                 if "subtopics" in raw_copy:
-                    merged_raw["subtopics"] = raw_copy["subtopics"]
+                    proposed_subs = list(raw_copy["subtopics"] or [])
+                    proposed_ids = {
+                        str(sub.get("id") or "").strip()
+                        for sub in proposed_subs
+                        if isinstance(sub, Mapping)
+                    }
+                    # Keep archived historical subtopics separate from active proposals.
+                    for archived_sub in existing.get("subtopics") or []:
+                        if (
+                            isinstance(archived_sub, Mapping)
+                            and archived_sub.get("archived")
+                            and str(archived_sub.get("id") or "").strip() not in proposed_ids
+                        ):
+                            proposed_subs.append(dict(archived_sub))
+                    merged_raw["subtopics"] = proposed_subs
                 else:
                     merged_raw["subtopics"] = existing.get("subtopics") or []
                 if "order_index" not in raw_copy:
@@ -554,6 +633,12 @@ def apply_section_value(
         updated["topics"].sort(key=lambda t: (t.get("order_index", 0), str(t.get("id") or "")))
     elif section == "subtopic":
         incoming_subs = value if isinstance(value, list) else [value]
+        if len(incoming_subs) > 1:
+            raise ApiProblem(
+                400,
+                "CURRICULUM_PROPOSAL_TOO_LARGE",
+                "Curriculum proposals must add or update one Subtopic at a time.",
+            )
         for raw_sub in incoming_subs:
             if not isinstance(raw_sub, Mapping):
                 continue
@@ -734,6 +819,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     read_sources = list(research.get("read_sources") or [])
     search_errors = list(research.get("search_errors") or [])
     grounding_ready = bool(research.get("grounding_ready"))
+    search_primary_ok = bool(research.get("search_primary_ok"))
     edit_meta = research.get("edit") if isinstance(research.get("edit"), Mapping) else None
     is_edit = bool(edit_meta) or row["status"] in {"editing", "applied"}
     state: dict[str, Any] = {
@@ -753,6 +839,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "conversation": messages,
         "research": research,
         "grounding_ready": grounding_ready,
+        "search_primary_ok": search_primary_ok,
         "read_sources": read_sources,
         "search_sources": list(research.get("search_sources") or []),
         "search_errors": search_errors,
@@ -765,25 +852,17 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "created_subject_at": row["created_subject_at"],
     }
     if is_edit:
-        meta = edit_meta or {}
-        base_doc = meta.get("base_document")
-        diff: dict[str, Any] = {"changes": [], "has_changes": False, "counts": {}}
-        if isinstance(base_doc, Mapping):
-            from app.features.subject_authoring.edits import compute_edit_diff
+        from app.features.subject_authoring.edits import load_edit_state_projection
 
-            with closing(connect_db(db_path)) as diff_con:
-                diff = compute_edit_diff(dict(base_doc), doc, con=diff_con)
         state.update(
-            {
-                "mode": "edit",
-                "edit_id": row["id"],
-                "subject_id": str(meta.get("subject_id") or row["created_subject_id"] or ""),
-                "base_draft": base_doc,
-                "base_fingerprint": meta.get("base_fingerprint"),
-                "diff": diff,
-                "has_changes": bool(diff.get("has_changes")),
-                "can_apply": row["status"] == "editing" and bool(diff.get("has_changes")),
-            }
+            load_edit_state_projection(
+                db_path,
+                draft_id=row["id"],
+                status=row["status"],
+                doc=doc,
+                edit_meta=edit_meta or {},
+                created_subject_id=row["created_subject_id"],
+            )
         )
     else:
         state.update(
@@ -994,21 +1073,37 @@ def _mark_dependents_for_review(
     rows = con.execute(
         """
         SELECT * FROM subject_draft_proposals
-        WHERE draft_id = ? AND status = 'accepted'
+        WHERE draft_id = ? AND status IN ('accepted', 'pending')
         """,
         (draft_id,),
     ).fetchall()
     for row in rows:
         if row["section"] not in _DEPENDENT_SECTIONS:
             continue
-        con.execute(
-            """
-            UPDATE subject_draft_proposals
-            SET needs_review = 1, review_reason = ?
-            WHERE id = ?
-            """,
-            (reason, row["id"]),
-        )
+        if row["status"] == "pending":
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET status = 'stale', stale_reason = ?, resolved_at = ?,
+                    needs_review = 1, review_reason = ?
+                WHERE id = ?
+                """,
+                (
+                    "Subject goal or scope changed; regenerate this dependent proposal against the latest scope.",
+                    ts,
+                    reason,
+                    row["id"],
+                ),
+            )
+        else:
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET needs_review = 1, review_reason = ?
+                WHERE id = ?
+                """,
+                (reason, row["id"]),
+            )
 
 
 def apply_draft_patch(
@@ -1080,14 +1175,18 @@ def apply_draft_patch(
                 state = load_draft_state(db_path, draft_id)
                 assert state is not None
                 return state
+            old_research = load_json(row["research_json"], {})
+            if not isinstance(old_research, dict):
+                old_research = {}
+            updated_research = _research_after_draft_change(old_research, changed_keys)
             new_revision = current_revision + 1
             con.execute(
                 """
                 UPDATE subject_drafts
-                SET draft_json = ?, revision = ?, updated_at = ?
+                SET draft_json = ?, research_json = ?, revision = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (dump_json(new_doc), new_revision, ts, draft_id),
+                (dump_json(new_doc), dump_json(updated_research), new_revision, ts, draft_id),
             )
             _mark_overlapping_pending(
                 con,
@@ -1120,27 +1219,74 @@ def apply_research_result(
                 old_research = {}
             new_doc = json.loads(json.dumps(old_doc))
             discovered = list(result.get("search_sources") or [])
-            read_sources = list(result.get("read_sources") or [])
+            new_read_sources = list(result.get("read_sources") or [])
+            old_read_sources = list(old_research.get("read_sources") or [])
+            old_sig = old_research.get("scope_signature")
+            result_sig = result.get("scope_signature")
+            same_scope_as_old = old_sig is not None and old_sig == result_sig
+            result_search_ok = bool(result.get("search_primary_ok"))
+            old_search_ok = bool(old_research.get("search_primary_ok"))
+            old_grounding_ready = bool(old_research.get("grounding_ready"))
+            result_grounding_ready = bool(result.get("grounding_ready"))
+
+            # Preserve previously successful keyed-search evidence for the same
+            # scope when a refresh fails (or only finds local/registered reads).
+            preserve_old_keyed = (
+                not result_search_ok
+                and same_scope_as_old
+                and old_search_ok
+                and (old_grounding_ready or bool(old_read_sources))
+            )
+            if result_grounding_ready and not preserve_old_keyed:
+                merged_read_sources = dedupe_read_sources(new_read_sources)
+            elif new_read_sources:
+                # Merge failed/partial refreshes with earlier read provenance.
+                merged_read_sources = dedupe_read_sources(
+                    [*old_read_sources, *new_read_sources]
+                )
+            else:
+                # A failed refresh must not erase earlier read provenance.
+                merged_read_sources = dedupe_read_sources(old_read_sources)
+
+            effective_search_ok = result_search_ok or (
+                preserve_old_keyed and bool(merged_read_sources)
+            )
+            if result_grounding_ready:
+                effective_grounded = True
+            elif new_read_sources and same_scope_as_old and old_grounding_ready:
+                effective_grounded = True
+            elif (
+                not new_read_sources
+                and old_grounding_ready
+                and same_scope_as_old
+                and bool(merged_read_sources)
+            ):
+                effective_grounded = True
+            elif preserve_old_keyed and old_grounding_ready and bool(merged_read_sources):
+                effective_grounded = True
+            else:
+                effective_grounded = False
+
             new_doc["sources"] = _merge_draft_sources(
                 new_doc.get("sources") or [],
                 discovered,
-                read_sources=read_sources,
+                read_sources=merged_read_sources,
             )
             new_doc = _canonicalize_doc(
                 new_doc, previous_sources=old_doc.get("sources") or []
             )
             new_doc["sources"] = _merge_draft_sources(
-                new_doc.get("sources") or [], [], read_sources=read_sources
+                new_doc.get("sources") or [], [], read_sources=merged_read_sources
             )
             changed_keys = _diff_draft_keys(old_doc, new_doc)
             research_payload = {
                 **old_research,
                 **dict(result),
-                "read_sources": read_sources,
+                "read_sources": merged_read_sources,
                 "search_sources": new_doc["sources"],
                 "search_errors": list(result.get("search_errors") or []),
-                "search_primary_ok": bool(result.get("search_primary_ok")),
-                "grounding_ready": bool(result.get("grounding_ready")),
+                "search_primary_ok": bool(effective_search_ok),
+                "grounding_ready": bool(effective_grounded),
                 "fetched_at": ts,
             }
             new_revision = int(row["revision"]) + (1 if changed_keys else 0)
@@ -1442,14 +1588,38 @@ def resolve_proposal(
                     produced_state = True
                 else:
                     old_doc = _load_draft_document(draft_row)
+                    stored_user_value = proposal.get("user_value")
+                    if has_value and value is not None:
+                        accepted_value = value
+                        user_edited = True
+                    elif stored_user_value is not None:
+                        accepted_value = stored_user_value
+                        user_edited = True
+                    else:
+                        accepted_value = proposal["value"]
+                        user_edited = False
                     keys = _proposal_keys(
+                        proposal["section"],
+                        accepted_value,
+                        field_key=proposal["field_key"],
+                        topic_id=proposal["topic_id"],
+                    )
+                    original_keys = _proposal_keys(
                         proposal["section"],
                         proposal["value"],
                         field_key=proposal["field_key"],
                         topic_id=proposal["topic_id"],
                     )
-                    base_snapshot = load_json(proposal_row["base_value_json"], None)
-                    current_snapshot = _snapshot_for_keys(old_doc, keys)
+                    check_keys = keys | original_keys
+                    raw_base_snapshot = load_json(proposal_row["base_value_json"], {})
+                    base_snapshot = (
+                        dict(raw_base_snapshot)
+                        if isinstance(raw_base_snapshot, Mapping)
+                        else {}
+                    )
+                    for key in check_keys:
+                        base_snapshot.setdefault(key, None)
+                    current_snapshot = _snapshot_for_keys(old_doc, check_keys)
                     stale_accept = proposal["base_revision"] < current_revision and _canonical_json(
                         base_snapshot
                     ) != _canonical_json(current_snapshot)
@@ -1467,16 +1637,6 @@ def resolve_proposal(
                             ),
                         )
                     else:
-                        stored_user_value = proposal.get("user_value")
-                        if has_value and value is not None:
-                            accepted_value = value
-                            user_edited = True
-                        elif stored_user_value is not None:
-                            accepted_value = stored_user_value
-                            user_edited = True
-                        else:
-                            accepted_value = proposal["value"]
-                            user_edited = False
                         target_id = None
                         if proposal["section"] in {"topic", "subtopic"} and proposal["field_key"]:
                             prefix = "topics." if proposal["section"] == "topic" else "subtopics."
@@ -1489,14 +1649,26 @@ def resolve_proposal(
                             topic_id=proposal["topic_id"],
                             target_id=target_id,
                         )
+                        old_research = load_json(draft_row["research_json"], {})
+                        if not isinstance(old_research, dict):
+                            old_research = {}
+                        updated_research = _research_after_draft_change(
+                            old_research, changed_keys
+                        )
                         new_revision = current_revision + 1
                         con.execute(
                             """
                             UPDATE subject_drafts
-                            SET draft_json = ?, revision = ?, updated_at = ?
+                            SET draft_json = ?, research_json = ?, revision = ?, updated_at = ?
                             WHERE id = ?
                             """,
-                            (dump_json(new_doc), new_revision, ts, draft_id),
+                            (
+                                dump_json(new_doc),
+                                dump_json(updated_research),
+                                new_revision,
+                                ts,
+                                draft_id,
+                            ),
                         )
                         con.execute(
                             """
@@ -1516,7 +1688,7 @@ def resolve_proposal(
                         _mark_overlapping_pending(
                             con,
                             draft_id,
-                            keys,
+                            check_keys,
                             ts,
                             reason="A related proposal was accepted; review the latest draft or regenerate.",
                             exclude_id=proposal_id,
@@ -1544,11 +1716,7 @@ def build_creation_handoff(
     ts = now_iso or utc_now_iso()
     draft = state.get("draft") or {}
     subject = draft.get("subject") or {}
-    read_sources = {
-        str(item.get("source_id") or item.get("id") or "").strip(): item
-        for item in (state.get("read_sources") or [])
-        if isinstance(item, Mapping) and str(item.get("source_id") or item.get("id") or "").strip()
-    }
+    read_by_id, read_by_url = _read_provenance_maps(state.get("read_sources") or [])
     draft_sources = {
         str(item.get("id") or "").strip(): item
         for item in (draft.get("sources") or [])
@@ -1566,15 +1734,17 @@ def build_creation_handoff(
             sid_str = str(sid).strip()
             if not sid_str:
                 continue
-            src = draft_sources.get(sid_str) or read_sources.get(sid_str)
+            src = draft_sources.get(sid_str) or read_by_id.get(sid_str)
             if not src:
                 continue
-            read_info = read_sources.get(sid_str)
+            read_info = _read_record_for_source(src, read_by_id, read_by_url)
+            if read_info is None:
+                read_info = read_by_id.get(sid_str)
             entry: dict[str, Any] = {
                 "id": sid_str,
                 "title": src.get("title") or (read_info or {}).get("title") or sid_str,
                 "url": src.get("url") or (read_info or {}).get("url"),
-                "read": bool(src.get("read") or read_info),
+                "read": bool(read_info),
             }
             excerpt = (read_info or {}).get("excerpt")
             if isinstance(excerpt, str) and excerpt.strip():
@@ -1594,6 +1764,22 @@ def build_creation_handoff(
         if proposal.get("needs_review"):
             item["needs_review"] = True
         accepted.append(item)
+
+    handoff_sources: list[dict[str, Any]] = []
+    for src in draft.get("sources") or []:
+        if not isinstance(src, Mapping):
+            continue
+        read_info = _read_record_for_source(src, read_by_id, read_by_url)
+        handoff_sources.append(
+            {
+                "id": src.get("id"),
+                "title": src.get("title"),
+                "url": src.get("url"),
+                "read": bool(read_info),
+                "authority_type": src.get("authority_type"),
+                "evidence_quality": src.get("evidence_quality"),
+            }
+        )
     return {
         "draft_id": state.get("draft_id") or state.get("id"),
         "subject_id": created_subject_id,
@@ -1623,18 +1809,7 @@ def build_creation_handoff(
             if isinstance(topic, Mapping)
         ],
         "accepted_recommendations": accepted,
-        "sources": [
-            {
-                "id": src.get("id"),
-                "title": src.get("title"),
-                "url": src.get("url"),
-                "read": bool(src.get("read")),
-                "authority_type": src.get("authority_type"),
-                "evidence_quality": src.get("evidence_quality"),
-            }
-            for src in (draft.get("sources") or [])
-            if isinstance(src, Mapping)
-        ],
+        "sources": handoff_sources,
     }
 
 
@@ -1646,6 +1821,90 @@ def _subject_response_for_id(con: sqlite3.Connection, subject_id: str, now_iso: 
     from app.schemas import SubjectStats
 
     return _build_subject_response(row, stats or SubjectStats())
+
+
+def _creation_grounding_errors(
+    con: sqlite3.Connection,
+    draft_id: str,
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+) -> list[str]:
+    errors: list[str] = []
+    stored_sig = research.get("scope_signature")
+    current_sig = scope_signature(doc)
+    if not isinstance(stored_sig, str) or stored_sig != current_sig:
+        errors.append("Source grounding is stale for the current Subject scope; rerun research.")
+    if not bool(research.get("grounding_ready")):
+        errors.append(
+            "Source grounding is not ready; rerun research with a working keyed search "
+            "provider and successfully read source material."
+        )
+    if not bool(research.get("search_primary_ok")):
+        errors.append(
+            "AI creation requires a successful keyed web search for the current Subject scope; "
+            "configure a search provider in Settings and rerun research."
+        )
+    read_sources = research.get("read_sources")
+    if not isinstance(read_sources, list) or not read_sources:
+        errors.append("No successfully read source material is stored.")
+        return errors
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    sources = [src for src in (doc.get("sources") or []) if isinstance(src, Mapping)]
+    actual_by_id: dict[str, bool] = {}
+    for src in sources:
+        sid = str(src.get("id") or "").strip()
+        record = _read_record_for_source(src, read_by_id, read_by_url)
+        actual = record is not None
+        if sid:
+            actual_by_id[sid] = actual
+        if bool(src.get("read")) and not actual:
+            errors.append(
+                f"Source '{sid or src.get('url') or '?'}' is marked read without matching read provenance."
+            )
+    if not any(actual_by_id.values()):
+        errors.append("Stored read provenance does not match any source in the current draft.")
+
+    cited: set[str] = set()
+    for topic in doc.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if not isinstance(sub, Mapping):
+                continue
+            for sid in sub.get("source_ids") or []:
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+    for row in con.execute(
+        "SELECT source_ids_json FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted'",
+        (draft_id,),
+    ).fetchall():
+        raw_ids = load_json(row["source_ids_json"], [])
+        if isinstance(raw_ids, list):
+            for sid in raw_ids:
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+    for sid in sorted(cited):
+        if sid not in actual_by_id:
+            errors.append(f"Cited source '{sid}' is not present in the draft sources.")
+        elif not actual_by_id[sid]:
+            errors.append(f"Cited source '{sid}' has not been successfully read.")
+    return errors
+
+
+def save_handoff(
+    db_path: Path,
+    draft_id: str,
+    handoff: Mapping[str, Any],
+    now_iso: str | None = None,
+) -> None:
+    """Persist a generated handoff without affecting an already committed creation."""
+    ts = now_iso or utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                "UPDATE subject_drafts SET handoff_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(dict(handoff)), ts, draft_id),
+            )
 
 
 def create_subject_from_draft(
@@ -1708,13 +1967,13 @@ def create_subject_from_draft(
                     "DRAFT_VALIDATION_ERROR",
                     "; ".join(errors or ["Invalid Subject Draft."]),
                 )
-            read_sources = research.get("read_sources") or []
-            if not bool(research.get("grounding_ready")) or not read_sources:
+            grounding_errors = _creation_grounding_errors(con, draft_id, doc, research)
+            if grounding_errors:
                 raise ApiProblem(
                     409,
                     "GROUNDING_REQUIRED",
-                    "Create Subject requires grounded source material. Configure a working search provider "
-                    "or approved local source and retry research before creating the Subject.",
+                    "Create Subject requires grounded source material for the current draft: "
+                    + "; ".join(grounding_errors),
                 )
             try:
                 created_id = import_subject_tx(con, import_req, now_iso=ts)
@@ -1749,13 +2008,9 @@ def create_subject_from_draft(
         handoff_error = str(exc) or "Handoff generation failed."
     else:
         try:
-            with closing(connect_db(db_path)) as con:
-                with con:
-                    con.execute(
-                        "UPDATE subject_drafts SET handoff_json = ?, updated_at = ? WHERE id = ?",
-                        (dump_json(handoff), ts, draft_id),
-                    )
+            save_handoff(db_path, draft_id, handoff, ts)
         except Exception as exc:  # pragma: no cover - defensive failure path
+            handoff = None
             handoff_error = str(exc) or "Handoff could not be saved."
     state = load_draft_state(db_path, draft_id)
     assert state is not None

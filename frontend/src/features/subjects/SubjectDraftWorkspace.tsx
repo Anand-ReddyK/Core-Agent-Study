@@ -25,7 +25,11 @@ import type {
   SubjectEditDiffChange,
   StageEvent,
 } from '../../api/runtimeTypes'
-import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
+import {
+  DEFAULT_STUDY_CADENCE,
+  defaultStudyCadence,
+  normalizeStudyCadence,
+} from './subjectCadence'
 import { safeHttpUrl, splitCommaList } from '../../lib/format'
 import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { SearchErrorBanner } from '../../components/SearchErrorBanner'
@@ -106,6 +110,7 @@ function formatProposalPreview(section: string, value: unknown): string {
     return [
       cadence.frequency ? `${cadence.frequency}` : null,
       cadence.target_session_minutes ? `${cadence.target_session_minutes} min` : null,
+      cadence.sessions_per_week ? `${cadence.sessions_per_week}x/week` : null,
       cadence.days_between_nudges ? `nudge every ${cadence.days_between_nudges}d` : null,
     ]
       .filter(Boolean)
@@ -235,7 +240,7 @@ function ProposalValueEditor({
   if (section === 'cadence') {
     const cadence = (value && typeof value === 'object' ? (value as AnyRecord) : {}) as AnyRecord
     return (
-      <div className="grid gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <label className="block text-xs">
           <span className="font-medium text-ink-secondary">Frequency</span>
           <input
@@ -251,8 +256,20 @@ function ProposalValueEditor({
           <input
             type="number"
             aria-label="Proposed Session Minutes"
-            value={Number(cadence.target_session_minutes ?? 30)}
+            value={Number(cadence.target_session_minutes ?? DEFAULT_STUDY_CADENCE.target_session_minutes)}
             onChange={(e) => updateObject({ target_session_minutes: Number(e.target.value) })}
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
+          />
+        </label>
+        <label className="block text-xs">
+          <span className="font-medium text-ink-secondary">Sessions per week</span>
+          <input
+            type="number"
+            min={1}
+            max={28}
+            aria-label="Proposed Sessions Per Week"
+            value={Number(cadence.sessions_per_week ?? DEFAULT_STUDY_CADENCE.sessions_per_week)}
+            onChange={(e) => updateObject({ sessions_per_week: Number(e.target.value) })}
             className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
           />
         </label>
@@ -261,7 +278,7 @@ function ProposalValueEditor({
           <input
             type="number"
             aria-label="Proposed Nudge After (days)"
-            value={Number(cadence.days_between_nudges ?? 7)}
+            value={Number(cadence.days_between_nudges ?? DEFAULT_STUDY_CADENCE.days_between_nudges)}
             onChange={(e) => updateObject({ days_between_nudges: Number(e.target.value) })}
             className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
           />
@@ -313,8 +330,8 @@ function ProposalValueEditor({
     return (
       <div className="space-y-2">
         {milestones.map((m, idx) => (
-          <div key={`${proposal.id}-ms-${idx}`} className="grid gap-2 rounded-md border border-line bg-surface p-2 sm:grid-cols-2">
-            <label className="block text-xs">
+          <div key={`${proposal.id}-ms-${idx}`} className="flex flex-wrap items-end gap-2 rounded-md border border-line bg-surface p-2">
+            <label className="block min-w-[140px] flex-1 text-xs">
               <span className="font-medium text-ink-secondary">Milestone label</span>
               <input
                 type="text"
@@ -329,7 +346,7 @@ function ProposalValueEditor({
                 className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2 py-1 text-sm"
               />
             </label>
-            <label className="block text-xs">
+            <label className="block min-w-[140px] flex-1 text-xs">
               <span className="font-medium text-ink-secondary">Milestone description</span>
               <input
                 type="text"
@@ -344,8 +361,34 @@ function ProposalValueEditor({
                 className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2 py-1 text-sm"
               />
             </label>
+            <button
+              type="button"
+              aria-label={`Remove proposed milestone ${idx + 1}`}
+              onClick={() => onChange(milestones.filter((_, i) => i !== idx))}
+              className="rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
           </div>
         ))}
+        <button
+          type="button"
+          onClick={() =>
+            onChange([
+              ...milestones,
+              {
+                id: `milestone-${milestones.length + 1}`,
+                label: '',
+                description: '',
+                default_level: 2.0,
+              },
+            ])
+          }
+          className="inline-flex items-center gap-1 rounded-md border border-dashed border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Add proposed milestone
+        </button>
       </div>
     )
   }
@@ -1048,6 +1091,19 @@ export function SubjectDraftWorkspace({
     onUpdateDraft(next)
   }
 
+  const removeMilestone = (idx: number) => {
+    const next = cloneDoc(localDoc)
+    const currentSubject = (next.subject ?? {}) as AnyRecord
+    const current = Array.isArray(currentSubject.milestones)
+      ? (currentSubject.milestones as AnyRecord[])
+      : []
+    next.subject = {
+      ...currentSubject,
+      milestones: current.filter((_, i) => i !== idx),
+    } as any
+    onUpdateDraft(next)
+  }
+
   const updateTopics = (nextTopics: OnboardingTopicDraft[]) => {
     const next = cloneDoc(localDoc)
     next.topics = nextTopics
@@ -1069,7 +1125,8 @@ export function SubjectDraftWorkspace({
   }
 
   const messages = draft.messages ?? []
-  const hasGroundingBlock = !draft.grounding_ready && draft.status === 'draft' && !isEdit
+  const creationReady = Boolean(draft.grounding_ready && draft.search_primary_ok)
+  const hasGroundingBlock = !creationReady && draft.status === 'draft' && !isEdit
 
   return (
     <div className="space-y-4" data-testid="subject-draft-workspace">
@@ -1147,12 +1204,16 @@ export function SubjectDraftWorkspace({
           ) : (
             <span
               className={
-                draft.grounding_ready
+                creationReady
                   ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
                   : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
               }
             >
-              {draft.grounding_ready ? 'Grounded' : 'Needs sourced research'}
+              {creationReady
+                ? 'Grounded'
+                : draft.grounding_ready
+                  ? 'Needs keyed search'
+                  : 'Needs sourced research'}
             </span>
           )}
           <button
@@ -1321,13 +1382,13 @@ export function SubjectDraftWorkspace({
               <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
                 Study Cadence
               </legend>
-              <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                 <label className="block text-xs">
                   <span className="font-medium text-ink-secondary">Frequency</span>
                   <input
                     type="text"
                     aria-label="Draft Study Cadence Frequency"
-                    value={String(cadence.frequency ?? 'weekly')}
+                    value={String(cadence.frequency ?? DEFAULT_STUDY_CADENCE.frequency)}
                     onChange={(e) => updateCadence({ frequency: e.target.value })}
                     onBlur={onFlushEdits}
                     className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
@@ -1340,9 +1401,34 @@ export function SubjectDraftWorkspace({
                     min={5}
                     max={240}
                     aria-label="Draft Session Minutes"
-                    value={Number(cadence.target_session_minutes ?? 30)}
+                    value={Number(
+                      cadence.target_session_minutes ?? DEFAULT_STUDY_CADENCE.target_session_minutes,
+                    )}
                     onChange={(e) =>
-                      updateCadence({ target_session_minutes: Number(e.target.value) || 30 })
+                      updateCadence({
+                        target_session_minutes:
+                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.target_session_minutes,
+                      })
+                    }
+                    onBlur={onFlushEdits}
+                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-medium text-ink-secondary">Sessions per week</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={28}
+                    aria-label="Draft Sessions Per Week"
+                    value={Number(
+                      cadence.sessions_per_week ?? DEFAULT_STUDY_CADENCE.sessions_per_week,
+                    )}
+                    onChange={(e) =>
+                      updateCadence({
+                        sessions_per_week:
+                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.sessions_per_week,
+                      })
                     }
                     onBlur={onFlushEdits}
                     className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
@@ -1355,9 +1441,14 @@ export function SubjectDraftWorkspace({
                     min={1}
                     max={90}
                     aria-label="Draft Nudge After (days)"
-                    value={Number(cadence.days_between_nudges ?? 7)}
+                    value={Number(
+                      cadence.days_between_nudges ?? DEFAULT_STUDY_CADENCE.days_between_nudges,
+                    )}
                     onChange={(e) =>
-                      updateCadence({ days_between_nudges: Number(e.target.value) || 7 })
+                      updateCadence({
+                        days_between_nudges:
+                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.days_between_nudges,
+                      })
                     }
                     onBlur={onFlushEdits}
                     className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
@@ -1373,7 +1464,7 @@ export function SubjectDraftWorkspace({
               </legend>
               {milestones.map((m, idx) => (
                 <div key={`${m.id ?? 'ms'}-${idx}`} className="space-y-2 rounded-lg border border-line bg-surface p-2.5">
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
                     <label className="block text-xs">
                       <span className="font-medium text-ink-muted">Label</span>
                       <input
@@ -1396,6 +1487,14 @@ export function SubjectDraftWorkspace({
                         className="mt-1 w-full rounded border border-line-strong px-2 py-1 text-xs"
                       />
                     </label>
+                    <button
+                      type="button"
+                      aria-label={`Remove milestone ${idx + 1}`}
+                      onClick={() => removeMilestone(idx)}
+                      className="self-end rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1428,24 +1527,6 @@ export function SubjectDraftWorkspace({
                   <Plus className="h-3.5 w-3.5" />
                   Add Milestone
                 </button>
-                {milestones.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label={`Remove milestone ${milestones.length}`}
-                    onClick={() => {
-                      const next = cloneDoc(localDoc)
-                      const currentSubject = (next.subject ?? {}) as AnyRecord
-                      next.subject = {
-                        ...currentSubject,
-                        milestones: milestones.slice(0, -1),
-                      } as any
-                      onUpdateDraft(next)
-                    }}
-                    className="rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
               </div>
             </fieldset>
 
@@ -1618,8 +1699,10 @@ export function SubjectDraftWorkspace({
                   <div className="space-y-1">
                     <p className="font-semibold">Create Subject blocked: source grounding required</p>
                     <p className="text-warning-text-deep">
-                      AI creation requires a working search provider or approved local source material
-                      that was actually read. Your draft is preserved; fix search settings and retry
+                      AI creation requires a working keyed search provider and successfully read
+                      relevant source material. Approved local material can ground research and
+                      factual edits, but live search must succeed for the latest scope before
+                      creating the Subject. Your draft is preserved; fix search settings and retry
                       research before creating the Subject.
                     </p>
                     <div className="flex flex-wrap gap-2 pt-1">
@@ -1676,14 +1759,14 @@ export function SubjectDraftWorkspace({
                   </>
                 ) : (
                   <>
-                    {!draft.grounding_ready && (
+                    {!creationReady && (
                       <span className="text-[11px] text-warning-text-darker">
-                        Grounding required before creation
+                        Keyed search grounding required before creation
                       </span>
                     )}
                     <button
                       type="button"
-                      disabled={busy || !draft.grounding_ready || draft.status !== 'draft'}
+                      disabled={busy || !creationReady || draft.status !== 'draft'}
                       onClick={() => void onCreateSubject()}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
                     >

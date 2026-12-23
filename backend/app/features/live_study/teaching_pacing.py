@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from app.domain.application_policy import load_section_policy
 from app.policy import DEFAULT_RESPONSE_POLICY
 
 CONTINUATION_MARKER = "[[continue]]"
 
 
-def response_budget_words() -> tuple[int, int, int]:
-    ordinary = DEFAULT_RESPONSE_POLICY.get("ordinary_answer") or {}
-    worked = DEFAULT_RESPONSE_POLICY.get("worked_example") or {}
+def response_budget_words(db_path: Path | None = None) -> tuple[int, int, int]:
+    policy = (
+        load_section_policy(db_path, "response")
+        if db_path is not None
+        else DEFAULT_RESPONSE_POLICY
+    )
+    ordinary = policy.get("ordinary_answer") or {}
+    worked = policy.get("worked_example") or {}
     return (
         int(ordinary.get("min_words", 150)),
         int(ordinary.get("max_words", 250)),
@@ -17,8 +25,8 @@ def response_budget_words() -> tuple[int, int, int]:
     )
 
 
-def teaching_pacing_prompt() -> str:
-    min_words, max_words, worked_max = response_budget_words()
+def teaching_pacing_prompt(db_path: Path | None = None) -> str:
+    min_words, max_words, worked_max = response_budget_words(db_path)
     return (
         "## Compact Teaching Plan and Chunk Pacing\n"
         "- Keep a compact teaching plan with meaningful breakpoints (for example: core mechanism, "

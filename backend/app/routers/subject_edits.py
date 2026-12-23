@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +11,9 @@ from fastapi.responses import StreamingResponse
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.features.subject_authoring.builder import research_builder_sources
-from app.features.subject_authoring.draft_routes import (
+from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
-    _stream_draft_research,
     _stream_draft_turn,
 )
 from app.features.subject_authoring.drafts import (
@@ -30,12 +28,10 @@ from app.features.subject_authoring.edits import (
     list_edit_states,
 )
 from app.routers.common import (
-    ensure_subject_exists,
     get_allowed_doc_roots,
     get_db_path,
     resolve_provider_and_model,
 )
-from app.db import connect_db
 from app.schemas import (
     SubjectDraftCreateSubjectRequest,
     SubjectDraftProposalResolveRequest,
@@ -137,46 +133,6 @@ async def stream_new_subject_edit(
     )
 
 
-@router.get("/api/subjects/{subject_id}/edits")
-def list_subject_edits_for_subject(
-    subject_id: str,
-    status: str | None = None,
-    db_path: Path = Depends(get_db_path),
-) -> list[dict[str, Any]]:
-    with closing(connect_db(db_path)) as con:
-        ensure_subject_exists(con, subject_id)
-    return list_edit_states(db_path, subject_id=subject_id, status=status)
-
-
-@router.post("/api/subjects/{subject_id}/edits", status_code=201)
-def create_subject_edit_for_subject(
-    subject_id: str,
-    body: SubjectEditCreateRequest | None = None,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    payload = body or SubjectEditCreateRequest()
-    return create_edit_draft(
-        db_path,
-        subject_id,
-        provider_id=payload.provider_id,
-        model_id=payload.model_id,
-        local_paths=payload.local_paths,
-        use_web_search=payload.use_web_search,
-        prompt=payload.initial_prompt,
-    )
-
-
-@router.post("/api/subjects/{subject_id}/edits/stream")
-async def stream_subject_edit_for_subject(
-    subject_id: str,
-    body: SubjectEditStreamRequest,
-    request: Request,
-    db_path: Path = Depends(get_db_path),
-) -> StreamingResponse:
-    scoped = body.model_copy(update={"subject_id": subject_id})
-    return await stream_new_subject_edit(scoped, request, db_path)
-
-
 @router.get("/api/subject-edits/{edit_id}")
 def get_subject_edit(
     edit_id: str,
@@ -238,26 +194,6 @@ async def stream_subject_edit_message(
     )
 
 
-@router.post("/api/subject-edits/{edit_id}/turn")
-async def stream_subject_edit_turn_alias(
-    edit_id: str,
-    body: SubjectEditStreamRequest,
-    request: Request,
-    db_path: Path = Depends(get_db_path),
-) -> StreamingResponse:
-    return await stream_subject_edit_message(edit_id, body, request, db_path)
-
-
-@router.post("/api/subject-edits/{edit_id}/stream")
-async def stream_subject_edit_existing_alias(
-    edit_id: str,
-    body: SubjectEditStreamRequest,
-    request: Request,
-    db_path: Path = Depends(get_db_path),
-) -> StreamingResponse:
-    return await stream_subject_edit_message(edit_id, body, request, db_path)
-
-
 @router.post("/api/subject-edits/{edit_id}/research")
 async def research_subject_edit(
     edit_id: str,
@@ -300,22 +236,6 @@ async def research_subject_edit(
         allowed_roots=get_allowed_doc_roots(request) or None,
     )
     return apply_research_result(db_path, edit_id, result)
-
-
-@router.post("/api/subject-edits/{edit_id}/research/stream")
-async def research_subject_edit_stream(
-    edit_id: str,
-    body: SubjectDraftResearchRequest | None,
-    request: Request,
-    db_path: Path = Depends(get_db_path),
-) -> StreamingResponse:
-    payload = body or SubjectDraftResearchRequest()
-    _require_edit_state(db_path, edit_id)
-    return StreamingResponse(
-        _stream_draft_research(request, db_path, edit_id, payload),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
-    )
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept")
@@ -374,27 +294,6 @@ def edit_subject_edit_proposal(
         expected_revision=body.expected_rev,
         value=value,
         has_value=True,
-    )
-
-
-@router.patch("/api/subject-edits/{edit_id}/proposals/{proposal_id}")
-def patch_subject_edit_proposal(
-    edit_id: str,
-    proposal_id: str,
-    body: SubjectDraftProposalResolveRequest,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    _require_edit_state(db_path, edit_id)
-    decision = (body.decision or ("accept" if body.resolved_value()[1] else "edit")).strip().lower()
-    value, has_value = body.resolved_value()
-    return resolve_proposal(
-        db_path,
-        edit_id,
-        proposal_id,
-        decision=decision,
-        expected_revision=body.expected_rev,
-        value=value,
-        has_value=has_value and decision not in {"decline", "reject"},
     )
 
 

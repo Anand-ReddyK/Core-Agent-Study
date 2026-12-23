@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from app.features.subject_authoring.drafts import scope_signature
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
     import_subject_atomic,
@@ -28,10 +29,9 @@ from app.runtime._llm_json import (
     slugify,
 )
 from app.runtime.acquisition import (
-    AcquisitionError,
-    fetch_url_markdown,
-    read_local_document,
-    web_search,
+    acquire_sources,
+    apply_read_provenance,
+    dedupe_read_sources,
 )
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.streaming import emit_stage, emit_tool_activity
@@ -42,7 +42,7 @@ _EXCERPT_CHAR_LIMIT = 4_000
 _QUESTION_MAP: dict[str, str] = {
     "goal": "What is your Subject Goal (why are you learning this, urgency, and target depth)?",
     "milestones": "What Mastery Milestones define success for this Subject?",
-    "cadence": "What Study Cadence fits your schedule (frequency and session length)?",
+    "cadence": "What Study Cadence fits your schedule (frequency, session length, and sessions per week)?",
 }
 
 _SYSTEM_PROMPT = """You are the AI Curriculum Builder for a personal CS & skills study workbench.
@@ -53,7 +53,7 @@ Draft an isolated Subject curriculum as a single JSON object (no prose outside J
     "title": "Human Title",
     "description": "Concise scope summary",
     "goal": {"purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null},
-    "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__},
+    "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "sessions_per_week": __SESSIONS_PER_WEEK__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__},
     "milestones": [{"id": "slug", "label": "Label", "description": "...", "default_level": 2.0}]
   },
   "sources": [
@@ -87,6 +87,9 @@ Rules:
     "__TARGET_SESSION_MINUTES__",
     str(DEFAULT_STUDY_CADENCE["target_session_minutes"]),
 ).replace(
+    "__SESSIONS_PER_WEEK__",
+    str(DEFAULT_STUDY_CADENCE["sessions_per_week"]),
+).replace(
     "__DAYS_BETWEEN_NUDGES__",
     str(DEFAULT_STUDY_CADENCE["days_between_nudges"]),
 )
@@ -107,6 +110,7 @@ class OnboardingState(TypedDict, total=False):
     brief_ready: bool
     search_primary_ok: bool
     grounding_ready: bool
+    research_scope_signature: str | None
     search_sources: list[dict[str, Any]]
     read_sources: list[dict[str, Any]]
     search_errors: list[dict[str, Any]]
@@ -167,11 +171,6 @@ def _missing_brief_fields(goal: Any, milestones: Any, cadence: Any) -> list[str]
     return missing
 
 
-def _source_slug(title: str, idx: int) -> str:
-    cleaned = slugify(title, str(idx + 1), max_len=32).upper()
-    return f"WEB-{cleaned}"
-
-
 def _build_search_query(prompt: str, goal: Any) -> str:
     purpose = ""
     if isinstance(goal, str):
@@ -183,6 +182,29 @@ def _build_search_query(prompt: str, goal: Any) -> str:
         parts.append(purpose)
     parts.append("official documentation syllabus reference")
     return " ".join(p for p in parts if p)[:240]
+
+
+def _onboarding_scope_signature(subject: Mapping[str, Any] | None, prompt: str) -> str:
+    """Canonical material-scope signature for legacy onboarding research."""
+    subject_dict = dict(subject or {})
+    return json.dumps(
+        {
+            "prompt": (prompt or "").strip(),
+            "scope": scope_signature({"subject": subject_dict}),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _scope_subject_from_state(state: Mapping[str, Any]) -> dict[str, Any]:
+    draft_subject = state.get("draft_subject")
+    subject = dict(draft_subject) if isinstance(draft_subject, Mapping) else {}
+    if not subject.get("goal") and state.get("goal") is not None:
+        goal = state.get("goal")
+        subject["goal"] = dict(goal) if isinstance(goal, Mapping) else {"purpose": str(goal)}
+    return subject
 
 
 def _merge_sources(
@@ -203,61 +225,6 @@ def _merge_sources(
         if url:
             seen_urls.add(url)
     return merged
-
-def _mark_source_read_flags(
-    sources: list[dict[str, Any]],
-    read_sources: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    read_ids = {
-        str(item.get("source_id") or item.get("id")).strip()
-        for item in read_sources
-        if str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    read_urls = {
-        str(item.get("url")).strip()
-        for item in read_sources
-        if isinstance(item.get("url"), str) and item.get("url").strip()
-    }
-    marked: list[dict[str, Any]] = []
-    for source in sources:
-        entry = dict(source)
-        sid = str(entry.get("id") or "").strip()
-        url = str(entry.get("url") or "").strip()
-        entry["read"] = bool((sid and sid in read_ids) or (url and url in read_urls))
-        marked.append(entry)
-    return marked
-
-
-def _append_read_source_for_source_urls(
-    sources: list[dict[str, Any]],
-    read_sources: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Mirror read provenance onto source IDs whose URL matches a read page."""
-    by_url = {
-        str(item.get("url")).strip(): item
-        for item in read_sources
-        if isinstance(item.get("url"), str) and item.get("url").strip()
-    }
-    result = [dict(item) for item in read_sources]
-    seen_ids = {
-        str(item.get("source_id") or item.get("id")).strip()
-        for item in result
-        if str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    for source in sources:
-        url = str(source.get("url") or "").strip()
-        sid = str(source.get("id") or "").strip()
-        read_entry = by_url.get(url)
-        if not read_entry or not sid or sid in seen_ids:
-            continue
-        mirrored = dict(read_entry)
-        mirrored["id"] = sid
-        mirrored["source_id"] = sid
-        mirrored["title"] = source.get("title") or read_entry.get("title") or sid
-        result.append(mirrored)
-        seen_ids.add(sid)
-    return result
-
 
 def _apply_brief_defaults(
     subject_raw: dict[str, Any],
@@ -376,7 +343,8 @@ def build_onboarding_graph(
         return "research_sources"
 
     async def research_sources(state: OnboardingState) -> dict[str, Any]:
-        prompt_text = str(state.get("prompt") or "")
+        original_prompt = str(state.get("prompt") or "")
+        prompt_text = original_prompt
         goal_scope = state.get("goal")
         draft_subject = state.get("draft_subject")
         if isinstance(draft_subject, Mapping):
@@ -391,201 +359,67 @@ def build_onboarding_graph(
             if isinstance(draft_subject.get("goal"), Mapping):
                 goal_scope = draft_subject.get("goal")
         query = _build_search_query(prompt_text, goal_scope)
-        search_errors: list[dict[str, Any]] = []
-        discovered: list[dict[str, Any]] = []
-        read_sources: list[dict[str, Any]] = []
-        primary_ok = False
+        existing_draft_sources = state.get("draft_sources")
+        seed_sources = (
+            [src for src in existing_draft_sources if isinstance(src, Mapping)]
+            if isinstance(existing_draft_sources, list)
+            else []
+        )
+        use_web = bool(state.get("use_web_search", False))
+        scope_sig = _onboarding_scope_signature(_scope_subject_from_state(state), original_prompt)
+        old_sig = state.get("research_scope_signature")
+        old_search_ok = bool(state.get("search_primary_ok"))
+        old_grounding_ready = bool(state.get("grounding_ready"))
+        old_read_sources = [dict(item) for item in (state.get("read_sources") or []) if isinstance(item, Mapping)]
+        same_scope = bool(old_sig) and old_sig == scope_sig
         await emit_stage(
             "research_sources",
             "Researching Grounded Sources",
             "running",
-            f"Searching for '{query[:80]}'...",
+            f"Searching for '{query[:80]}'..." if use_web else "Reading local source material...",
         )
-        call_id = f"search-{uuid.uuid4().hex[:8]}"
-        await emit_tool_activity(
-            phase="start",
-            call_id=call_id,
-            name="search_web",
-            input_data={"query": query, "max_results": 5},
+        acquired = await acquire_sources(
+            db_path=db_path,
+            query=query,
+            use_web_search=use_web,
+            local_paths=state.get("local_paths") or [],
+            seed_sources=seed_sources,
+            source_id_prefix="WEB-",
+            max_search_results=5,
+            max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
+            excerpt_chars=_EXCERPT_CHAR_LIMIT,
+            http_transport=http_transport,
+            allowed_roots=allowed_roots,
+            on_tool_activity=emit_tool_activity,
         )
-        try:
-            outcome = await web_search(
-                query,
-                db_path=db_path,
-                max_results=5,
-                http_transport=http_transport,
-            )
-            primary_error = outcome.get("primary_error")
-            primary_ok = not bool(primary_error)
-            if primary_error:
-                search_errors.append(primary_error)
-            raw_results = outcome.get("results") or []
-            seen_ids: set[str] = set()
-            for idx, item in enumerate(raw_results):
-                url = str(item.get("url") or "").strip()
-                title = str(item.get("title") or url).strip()
-                if not url or not url.startswith(("http://", "https://")):
-                    continue
-                sid = _source_slug(title, idx)
-                if sid in seen_ids:
-                    sid = f"{sid}-{idx + 1}"
-                seen_ids.add(sid)
-                discovered.append(
-                    {
-                        "id": sid,
-                        "title": title,
-                        "url": url,
-                        "authority_type": "reference",
-                        "evidence_quality": "reference",
-                        "status": "draft",
-                        "read": False,
-                    }
-                )
-            await emit_tool_activity(
-                phase="end",
-                call_id=call_id,
-                name="search_web",
-                output_data={
-                    "provider": outcome.get("provider"),
-                    "used_fallback": bool(outcome.get("used_fallback")),
-                    "result_count": len(raw_results),
-                    "primary_error": primary_error,
-                },
-                status="ok",
-            )
-        except AcquisitionError as exc:
-            err_dict = exc.to_dict()
-            search_errors.append(err_dict)
-            await emit_tool_activity(
-                phase="end",
-                call_id=call_id,
-                name="search_web",
-                output_data=err_dict,
-                status="error",
-            )
-
-        for raw_path in state.get("local_paths") or []:
-            local_call_id = f"local-{uuid.uuid4().hex[:8]}"
-            await emit_tool_activity(
-                phase="start",
-                call_id=local_call_id,
-                name="read_local_doc",
-                input_data={"path": raw_path},
-            )
-            try:
-                doc = read_local_document(raw_path, allowed_roots=allowed_roots)
-                local_src_id = f"local-{slugify(Path(doc['path']).stem, 'doc')}"
-                discovered.append(
-                    {
-                        "id": local_src_id,
-                        "title": doc["title"],
-                        "url": None,
-                        "local_path": doc["path"],
-                        "authority_type": "reference",
-                        "evidence_quality": "reference",
-                        "status": "draft",
-                        "read": True,
-                    }
-                )
-                if doc["text"].strip():
-                    read_sources.append(
-                        {
-                            "id": local_src_id,
-                            "source_id": local_src_id,
-                            "title": doc["title"],
-                            "url": None,
-                            "local_path": doc["path"],
-                            "kind": "local_document",
-                            "excerpt": doc["text"][:_EXCERPT_CHAR_LIMIT],
-                        }
-                    )
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=local_call_id,
-                    name="read_local_doc",
-                    output_data={
-                        "source_id": local_src_id,
-                        "title": doc["title"],
-                        "chars": len(doc["text"]),
-                    },
-                    status="ok",
-                )
-            except AcquisitionError as exc:
-                err_dict = exc.to_dict()
-                search_errors.append(err_dict)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=local_call_id,
-                    name="read_local_doc",
-                    output_data=err_dict,
-                    status="error",
-                )
-
-        fetch_pairs = [
-            (str(src["url"]), str(src["id"]))
-            for src in discovered
-            if isinstance(src.get("url"), str) and src["url"].startswith(("http://", "https://"))
-        ][:_MAX_BUILDER_FETCH_URLS]
-        for url, source_id in fetch_pairs:
-            fetch_call_id = f"fetch-{uuid.uuid4().hex[:8]}"
-            await emit_tool_activity(
-                phase="start",
-                call_id=fetch_call_id,
-                name="fetch_url",
-                input_data={"url": url},
-            )
-            try:
-                page = await fetch_url_markdown(
-                    url,
-                    http_transport=http_transport,
-                    max_chars=_EXCERPT_CHAR_LIMIT,
-                )
-                excerpt = str(page.get("markdown") or "")[:_EXCERPT_CHAR_LIMIT]
-                if excerpt.strip():
-                    for src in discovered:
-                        if src.get("id") == source_id:
-                            src["read"] = True
-                    read_sources.append(
-                        {
-                            "id": source_id,
-                            "source_id": source_id,
-                            "title": page.get("title") or url,
-                            "url": page.get("url") or url,
-                            "kind": "web_page",
-                            "excerpt": excerpt,
-                        }
-                    )
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=fetch_call_id,
-                    name="fetch_url",
-                    output_data={
-                        "url": page.get("url") or url,
-                        "title": page.get("title") or "",
-                        "chars": len(page.get("markdown") or ""),
-                        "truncated": bool(page.get("truncated")),
-                    },
-                    status="ok",
-                )
-            except AcquisitionError as exc:
-                err_dict = exc.to_dict()
-                err_dict["provider"] = err_dict.get("provider") or "fetch"
-                err_dict["settings_url"] = None
-                search_errors.append(err_dict)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=fetch_call_id,
-                    name="fetch_url",
-                    output_data=err_dict,
-                    status="error",
-                )
-
-        grounding_ready = bool(primary_ok and read_sources)
-        marked_sources = _mark_source_read_flags(discovered, read_sources)
+        new_read_sources = list(acquired["read_sources"])
+        new_search_ok = bool(acquired["search_primary_ok"])
+        new_grounding_ready = bool(acquired["grounding_ready"])
+        preserve_old_keyed = (
+            not new_search_ok
+            and same_scope
+            and old_search_ok
+            and (old_grounding_ready or bool(old_read_sources))
+        )
+        if preserve_old_keyed or (not new_read_sources and same_scope and old_read_sources):
+            read_sources = dedupe_read_sources([*old_read_sources, *new_read_sources])
+        else:
+            read_sources = dedupe_read_sources(new_read_sources)
+        marked_sources, read_sources = apply_read_provenance(
+            list(acquired["sources"]), read_sources
+        )
+        effective_search_ok = new_search_ok or (preserve_old_keyed and bool(read_sources))
+        grounding_ready = new_grounding_ready or (
+            same_scope and old_grounding_ready and bool(read_sources)
+        )
         detail = (
             f"Grounded with {len(read_sources)} read source(s)."
-            if grounding_ready
-            else "Source grounding incomplete; creation stays blocked until research succeeds."
+            if grounding_ready and effective_search_ok
+            else (
+                f"Read {len(read_sources)} source(s), but AI creation requires a successful keyed web search."
+                if grounding_ready
+                else "Source grounding incomplete; creation stays blocked until a keyed search succeeds."
+            )
         )
         await emit_stage(
             "research_sources",
@@ -596,16 +430,13 @@ def build_onboarding_graph(
         result: dict[str, Any] = {
             "search_sources": marked_sources,
             "read_sources": read_sources,
-            "search_errors": search_errors,
-            "search_primary_ok": primary_ok,
+            "search_errors": acquired["search_errors"],
+            "search_primary_ok": effective_search_ok,
             "grounding_ready": grounding_ready,
+            "research_scope_signature": scope_sig,
         }
-        existing_draft_sources = state.get("draft_sources")
-        if isinstance(existing_draft_sources, list) and existing_draft_sources:
-            mirror_read = _append_read_source_for_source_urls(marked_sources, read_sources)
-            merged = _merge_sources(existing_draft_sources, marked_sources)
-            result["draft_sources"] = _mark_source_read_flags(merged, mirror_read)
-            result["read_sources"] = mirror_read
+        if seed_sources:
+            result["draft_sources"] = marked_sources
         return result
 
     async def draft_curriculum(state: OnboardingState) -> dict[str, Any]:
@@ -666,8 +497,7 @@ def build_onboarding_graph(
             subject_raw, topics_raw, sources_raw
         )
         norm_sources = _merge_sources(norm_sources, discovered_sources)
-        read_sources = _append_read_source_for_source_urls(norm_sources, read_sources)
-        norm_sources = _mark_source_read_flags(norm_sources, read_sources)
+        norm_sources, read_sources = apply_read_provenance(norm_sources, read_sources)
         _, check_errors = validate_onboarding_draft(
             db_path, norm_subject, norm_topics, norm_sources
         )
@@ -691,6 +521,9 @@ def build_onboarding_graph(
             "validation_errors": validation_errors,
             "search_errors": list(state.get("search_errors") or []),
             "read_sources": read_sources,
+            "research_scope_signature": _onboarding_scope_signature(
+                norm_subject, str(state.get("prompt") or "")
+            ),
         }
 
     async def review_draft(state: OnboardingState) -> dict[str, Any]:
@@ -709,6 +542,7 @@ def build_onboarding_graph(
                 "search_errors": state.get("search_errors") or [],
                 "validation_errors": state.get("validation_errors") or [],
                 "grounding_ready": bool(state.get("grounding_ready")),
+                "search_primary_ok": bool(state.get("search_primary_ok")),
                 "read_sources": state.get("read_sources") or [],
             }
         )
@@ -768,6 +602,7 @@ def build_onboarding_graph(
                 "draft_topics": norm_topics,
                 "draft_sources": norm_sources,
                 "validation_errors": [],
+                "use_web_search": True,
             }
 
         if decision != "approve":
@@ -788,11 +623,64 @@ def build_onboarding_graph(
             db_path, norm_subject, norm_topics, norm_sources
         )
         all_errors = list(errors or [])
-        if not bool(state.get("grounding_ready")) or not state.get("read_sources"):
+        read_sources = list(state.get("read_sources") or [])
+        current_scope_sig = _onboarding_scope_signature(
+            norm_subject, str(state.get("prompt") or "")
+        )
+        stored_scope_sig = state.get("research_scope_signature")
+        if not isinstance(stored_scope_sig, str) or stored_scope_sig != current_scope_sig:
+            all_errors.append(
+                "Source research is stale for the current Subject scope; retry research before creating the Subject."
+            )
+        if not bool(state.get("search_primary_ok")):
+            all_errors.append(
+                "AI creation requires a successful keyed web search for the current Subject scope. "
+                "Configure a working search provider and retry source research before creating the Subject."
+            )
+        elif not bool(state.get("grounding_ready")) or not read_sources:
             all_errors.append(
                 "AI creation requires grounded source material. Configure a working search provider "
                 "and retry source research before creating the Subject."
             )
+        read_by_id = {
+            str(item.get("source_id") or item.get("id") or "").strip(): item
+            for item in read_sources
+            if isinstance(item, Mapping)
+            and str(item.get("source_id") or item.get("id") or "").strip()
+        }
+        read_by_url = {
+            str(item.get("url") or "").strip(): item
+            for item in read_sources
+            if isinstance(item, Mapping)
+            and isinstance(item.get("url"), str)
+            and str(item.get("url") or "").strip()
+        }
+        sources_by_id = {
+            str(src.get("id") or "").strip(): src
+            for src in norm_sources
+            if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+        }
+        actual_read: dict[str, bool] = {}
+        for sid, src in sources_by_id.items():
+            url = str(src.get("url") or "").strip()
+            actual_read[sid] = sid in read_by_id or (bool(url) and url in read_by_url)
+        if not any(actual_read.values()):
+            all_errors.append(
+                "Stored read provenance does not match any source in the current draft."
+            )
+        cited_sources: set[str] = set()
+        for topic in norm_topics:
+            for sub in topic.get("subtopics") or []:
+                if not isinstance(sub, Mapping):
+                    continue
+                for sid in sub.get("source_ids") or []:
+                    if isinstance(sid, str) and sid.strip():
+                        cited_sources.add(sid.strip())
+        for sid in sorted(cited_sources):
+            if sid not in sources_by_id:
+                all_errors.append(f"Cited source '{sid}' is not present in the draft sources.")
+            elif not actual_read.get(sid):
+                all_errors.append(f"Cited source '{sid}' has not been successfully read.")
         if all_errors or import_req is None:
             await emit_stage(
                 "review_draft",

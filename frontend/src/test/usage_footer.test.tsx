@@ -233,4 +233,113 @@ describe('Latest tutor reply usage footer', () => {
     })
     expect(footer).not.toHaveTextContent('0%')
   })
+
+  it('binds the footer to the latest assistant turn without borrowing an older reply usage', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession({ id: 'sess-usage-2' })
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [
+      {
+        id: 'turn-u-old',
+        session_id: session.id,
+        role: 'user',
+        content: 'First',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 0,
+        created_at: '2026-12-22T12:00:00Z',
+      },
+      {
+        id: 'turn-a-old',
+        session_id: session.id,
+        role: 'assistant',
+        content: 'Older reply with usage.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: usageMetadata({
+          input_tokens: 1200,
+          output_tokens: 340,
+          cached_input_tokens: 0,
+          cache_read_percent: 0,
+          input_complete: true,
+          output_complete: true,
+          cached_input_complete: true,
+          call_count: 1,
+        }),
+        position: 1,
+        created_at: '2026-12-22T12:00:05Z',
+      },
+      {
+        id: 'turn-u-latest',
+        session_id: session.id,
+        role: 'user',
+        content: 'Latest',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 2,
+        created_at: '2026-12-22T12:01:00Z',
+      },
+      {
+        id: 'turn-a-latest',
+        session_id: session.id,
+        role: 'assistant',
+        content: 'Latest reply without usage metadata.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 3,
+        created_at: '2026-12-22T12:01:05Z',
+      },
+    ]
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    render(<SessionChatView session={session} />)
+    expect(await screen.findByText('Latest reply without usage metadata.')).toBeInTheDocument()
+    expect(screen.queryByTestId('usage-footer')).not.toBeInTheDocument()
+  })
+
+  it('shows absent and partial latest usage as dashes rather than zeros', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession({ id: 'sess-usage-3' })
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [
+      {
+        id: 'turn-a-partial',
+        session_id: session.id,
+        role: 'assistant',
+        content: 'Partial usage reply.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: usageMetadata({
+          input_tokens: 200,
+          output_tokens: null,
+          cached_input_tokens: null,
+          cache_read_percent: null,
+          input_complete: true,
+          output_complete: false,
+          cached_input_complete: false,
+          call_count: 1,
+        }),
+        position: 0,
+        created_at: '2026-12-22T12:00:05Z',
+      },
+    ]
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    render(<SessionChatView session={session} />)
+    const footer = await screen.findByTestId('usage-footer')
+    expect(footer).toHaveTextContent(/Input:\s*200/)
+    expect(footer).toHaveTextContent(/Output:\s*—/)
+    expect(footer).toHaveTextContent(/Cached:\s*—/)
+  })
 })

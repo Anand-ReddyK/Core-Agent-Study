@@ -65,13 +65,29 @@ export function parseHash(hash: string): AppRoute {
   return { view: 'home' }
 }
 
-export function parseSettingsHash(hash: string): 'providers' | 'search' | null {
+export type SettingsTab =
+  | 'providers'
+  | 'search'
+  | 'side-questions'
+  | 'appearance'
+  | 'policy'
+
+export function parseSettingsHash(hash: string): SettingsTab | null {
   const raw = hash.replace(/^#/, '') || '/'
   const [pathPart] = raw.split('?')
   const clean = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
   const segments = clean.split('/').filter(Boolean).map(safeDecode)
   if (segments[0] === 'settings') {
-    return segments[1] === 'search' ? 'search' : 'providers'
+    const tab = segments[1]
+    if (
+      tab === 'search' ||
+      tab === 'side-questions' ||
+      tab === 'appearance' ||
+      tab === 'policy'
+    ) {
+      return tab
+    }
+    return 'providers'
   }
   return null
 }

@@ -12,6 +12,7 @@ DEFAULT_STUDY_CADENCE: dict[str, Any] = {
     "frequency": "weekly",
     "target_session_minutes": 30,
     "days_between_nudges": 7,
+    "sessions_per_week": 3,
     "preferred_days": [],
 }
 

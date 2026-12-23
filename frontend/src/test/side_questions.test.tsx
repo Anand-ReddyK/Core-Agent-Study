@@ -120,12 +120,18 @@ function installSideQuestionHandler(controller: RuntimeMockController) {
       return controlled.response
     }
 
+    const mainQuote =
+      body.quote && typeof body.quote === 'object'
+        ? { text: body.quote.text ?? '', turn_id: body.quote.turn_id ?? null }
+        : typeof body.quote === 'string'
+          ? { text: body.quote, turn_id: null }
+          : undefined
     const userTurn = turn({
       id: `main-user-${existing.length}`,
       role: 'user',
       content: body.message,
       position: nextPosition(existing),
-      metadata: {},
+      metadata: mainQuote ? { quote: mainQuote } : {},
     })
     if (state.failMain) {
       const abortedTurn = turn({
@@ -210,7 +216,7 @@ describe('Side Questions sidebar, grouping, freeze, and read-only history', () =
     render(<SessionChatView session={session} />)
     expect(await screen.findByText('MVCC keeps row versions with transaction IDs.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /quote reply/i }))
+    await user.click(screen.getByRole('button', { name: /^ask in side question$/i }))
     const sidebar = await screen.findByTestId('side-questions-sidebar')
     expect(within(sidebar).getByTestId('side-question-pending-quote')).toHaveTextContent(
       'MVCC keeps row versions with transaction IDs.',
@@ -287,7 +293,7 @@ describe('Side Questions sidebar, grouping, freeze, and read-only history', () =
     render(<SessionChatView session={session} />)
     expect(await screen.findByText('The first explanation.')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /quote reply/i }))
+    await user.click(screen.getByRole('button', { name: /^ask in side question$/i }))
     let sidebar = await screen.findByTestId('side-questions-sidebar')
     await user.type(within(sidebar).getByLabelText('Side question message'), 'First detour')
     await user.click(within(sidebar).getByRole('button', { name: /send side question/i }))
@@ -399,11 +405,74 @@ describe('Side Questions sidebar, grouping, freeze, and read-only history', () =
     } as unknown as Selection
     vi.spyOn(window, 'getSelection').mockReturnValue(selection)
     fireEvent.mouseUp(answer)
-    const quoteSelection = await screen.findByRole('button', { name: /quote selection/i })
+    const quoteSelection = await screen.findByRole('button', { name: /ask selection in side question/i })
     fireEvent.click(quoteSelection)
     const sidebar = await screen.findByTestId('side-questions-sidebar')
     expect(within(sidebar).getByTestId('side-question-pending-quote')).toHaveTextContent('write skew')
     expect(within(sidebar).queryByText('Snapshot isolation still permits write skew.')).not.toBeInTheDocument()
+  })
+
+  it('quotes a reply into the main composer and sends top-level quote metadata', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession()
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [
+      turn({ id: 'turn-main-u', role: 'user', content: 'Start.', position: 0 }),
+      turn({
+        id: 'turn-main-a',
+        content: 'MVCC keeps row versions with transaction IDs.',
+        position: 1,
+      }),
+    ]
+    const handles = installSideQuestionHandler(server)
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    render(<SessionChatView session={session} />)
+    await screen.findByText('MVCC keeps row versions with transaction IDs.')
+
+    await user.click(screen.getByRole('button', { name: /quote reply/i }))
+    const pending = await screen.findByTestId('main-chat-pending-quote')
+    expect(pending).toHaveTextContent('MVCC keeps row versions with transaction IDs.')
+    expect(screen.queryByTestId('side-questions-sidebar')).not.toBeInTheDocument()
+
+    const composer = screen.getByLabelText('Chat message')
+    await user.type(composer, 'Explain row versions{Enter}')
+    await waitFor(() => expect(handles.requests).toHaveLength(1))
+    expect(handles.requests[0]).toMatchObject({
+      message: 'Explain row versions',
+      quote: {
+        text: 'MVCC keeps row versions with transaction IDs.',
+        turn_id: 'turn-main-a',
+      },
+    })
+    expect(handles.requests[0].side_question).toBeUndefined()
+    expect(screen.queryByTestId('main-chat-pending-quote')).not.toBeInTheDocument()
+
+    const mainTranscript = screen.getByLabelText(`Session chat for ${session.id}`)
+    expect(await within(mainTranscript).findByTestId('main-turn-quote')).toHaveTextContent(
+      'MVCC keeps row versions with transaction IDs.',
+    )
+  })
+
+  it('can remove a pending main quote before sending', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession()
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [
+      turn({ id: 'turn-main-u', role: 'user', content: 'Start.', position: 0 }),
+      turn({ id: 'turn-main-a', content: 'Quote me.', position: 1 }),
+    ]
+    const handles = installSideQuestionHandler(server)
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    render(<SessionChatView session={session} />)
+    await screen.findByText('Quote me.')
+    await user.click(screen.getByRole('button', { name: /quote reply/i }))
+    await user.click(screen.getByRole('button', { name: /remove main quote/i }))
+    expect(screen.queryByTestId('main-chat-pending-quote')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Chat message'), 'Plain follow-up{Enter}')
+    await waitFor(() => expect(handles.requests).toHaveLength(1))
+    expect(handles.requests[0].quote).toBeUndefined()
   })
 
   it('configures the optional side question title model in settings', async () => {

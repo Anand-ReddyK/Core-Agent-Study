@@ -669,3 +669,26 @@ def test_timeline_endpoint_validates_session_and_upgrades_schema(
     assert health["schema_version"] == 6
     with TestClient(create_app()) as client:
         assert client.get("/api/sessions/unknown/timeline").status_code == 404
+
+
+def test_manual_lesson_refresh_records_one_updated_timeline_event(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject(client)
+        _seed_pack(db_path)
+        session_id = _create_session(client, mode="learn", targets=["db.mvcc"])
+        first = client.post("/api/lessons/db.mvcc/refresh")
+        assert first.status_code == 200, first.text
+        events = _timeline(client, session_id)
+        lesson_events = [event for event in events if event["kind"] == "lesson_page"]
+        assert len(lesson_events) == 1
+        assert lesson_events[0]["subtopic_id"] == "db.mvcc"
+        assert lesson_events[0]["payload"]["generated_reason"] == "manual_refresh"
+        event_id = lesson_events[0]["id"]
+
+        second = client.post("/api/lessons/db.mvcc/refresh")
+        assert second.status_code == 200, second.text
+        refreshed = [event for event in _timeline(client, session_id) if event["kind"] == "lesson_page"]
+        assert [event["id"] for event in refreshed] == [event_id]

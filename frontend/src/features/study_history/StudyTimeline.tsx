@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Anchor, BookOpen, CheckCircle2, FileCode2, XCircle } from 'lucide-react'
 import { api, getErrorMessage } from '../../api/client'
 import type { StudyTimelineEvent } from '../../api/runtimeTypes'
@@ -236,9 +236,7 @@ export function StudyTimeline({
     return () => controller.abort()
   }, [sessionId, refreshKey])
 
-  const visibleEvents = useMemo(() => events, [events])
-
-  if (visibleEvents.length === 0 && !error) return null
+  if (events.length === 0 && !error) return null
 
   return (
     <section
@@ -252,15 +250,15 @@ export function StudyTimeline({
           Study Timeline
         </h3>
         <span className="text-[10px] text-ink-faint">
-          {visibleEvents.length} event{visibleEvents.length === 1 ? '' : 's'}
+          {events.length} event{events.length === 1 ? '' : 's'}
         </span>
       </div>
       {error && (
         <p className="text-xs text-danger-text-deep">Timeline unavailable: {error}</p>
       )}
-      {visibleEvents.length > 0 && (
+      {events.length > 0 && (
         <ol className="space-y-2">
-          {visibleEvents.map((event) => {
+          {events.map((event) => {
             if (event.kind === 'assessment') {
               return <AssessmentEvent key={event.id} event={event} />
             }

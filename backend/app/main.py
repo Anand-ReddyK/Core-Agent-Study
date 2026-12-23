@@ -12,12 +12,12 @@ from app.config import Settings, get_settings
 from app.db import db_health, init_db
 from app.domain.providers import seed_providers_from_env
 from app.errors import ApiProblem, api_error_response
-from app.features.live_study import diagnostics_router
 from app.routers import (
     chat,
     coach,
     continuity,
     curriculum,
+    diagnostics,
     evidence,
     flashcards,
     glossaries,
@@ -25,19 +25,17 @@ from app.routers import (
     lessons,
     models,
     notes,
+    onboarding,
+    policy,
     providers,
     sessions,
+    side_questions,
     sources,
+    study_history,
+    subject_drafts,
+    subject_edits,
+    subjects,
     visual_artifacts,
-)
-from app.features.side_questions.router import router as side_questions_router
-from app.features.study_history.router import router as study_history_router
-from app.features.subject_authoring import (
-    onboarding_drafts_router,
-    onboarding_router,
-    subject_drafts_router,
-    subject_edits_router,
-    subjects_router,
 )
 from app.runtime.runs import SessionRunRegistry
 
@@ -91,7 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "checkpointer": {"ready": checkpointer_ready},
         }
 
-    app.include_router(subjects_router)
+    app.include_router(subjects.router)
     app.include_router(curriculum.router)
     app.include_router(notes.router)
     app.include_router(flashcards.router)
@@ -100,8 +98,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge_packs.router)
     app.include_router(evidence.router)
     app.include_router(sessions.router)
-    app.include_router(diagnostics_router)
-    app.include_router(study_history_router)
+    app.include_router(policy.router)
+    app.include_router(diagnostics.router)
+    app.include_router(study_history.router)
     app.include_router(continuity.router)
     app.include_router(providers.router)
     app.include_router(models.router)
@@ -109,11 +108,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lessons.router)
     app.include_router(lessons.subject_router)
     app.include_router(coach.router)
-    app.include_router(onboarding_drafts_router)
-    app.include_router(onboarding_router)
-    app.include_router(side_questions_router)
-    app.include_router(subject_drafts_router)
-    app.include_router(subject_edits_router)
+    app.include_router(onboarding.router)
+    app.include_router(side_questions.router)
+    app.include_router(subject_drafts.subject_drafts_router)
+    app.include_router(subject_edits.subject_edits_router)
     app.include_router(visual_artifacts.subject_router)
     app.include_router(visual_artifacts.global_router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)

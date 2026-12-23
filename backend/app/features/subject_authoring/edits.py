@@ -17,26 +17,27 @@ import sqlite3
 from typing import Any
 import uuid
 
-from pydantic import ValidationError
-
 from app.db import connect_db, dump_json, load_json, utc_now_iso
-from app.domain.dag import DagValidationError, validate_prerequisites_dag
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
     _canonical_json,
     _fetch_draft_row,
     _load_draft_document,
+    _read_provenance_maps,
+    _read_record_for_source,
     _subject_response_for_id,
     apply_section_value,
     build_creation_handoff,
     load_draft_state,
     normalize_draft_document,
+    save_handoff,
+    scope_signature,
 )
 from app.features.subject_authoring.subject_import import (
-    _format_validation_error,
-    _normalize_source_dict,
     normalize_onboarding_draft,
+    parse_subject_import_request,
+    validate_subject_document_references,
 )
 from app.routers.common import dedupe_preserve_order, replace_list_rows
 from app.schemas import SubjectImportRequest
@@ -376,7 +377,7 @@ def create_edit_draft(
                 "local_paths": list(local_paths or []),
                 "use_web_search": True if use_web_search is None else bool(use_web_search),
                 "query": None,
-                "scope_signature": None,
+                "scope_signature": scope_signature(doc),
             }
             con.execute(
                 """
@@ -668,6 +669,33 @@ def compute_edit_diff(
     return {"changes": changes, "has_changes": bool(changes), "counts": counts}
 
 
+def load_edit_state_projection(
+    db_path: Path,
+    *,
+    draft_id: str,
+    status: str,
+    doc: Mapping[str, Any],
+    edit_meta: Mapping[str, Any],
+    created_subject_id: str | None = None,
+) -> dict[str, Any]:
+    """Project edit-specific mode, diff, and apply readiness for a draft state."""
+    base_doc = edit_meta.get("base_document")
+    diff: dict[str, Any] = {"changes": [], "has_changes": False, "counts": {}}
+    if isinstance(base_doc, Mapping):
+        with closing(connect_db(db_path)) as diff_con:
+            diff = compute_edit_diff(dict(base_doc), dict(doc), con=diff_con)
+    return {
+        "mode": "edit",
+        "edit_id": draft_id,
+        "subject_id": str(edit_meta.get("subject_id") or created_subject_id or ""),
+        "base_draft": base_doc,
+        "base_fingerprint": edit_meta.get("base_fingerprint"),
+        "diff": diff,
+        "has_changes": bool(diff.get("has_changes")),
+        "can_apply": status == "editing" and bool(diff.get("has_changes")),
+    }
+
+
 def validate_edit_document(
     con: sqlite3.Connection,
     subject_id: str,
@@ -679,77 +707,27 @@ def validate_edit_document(
     if str(raw_subject.get("id") or "").strip() != subject_id:
         errors.append("Subject ID cannot change while editing an existing Subject.")
 
-    subject, topics, sources = normalize_onboarding_draft(
+    import_req, parse_errors = parse_subject_import_request(
         raw_subject,
         doc.get("topics") if isinstance(doc.get("topics"), list) else [],
         doc.get("sources") if isinstance(doc.get("sources"), list) else [],
     )
-    try:
-        import_req = SubjectImportRequest.model_validate(
-            {"subject": subject, "topics": topics, "sources": sources}
-        )
-    except ValidationError as exc:
-        return errors + _format_validation_error(exc)
-
-    source_ids = [src.id for src in import_req.sources]
-    seen_sources: set[str] = set()
-    for sid in source_ids:
-        if sid in seen_sources:
-            errors.append(f"Duplicate source ID '{sid}'.")
-        seen_sources.add(sid)
-
+    if import_req is None:
+        return errors + parse_errors
     linked_sources = {
-        row["source_id"]
+        str(row["source_id"])
         for row in con.execute(
             "SELECT source_id FROM source_subjects WHERE subject_id = ?", (subject_id,)
         ).fetchall()
     }
-    allowed_sources = seen_sources | linked_sources
-    for src in import_req.sources:
-        existing = con.execute("SELECT id FROM sources WHERE id = ?", (src.id,)).fetchone()
-        if existing is not None:
-            links = {
-                row["subject_id"]
-                for row in con.execute(
-                    "SELECT subject_id FROM source_subjects WHERE source_id = ?", (src.id,)
-                ).fetchall()
-            }
-            if links and subject_id not in links:
-                errors.append(f"Source ID '{src.id}' already belongs to another subject.")
-
-    topic_ids: set[str] = set()
-    subtopic_ids: set[str] = set()
-    prereq_edges: dict[str, list[str]] = {}
-    for topic in import_req.topics:
-        if topic.id in topic_ids:
-            errors.append(f"Duplicate topic ID '{topic.id}'.")
-        topic_ids.add(topic.id)
-        existing_topic = con.execute(
-            "SELECT subject_id FROM topics WHERE id = ?", (topic.id,)
-        ).fetchone()
-        if existing_topic is not None and existing_topic["subject_id"] != subject_id:
-            errors.append(f"Topic ID '{topic.id}' already exists in another subject.")
-        for subtopic in topic.subtopics:
-            if subtopic.id in subtopic_ids:
-                errors.append(f"Duplicate subtopic ID '{subtopic.id}'.")
-            subtopic_ids.add(subtopic.id)
-            existing_sub = con.execute(
-                "SELECT subject_id FROM subtopics WHERE id = ?", (subtopic.id,)
-            ).fetchone()
-            if existing_sub is not None and existing_sub["subject_id"] != subject_id:
-                errors.append(
-                    f"Subtopic ID '{subtopic.id}' already exists in another subject."
-                )
-            prereq_edges[subtopic.id] = dedupe_preserve_order(subtopic.prerequisites)
-            for src_id in subtopic.source_ids:
-                if src_id not in allowed_sources:
-                    errors.append(
-                        f"Source '{src_id}' referenced by '{subtopic.id}' is not linked to subject '{subject_id}'."
-                    )
-    try:
-        validate_prerequisites_dag(prereq_edges, subtopic_ids)
-    except DagValidationError as exc:
-        errors.append(str(exc))
+    errors.extend(
+        validate_subject_document_references(
+            con,
+            import_req,
+            subject_id=subject_id,
+            extra_allowed_source_ids=linked_sources,
+        )
+    )
     return errors
 
 
@@ -1093,6 +1071,89 @@ def build_edit_handoff(
     return fresh
 
 
+def _material_edit_additions(
+    base_doc: Mapping[str, Any],
+    work_doc: Mapping[str, Any],
+) -> tuple[bool, set[str]]:
+    def topic_ids(doc: Mapping[str, Any]) -> set[str]:
+        return {
+            str(topic.get("id") or "")
+            for topic in doc.get("topics") or []
+            if isinstance(topic, Mapping) and topic.get("id")
+        }
+
+    def subtopic_map(doc: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+        result: dict[str, Mapping[str, Any]] = {}
+        for topic in doc.get("topics") or []:
+            if not isinstance(topic, Mapping):
+                continue
+            for sub in topic.get("subtopics") or []:
+                if isinstance(sub, Mapping) and sub.get("id") and not sub.get("archived"):
+                    result[str(sub["id"])] = sub
+        return result
+
+    def source_ids(doc: Mapping[str, Any]) -> set[str]:
+        return {
+            str(src.get("id") or "")
+            for src in doc.get("sources") or []
+            if isinstance(src, Mapping) and src.get("id")
+        }
+
+    base_subs = subtopic_map(base_doc)
+    work_subs = subtopic_map(work_doc)
+    added_topics = topic_ids(work_doc) - topic_ids(base_doc)
+    added_subs = set(work_subs) - set(base_subs)
+    added_sources = source_ids(work_doc) - source_ids(base_doc)
+    has_additions = bool(added_topics or added_subs or added_sources)
+    cited: set[str] = set()
+    for sid in added_subs:
+        for source_id in work_subs[sid].get("source_ids") or []:
+            if isinstance(source_id, str) and source_id.strip():
+                cited.add(source_id.strip())
+    for topic in work_doc.get("topics") or []:
+        if not isinstance(topic, Mapping) or str(topic.get("id") or "") not in added_topics:
+            continue
+        for sub in topic.get("subtopics") or []:
+            if isinstance(sub, Mapping):
+                for source_id in sub.get("source_ids") or []:
+                    if isinstance(source_id, str) and source_id.strip():
+                        cited.add(source_id.strip())
+    return has_additions, cited
+
+
+def _validate_edit_grounding(
+    base_doc: Mapping[str, Any],
+    work_doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+) -> None:
+    has_additions, cited = _material_edit_additions(base_doc, work_doc)
+    if not has_additions:
+        return
+    read_sources = research.get("read_sources")
+    if not bool(research.get("grounding_ready")) or not isinstance(read_sources, list) or not read_sources:
+        raise ApiProblem(
+            409,
+            "GROUNDING_REQUIRED",
+            "Material factual edits require successfully read source material. "
+            "Research sources before proposing or applying this edit.",
+        )
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    sources_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in work_doc.get("sources") or []
+        if isinstance(src, Mapping) and src.get("id")
+    }
+    for sid in sorted(cited):
+        source = sources_by_id.get(sid)
+        if source is None or _read_record_for_source(source, read_by_id, read_by_url) is None:
+            raise ApiProblem(
+                409,
+                "GROUNDING_REQUIRED",
+                f"Factual edit cites source '{sid}' that has not been successfully read. "
+                "Research sources before applying this edit.",
+            )
+
+
 def apply_subject_edit(
     db_path: Path,
     edit_id: str,
@@ -1157,6 +1218,7 @@ def apply_subject_edit(
                         "EDIT_VALIDATION_ERROR",
                         "; ".join(errors or ["Invalid Subject edit."]),
                     )
+                _validate_edit_grounding(base_doc, work_doc, research)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
                 con.execute(
                     """
@@ -1192,12 +1254,7 @@ def apply_subject_edit(
             handoff_error = str(exc) or "Handoff generation failed."
         else:
             try:
-                with closing(connect_db(db_path)) as con:
-                    with con:
-                        con.execute(
-                            "UPDATE subject_drafts SET handoff_json = ?, updated_at = ? WHERE id = ?",
-                            (dump_json(handoff), ts, edit_id),
-                        )
+                save_handoff(db_path, edit_id, handoff, ts)
             except Exception as exc:  # pragma: no cover - defensive failure path
                 handoff_error = str(exc) or "Handoff could not be saved."
         state = load_draft_state(db_path, edit_id)

@@ -338,35 +338,38 @@ def record_visual_artifact_event(
 ) -> str | None:
     """Persist or refresh the timeline reference to a generated/referenced Visual Artifact."""
     with closing(connect_db(db_path)) as con:
-        session = _resolve_session(con, session_id, subject_id=subject_id or None)
-        if session is None:
-            return None
-        resolved_session_id = str(session["id"])
-        resolved_subject_id = str(session["subject_id"])
-        artifact_id = str(artifact.get("artifact_id") or "").strip()
-        if not artifact_id or str(artifact.get("subject_id") or resolved_subject_id) != resolved_subject_id:
-            return None
-        subtopic_id = _valid_subtopic_id(
-            con,
-            resolved_subject_id,
-            artifact.get("subtopic_id"),
-        )
-        title = str(artifact.get("title") or "Visual Artifact")
-        payload = {
-            "artifact_id": artifact_id,
-            "title": title,
-            "description": str(artifact.get("description") or ""),
-            "subtopic_id": subtopic_id,
-            "action": action,
-            "updated_at": str(artifact.get("updated_at") or ""),
-        }
-        dedupe_key = f"visual_artifact:{artifact_id}"
-        now = utc_now_iso()
-        existing = con.execute(
-            "SELECT * FROM session_events WHERE session_id = ? AND dedupe_key = ?",
-            (resolved_session_id, dedupe_key),
-        ).fetchone()
-        with con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            session = _resolve_session(con, session_id, subject_id=subject_id or None)
+            if session is None:
+                con.rollback()
+                return None
+            resolved_session_id = str(session["id"])
+            resolved_subject_id = str(session["subject_id"])
+            artifact_id = str(artifact.get("artifact_id") or "").strip()
+            if not artifact_id or str(artifact.get("subject_id") or resolved_subject_id) != resolved_subject_id:
+                con.rollback()
+                return None
+            subtopic_id = _valid_subtopic_id(
+                con,
+                resolved_subject_id,
+                artifact.get("subtopic_id"),
+            )
+            title = str(artifact.get("title") or "Visual Artifact")
+            payload = {
+                "artifact_id": artifact_id,
+                "title": title,
+                "description": str(artifact.get("description") or ""),
+                "subtopic_id": subtopic_id,
+                "action": action,
+                "updated_at": str(artifact.get("updated_at") or ""),
+            }
+            dedupe_key = f"visual_artifact:{artifact_id}"
+            now = utc_now_iso()
+            existing = con.execute(
+                "SELECT * FROM session_events WHERE session_id = ? AND dedupe_key = ?",
+                (resolved_session_id, dedupe_key),
+            ).fetchone()
             if existing is not None:
                 con.execute(
                     """
@@ -385,6 +388,7 @@ def record_visual_artifact_event(
                         str(existing["id"]),
                     ),
                 )
+                con.commit()
                 return str(existing["id"])
             event_id = f"evt-{uuid.uuid4().hex[:12]}"
             con.execute(
@@ -411,7 +415,12 @@ def record_visual_artifact_event(
                     now,
                 ),
             )
-        return event_id
+            con.commit()
+            return event_id
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
 
 
 def record_lesson_page_event(
@@ -423,46 +432,50 @@ def record_lesson_page_event(
 ) -> str | None:
     """Persist a Lesson Page link event only for an actually generated saved page."""
     with closing(connect_db(db_path)) as con:
-        session = _resolve_session(con, session_id, subject_id=subject_id or None)
-        if session is None:
-            return None
-        resolved_session_id = str(session["id"])
-        resolved_subject_id = str(session["subject_id"])
-        subtopic_id = _valid_subtopic_id(con, resolved_subject_id, page.get("subtopic_id"))
-        if subtopic_id is None:
-            return None
-        existing_page = con.execute(
-            "SELECT 1 FROM lesson_pages WHERE subtopic_id = ? AND subject_id = ?",
-            (subtopic_id, resolved_subject_id),
-        ).fetchone()
-        if existing_page is None:
-            return None
-        subtopic_title = str(page.get("subtopic_title") or subtopic_id)
-        artifact_ids = [
-            str(item)
-            for item in (page.get("embedded_artifact_ids") or [])
-            if isinstance(item, str)
-        ]
-        anchor_ids = [
-            str(item) for item in (page.get("anchor_ids") or []) if isinstance(item, str)
-        ]
-        payload = {
-            "has_lesson_page": True,
-            "lesson_page_subtopic_id": subtopic_id,
-            "subtopic_id": subtopic_id,
-            "subtopic_title": subtopic_title,
-            "generated_reason": str(page.get("generated_reason") or ""),
-            "embedded_artifact_ids": artifact_ids,
-            "anchor_ids": anchor_ids,
-            "page_updated_at": str(page.get("updated_at") or ""),
-        }
-        dedupe_key = f"lesson_page:{subtopic_id}"
-        now = utc_now_iso()
-        existing = con.execute(
-            "SELECT * FROM session_events WHERE session_id = ? AND dedupe_key = ?",
-            (resolved_session_id, dedupe_key),
-        ).fetchone()
-        with con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            session = _resolve_session(con, session_id, subject_id=subject_id or None)
+            if session is None:
+                con.rollback()
+                return None
+            resolved_session_id = str(session["id"])
+            resolved_subject_id = str(session["subject_id"])
+            subtopic_id = _valid_subtopic_id(con, resolved_subject_id, page.get("subtopic_id"))
+            if subtopic_id is None:
+                con.rollback()
+                return None
+            existing_page = con.execute(
+                "SELECT 1 FROM lesson_pages WHERE subtopic_id = ? AND subject_id = ?",
+                (subtopic_id, resolved_subject_id),
+            ).fetchone()
+            if existing_page is None:
+                con.rollback()
+                return None
+            subtopic_title = str(page.get("subtopic_title") or subtopic_id)
+            artifact_ids = [
+                str(item)
+                for item in (page.get("embedded_artifact_ids") or [])
+                if isinstance(item, str)
+            ]
+            anchor_ids = [
+                str(item) for item in (page.get("anchor_ids") or []) if isinstance(item, str)
+            ]
+            payload = {
+                "has_lesson_page": True,
+                "lesson_page_subtopic_id": subtopic_id,
+                "subtopic_id": subtopic_id,
+                "subtopic_title": subtopic_title,
+                "generated_reason": str(page.get("generated_reason") or ""),
+                "embedded_artifact_ids": artifact_ids,
+                "anchor_ids": anchor_ids,
+                "page_updated_at": str(page.get("updated_at") or ""),
+            }
+            dedupe_key = f"lesson_page:{subtopic_id}"
+            now = utc_now_iso()
+            existing = con.execute(
+                "SELECT * FROM session_events WHERE session_id = ? AND dedupe_key = ?",
+                (resolved_session_id, dedupe_key),
+            ).fetchone()
             if existing is not None:
                 con.execute(
                     """
@@ -480,6 +493,7 @@ def record_lesson_page_event(
                         str(existing["id"]),
                     ),
                 )
+                con.commit()
                 return str(existing["id"])
             event_id = f"evt-{uuid.uuid4().hex[:12]}"
             con.execute(
@@ -505,4 +519,9 @@ def record_lesson_page_event(
                     now,
                 ),
             )
-        return event_id
+            con.commit()
+            return event_id
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise

@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.memory import MemorySaver
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import (
-    research_builder_sources,
-    run_builder_turn,
-)
+from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
@@ -32,7 +30,7 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.streaming import format_sse, map_stream_error
+from app.runtime.streaming import stream_graph_events
 from app.schemas import (
     SubjectDraftCreateRequest,
     SubjectDraftCreateSubjectRequest,
@@ -46,10 +44,6 @@ SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "X-Accel-Buffering": "no",
 }
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _resolve_model(
@@ -129,6 +123,7 @@ def _interrupt_payload(
             "messages": state.get("messages") or [],
             "conversation": state.get("conversation") or [],
             "grounding_ready": bool(state.get("grounding_ready")),
+            "search_primary_ok": bool(state.get("search_primary_ok")),
             "read_sources": state.get("read_sources") or [],
             "search_errors": state.get("search_errors") or [],
             "validation_errors": [],
@@ -153,196 +148,104 @@ async def _stream_draft_turn(
     secrets: tuple[str, ...],
     action: str | None = None,
 ) -> AsyncIterator[str]:
-    started = asyncio.get_running_loop().time()
-    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-
-    async def on_stage(stage: str, label: str, status: str, detail: str | None = None) -> None:
-        payload: dict[str, Any] = {
-            "stage": stage,
-            "label": label,
-            "status": status,
-            "timestamp": _now_iso(),
-            "thread_id": draft_id,
-        }
-        if detail is not None:
-            payload["detail"] = detail
-        await queue.put(("stage", payload))
-
-    async def worker() -> None:
-        try:
-            result = await run_builder_turn(
-                db_path,
-                draft_id,
-                model_resolver=make_model_resolver(request, db_path),
-                provider_id=provider_id,
-                model_id=model_id,
-                message=body.message_text,
-                action=action or body.action,
-                use_web_search=body.use_web_search,
-                local_paths=body.local_paths,
-                http_transport=getattr(request.app.state, "http_transport", None),
-                allowed_roots=get_allowed_doc_roots(request) or None,
-                on_stage=on_stage,
-            )
-            await queue.put(("result", result))
-        except Exception as exc:  # noqa: BLE001 - mapped to safe SSE error below
-            await queue.put(("error", exc))
-        finally:
-            await queue.put(("__end__", None))
-
-    yield format_sse(
-        "stage",
-        {
-            "stage": "builder",
-            "label": "Subject Builder",
-            "status": "running",
-            "detail": "Preparing the next Builder turn...",
-            "timestamp": _now_iso(),
-            "thread_id": draft_id,
-        },
-    )
-    task = asyncio.create_task(worker())
-    try:
-        while True:
-            kind, payload = await queue.get()
-            if kind == "__end__":
-                break
-            if kind == "stage":
-                yield format_sse("stage", payload)
-            elif kind == "error":
-                code, message = map_stream_error(payload, secrets=secrets)
-                yield format_sse(
-                    "error",
-                    {"code": code, "message": message, "detail": message},
-                )
-                yield format_sse(
-                    "done",
-                    {
-                        "thread_id": draft_id,
-                        "draft_id": draft_id,
-                        "interrupted": False,
-                        "aborted": True,
-                        "created_subject_id": None,
-                    },
-                )
-                await task
-                return
-            elif kind == "result":
-                state = payload["state"]
-                assistant_message = payload.get("assistant_message") or ""
-                proposal = payload.get("proposal")
-                chunk_size = 180
-                for idx in range(0, len(assistant_message), chunk_size):
-                    yield format_sse(
-                        "token",
-                        {
-                            "text": assistant_message[idx : idx + chunk_size],
-                            "thread_id": draft_id,
-                            "draft_id": draft_id,
-                        },
-                    )
-                if proposal is not None:
-                    yield format_sse("interrupt", _interrupt_payload(state, proposal))
-                yield format_sse(
-                    "final",
-                    _final_payload(
-                        state,
-                        provider_id=provider_id,
-                        model_id=model_id,
-                        assistant_message=assistant_message,
-                        proposal=proposal,
-                    ),
-                )
-                duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
-                yield format_sse(
-                    "done",
-                    {
-                        "thread_id": draft_id,
-                        "draft_id": draft_id,
-                        "interrupted": proposal is not None,
-                        "aborted": False,
-                        "created_subject_id": state.get("created_subject_id"),
-                        "duration_ms": duration_ms,
-                    },
-                )
-    finally:
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except BaseException:
-                pass
-
-
-async def _stream_draft_research(
-    request: Request,
-    db_path: Path,
-    draft_id: str,
-    body: SubjectDraftResearchRequest,
-) -> AsyncIterator[str]:
-    state = load_draft_state(db_path, draft_id)
-    if state is None:
-        raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-    if state["status"] not in {"draft", "editing"}:
-        raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
-    yield format_sse(
-        "stage",
-        {
-            "stage": "research_sources",
-            "label": "Researching Grounded Sources",
-            "status": "running",
-            "detail": "Searching for source material...",
-            "timestamp": _now_iso(),
-            "thread_id": draft_id,
-        },
-    )
-    research = state.get("research") or {}
-    use_web = body.use_web_search
-    if use_web is None:
-        use_web = bool(research.get("use_web_search", True))
-    paths = body.local_paths if body.local_paths is not None else list(research.get("local_paths") or [])
-    hint = ""
-    for item in reversed(state.get("messages") or []):
-        if item.get("role") == "user" and item.get("content"):
-            hint = str(item["content"])
-            break
-    result = await research_builder_sources(
-        state.get("draft") or {},
+    """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
+    # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
+    # keeps them out of the study-session checkpoint threads entirely.
+    graph = build_builder_turn_graph(
+        MemorySaver(),
         db_path=db_path,
-        query_hint=hint,
-        use_web_search=bool(use_web),
-        local_paths=paths,
+        model_resolver=make_model_resolver(request, db_path),
         http_transport=getattr(request.app.state, "http_transport", None),
         allowed_roots=get_allowed_doc_roots(request) or None,
     )
-    state = apply_research_result(db_path, draft_id, result)
-    detail = (
-        f"Grounded with {len(state.get('read_sources') or [])} read source(s)."
-        if state.get("grounding_ready")
-        else "Source grounding incomplete; creation stays blocked until research succeeds."
-    )
-    yield format_sse(
-        "stage",
-        {
-            "stage": "research_sources",
-            "label": "Researching Grounded Sources",
-            "status": "done",
-            "detail": detail,
-            "timestamp": _now_iso(),
-            "thread_id": draft_id,
-        },
-    )
-    yield format_sse("final", _final_payload(state))
-    yield format_sse(
-        "done",
-        {
-            "thread_id": draft_id,
+    turn_thread_id = f"builder-turn-{draft_id}-{uuid.uuid4().hex[:12]}"
+    config = {"configurable": {"thread_id": turn_thread_id}}
+    graph_input = {
+        "draft_id": draft_id,
+        "message": body.message_text,
+        "action": action or body.action,
+        "use_web_search": body.use_web_search,
+        "local_paths": body.local_paths,
+        "provider_id": provider_id,
+        "model_id": model_id,
+    }
+
+    def _result_from_snapshot(state_snapshot: Any) -> dict[str, Any]:
+        values = getattr(state_snapshot, "values", None)
+        if not isinstance(values, dict):
+            return {}
+        result = values.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _final_payload_builder(state_snapshot: Any) -> dict[str, Any]:
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        return _final_payload(
+            state,
+            provider_id=provider_id,
+            model_id=model_id,
+            assistant_message=result.get("assistant_message") or "",
+            proposal=result.get("proposal"),
+        )
+
+    def _pre_final_frames(state_snapshot: Any) -> list[tuple[str, dict[str, Any]]]:
+        result = _result_from_snapshot(state_snapshot)
+        if not result:
+            return []
+        state = result.get("state") or {}
+        assistant_message = result.get("assistant_message") or ""
+        proposal = result.get("proposal")
+        frames: list[tuple[str, dict[str, Any]]] = []
+        chunk_size = 180
+        for idx in range(0, len(assistant_message), chunk_size):
+            frames.append(
+                (
+                    "token",
+                    {
+                        "text": assistant_message[idx : idx + chunk_size],
+                        "thread_id": draft_id,
+                        "draft_id": draft_id,
+                    },
+                )
+            )
+        if proposal is not None:
+            frames.append(("interrupt", _interrupt_payload(state, proposal)))
+        return frames
+
+    def _done_extra(state_snapshot: Any, interrupted: bool) -> dict[str, Any]:
+        if state_snapshot is None:
+            return {
+                "draft_id": draft_id,
+                "interrupted": False,
+                "aborted": True,
+                "created_subject_id": None,
+            }
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        proposal = result.get("proposal")
+        return {
             "draft_id": draft_id,
-            "interrupted": False,
+            "interrupted": proposal is not None or bool(interrupted),
             "aborted": False,
             "created_subject_id": state.get("created_subject_id"),
-        },
-    )
+        }
+
+    async for frame in stream_graph_events(
+        graph,
+        graph_input,
+        config,
+        db_path=None,
+        session_id=None,
+        thread_id=draft_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        secrets=secrets,
+        model_text_stream=False,
+        pre_final_frames_builder=_pre_final_frames,
+        final_payload_builder=_final_payload_builder,
+        done_extra_builder=_done_extra,
+    ):
+        yield frame
 
 
 def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRouter:
@@ -494,24 +397,6 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             headers=SSE_HEADERS,
         )
 
-    @router.post("/{draft_id}/turn")
-    async def stream_subject_draft_turn_alias(
-        draft_id: str,
-        body: SubjectDraftMessageRequest,
-        request: Request,
-        db_path: Path = Depends(get_db_path),
-    ) -> StreamingResponse:
-        return await stream_subject_draft_message(draft_id, body, request, db_path)
-
-    @router.post("/{draft_id}/stream")
-    async def stream_subject_draft_existing_alias(
-        draft_id: str,
-        body: SubjectDraftMessageRequest,
-        request: Request,
-        db_path: Path = Depends(get_db_path),
-    ) -> StreamingResponse:
-        return await stream_subject_draft_message(draft_id, body, request, db_path)
-
     @router.post("/{draft_id}/research")
     async def research_subject_draft(
         draft_id: str,
@@ -557,20 +442,6 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             allowed_roots=(get_allowed_doc_roots(request) or None) if request else None,
         )
         return apply_research_result(db_path, draft_id, result)
-
-    @router.post("/{draft_id}/research/stream")
-    async def research_subject_draft_stream(
-        draft_id: str,
-        body: SubjectDraftResearchRequest | None,
-        request: Request,
-        db_path: Path = Depends(get_db_path),
-    ) -> StreamingResponse:
-        payload = body or SubjectDraftResearchRequest()
-        return StreamingResponse(
-            _stream_draft_research(request, db_path, draft_id, payload),
-            media_type="text/event-stream",
-            headers=SSE_HEADERS,
-        )
 
     @router.post("/{draft_id}/proposals/{proposal_id}/accept")
     def accept_subject_draft_proposal(
@@ -625,89 +496,6 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             has_value=True,
         )
 
-    @router.patch("/{draft_id}/proposals/{proposal_id}")
-    def patch_subject_draft_proposal(
-        draft_id: str,
-        proposal_id: str,
-        body: SubjectDraftProposalResolveRequest,
-        db_path: Path = Depends(get_db_path),
-    ) -> dict[str, Any]:
-        decision = (body.decision or ("accept" if body.resolved_value()[1] else "edit")).strip().lower()
-        value, has_value = body.resolved_value()
-        return resolve_proposal(
-            db_path,
-            draft_id,
-            proposal_id,
-            decision=decision,
-            expected_revision=body.expected_rev,
-            value=value,
-            has_value=has_value and decision not in {"decline", "reject"},
-        )
-
-    @router.post("/{draft_id}/resume")
-    async def resume_subject_draft_alias(
-        draft_id: str,
-        body: dict[str, Any],
-        db_path: Path = Depends(get_db_path),
-    ) -> StreamingResponse:
-        state = load_draft_state(db_path, draft_id)
-        if state is None:
-            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-        proposal_id = str(body.get("proposal_id") or body.get("interrupt_id") or "").strip()
-        if not proposal_id:
-            pending = state.get("pending_proposals") or []
-            if pending:
-                proposal_id = str(pending[-1].get("id") or "")
-        value_obj = body.get("value")
-        decision = str(body.get("decision") or "").strip().lower()
-        resolved_value: Any = None
-        has_value = False
-        if isinstance(value_obj, dict):
-            decision = str(value_obj.get("decision") or decision).strip().lower() or decision
-            for key in ("value", "edited_value", "proposed_value"):
-                if key in value_obj and value_obj[key] is not None:
-                    resolved_value = value_obj[key]
-                    has_value = True
-                    break
-            if not decision:
-                decision = "accept" if has_value else "accept"
-        elif value_obj is not None and decision in {"accept", "edit"}:
-            resolved_value = value_obj
-            has_value = True
-        if decision in {"approve", "approved", "accept", "accepted"}:
-            decision = "accept"
-        elif decision in {"reject", "rejected", "decline", "declined"}:
-            decision = "decline"
-        elif not decision:
-            decision = "accept"
-        if not proposal_id:
-            raise ApiProblem(400, "PROPOSAL_REQUIRED", "No proposal is pending to resume.")
-        expected_rev = body.get("expected_revision") if isinstance(body.get("expected_revision"), int) else None
-        state = resolve_proposal(
-            db_path,
-            draft_id,
-            proposal_id,
-            decision=decision,
-            expected_revision=expected_rev,
-            value=resolved_value,
-            has_value=has_value and decision != "decline",
-        )
-
-        async def gen() -> AsyncIterator[str]:
-            yield format_sse("final", _final_payload(state))
-            yield format_sse(
-                "done",
-                {
-                    "thread_id": draft_id,
-                    "draft_id": draft_id,
-                    "interrupted": bool(state.get("pending_proposals")),
-                    "aborted": False,
-                    "created_subject_id": state.get("created_subject_id"),
-                },
-            )
-
-        return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE_HEADERS)
-
     @router.post("/{draft_id}/create")
     def create_subject_from_subject_draft(
         draft_id: str,
@@ -742,10 +530,8 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
 
 
 subject_drafts_router = build_subject_drafts_router("/api/subject-drafts")
-onboarding_drafts_router = build_subject_drafts_router("/api/onboarding/drafts")
 
 __all__ = [
     "build_subject_drafts_router",
-    "onboarding_drafts_router",
     "subject_drafts_router",
 ]

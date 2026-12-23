@@ -220,23 +220,6 @@ export interface ResearchPackReviewPayload {
   validation_errors: string[]
 }
 
-export interface OnboardingQuestion {
-  field: string
-  question: string
-}
-
-export interface OnboardingQuestionsPayload {
-  kind: 'curriculum_onboarding_questions'
-  missing_fields: string[]
-  questions: OnboardingQuestion[]
-  prompt: string
-  collected: {
-    goal?: unknown
-    milestones?: unknown
-    cadence?: unknown
-  }
-}
-
 export interface OnboardingSubtopicDraft {
   id: string
   title: string
@@ -271,6 +254,7 @@ export interface OnboardingSubjectDraft {
     frequency?: string
     target_session_minutes?: number
     days_between_nudges?: number
+    sessions_per_week?: number | null
     preferred_days?: string[]
   }
   milestones?: Array<{
@@ -281,84 +265,6 @@ export interface OnboardingSubjectDraft {
   }>
   [key: string]: unknown
 }
-
-export interface CurriculumOnboardingReviewPayload {
-  kind: 'curriculum_onboarding_review'
-  subject: OnboardingSubjectDraft
-  topics: OnboardingTopicDraft[]
-  sources: CandidateSource[]
-  read_sources?: ReadSourcePayload[]
-  grounding_ready?: boolean
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
-}
-
-export interface OnboardingStreamRequest {
-  thread_id?: string
-  prompt: string
-  goal?: string | Record<string, unknown> | null
-  milestones?: string | Array<Record<string, unknown>> | string[] | null
-  cadence?: string | Record<string, unknown> | null
-  use_web_search?: boolean
-  local_paths?: string[] | null
-  provider_id?: string | null
-  model_id?: string | null
-}
-
-export interface OnboardingResumeRequest {
-  thread_id: string
-  interrupt_id?: string | null
-  value: unknown
-  provider_id?: string | null
-  model_id?: string | null
-}
-
-export interface OnboardingStateResponse {
-  thread_id: string
-  has_pending_interrupt: boolean
-  pending_interrupt: PendingInterrupt | null
-  created_subject_id: string | null
-  cancelled: boolean
-  summary: string | null
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
-  grounding_ready?: boolean
-  read_sources?: ReadSourcePayload[]
-}
-
-export interface OnboardingFinalEventData {
-  thread_id: string
-  created_subject_id: string | null
-  cancelled: boolean
-  summary: string | null
-  subject: OnboardingSubjectDraft | null
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
-  grounding_ready?: boolean
-  read_sources?: ReadSourcePayload[]
-  provider_id?: string | null
-  model_id?: string | null
-}
-
-export interface OnboardingDoneEventData {
-  thread_id: string
-  interrupted: boolean
-  aborted: boolean
-  created_subject_id: string | null
-  duration_ms?: number
-}
-
-export type OnboardingStreamEvent =
-  | { type: 'stage'; data: StageEvent }
-  | { type: 'token'; data: { text: string; thread_id: string } }
-  | { type: 'thinking'; data: { text: string; thread_id: string } }
-  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
-  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
-  | { type: 'interrupt'; data: { interrupt_id: string | null; payload: unknown; thread_id: string } }
-  | { type: 'final'; data: OnboardingFinalEventData }
-  | { type: 'done'; data: OnboardingDoneEventData }
-  | { type: 'error'; data: ChatErrorEventData }
-
 
 // --- Conversational Subject Drafts (#45) ---
 
@@ -444,6 +350,7 @@ export interface SubjectDraftState {
   conversation: SubjectDraftMessage[]
   research?: SubjectDraftResearchState
   grounding_ready: boolean
+  search_primary_ok?: boolean
   read_sources: ReadSourcePayload[]
   search_sources?: CandidateSource[]
   search_errors: SearchErrorPayload[]
@@ -852,6 +759,7 @@ export interface ChatStreamRequest {
   resume_checkpoint?: boolean
   opener?: boolean
   side_question?: SideQuestionInput | null
+  quote?: SideQuestionQuoteOut | string | null
 }
 
 export interface ChatResumeRequest {
@@ -1000,6 +908,45 @@ export interface DiagnosticsSettings {
 export interface DiagnosticsSettingsUpdate {
   debug_mode?: boolean
   prompt_capture_enabled?: boolean
+}
+
+export interface OrdinaryAnswerPolicy {
+  min_words: number
+  max_words: number
+}
+
+export interface WorkedExamplePolicy {
+  max_words: number
+}
+
+export interface ResponsePolicy {
+  ordinary_answer: OrdinaryAnswerPolicy
+  worked_example: WorkedExamplePolicy
+}
+
+export interface StudyTimePolicy {
+  max_credited_interval_seconds: number
+}
+
+export interface CompactionPolicy {
+  trigger_input_tokens: number
+  reserved_output_tokens: number
+  keep_recent_turns: number
+}
+
+export interface ApplicationPolicy {
+  response: ResponsePolicy
+  study_time: StudyTimePolicy
+  compaction: CompactionPolicy
+}
+
+export interface ApplicationPolicyUpdate {
+  response?: {
+    ordinary_answer?: Partial<OrdinaryAnswerPolicy>
+    worked_example?: Partial<WorkedExamplePolicy>
+  }
+  study_time?: Partial<StudyTimePolicy>
+  compaction?: Partial<CompactionPolicy>
 }
 
 export interface OpeningPromptMessage {

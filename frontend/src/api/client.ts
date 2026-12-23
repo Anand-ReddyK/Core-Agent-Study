@@ -1,4 +1,6 @@
 import type {
+  ApplicationPolicy,
+  ApplicationPolicyUpdate,
   AssessmentEvidenceRecord,
   CoachBoardResponse,
   CoachBoardUpdateRequest,
@@ -10,7 +12,6 @@ import type {
   KnowledgePackListResponse,
   ManualModelCreate,
   OpeningPromptResponse,
-  OnboardingStateResponse,
   ProviderCreate,
   ProviderModelOut,
   ProviderModelsPreviewRequest,
@@ -40,7 +41,6 @@ import type {
   SubjectEditApplyRequest,
   SubjectEditApplyResponse,
   SubjectEditCreateRequest,
-  SubjectEditDiff,
   SubjectEditState,
   SubjectMilestoneProgress,
   TeachingAnchorCreate,
@@ -669,6 +669,18 @@ export const api = {
     },
   },
 
+  policySettings: {
+    get(signal?: AbortSignal): Promise<ApplicationPolicy> {
+      return request<ApplicationPolicy>('/api/settings/policy', { signal })
+    },
+    update(payload: ApplicationPolicyUpdate): Promise<ApplicationPolicy> {
+      return request<ApplicationPolicy>('/api/settings/policy', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+  },
+
   diagnostics: {
     get(signal?: AbortSignal): Promise<DiagnosticsSettings> {
       return request<DiagnosticsSettings>('/api/settings/diagnostics', { signal })
@@ -826,12 +838,6 @@ export const api = {
     },
   },
 
-  onboarding: {
-    getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
-      return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
-    },
-  },
-
   subjectDrafts: {
     list(status?: string, signal?: AbortSignal): Promise<SubjectDraftState[]> {
       const qs = status ? `?status=${encodeURIComponent(status)}` : ''
@@ -909,11 +915,6 @@ export const api = {
         { method: 'POST', body: JSON.stringify(payload) },
       )
     },
-    handoff(draftId: string): Promise<Record<string, unknown>> {
-      return request<Record<string, unknown>>(
-        `/api/subject-drafts/${enc(draftId)}/handoff`,
-      )
-    },
   },
 
   subjectEdits: {
@@ -927,17 +928,6 @@ export const api = {
       if (status) params.set('status', status)
       const qs = params.toString()
       return request<SubjectEditState[]>(`/api/subject-edits${qs ? `?${qs}` : ''}`, { signal })
-    },
-    listForSubject(
-      subjectId: string,
-      status?: string,
-      signal?: AbortSignal,
-    ): Promise<SubjectEditState[]> {
-      const qs = status ? `?status=${encodeURIComponent(status)}` : ''
-      return request<SubjectEditState[]>(
-        `/api/subjects/${enc(subjectId)}/edits${qs}`,
-        { signal },
-      )
     },
     get(editId: string, signal?: AbortSignal): Promise<SubjectEditState> {
       return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, { signal })
@@ -1011,14 +1001,6 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       })
-    },
-    diff(editId: string): Promise<SubjectEditDiff> {
-      return request<SubjectEditDiff>(`/api/subject-edits/${enc(editId)}/diff`)
-    },
-    handoff(editId: string): Promise<Record<string, unknown>> {
-      return request<Record<string, unknown>>(
-        `/api/subject-edits/${enc(editId)}/handoff`,
-      )
     },
   },
 

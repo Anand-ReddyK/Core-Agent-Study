@@ -20,6 +20,11 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from app.db import connect_db, set_utc_clock, utc_now_iso
+from app.features.live_study.session_policy import (
+    SessionMutation,
+    mutate_session_row,
+    record_tutor_reply_visible,
+)
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
 
@@ -485,3 +490,74 @@ async def test_stop_reply_cancels_generation_without_ending_session(
             )
             assert closed_stream.status_code == 409
             assert closed_stream.json()["error"]["code"] == "SESSION_CLOSED"
+
+
+def test_paused_reply_visibility_preserves_preserved_allowance(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    clock = _Clock()
+    set_utc_clock(clock.iso)
+    app = create_app()
+    model = _ClockModel(clock=clock, advance_seconds=0.0)
+    app.state.model_factory = lambda provider, model_id, session_id=None: model
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        sid = _create_learn_session(client, ["db.mvcc"]).json()["id"]
+        opener = client.post("/api/chat/stream", json={"session_id": sid, "opener": True})
+        assert opener.status_code == 200
+
+        clock.advance(120)
+        paused = client.post(f"/api/sessions/{sid}/pause")
+        assert paused.status_code == 200
+        assert paused.json()["active_interval_remaining_seconds"] == 180.0
+
+        # A reply finishing after Pause must not re-arm the remaining allowance at the full cap.
+        record_tutor_reply_visible(
+            temp_db_paths["workbench_db"], sid, at_iso=clock.iso()
+        )
+        clock.advance(3600)
+        current = client.get(f"/api/sessions/{sid}").json()
+        assert current["status"] == "paused"
+        assert current["active_seconds"] == 120.0
+        assert current["active_interval_remaining_seconds"] == 180.0
+
+
+def test_concurrent_session_mutations_preserve_each_other_fields(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    import threading
+
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        sid = _create_learn_session(client, ["db.mvcc"]).json()["id"]
+
+    barrier = threading.Barrier(6)
+
+    def write_key(index: int) -> None:
+        barrier.wait()
+
+        def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation:
+            data[f"key-{index}"] = index
+            return SessionMutation()
+
+        mutate_session_row(
+            temp_db_paths["workbench_db"],
+            sid,
+            mutate,
+        )
+
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(write_key, range(6)))
+
+    with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+        row = con.execute("SELECT data_json FROM sessions WHERE id = ?", (sid,)).fetchone()
+    data = json.loads(row["data_json"])
+    for index in range(6):
+        assert data[f"key-{index}"] == index
