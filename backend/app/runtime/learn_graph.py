@@ -19,6 +19,7 @@ from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.live_verification import consume_verification_pointers
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
@@ -37,9 +38,53 @@ class LearnState(TypedDict, total=False):
     subject_id: str
     target_subtopic_ids: list[str]
     pack_missing_readiness: dict[str, Any] | None
+    verification_pointers: list[dict[str, Any]]
 
 
-def _build_learn_system_prompt(contexts_text: str, *, subject_title: str, goal: dict[str, Any], milestones: list[dict[str, Any]]) -> str:
+def _format_verification_pointer_lines(pointers: list[dict[str, Any]] | None) -> str:
+    if not pointers:
+        return ""
+    lines: list[str] = []
+    for pointer in pointers:
+        if not isinstance(pointer, dict):
+            continue
+        instruction = str(pointer.get("pointer") or pointer.get("note") or "").strip()
+        if not instruction:
+            continue
+        status = str(pointer.get("status") or "caution").strip()
+        details: list[str] = []
+        note = str(pointer.get("note") or "").strip()
+        if note and note != instruction:
+            details.append(f"note: {note}")
+        claim_id = pointer.get("claim_id")
+        if isinstance(claim_id, str) and claim_id.strip():
+            details.append(f"claim_id: {claim_id.strip()}")
+        source_ids = pointer.get("source_ids")
+        if isinstance(source_ids, list) and source_ids:
+            details.append(f"sources: {', '.join(str(s) for s in source_ids if str(s).strip())}")
+        locator = pointer.get("locator")
+        if locator not in (None, "", [], {}):
+            details.append(f"locator: {locator}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        lines.append(f"- [{status}] {instruction}{suffix}")
+    if not lines:
+        return ""
+    return (
+        "\n\n## Live Verification Corrections From Previous Turn\n"
+        "The live verifier flagged claims in your previous assistant turn against the active "
+        "Knowledge Pack. Address these corrective pointers transparently in this turn before continuing:\n"
+        + "\n".join(lines)
+    )
+
+
+def _build_learn_system_prompt(
+    contexts_text: str,
+    *,
+    subject_title: str,
+    goal: dict[str, Any],
+    milestones: list[dict[str, Any]],
+    verification_pointers: list[dict[str, Any]] | None = None,
+) -> str:
     purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
     target_depth = str(goal.get("target_depth") or "practical").strip()
@@ -59,6 +104,7 @@ def _build_learn_system_prompt(contexts_text: str, *, subject_title: str, goal: 
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
+        f"{_format_verification_pointer_lines(verification_pointers)}"
     )
 
 
@@ -148,10 +194,12 @@ def build_learn_graph(
             }
 
         await emit_stage("pack_gate", "Knowledge Pack Gate", "done")
+        pointers = consume_verification_pointers(db_path, str(state.get("session_id") or ""))
         return {
             "subject_id": subject_id,
             "target_subtopic_ids": targets,
             "pack_missing_readiness": None,
+            "verification_pointers": pointers,
         }
 
     def route_after_gate(state: LearnState) -> str:
@@ -178,6 +226,7 @@ def build_learn_graph(
             subject_title=str(first.subject["title"]),
             goal=first.subject.get("goal") if isinstance(first.subject.get("goal"), dict) else {},
             milestones=first.subject.get("milestones") if isinstance(first.subject.get("milestones"), list) else [],
+            verification_pointers=list(state.get("verification_pointers") or []),
         )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
