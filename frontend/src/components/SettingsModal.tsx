@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   FlaskConical,
   KeyRound,
+  MessageSquare,
   Palette,
   Pencil,
   Plus,
@@ -25,6 +26,7 @@ import type {
   SearchProvider,
   SearchSettingsOut,
   SearchTestResult,
+  SideQuestionTitleSettings,
 } from '../api/runtimeTypes'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import {
@@ -35,7 +37,7 @@ import {
   type ThemeId,
 } from '../theme/theme'
 
-type SettingsTab = 'providers' | 'search' | 'appearance'
+type SettingsTab = 'providers' | 'search' | 'side-questions' | 'appearance'
 
 interface SettingsModalProps {
   open: boolean
@@ -153,6 +155,15 @@ export function SettingsModal({
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searchNotice, setSearchNotice] = useState<string | null>(null)
 
+  // Side Question title helper state
+  const [sideTitleSettings, setSideTitleSettings] = useState<SideQuestionTitleSettings | null>(null)
+  const [loadingSideTitle, setLoadingSideTitle] = useState(false)
+  const [sideTitleProviderId, setSideTitleProviderId] = useState('')
+  const [sideTitleModelId, setSideTitleModelId] = useState('')
+  const [savingSideTitle, setSavingSideTitle] = useState(false)
+  const [sideTitleError, setSideTitleError] = useState<string | null>(null)
+  const [sideTitleNotice, setSideTitleNotice] = useState<string | null>(null)
+
   const loadProviders = useCallback(async (signal?: AbortSignal) => {
     setLoadingProviders(true)
     try {
@@ -186,6 +197,22 @@ export function SettingsModal({
     }
   }, [])
 
+  const loadSideTitle = useCallback(async (signal?: AbortSignal) => {
+    setLoadingSideTitle(true)
+    try {
+      const data = await api.sideQuestionSettings.get(signal)
+      setSideTitleSettings(data)
+      setSideTitleProviderId(data.provider_id ?? '')
+      setSideTitleModelId(data.model_id ?? '')
+      setSideTitleError(null)
+    } catch (err) {
+      if (signal?.aborted) return
+      setSideTitleError(getErrorMessage(err))
+    } finally {
+      if (!signal?.aborted) setLoadingSideTitle(false)
+    }
+  }, [])
+
   const resetFormModels = useCallback(() => {
     formModelsAbortRef.current?.abort()
     formModelsAbortRef.current = null
@@ -207,15 +234,18 @@ export function SettingsModal({
     setProviderNotice(null)
     setSearchNotice(null)
     setSearchTestResult(null)
+    setSideTitleNotice(null)
+    setSideTitleError(null)
     setFormError(null)
     resetFormModels()
     void loadProviders(controller.signal)
     void loadSearch(controller.signal)
+    void loadSideTitle(controller.signal)
     return () => {
       controller.abort()
       formModelsAbortRef.current?.abort()
     }
-  }, [open, initialTab, loadProviders, loadSearch, resetFormModels])
+  }, [open, initialTab, loadProviders, loadSearch, loadSideTitle, resetFormModels])
 
   const editingProvider = editingId
     ? providers.find((p) => p.id === editingId) ?? null
@@ -581,6 +611,37 @@ export function SettingsModal({
     }
   }
 
+  const handleSaveSideTitle = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingSideTitle(true)
+    setSideTitleError(null)
+    setSideTitleNotice(null)
+    try {
+      const providerId = sideTitleProviderId.trim() || null
+      const modelId = providerId ? sideTitleModelId.trim() || null : null
+      const updated = await api.sideQuestionSettings.update({
+        provider_id: providerId,
+        model_id: modelId,
+      })
+      setSideTitleSettings(updated)
+      setSideTitleProviderId(updated.provider_id ?? '')
+      setSideTitleModelId(updated.model_id ?? '')
+      setSideTitleNotice(
+        updated.configured
+          ? 'Side question title model saved.'
+          : 'Title helper disabled. Side question titles will derive from the question.',
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.code) {
+        setSideTitleError(`${err.code}: ${err.detail}`)
+      } else {
+        setSideTitleError(getErrorMessage(err))
+      }
+    } finally {
+      setSavingSideTitle(false)
+    }
+  }
+
   const handleTestSearch = async () => {
     setTestingSearch(true)
     setSearchError(null)
@@ -655,7 +716,7 @@ export function SettingsModal({
                   Settings
                 </Dialog.Title>
                 <Dialog.Description className="mt-0.5 text-xs text-ink-subtle">
-                  Manage LLM provider profiles, web search API keys, and workspace appearance. Keys are always masked after saving.
+                  Manage LLM provider profiles, web search API keys, side-question titles, and workspace appearance. Keys are always masked after saving.
                 </Dialog.Description>
               </div>
               <Dialog.Close
@@ -685,6 +746,13 @@ export function SettingsModal({
                 >
                   <Search className="h-4 w-4" />
                   Web Search
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="side-questions"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-ink-muted transition hover:text-ink data-[active]:border-primary data-[active]:text-primary-strong sm:px-3.5"
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  Side Questions
                 </Tabs.Tab>
                 <Tabs.Tab
                   value="appearance"
@@ -1405,6 +1473,106 @@ export function SettingsModal({
                         </span>
                       </div>
                     )}
+                  </form>
+                )}
+              </Tabs.Panel>
+
+              <Tabs.Panel
+                value="side-questions"
+                className="flex-1 space-y-4 overflow-y-auto px-6 py-5"
+              >
+                {sideTitleError && (
+                  <FeedbackBanner
+                    tone="error"
+                    message={sideTitleError}
+                    onDismiss={() => setSideTitleError(null)}
+                  />
+                )}
+                {sideTitleNotice && (
+                  <FeedbackBanner
+                    tone="success"
+                    message={sideTitleNotice}
+                    onDismiss={() => setSideTitleNotice(null)}
+                  />
+                )}
+
+                {loadingSideTitle ? (
+                  <p className="py-6 text-center text-sm text-ink-subtle">
+                    Loading side-question title settings…
+                  </p>
+                ) : (
+                  <form onSubmit={(e) => void handleSaveSideTitle(e)} className="space-y-4">
+                    <div className="rounded-xl border border-line bg-surface-subtle/70 px-4 py-3 text-xs text-ink-muted">
+                      <p className="font-medium text-ink-secondary">Optional title helper</p>
+                      <p className="mt-1">
+                        Uses a separate provider and model to name new Side Question detours. When unset or
+                        unavailable, titles are derived from the question with no model call.
+                      </p>
+                      <p className="mt-2">
+                        Current:{' '}
+                        <span className="font-mono text-ink">
+                          {sideTitleSettings?.configured
+                            ? `${sideTitleSettings.provider_id} / ${sideTitleSettings.model_id}`
+                            : 'Not configured (derive from question)'}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <label className="block text-sm">
+                        <span className="font-medium text-ink-secondary">Title provider</span>
+                        <select
+                          aria-label="Side question title provider"
+                          value={sideTitleProviderId}
+                          onChange={(e) => {
+                            const nextId = e.target.value
+                            setSideTitleProviderId(nextId)
+                            if (!nextId) {
+                              setSideTitleModelId('')
+                              return
+                            }
+                            const provider = providers.find((item) => item.id === nextId)
+                            if (!sideTitleModelId.trim() && provider?.default_model) {
+                              setSideTitleModelId(provider.default_model)
+                            }
+                          }}
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                        >
+                          <option value="">None (derive from question)</option>
+                          {providers.map((provider) => (
+                            <option key={provider.id} value={provider.id}>
+                              {provider.name} ({provider.id})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block text-sm">
+                        <span className="font-medium text-ink-secondary">Title model</span>
+                        <input
+                          aria-label="Side question title model"
+                          value={sideTitleModelId}
+                          disabled={!sideTitleProviderId}
+                          onChange={(e) => setSideTitleModelId(e.target.value)}
+                          placeholder={
+                            sideTitleProviderId
+                              ? 'Leave blank to use provider default model'
+                              : 'Select a provider first'
+                          }
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-ink-faint"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingSideTitle}
+                        className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+                      >
+                        {savingSideTitle ? 'Saving…' : 'Save Title Settings'}
+                      </button>
+                    </div>
                   </form>
                 )}
               </Tabs.Panel>

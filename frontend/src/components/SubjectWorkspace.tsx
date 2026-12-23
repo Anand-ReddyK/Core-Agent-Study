@@ -14,7 +14,11 @@ import {
   Target,
 } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
-import type { ResearchBatchContext } from '../api/runtimeTypes'
+import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+  ResearchBatchContext,
+} from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -31,6 +35,7 @@ import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
@@ -50,6 +55,10 @@ interface SubjectWorkspaceProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
@@ -69,6 +78,8 @@ export function SubjectWorkspace({
   sessions,
   loading,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   onOpenSettings,
   onSessionUpdated,
   onRefreshWorkspace,
@@ -213,6 +224,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'anchors', label: 'Teaching Anchors', icon: BookMarked },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
             { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
             { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
@@ -288,6 +300,14 @@ export function SubjectWorkspace({
           />
         </Tabs.Panel>
 
+        <Tabs.Panel value="anchors">
+          <TeachingAnchorsTab
+            subject={subject}
+            curriculum={curriculum}
+            initialSubtopicId={tab === 'anchors' ? initialSubtopicId : undefined}
+          />
+        </Tabs.Panel>
+
         <Tabs.Panel value="lessons">
           <LessonPageTab
             subject={subject}
@@ -304,6 +324,8 @@ export function SubjectWorkspace({
             subject={subject}
             sessions={sessions}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={onDiagnosticsUpdate}
             focusSessionId={focusSessionId}
             researchContextBySession={researchContextBySession}
             onOpenSettings={onOpenSettings}

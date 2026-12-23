@@ -794,6 +794,40 @@ export interface SessionTurnOut {
   created_at: string
 }
 
+export interface SideQuestionQuoteOut {
+  text: string
+  turn_id: string | null
+}
+
+export interface SideQuestionGroupOut {
+  id: string
+  title: string
+  status?: 'open' | 'frozen' | string
+  frozen?: boolean
+  frozen_at?: string | null
+  frozen_by_turn_id?: string | null
+  title_source?: 'derived' | 'model' | string
+  quote?: SideQuestionQuoteOut | null
+  anchor_turn_id?: string | null
+  created_at?: string
+}
+
+export interface SideQuestionInput {
+  group_id?: string | null
+  quote?: SideQuestionQuoteOut | string | null
+}
+
+export interface SideQuestionTitleSettings {
+  provider_id: string | null
+  model_id: string | null
+  configured: boolean
+}
+
+export interface SideQuestionTitleSettingsUpdate {
+  provider_id?: string | null
+  model_id?: string | null
+}
+
 export interface SessionTurnsResponse {
   session_id: string
   thread_id: string | null
@@ -803,6 +837,7 @@ export interface SessionTurnsResponse {
   session_status?: 'active' | 'paused' | 'closed' | string
   active_run?: ActiveRunInfo | null
   stalled_at?: string[]
+  side_question_groups?: SideQuestionGroupOut[]
 }
 
 export interface ChatStreamRequest {
@@ -816,6 +851,7 @@ export interface ChatStreamRequest {
   artifact_id?: string | null
   resume_checkpoint?: boolean
   opener?: boolean
+  side_question?: SideQuestionInput | null
 }
 
 export interface ChatResumeRequest {
@@ -912,12 +948,81 @@ export interface TurnUsageOut {
   calls?: TurnUsageCallOut[]
 }
 
+export interface UsageAggregate {
+  call_count: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens: number | null
+  input_complete: boolean
+  output_complete: boolean
+  cached_input_complete: boolean
+  total_complete: boolean
+  cache_read_percent: number | null
+}
+
+export interface UsageCallOut extends UsageAggregate {
+  id: number | null
+  session_id: string | null
+  turn_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+  created_at: string | null
+}
+
+export interface UsageGroupOut extends UsageAggregate {
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+}
+
 export interface SessionUsageResponse {
   session_id: string
-  calls: Array<Record<string, unknown>>
-  groups: Array<Record<string, unknown>>
-  totals: Record<string, unknown>
-  by_kind: Record<string, Record<string, unknown>>
+  calls: UsageCallOut[]
+  groups: UsageGroupOut[]
+  totals: UsageAggregate
+  by_kind: {
+    foreground: UsageAggregate
+    background: UsageAggregate
+    [kind: string]: UsageAggregate
+  }
+}
+
+export interface DiagnosticsSettings {
+  debug_mode: boolean
+  prompt_capture_enabled: boolean
+  updated_at: string | null
+}
+
+export interface DiagnosticsSettingsUpdate {
+  debug_mode?: boolean
+  prompt_capture_enabled?: boolean
+}
+
+export interface OpeningPromptMessage {
+  role: string
+  content: unknown
+  name?: string
+}
+
+export interface OpeningPromptSection {
+  id: string
+  title: string
+  content: string
+}
+
+export interface OpeningPromptResponse {
+  session_id: string
+  captured: boolean
+  captured_at: string | null
+  provider_id: string | null
+  model_id: string | null
+  messages: OpeningPromptMessage[]
+  raw_text: string
+  sections: OpeningPromptSection[]
 }
 
 export interface ChatFinalEventData {
@@ -1116,6 +1221,33 @@ export interface SessionSummaryOut {
   created_at: string
 }
 
+export type StudyTimelineEventKind = 'assessment' | 'visual_artifact' | 'lesson_page'
+
+export interface StudyTimelineEvent {
+  id: string
+  session_id: string
+  subject_id: string
+  position: number
+  kind: StudyTimelineEventKind | string
+  status: string
+  subtopic_id: string | null
+  subtopic_title: string
+  artifact_id: string | null
+  title: string
+  proposed_score: number | null
+  recorded_score: number | null
+  mastery: number | null
+  rationale: string
+  payload: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+export interface StudyTimelineResponse {
+  session_id: string
+  events: StudyTimelineEvent[]
+}
+
 export interface CoachStreamRequest {
   message: string
   provider_id?: string | null
@@ -1154,6 +1286,15 @@ export type CoachStreamEvent =
       }
     }
   | { type: 'error'; data: ChatErrorEventData }
+
+export interface TeachingAnchorCreate {
+  subtopic_id: string
+  session_id?: string | null
+  title: string
+  scenario?: string
+  explanation_hook?: string
+  mental_model?: string
+}
 
 export interface TeachingAnchorOut {
   id: string

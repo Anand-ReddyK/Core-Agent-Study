@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
+  Bug,
+  MessageSquare,
   Send,
   Settings,
   Square,
@@ -11,12 +13,15 @@ import {
   type ArtifactItem,
   type CandidateSource,
   type ChatStreamEvent,
+  type DiagnosticsSettings,
+  type DiagnosticsSettingsUpdate,
   type KnowledgePackDraft,
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
   type ResearchPackReviewPayload,
   type SessionTurnOut,
+  type SideQuestionGroupOut,
   type StageEvent,
   type ToolCallSummary,
   type TurnUsageCallOut,
@@ -46,6 +51,18 @@ import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { QuoteableMessage } from '../features/side_questions/QuoteableMessage'
+import { SideQuestionsSidebar } from '../features/side_questions/SideQuestionsSidebar'
+import {
+  buildSideQuestionGroups,
+  deriveSideQuestionTitle,
+  quoteForTurn,
+  sideGroupIdForTurn,
+  turnsForSideGroup,
+  type SideQuestionGroup,
+  type SideQuestionQuote,
+} from '../features/side_questions/sideQuestions'
+import { SessionInspector } from '../features/live_study/SessionInspector'
 import { ContinuePrompt } from '../features/live_study/ContinuePrompt'
 import { GrowingTextarea } from '../features/live_study/GrowingTextarea'
 import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
@@ -53,6 +70,10 @@ import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
 interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   initialResearchContext?: ResearchBatchContext | null
   visualLabArtifactId?: string | null
   fullHeight?: boolean
@@ -211,6 +232,8 @@ function formatUsageCache(percent: number | null, complete?: boolean): string {
 export function SessionChatView({
   session,
   providersVersion = 0,
+  diagnostics,
+  onDiagnosticsUpdate,
   initialResearchContext = null,
   visualLabArtifactId = null,
   fullHeight = false,
@@ -223,6 +246,7 @@ export function SessionChatView({
   onRefreshSessions,
   onResearchApproved,
 }: SessionChatViewProps) {
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
   const [loadingTurns, setLoadingTurns] = useState(false)
@@ -241,6 +265,13 @@ export function SessionChatView({
     session.provider_id,
   )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
+  const [serverSideGroups, setServerSideGroups] = useState<SideQuestionGroupOut[]>([])
+  const [locallyFrozenGroupIds, setLocallyFrozenGroupIds] = useState<Set<string>>(new Set())
+  const [sidePanelOpen, setSidePanelOpen] = useState(false)
+  const [activeSideGroupId, setActiveSideGroupId] = useState<string | null>(null)
+  const [sideDraft, setSideDraft] = useState('')
+  const [sidePendingQuote, setSidePendingQuote] = useState<SideQuestionQuote | null>(null)
+  const [sideStreamGroupId, setSideStreamGroupId] = useState<string | null>(null)
   const [visualArtifactTarget, setVisualArtifactTarget] = useState<string>(
     visualLabArtifactId ?? '',
   )
@@ -253,8 +284,40 @@ export function SessionChatView({
   const autoResearchTriggeredRef = useRef<string | null>(null)
   const autoOpenerTriggeredRef = useRef<string | null>(null)
   const visualTargetTouchedRef = useRef(false)
+  const activeSideMetaRef = useRef<{ group_id: string; quote?: SideQuestionQuote | null } | null>(null)
+  const activeSideGroupIdRef = useRef<string | null>(null)
+  const sideGroupsRef = useRef<SideQuestionGroup[]>([])
 
   const effectiveStatus = sessionStatus ?? session.status
+  const debugMode = diagnostics?.debug_mode ?? false
+
+  const sideGroups = useMemo(
+    () => buildSideQuestionGroups(turns, serverSideGroups, locallyFrozenGroupIds),
+    [turns, serverSideGroups, locallyFrozenGroupIds],
+  )
+  sideGroupsRef.current = sideGroups
+  activeSideGroupIdRef.current = activeSideGroupId
+  const activeSideGroup = activeSideGroupId
+    ? sideGroups.find((group) => group.id === activeSideGroupId) ?? null
+    : null
+  const activeSideTurns = turnsForSideGroup(turns, activeSideGroupId)
+  const sidebarGroup: SideQuestionGroup | null =
+    activeSideGroup ??
+    (activeSideGroupId && sidePanelOpen
+      ? {
+          id: activeSideGroupId,
+          title: sideDraft.trim()
+            ? deriveSideQuestionTitle(sideDraft, sidePendingQuote?.text)
+            : 'New side question',
+          status: 'open',
+          frozen: false,
+          quote: sidePendingQuote
+            ? { text: sidePendingQuote.text, turn_id: sidePendingQuote.turn_id ?? null }
+            : null,
+          firstPosition: Number.POSITIVE_INFINITY,
+          turnIds: [],
+        }
+      : null)
 
   const updateLive = useCallback(
     (updater: (prev: LiveAssistantState | null) => LiveAssistantState | null) => {
@@ -269,6 +332,10 @@ export function SessionChatView({
     setSelectedProviderId(session.provider_id)
     setSelectedModelId(session.model_id)
   }, [session.id, session.provider_id, session.model_id])
+
+  useEffect(() => {
+    if (!debugMode) setInspectorOpen(false)
+  }, [debugMode])
 
   useEffect(() => {
     setSessionStatus(session.status)
@@ -594,6 +661,18 @@ export function SessionChatView({
         if (liveVerification && !mergedMetadata?.verification) {
           mergedMetadata = { ...mergedMetadata, verification: liveVerification }
         }
+        const currentSideMeta = activeSideMetaRef.current
+        if (currentSideMeta) {
+          if (!mergedMetadata?.side_question_group_id) {
+            mergedMetadata = {
+              ...mergedMetadata,
+              side_question_group_id: currentSideMeta.group_id,
+            }
+          }
+          if (currentSideMeta.quote && !mergedMetadata?.quote) {
+            mergedMetadata = { ...mergedMetadata, quote: currentSideMeta.quote }
+          }
+        }
         const mergedTurn =
           mergedMetadata !== finalTurn.metadata
             ? { ...finalTurn, metadata: mergedMetadata }
@@ -656,6 +735,14 @@ export function SessionChatView({
           provider_id: curr.providerId,
           model_id: curr.modelId,
           metadata: {
+            ...(activeSideMetaRef.current
+              ? {
+                  side_question_group_id: activeSideMetaRef.current.group_id,
+                  ...(activeSideMetaRef.current.quote
+                    ? { quote: activeSideMetaRef.current.quote }
+                    : {}),
+                }
+              : {}),
             ...(aborted ? { aborted: true } : {}),
             ...(errorCode ? { error_code: errorCode } : {}),
             ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
@@ -681,6 +768,9 @@ export function SessionChatView({
           setSessionStatus(refreshed.session_status)
         } else if (options.fallbackStatus) {
           setSessionStatus(options.fallbackStatus)
+        }
+        if (Array.isArray(refreshed.side_question_groups)) {
+          setServerSideGroups(refreshed.side_question_groups)
         }
         setStalledAt(refreshed.stalled_at ?? [])
         if (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0) {
@@ -728,6 +818,7 @@ export function SessionChatView({
         startedAt?: string
         preserveInitialLive?: boolean
         ignoreNotFoundActiveRun?: boolean
+        sideMeta?: { group_id: string; quote?: SideQuestionQuote | null } | null
         onPreStreamError?: () => void
         onIncomplete?: (sawNewInterrupt: boolean) => void
         onCompleted?: (
@@ -740,6 +831,8 @@ export function SessionChatView({
       abortRef.current = controller
       stopRequestedRef.current = false
       hasActiveRunRef.current = true
+      activeSideMetaRef.current = options.sideMeta ?? null
+      setSideStreamGroupId(options.sideMeta?.group_id ?? null)
       setStreaming(true)
       setStalledAt([])
       setRunStartedAt(options.startedAt ?? new Date().toISOString())
@@ -831,6 +924,8 @@ export function SessionChatView({
         if (abortRef.current === controller) {
           abortRef.current = null
           hasActiveRunRef.current = false
+          activeSideMetaRef.current = null
+          setSideStreamGroupId(null)
           if (!stopRequestedRef.current) {
             setStreaming(false)
             setRunStartedAt(null)
@@ -867,6 +962,15 @@ export function SessionChatView({
     setTurns([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
+    setServerSideGroups([])
+    setLocallyFrozenGroupIds(new Set())
+    setSidePanelOpen(false)
+    setActiveSideGroupId(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+    setSideStreamGroupId(null)
+    activeSideMetaRef.current = null
+    setInspectorOpen(false)
 
     const controller = new AbortController()
     setLoadingTurns(true)
@@ -875,6 +979,9 @@ export function SessionChatView({
       .then((res) => {
         if (controller.signal.aborted) return
         setTurns(res.turns)
+        if (Array.isArray(res.side_question_groups)) {
+          setServerSideGroups(res.side_question_groups)
+        }
         setPendingInterrupt(res.has_pending_interrupt ? res.pending_interrupt : null)
         setStalledAt(res.stalled_at ?? [])
         if (res.session_status) {
@@ -888,6 +995,19 @@ export function SessionChatView({
           const seededProvider = activeRun.provider_id ?? session.provider_id
           const seededModel = activeRun.model_id ?? session.model_id
           const activeStages = activeRun.stages ?? []
+          const sortedTurns = [...res.turns].sort((a, b) => a.position - b.position)
+          const latestTurn = sortedTurns[sortedTurns.length - 1]
+          const activeSideGroupId =
+            latestTurn?.role === 'user' ? sideGroupIdForTurn(latestTurn) : null
+          let activeSideMeta: { group_id: string; quote?: SideQuestionQuote | null } | null = null
+          if (activeSideGroupId && latestTurn) {
+            activeSideMeta = {
+              group_id: activeSideGroupId,
+              quote: quoteForTurn(latestTurn),
+            }
+            setActiveSideGroupId(activeSideGroupId)
+            setSidePanelOpen(true)
+          }
           updateLive(() => ({
             turnId: '',
             content: '',
@@ -909,6 +1029,7 @@ export function SessionChatView({
               startedAt: activeRun.started_at,
               preserveInitialLive: true,
               ignoreNotFoundActiveRun: true,
+              sideMeta: activeSideMeta,
             },
           )
         }
@@ -991,6 +1112,24 @@ export function SessionChatView({
                 model_id: modelId,
               })
             }
+            const currentGroups = sideGroupsRef.current
+            const currentIds = new Set(currentGroups.map((group) => group.id))
+            if (currentGroups.length > 0) {
+              setLocallyFrozenGroupIds((prev) => {
+                const next = new Set(prev)
+                for (const group of currentGroups) {
+                  if (group.status !== 'frozen') next.add(group.id)
+                }
+                return next
+              })
+            }
+            setSideDraft('')
+            setSidePendingQuote(null)
+            const activeId = activeSideGroupIdRef.current
+            if (activeId && !currentIds.has(activeId)) {
+              setSidePanelOpen(false)
+              setActiveSideGroupId(null)
+            }
           },
         },
       )
@@ -1057,6 +1196,13 @@ export function SessionChatView({
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
+    const pendingTurn = pendingInterrupt.turn_id
+      ? turns.find((turn) => turn.id === pendingInterrupt.turn_id) ?? null
+      : null
+    const pendingSideGroupId = sideGroupIdForTurn(pendingTurn)
+    const resumeSideMeta = pendingSideGroupId
+      ? { group_id: pendingSideGroupId, quote: quoteForTurn(pendingTurn) }
+      : null
 
     await runStream(
       (handlers, signal) =>
@@ -1073,6 +1219,7 @@ export function SessionChatView({
       {
         turnProvider: effectiveProviderId,
         turnModel: effectiveModelId,
+        sideMeta: resumeSideMeta,
         onIncomplete: (sawNewInterrupt) => {
           if (!sawNewInterrupt) {
             setPendingInterrupt(prevInterrupt)
@@ -1224,6 +1371,8 @@ export function SessionChatView({
     abortRef.current?.abort()
     abortRef.current = null
     hasActiveRunRef.current = false
+    activeSideMetaRef.current = null
+    setSideStreamGroupId(null)
 
     let syncedFromBackend = false
     try {
@@ -1263,6 +1412,127 @@ export function SessionChatView({
     await onRefreshSessions?.()
   }
 
+  const openSideGroup = useCallback((groupId: string) => {
+    setActiveSideGroupId(groupId)
+    setSidePanelOpen(true)
+    setSideDraft('')
+    setSidePendingQuote(null)
+  }, [])
+
+  const quoteMainReply = useCallback(
+    (quote: SideQuestionQuote) => {
+      if (effectiveStatus === 'closed') return
+      const groupId = `sq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      setActiveSideGroupId(groupId)
+      setSidePendingQuote(quote)
+      setSideDraft('')
+      setSidePanelOpen(true)
+    },
+    [effectiveStatus],
+  )
+
+  const closeSidePanel = useCallback(() => {
+    setSidePanelOpen(false)
+    setActiveSideGroupId(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+  }, [])
+
+  const sendSideQuestion = useCallback(async () => {
+    const trimmed = sideDraft.trim()
+    const groupId = activeSideGroupId
+    if (
+      !trimmed ||
+      !groupId ||
+      streaming ||
+      effectiveStatus === 'closed' ||
+      pendingInterrupt
+    ) {
+      return
+    }
+    const currentGroup = sideGroups.find((group) => group.id === groupId)
+    if (currentGroup && (currentGroup.status === 'frozen' || currentGroup.frozen)) return
+    const quote = sidePendingQuote
+    const sideMeta = { group_id: groupId, quote }
+    const tempId = `user-${Date.now()}-side`
+    setError(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: tempId,
+        session_id: session.id,
+        role: 'user',
+        content: trimmed,
+        thinking: null,
+        tool_calls: [],
+        provider_id: effectiveProviderId,
+        model_id: effectiveModelId,
+        metadata: {
+          side_question_group_id: groupId,
+          ...(quote
+            ? {
+                quote: {
+                  text: quote.text,
+                  turn_id: quote.turn_id ?? null,
+                },
+              }
+            : {}),
+        },
+        position: prev.reduce((max, turn) => Math.max(max, turn.position), -1) + 1,
+        created_at: new Date().toISOString(),
+      },
+    ])
+
+    await runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: trimmed,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+            side_question: {
+              group_id: groupId,
+              ...(quote
+                ? {
+                    quote: {
+                      text: quote.text,
+                      turn_id: quote.turn_id ?? null,
+                    },
+                  }
+                : {}),
+            },
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+        sideMeta,
+        onPreStreamError: () => {
+          setTurns((prev) => prev.filter((turn) => turn.id !== tempId))
+          setSideDraft(trimmed)
+          setSidePendingQuote(quote)
+        },
+      },
+    )
+  }, [
+    activeSideGroupId,
+    effectiveModelId,
+    effectiveProviderId,
+    effectiveStatus,
+    pendingInterrupt,
+    runStream,
+    session.id,
+    sideDraft,
+    sideGroups,
+    sidePendingQuote,
+    streaming,
+  ])
+
   const interruptPromptText =
     pendingInterrupt?.payload &&
     typeof pendingInterrupt.payload === 'object' &&
@@ -1292,6 +1562,84 @@ export function SessionChatView({
         hasPendingContinuation(lastTurn.content),
     )
 
+  const mainTurns = turns.filter((turn) => !sideGroupIdForTurn(turn))
+  const markersByTurnId = new Map<string, SideQuestionGroup[]>()
+  const leadingMarkers: SideQuestionGroup[] = []
+  for (const group of sideGroups) {
+    if (group.turnIds.length === 0 || !Number.isFinite(group.firstPosition)) continue
+    let anchorTurnId: string | null = null
+    for (const turn of mainTurns) {
+      if (turn.position < group.firstPosition) anchorTurnId = turn.id
+      else break
+    }
+    if (anchorTurnId) {
+      markersByTurnId.set(anchorTurnId, [
+        ...(markersByTurnId.get(anchorTurnId) ?? []),
+        group,
+      ])
+    } else {
+      leadingMarkers.push(group)
+    }
+  }
+  const renderSideMarker = (group: SideQuestionGroup) => (
+    <div key={`side-marker-${group.id}`} className="flex justify-start">
+      <button
+        type="button"
+        data-testid={`side-question-marker-${group.id}`}
+        aria-label={`Side question: ${group.title}`}
+        onClick={() => openSideGroup(group.id)}
+        className={`group inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+          activeSideGroupId === group.id && sidePanelOpen
+            ? 'border-primary-line-strong bg-primary-soft text-primary-darker'
+            : 'border-line bg-surface/90 text-ink-muted hover:border-primary-line hover:bg-primary-soft hover:text-primary-strong'
+        }`}
+      >
+        <MessageSquare className="h-3 w-3 shrink-0" />
+        <span className="truncate">Side question · {group.title}</span>
+        {(group.status === 'frozen' || group.frozen) && (
+          <span className="shrink-0 rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] text-ink-subtle">
+            read-only
+          </span>
+        )}
+      </button>
+    </div>
+  )
+
+  const sideLiveVisible = Boolean(
+    sideStreamGroupId &&
+      sideStreamGroupId === activeSideGroupId &&
+      (streaming || live),
+  )
+  const sideLiveElement = sideLiveVisible ? (
+    <AssistantMessageBody
+      subjectId={session.subject_id}
+      content={live?.content ?? ''}
+      thinking={live?.thinking || null}
+      toolCalls={live?.toolCalls ?? []}
+      artifacts={live?.artifacts ?? []}
+      verification={live?.verification ?? null}
+      stages={live?.stages ?? []}
+      currentStage={live?.currentStage ?? null}
+      startedAt={runStartedAt}
+      active={streaming}
+      providerId={live?.providerId ?? selectedProviderId}
+      modelId={live?.modelId ?? selectedModelId}
+      aborted={Boolean(live?.aborted)}
+    />
+  ) : null
+  const mainLiveVisible =
+    !sideStreamGroupId &&
+    (streaming ||
+      Boolean(
+        live &&
+          (live.content ||
+            live.thinking ||
+            live.toolCalls.length > 0 ||
+            live.artifacts.length > 0 ||
+            live.verification ||
+            live.stages.length > 0),
+      ))
+
   const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1300,12 +1648,19 @@ export function SessionChatView({
   }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, streaming])
 
   return (
+    <div
+      className={
+        fullHeight
+          ? 'flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden lg:flex-row'
+          : 'flex min-w-0 max-w-full flex-col gap-2 lg:flex-row'
+      }
+    >
     <section
       aria-label={`Session chat for ${session.id}`}
       className={
         fullHeight
-          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-col bg-chat-surface'
-          : 'flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-line bg-chat-surface shadow-xs'
+          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-1 flex-col bg-chat-surface'
+          : 'flex min-w-0 max-w-full flex-1 flex-col overflow-hidden rounded-xl border border-line bg-chat-surface shadow-xs'
       }
     >
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
@@ -1369,7 +1724,23 @@ export function SessionChatView({
             </div>
           </div>
         </div>
-        {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
+        {(debugMode || headerActions) && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {debugMode && (
+              <button
+                type="button"
+                onClick={() => setInspectorOpen(true)}
+                aria-label={`Open session inspector for ${session.id}`}
+                title="Open Session Inspector"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink"
+              >
+                <Bug className="h-3.5 w-3.5" />
+                <span>Inspector</span>
+              </button>
+            )}
+            {headerActions}
+          </div>
+        )}
       </div>
 
       {/* Transcript */}
@@ -1393,52 +1764,59 @@ export function SessionChatView({
             No turns yet. Select a model below and send a message to start.
           </p>
         ) : (
-          turns.map((turn) =>
-            turn.role === 'user' ? (
-              <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
-                  <p className="whitespace-pre-wrap">{turn.content}</p>
-                </div>
-              </div>
-            ) : (
-              <AssistantMessageBody
-                key={turn.id}
-                subjectId={session.subject_id}
-                sessionId={session.id}
-                turnId={turn.id}
-                content={turn.content}
-                thinking={turn.thinking}
-                toolCalls={readToolCalls(turn.tool_calls)}
-                artifacts={readArtifacts(turn.metadata)}
-                verification={readVerification(turn.metadata)}
-                stages={readStages(turn.metadata)}
-                durationMs={readDurationMs(turn.metadata)}
-                providerId={turn.provider_id}
-                modelId={turn.model_id}
-                aborted={Boolean(turn.metadata?.aborted)}
-                stoppedAtStage={
-                  typeof turn.metadata?.stopped_at_stage === 'string'
-                    ? turn.metadata.stopped_at_stage
-                    : null
-                }
-                errorCode={
-                  typeof turn.metadata?.error_code === 'string'
-                    ? turn.metadata.error_code
-                    : null
-                }
-              />
-            ),
-          )
+          <>
+            {leadingMarkers.map((group) => renderSideMarker(group))}
+            {mainTurns.map((turn) => (
+              <Fragment key={turn.id}>
+                {turn.role === 'user' ? (
+                  <div className="flex justify-end">
+                    <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
+                      <p className="whitespace-pre-wrap">{turn.content}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <QuoteableMessage
+                    content={turn.content}
+                    turnId={turn.id}
+                    onQuote={quoteMainReply}
+                    disabled={effectiveStatus === 'closed'}
+                  >
+                    <AssistantMessageBody
+                      subjectId={session.subject_id}
+                      sessionId={session.id}
+                      turnId={turn.id}
+                      content={turn.content}
+                      thinking={turn.thinking}
+                      toolCalls={readToolCalls(turn.tool_calls)}
+                      artifacts={readArtifacts(turn.metadata)}
+                      verification={readVerification(turn.metadata)}
+                      stages={readStages(turn.metadata)}
+                      durationMs={readDurationMs(turn.metadata)}
+                      providerId={turn.provider_id}
+                      modelId={turn.model_id}
+                      aborted={Boolean(turn.metadata?.aborted)}
+                      stoppedAtStage={
+                        typeof turn.metadata?.stopped_at_stage === 'string'
+                          ? turn.metadata.stopped_at_stage
+                          : null
+                      }
+                      errorCode={
+                        typeof turn.metadata?.error_code === 'string'
+                          ? turn.metadata.error_code
+                          : null
+                      }
+                    />
+                  </QuoteableMessage>
+                )}
+                {(markersByTurnId.get(turn.id) ?? []).map((group) =>
+                  renderSideMarker(group),
+                )}
+              </Fragment>
+            ))}
+          </>
         )}
 
-        {(streaming ||
-          (live &&
-            (live.content ||
-              live.thinking ||
-              live.toolCalls.length > 0 ||
-              live.artifacts.length > 0 ||
-              Boolean(live.verification) ||
-              live.stages.length > 0))) && (
+        {mainLiveVisible && (
           <AssistantMessageBody
             subjectId={session.subject_id}
             content={live?.content ?? ''}
@@ -1449,7 +1827,7 @@ export function SessionChatView({
             stages={live?.stages ?? []}
             currentStage={live?.currentStage ?? null}
             startedAt={runStartedAt}
-            active={streaming}
+            active={streaming && !sideStreamGroupId}
             providerId={live?.providerId ?? selectedProviderId}
             modelId={live?.modelId ?? selectedModelId}
             aborted={Boolean(live?.aborted)}
@@ -1664,6 +2042,42 @@ export function SessionChatView({
           </span>
         </div>
       )}
+
+      {debugMode && (
+        <SessionInspector
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          session={session}
+          turns={turns}
+          promptCaptureEnabled={diagnostics?.prompt_capture_enabled ?? false}
+          onPromptCaptureChange={
+            onDiagnosticsUpdate
+              ? (enabled) => onDiagnosticsUpdate({ prompt_capture_enabled: enabled })
+              : undefined
+          }
+        />
+      )}
     </section>
+    {sidePanelOpen && activeSideGroupId && sidebarGroup && (
+      <SideQuestionsSidebar
+        subjectId={session.subject_id}
+        sessionId={session.id}
+        sessionStatus={effectiveStatus}
+        group={sidebarGroup}
+        isDraft={!activeSideGroup}
+        turns={activeSideTurns}
+        liveElement={sideLiveElement}
+        streaming={streaming && sideStreamGroupId === activeSideGroupId}
+        pendingInterrupt={Boolean(pendingInterrupt)}
+        draft={sideDraft}
+        onDraftChange={setSideDraft}
+        pendingQuote={sidePendingQuote}
+        onClearPendingQuote={() => setSidePendingQuote(null)}
+        onSend={() => void sendSideQuestion()}
+        onQuoteSideTurn={(quote) => setSidePendingQuote(quote)}
+        onClose={closeSidePanel}
+      />
+    )}
+    </div>
   )
 }

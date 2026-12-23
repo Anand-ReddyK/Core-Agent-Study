@@ -20,6 +20,18 @@ from app.features.live_study.session_policy import (
     record_learner_action,
     session_has_turns,
 )
+from app.features.side_questions import (
+    build_side_question_model_content,
+    freeze_after_successful_main_stream,
+    generate_side_question_title,
+    get_side_question_title_settings,
+    normalize_side_question_quote,
+    prepare_side_question_group,
+    requested_side_question,
+    resume_side_question_metadata,
+    side_turn_metadata,
+    update_side_question_group_title,
+)
 from app.routers.common import (
     build_request_graph,
     get_db_path,
@@ -183,6 +195,10 @@ async def chat_stream(
             "Resolve the pending interrupt before sending a new message.",
         )
 
+    side_question = requested_side_question(body)
+    turn_metadata: dict[str, Any] = {}
+    is_main_send = False
+    main_user_turn_id: str | None = None
     if body.resume_checkpoint:
         next_nodes = list(getattr(state_snapshot, "next", None) or ())
         if not next_nodes:
@@ -241,16 +257,58 @@ async def chat_stream(
             model_id=model_id,
             thread_id=thread_id,
         )
-        append_session_turn(
+        model_message_content = body.message
+        if side_question is not None:
+            side_quote = normalize_side_question_quote(
+                db_path,
+                body.session_id,
+                side_question.get("quote"),
+            )
+            group, created = prepare_side_question_group(
+                db_path,
+                body.session_id,
+                group_id=side_question.get("group_id"),
+                quote=side_quote,
+                question=body.message,
+            )
+            group_id = str(group["id"])
+            if created:
+                title_settings = get_side_question_title_settings(db_path)
+                if title_settings.get("configured"):
+                    generated_title = await generate_side_question_title(
+                        make_model_resolver(request, db_path),
+                        provider_id=str(title_settings["provider_id"]),
+                        model_id=str(title_settings["model_id"]),
+                        session_id=body.session_id,
+                        question=body.message,
+                        quote_text=(side_quote or {}).get("text"),
+                    )
+                    if generated_title:
+                        updated_group = update_side_question_group_title(
+                            db_path,
+                            body.session_id,
+                            group_id,
+                            generated_title,
+                            source="model",
+                        )
+                        if updated_group is not None:
+                            group = updated_group
+            turn_metadata = side_turn_metadata(group_id, side_quote)
+            model_message_content = build_side_question_model_content(body.message, side_quote)
+        else:
+            is_main_send = True
+        user_turn = append_session_turn(
             db_path,
             session_id=body.session_id,
             role="user",
             content=body.message,
             provider_id=provider.id,
             model_id=model_id,
+            metadata=dict(turn_metadata),
         )
+        main_user_turn_id = str(user_turn["id"])
         graph_input = {
-            "messages": [HumanMessage(content=body.message)],
+            "messages": [HumanMessage(content=model_message_content)],
             "provider_id": provider.id,
             "model_id": model_id,
             "session_id": body.session_id,
@@ -271,14 +329,19 @@ async def chat_stream(
                 graph_input["artifact_id"] = body.artifact_id
 
     secrets = provider_secrets(provider)
-    run = await registry.start_run(
-        db_path=db_path,
-        session_id=body.session_id,
-        thread_id=thread_id,
+    verification_runner = _build_verification_runner(
+        request,
+        db_path,
         mode=session_mode,
+        subject_id=str(session["subject_id"]),
+        session_id=body.session_id,
+        targets=effective_targets,
         provider_id=provider.id,
         model_id=model_id,
-        stream_factory=lambda: stream_graph_events(
+    )
+
+    async def _stream_factory():
+        frames = stream_graph_events(
             graph,
             graph_input,
             config,
@@ -288,17 +351,27 @@ async def chat_stream(
             provider_id=provider.id,
             model_id=model_id,
             secrets=secrets,
-            verification_runner=_build_verification_runner(
-                request,
-                db_path,
-                mode=session_mode,
-                subject_id=str(session["subject_id"]),
+            verification_runner=verification_runner,
+            turn_metadata=turn_metadata,
+        )
+        if is_main_send:
+            frames = freeze_after_successful_main_stream(
+                frames,
+                db_path=db_path,
                 session_id=body.session_id,
-                targets=effective_targets,
-                provider_id=provider.id,
-                model_id=model_id,
-            ),
-        ),
+                frozen_by_turn_id=main_user_turn_id,
+            )
+        async for frame in frames:
+            yield frame
+
+    run = await registry.start_run(
+        db_path=db_path,
+        session_id=body.session_id,
+        thread_id=thread_id,
+        mode=session_mode,
+        provider_id=provider.id,
+        model_id=model_id,
+        stream_factory=_stream_factory,
     )
     return StreamingResponse(
         registry.subscribe(run),
@@ -364,14 +437,20 @@ async def chat_resume(
         now_iso=utc_now_iso(),
     )
     secrets = provider_secrets(provider)
-    run = await registry.start_run(
-        db_path=db_path,
-        session_id=body.session_id,
-        thread_id=thread_id,
+    resume_metadata = resume_side_question_metadata(db_path, body.session_id)
+    verification_runner = _build_verification_runner(
+        request,
+        db_path,
         mode=session_mode,
+        subject_id=str(session["subject_id"]),
+        session_id=body.session_id,
+        targets=_session_targets(session),
         provider_id=provider.id,
         model_id=model_id,
-        stream_factory=lambda: stream_graph_events(
+    )
+
+    async def _resume_stream_factory():
+        async for frame in stream_graph_events(
             graph,
             command,
             config,
@@ -381,17 +460,19 @@ async def chat_resume(
             provider_id=provider.id,
             model_id=model_id,
             secrets=secrets,
-            verification_runner=_build_verification_runner(
-                request,
-                db_path,
-                mode=session_mode,
-                subject_id=str(session["subject_id"]),
-                session_id=body.session_id,
-                targets=_session_targets(session),
-                provider_id=provider.id,
-                model_id=model_id,
-            ),
-        ),
+            verification_runner=verification_runner,
+            turn_metadata=resume_metadata,
+        ):
+            yield frame
+
+    run = await registry.start_run(
+        db_path=db_path,
+        session_id=body.session_id,
+        thread_id=thread_id,
+        mode=session_mode,
+        provider_id=provider.id,
+        model_id=model_id,
+        stream_factory=_resume_stream_factory,
     )
     return StreamingResponse(
         registry.subscribe(run),

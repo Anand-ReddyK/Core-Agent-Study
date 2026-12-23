@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { BookOpen } from 'lucide-react'
 import { api, getErrorMessage } from '../../api/client'
-import type { SessionSummaryOut } from '../../api/runtimeTypes'
+import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+  SessionSummaryOut,
+} from '../../api/runtimeTypes'
 import type {
   LessonPageResponse,
   SessionResponse,
@@ -16,6 +20,10 @@ interface LiveStudyWorkspaceProps {
   subject: SubjectResponse
   session: SessionResponse
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
@@ -25,6 +33,8 @@ export function LiveStudyWorkspace({
   subject,
   session,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   onOpenSettings,
   onSessionUpdated,
   onRefreshWorkspace,
@@ -152,6 +162,8 @@ export function LiveStudyWorkspace({
             />
           }
           providersVersion={providersVersion}
+          diagnostics={diagnostics}
+          onDiagnosticsUpdate={onDiagnosticsUpdate}
           onOpenSettings={onOpenSettings}
           onSessionUpdated={applyUpdated}
           onRefreshSessions={onRefreshWorkspace}

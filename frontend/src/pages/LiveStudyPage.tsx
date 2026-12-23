@@ -1,5 +1,9 @@
 import { BookOpen, History } from 'lucide-react'
 import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+} from '../api/runtimeTypes'
+import type {
   SessionResponse,
   SubjectResponse,
 } from '../api/types'
@@ -13,6 +17,10 @@ interface LiveStudyPageProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
@@ -24,6 +32,8 @@ export function LiveStudyPage({
   sessions,
   loading,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   onOpenSettings,
   onSessionUpdated,
   onRefreshWorkspace,
@@ -84,6 +94,8 @@ export function LiveStudyPage({
       subject={subject}
       session={selected}
       providersVersion={providersVersion}
+      diagnostics={diagnostics}
+      onDiagnosticsUpdate={onDiagnosticsUpdate}
       onOpenSettings={onOpenSettings}
       onSessionUpdated={onSessionUpdated}
       onRefreshWorkspace={onRefreshWorkspace}

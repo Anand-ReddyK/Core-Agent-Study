@@ -11,6 +11,7 @@ from app.domain.providers import (
     ProviderRecord,
     get_provider_record,
     list_provider_records,
+    provider_secrets,
     validate_usable_provider,
 )
 from app.errors import ApiProblem
@@ -110,6 +111,7 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
             provider_id=provider_id,
             model_id=model_id,
             session_id=session_id,
+            secrets=provider_secrets(provider),
         )
 
     return resolve

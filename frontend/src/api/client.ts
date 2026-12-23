@@ -3,10 +3,13 @@ import type {
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
   KnowledgePackDetailResponse,
   KnowledgePackDraft,
   KnowledgePackListResponse,
   ManualModelCreate,
+  OpeningPromptResponse,
   OnboardingStateResponse,
   ProviderCreate,
   ProviderModelOut,
@@ -20,10 +23,13 @@ import type {
   SearchSettingsUpdate,
   SearchTestRequest,
   SearchTestResult,
+  SideQuestionTitleSettings,
+  SideQuestionTitleSettingsUpdate,
   SessionStopResponse,
   SessionSummaryOut,
   SessionTurnsResponse,
   SessionUsageResponse,
+  StudyTimelineResponse,
   SubjectDraftCreateRequest,
   SubjectDraftCreateSubjectRequest,
   SubjectDraftCreateSubjectResponse,
@@ -37,6 +43,7 @@ import type {
   SubjectEditDiff,
   SubjectEditState,
   SubjectMilestoneProgress,
+  TeachingAnchorCreate,
   TeachingAnchorOut,
   TeachingAnchorUpdate,
 } from './runtimeTypes'
@@ -393,6 +400,26 @@ export const api = {
   },
 
   teachingAnchors: {
+    list(
+      subjectId: string,
+      subtopicId?: string,
+      signal?: AbortSignal,
+    ): Promise<TeachingAnchorOut[]> {
+      const qs = subtopicId ? `?subtopic_id=${enc(subtopicId)}` : ''
+      return request<TeachingAnchorOut[]>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors${qs}`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: TeachingAnchorCreate): Promise<TeachingAnchorOut> {
+      return request<TeachingAnchorOut>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
     update(
       subjectId: string,
       anchorId: string,
@@ -600,10 +627,31 @@ export const api = {
         signal,
       })
     },
+    timeline(sessionId: string, signal?: AbortSignal): Promise<StudyTimelineResponse> {
+      return request<StudyTimelineResponse>(
+        `/api/sessions/${enc(sessionId)}/timeline`,
+        { signal },
+      )
+    },
+    summary(sessionId: string, signal?: AbortSignal): Promise<SessionSummaryOut> {
+      return request<SessionSummaryOut>(
+        `/api/sessions/${enc(sessionId)}/summary`,
+        { signal },
+      )
+    },
     usage(sessionId: string, signal?: AbortSignal): Promise<SessionUsageResponse> {
       return request<SessionUsageResponse>(`/api/sessions/${enc(sessionId)}/usage`, {
         signal,
       })
+    },
+    openingPrompt(
+      sessionId: string,
+      signal?: AbortSignal,
+    ): Promise<OpeningPromptResponse> {
+      return request<OpeningPromptResponse>(
+        `/api/sessions/${enc(sessionId)}/opening-prompt`,
+        { signal },
+      )
     },
     updateToolCall(
       sessionId: string,
@@ -618,6 +666,18 @@ export const api = {
           body: JSON.stringify(payload),
         },
       )
+    },
+  },
+
+  diagnostics: {
+    get(signal?: AbortSignal): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', { signal })
+    },
+    update(payload: DiagnosticsSettingsUpdate): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 
@@ -681,6 +741,18 @@ export const api = {
         `/api/providers/${enc(providerId)}/models/${enc(modelId)}`,
         { method: 'DELETE' },
       )
+    },
+  },
+
+  sideQuestionSettings: {
+    get(signal?: AbortSignal): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', { signal })
+    },
+    update(payload: SideQuestionTitleSettingsUpdate): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 

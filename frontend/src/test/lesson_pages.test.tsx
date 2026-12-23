@@ -142,7 +142,7 @@ describe('Lesson Page React viewer', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders notes, teaching anchors, and sandboxed embedded artifacts; refreshes and exports', async () => {
+  it('renders notes, linked anchors, and sandboxed embedded artifacts; refreshes and exports', async () => {
     const server = installMockFetch()
     const initialPage = makeLessonPage()
     const refreshedPage = makeLessonPage({
@@ -210,11 +210,15 @@ describe('Lesson Page React viewer', () => {
     expect(summary).toHaveTextContent('Relax edges with a priority queue.')
     expect(summary).toHaveTextContent('Revisit negative weights edge case')
 
-    const anchor = screen.getByTestId('lesson-anchor-anc-edge-relaxation')
-    expect(within(anchor).getByText('Edge Relaxation Analogy')).toBeInTheDocument()
-    expect(anchor).toHaveTextContent('Road map with tentative distances')
-    expect(anchor).toHaveTextContent('Only shorter detours update the label')
-    expect(anchor).toHaveTextContent('Tentative distance labels')
+    const anchorLink = screen.getByTestId('lesson-anchor-link-anc-edge-relaxation')
+    expect(anchorLink).toHaveTextContent('Edge Relaxation Analogy')
+    expect(anchorLink).toHaveAttribute(
+      'href',
+      '#/subjects/algorithms-lab/anchors?subtopic=algo-dijkstra',
+    )
+    expect(screen.queryByTestId('lesson-anchor-anc-edge-relaxation')).not.toBeInTheDocument()
+    expect(screen.queryByText('Road map with tentative distances')).not.toBeInTheDocument()
+    expect(screen.queryByText('Tentative distance labels')).not.toBeInTheDocument()
 
     const iframe = screen.getByTestId('visual-artifact-frame')
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
@@ -261,6 +265,12 @@ describe('Lesson Page React viewer', () => {
           (init?.method || 'GET').toUpperCase() === 'GET'
         )
       })).toBe(true)
+    })
+
+    await user.click(anchorLink)
+    await waitFor(() => {
+      expect(window.location.hash).toContain('/anchors')
+      expect(window.location.hash).toContain('subtopic=algo-dijkstra')
     })
   })
 

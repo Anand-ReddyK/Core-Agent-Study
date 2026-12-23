@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import {
   BookOpen,
+  Bug,
   ChevronDown,
   Circle,
   Home,
@@ -25,6 +26,8 @@ interface AppShellProps {
   health: HealthResponse | null
   healthError: string | null
   sessionBusy: boolean
+  debugMode?: boolean
+  onDebugModeChange?: (enabled: boolean) => void
   onStartQuickSession: () => void
   onPauseSession: (sessionId: string) => void
   onResumeSession: (sessionId: string) => void
@@ -42,6 +45,8 @@ export function AppShell({
   health,
   healthError,
   sessionBusy,
+  debugMode = false,
+  onDebugModeChange,
   onStartQuickSession,
   onPauseSession,
   onResumeSession,
@@ -249,6 +254,26 @@ export function AppShell({
                 {healthError ? 'Offline' : isHealthy ? 'Ready' : 'Checking'}
               </span>
             </div>
+
+            <button
+              type="button"
+              aria-label="Debug Mode"
+              aria-pressed={debugMode}
+              title={
+                debugMode
+                  ? 'Debug Mode is on — open the Session Inspector in a chat'
+                  : 'Turn on Debug Mode to inspect opening prompts and usage'
+              }
+              onClick={() => onDebugModeChange?.(!debugMode)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
+                debugMode
+                  ? 'border-warning-line-emphasis bg-warning-soft text-warning-text-darkest hover:bg-warning-soft-hover'
+                  : 'border-line bg-surface text-ink-muted hover:border-line-strong hover:bg-surface-subtle hover:text-ink'
+              }`}
+            >
+              <Bug className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Debug</span>
+            </button>
 
             <button
               type="button"
