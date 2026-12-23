@@ -152,6 +152,8 @@ def _build_headers(
     session_id: str | None,
 ) -> dict[str, str]:
     headers = dict(provider.extra_headers)
+    if session_id and session_id.endswith(":compaction"):
+        session_id = session_id[: -len(":compaction")] or None
     if not session_id:
         return headers
     if session_id and _is_opencode_provider(provider, base_url) and provider.kind == "openai_compatible":

@@ -26,6 +26,8 @@ DEFAULT_STUDY_TIME_POLICY: dict[str, Any] = {
 
 DEFAULT_COMPACTION_POLICY: dict[str, Any] = {
     "trigger_input_tokens": 150_000,
+    "reserved_output_tokens": 2_048,
+    "keep_recent_turns": 3,
 }
 
 DEFAULT_APPLICATION_POLICY: dict[str, Any] = {

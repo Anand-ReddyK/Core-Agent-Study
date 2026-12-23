@@ -102,14 +102,26 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
             from app.runtime.model_factory import build_chat_model
 
             model = build_chat_model(provider, model_id, session_id=session_id)
-        from app.runtime.model_usage import wrap_model_with_usage
+        from app.runtime.context_compaction import wrap_model_with_compaction
+        from app.runtime.model_usage import USAGE_ROLE_SUFFIXES, wrap_model_with_usage
 
-        return wrap_model_with_usage(
+        tracked = wrap_model_with_usage(
             model,
             db_path=db_path,
             provider_id=provider_id,
             model_id=model_id,
             session_id=session_id,
+        )
+        has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
+        if has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
+            return tracked
+        return wrap_model_with_compaction(
+            tracked,
+            db_path=db_path,
+            session_id=session_id,
+            provider_id=provider_id,
+            model_id=model_id,
+            model_resolver=resolve,
         )
 
     return resolve
