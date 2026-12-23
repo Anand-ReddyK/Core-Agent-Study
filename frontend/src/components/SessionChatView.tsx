@@ -6,6 +6,7 @@ import {
   Send,
   Settings,
   Square,
+  X,
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import {
@@ -78,6 +79,7 @@ interface SessionChatViewProps {
   visualLabArtifactId?: string | null
   fullHeight?: boolean
   autoStartLearn?: boolean
+  readOnly?: boolean
   headerTitle?: string
   headerLeading?: ReactNode
   headerActions?: ReactNode
@@ -213,8 +215,7 @@ function latestTutorUsage(turns: SessionTurnOut[]): TurnUsageOut | null {
   for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
     const turn = turns[idx]
     if (turn.role !== 'assistant') continue
-    const usage = readUsage(turn.metadata ?? {})
-    if (usage) return usage
+    return readUsage(turn.metadata ?? {})
   }
   return null
 }
@@ -238,6 +239,7 @@ export function SessionChatView({
   visualLabArtifactId = null,
   fullHeight = false,
   autoStartLearn = false,
+  readOnly = false,
   headerTitle,
   headerLeading,
   headerActions,
@@ -254,6 +256,7 @@ export function SessionChatView({
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
   const [interruptReply, setInterruptReply] = useState('')
   const [draft, setDraft] = useState('')
+  const [mainPendingQuote, setMainPendingQuote] = useState<SideQuestionQuote | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [runStartedAt, setRunStartedAt] = useState<string | null>(null)
@@ -289,6 +292,7 @@ export function SessionChatView({
   const sideGroupsRef = useRef<SideQuestionGroup[]>([])
 
   const effectiveStatus = sessionStatus ?? session.status
+  const effectiveReadOnly = readOnly || effectiveStatus === 'closed'
   const debugMode = diagnostics?.debug_mode ?? false
 
   const sideGroups = useMemo(
@@ -374,6 +378,34 @@ export function SessionChatView({
     selectedModelId ??
     providers.find((p) => p.id === effectiveProviderId)?.default_model ??
     null
+
+  const appendTempUserTurn = useCallback(
+    (
+      content: string,
+      metadata: Record<string, unknown>,
+      suffix: string,
+    ): string => {
+      const tempId = `user-${Date.now()}-${suffix}`
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          session_id: session.id,
+          role: 'user',
+          content,
+          thinking: null,
+          tool_calls: [],
+          provider_id: effectiveProviderId,
+          model_id: effectiveModelId,
+          metadata,
+          position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
+          created_at: new Date().toISOString(),
+        },
+      ])
+      return tempId
+    },
+    [effectiveModelId, effectiveProviderId, session.id],
+  )
 
   const handleModelSelect = async (providerId: string, modelId: string) => {
     const prevProviderId = selectedProviderId
@@ -958,6 +990,7 @@ export function SessionChatView({
     updateLive(() => null)
     setError(null)
     setDraft('')
+    setMainPendingQuote(null)
     setInterruptReply('')
     setTurns([])
     setTurnsLoadedForSessionId(null)
@@ -1052,28 +1085,23 @@ export function SessionChatView({
   const runSend = useCallback(
     async (text: string, options: { preserveDraft?: boolean } = {}) => {
       const trimmed = text.trim()
-      if (!trimmed || streaming || effectiveStatus === 'closed' || pendingInterrupt) return
+      if (!trimmed || streaming || effectiveReadOnly || pendingInterrupt) return
 
+      const quote = options.preserveDraft ? null : mainPendingQuote
+      const quotePayload = quote
+        ? { text: quote.text, turn_id: quote.turn_id ?? null }
+        : null
       setError(null)
-      if (!options.preserveDraft) setDraft('')
+      if (!options.preserveDraft) {
+        setDraft('')
+        if (quote) setMainPendingQuote(null)
+      }
 
-      const tempId = `user-${Date.now()}`
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: tempId,
-          session_id: session.id,
-          role: 'user',
-          content: trimmed,
-          thinking: null,
-          tool_calls: [],
-          provider_id: effectiveProviderId,
-          model_id: effectiveModelId,
-          metadata: {},
-          position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
-          created_at: new Date().toISOString(),
-        },
-      ])
+      const tempId = appendTempUserTurn(
+        trimmed,
+        quotePayload ? { quote: quotePayload } : {},
+        'main',
+      )
 
       await runStream(
         (handlers, signal) =>
@@ -1083,6 +1111,7 @@ export function SessionChatView({
               message: trimmed,
               provider_id: effectiveProviderId,
               model_id: effectiveModelId,
+              ...(quotePayload ? { quote: quotePayload } : {}),
               ...(session.mode === 'research' && initialResearchContext
                 ? {
                     topic_id: initialResearchContext.topicId ?? null,
@@ -1102,7 +1131,10 @@ export function SessionChatView({
           turnModel: effectiveModelId,
           onPreStreamError: () => {
             setTurns((prev) => prev.filter((t) => t.id !== tempId))
-            if (!options.preserveDraft) setDraft(trimmed)
+            if (!options.preserveDraft) {
+              setDraft(trimmed)
+              if (quote) setMainPendingQuote(quote)
+            }
           },
           onCompleted: ({ providerId, modelId }) => {
             if (providerId !== session.provider_id || modelId !== session.model_id) {
@@ -1136,10 +1168,12 @@ export function SessionChatView({
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      effectiveStatus,
+      effectiveReadOnly,
       streaming,
       session,
       pendingInterrupt,
+      mainPendingQuote,
+      appendTempUserTurn,
       effectiveProviderId,
       effectiveModelId,
       initialResearchContext,
@@ -1149,7 +1183,7 @@ export function SessionChatView({
   )
 
   const handleResumeCheckpoint = useCallback(async () => {
-    if (streaming || effectiveStatus === 'closed' || pendingInterrupt || stalledAt.length === 0) {
+    if (streaming || effectiveReadOnly || pendingInterrupt || stalledAt.length === 0) {
       return
     }
     const prevStalled = stalledAt
@@ -1179,7 +1213,7 @@ export function SessionChatView({
   }, [
     effectiveModelId,
     effectiveProviderId,
-    effectiveStatus,
+    effectiveReadOnly,
     pendingInterrupt,
     runStream,
     session.id,
@@ -1191,7 +1225,7 @@ export function SessionChatView({
     value: unknown,
     options: { fallbackReply?: string; isResearchApprove?: boolean } = {},
   ) => {
-    if (!pendingInterrupt || streaming) return
+    if (!pendingInterrupt || streaming || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
     setError(null)
     setPendingInterrupt(null)
@@ -1421,14 +1455,22 @@ export function SessionChatView({
 
   const quoteMainReply = useCallback(
     (quote: SideQuestionQuote) => {
-      if (effectiveStatus === 'closed') return
+      if (effectiveReadOnly) return
+      setMainPendingQuote(quote)
+    },
+    [effectiveReadOnly],
+  )
+
+  const quoteInSideQuestion = useCallback(
+    (quote: SideQuestionQuote) => {
+      if (effectiveReadOnly) return
       const groupId = `sq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       setActiveSideGroupId(groupId)
       setSidePendingQuote(quote)
       setSideDraft('')
       setSidePanelOpen(true)
     },
-    [effectiveStatus],
+    [effectiveReadOnly],
   )
 
   const closeSidePanel = useCallback(() => {
@@ -1445,7 +1487,7 @@ export function SessionChatView({
       !trimmed ||
       !groupId ||
       streaming ||
-      effectiveStatus === 'closed' ||
+      effectiveReadOnly ||
       pendingInterrupt
     ) {
       return
@@ -1454,36 +1496,24 @@ export function SessionChatView({
     if (currentGroup && (currentGroup.status === 'frozen' || currentGroup.frozen)) return
     const quote = sidePendingQuote
     const sideMeta = { group_id: groupId, quote }
-    const tempId = `user-${Date.now()}-side`
     setError(null)
     setSideDraft('')
     setSidePendingQuote(null)
-    setTurns((prev) => [
-      ...prev,
+    const tempId = appendTempUserTurn(
+      trimmed,
       {
-        id: tempId,
-        session_id: session.id,
-        role: 'user',
-        content: trimmed,
-        thinking: null,
-        tool_calls: [],
-        provider_id: effectiveProviderId,
-        model_id: effectiveModelId,
-        metadata: {
-          side_question_group_id: groupId,
-          ...(quote
-            ? {
-                quote: {
-                  text: quote.text,
-                  turn_id: quote.turn_id ?? null,
-                },
-              }
-            : {}),
-        },
-        position: prev.reduce((max, turn) => Math.max(max, turn.position), -1) + 1,
-        created_at: new Date().toISOString(),
+        side_question_group_id: groupId,
+        ...(quote
+          ? {
+              quote: {
+                text: quote.text,
+                turn_id: quote.turn_id ?? null,
+              },
+            }
+          : {}),
       },
-    ])
+      'side',
+    )
 
     await runStream(
       (handlers, signal) =>
@@ -1521,9 +1551,10 @@ export function SessionChatView({
     )
   }, [
     activeSideGroupId,
+    appendTempUserTurn,
     effectiveModelId,
     effectiveProviderId,
-    effectiveStatus,
+    effectiveReadOnly,
     pendingInterrupt,
     runStream,
     session.id,
@@ -1770,7 +1801,15 @@ export function SessionChatView({
               <Fragment key={turn.id}>
                 {turn.role === 'user' ? (
                   <div className="flex justify-end">
-                    <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
+                    <div className="max-w-[82%] space-y-1.5 rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
+                      {quoteForTurn(turn) && (
+                        <blockquote
+                          data-testid="main-turn-quote"
+                          className="whitespace-pre-wrap border-l-2 border-on-accent/40 pl-2 text-[11px] italic text-on-accent/85"
+                        >
+                          Quoted: {quoteForTurn(turn)!.text}
+                        </blockquote>
+                      )}
                       <p className="whitespace-pre-wrap">{turn.content}</p>
                     </div>
                   </div>
@@ -1779,7 +1818,8 @@ export function SessionChatView({
                     content={turn.content}
                     turnId={turn.id}
                     onQuote={quoteMainReply}
-                    disabled={effectiveStatus === 'closed'}
+                    onSideQuote={quoteInSideQuestion}
+                    disabled={effectiveReadOnly}
                   >
                     <AssistantMessageBody
                       subjectId={session.subject_id}
@@ -1836,6 +1876,7 @@ export function SessionChatView({
 
         {!streaming &&
           !pendingInterrupt &&
+          !readOnly &&
           stalledAt.length > 0 &&
           effectiveStatus !== 'closed' && (
             <div
@@ -1864,6 +1905,7 @@ export function SessionChatView({
           )}
 
         {pendingInterrupt &&
+          !readOnly &&
           (isResearchPackReview(pendingInterrupt.payload) ? (
             <ResearchPackReviewCard
               payload={pendingInterrupt.payload}
@@ -1913,7 +1955,7 @@ export function SessionChatView({
           ))}
       </div>
 
-      {pendingContinuation && (
+      {pendingContinuation && !readOnly && (
         <ContinuePrompt
           onContinue={() => void runSend('Continue', { preserveDraft: true })}
           disabled={streaming || effectiveStatus === 'closed' || Boolean(pendingInterrupt)}
@@ -1944,6 +1986,14 @@ export function SessionChatView({
       )}
 
       {/* Composer */}
+      {readOnly ? (
+        <div
+          data-testid="session-read-only-history"
+          className="shrink-0 border-t border-line bg-surface-subtle px-4 py-2.5 text-xs text-ink-muted"
+        >
+          This history view is read-only. Open the live workspace to continue this session.
+        </div>
+      ) : (
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -1951,6 +2001,25 @@ export function SessionChatView({
         }}
         className="shrink-0 space-y-2 border-t border-line bg-surface p-3"
       >
+        {mainPendingQuote && (
+          <div
+            data-testid="main-chat-pending-quote"
+            className="flex items-start justify-between gap-2 rounded-lg border border-line-strong bg-surface-subtle px-2.5 py-2 text-[11px] text-ink-secondary"
+          >
+            <div className="min-w-0">
+              <p className="font-semibold text-ink-muted">Quoted</p>
+              <p className="mt-0.5 whitespace-pre-wrap break-words">{mainPendingQuote.text}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Remove main quote"
+              onClick={() => setMainPendingQuote(null)}
+              className="shrink-0 rounded p-1 text-ink-faint transition hover:bg-surface hover:text-ink-secondary"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
         <GrowingTextarea
           aria-label="Chat message"
           rows={2}
@@ -2006,6 +2075,7 @@ export function SessionChatView({
           )}
         </div>
       </form>
+      )}
 
       {latestUsage && (
         <div
@@ -2062,7 +2132,7 @@ export function SessionChatView({
       <SideQuestionsSidebar
         subjectId={session.subject_id}
         sessionId={session.id}
-        sessionStatus={effectiveStatus}
+        sessionStatus={readOnly ? 'closed' : effectiveStatus}
         group={sidebarGroup}
         isDraft={!activeSideGroup}
         turns={activeSideTurns}

@@ -445,7 +445,7 @@ describe('Subject Artifacts browser', () => {
 
 describe('Visual Artifact inline chat rendering', () => {
   beforeEach(() => {
-    window.location.hash = '#/subjects/algorithms-lab/sessions'
+    window.location.hash = '#/subjects/algorithms-lab/live/sess-algo-1'
   })
 
   afterEach(() => {
@@ -456,6 +456,7 @@ describe('Visual Artifact inline chat rendering', () => {
     const server = installRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    server.baseState.sessions[0].mode = 'study'
     const chatArtifact = {
       artifact_id: 'art-bfs',
       title: ARTIFACT.title,
@@ -546,6 +547,7 @@ describe('Visual Artifact inline chat rendering', () => {
     const server = installRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    server.baseState.sessions[0].mode = 'study'
     const firstArtifact = {
       artifact_id: 'art-dup',
       title: 'First Title',

@@ -21,7 +21,13 @@ import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { VisualArtifactStandaloneView } from './components/VisualArtifactStandaloneView'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
-import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
+import {
+  navigate,
+  parseHash,
+  parseSettingsHash,
+  type AppRoute,
+  type SettingsTab,
+} from './lib/router'
 import { HomePage } from './pages/HomePage'
 import { LiveStudyPage } from './pages/LiveStudyPage'
 import { useThemePreference } from './theme/useThemePreference'
@@ -40,9 +46,9 @@ export default function App() {
     updated_at: null,
   })
   const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
-  const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'providers' | 'search' | 'appearance'
-  >(() => parseSettingsHash(window.location.hash) ?? 'providers')
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>(
+    () => parseSettingsHash(window.location.hash) ?? 'providers',
+  )
   const [providersVersion, setProvidersVersion] = useState(0)
 
   const openSettingsModal = (

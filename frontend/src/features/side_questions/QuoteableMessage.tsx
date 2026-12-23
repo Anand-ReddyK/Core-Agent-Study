@@ -7,6 +7,7 @@ interface QuoteableMessageProps {
   content: string
   turnId: string
   onQuote: (quote: SideQuestionQuote) => void
+  onSideQuote?: (quote: SideQuestionQuote) => void
   disabled?: boolean
 }
 
@@ -15,6 +16,7 @@ export function QuoteableMessage({
   content,
   turnId,
   onQuote,
+  onSideQuote,
   disabled = false,
 }: QuoteableMessageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -55,18 +57,34 @@ export function QuoteableMessage({
       {!disabled && content.trim() && (
         <div className="mt-1 flex flex-wrap justify-end gap-1">
           {selectionText && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onQuote({ text: selectionText, turn_id: turnId })
-                clearSelection()
-              }}
-              className="inline-flex items-center gap-1 rounded-md border border-primary-line bg-surface px-2 py-0.5 text-[11px] font-medium text-primary-strong transition hover:bg-primary-soft"
-            >
-              <Quote className="h-3 w-3" />
-              Quote selection
-            </button>
+            <>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onQuote({ text: selectionText, turn_id: turnId })
+                  clearSelection()
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-primary-line bg-surface px-2 py-0.5 text-[11px] font-medium text-primary-strong transition hover:bg-primary-soft"
+              >
+                <Quote className="h-3 w-3" />
+                Quote selection
+              </button>
+              {onSideQuote && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onSideQuote({ text: selectionText, turn_id: turnId })
+                    clearSelection()
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-subtle hover:text-ink-secondary"
+                >
+                  <Quote className="h-3 w-3" />
+                  Ask selection in Side Question
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -79,6 +97,19 @@ export function QuoteableMessage({
             <Quote className="h-3 w-3" />
             Quote reply
           </button>
+          {onSideQuote && (
+            <button
+              type="button"
+              onClick={() => {
+                onSideQuote({ text: content.trim(), turn_id: turnId })
+                clearSelection()
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-subtle hover:text-ink-secondary"
+            >
+              <Quote className="h-3 w-3" />
+              Ask in Side Question
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import type {
   ActiveRunInfo,
   ApiErrorDetail,
+  ApplicationPolicy,
   DiagnosticsSettings,
   DiscoveryStatus,
   OpeningPromptResponse,
@@ -52,6 +53,7 @@ export interface RuntimeMockState {
   previewModelsOverride?: { status: number; body: Record<string, unknown> }
   searchSettings: InternalSearchSettings
   diagnostics: DiagnosticsSettings
+  policy: ApplicationPolicy
   turnsBySession: Record<string, SessionTurnOut[]>
   usageBySession?: Record<string, SessionUsageResponse>
   openingPromptBySession?: Record<string, OpeningPromptResponse>
@@ -85,6 +87,7 @@ export interface RuntimeMockState {
         group_id?: string | null
         quote?: { text?: string; turn_id?: string | null } | string | null
       } | null
+      quote?: { text?: string; turn_id?: string | null } | string | null
     },
     signal: AbortSignal | undefined,
     runtime: RuntimeMockController,
@@ -334,6 +337,18 @@ export function createDefaultRuntimeState(): RuntimeMockState {
       prompt_capture_enabled: false,
       updated_at: null,
     },
+    policy: {
+      response: {
+        ordinary_answer: { min_words: 150, max_words: 250 },
+        worked_example: { max_words: 350 },
+      },
+      study_time: { max_credited_interval_seconds: 300 },
+      compaction: {
+        trigger_input_tokens: 150_000,
+        reserved_output_tokens: 2_048,
+        keep_recent_turns: 3,
+      },
+    },
     turnsBySession: {},
     usageBySession: {},
     openingPromptBySession: {},
@@ -362,6 +377,18 @@ export function installRuntimeMockFetch(
         debug_mode: false,
         prompt_capture_enabled: false,
         updated_at: null,
+      },
+      policy: runtimeInitial.policy ?? {
+        response: {
+          ordinary_answer: { min_words: 150, max_words: 250 },
+          worked_example: { max_words: 350 },
+        },
+        study_time: { max_credited_interval_seconds: 300 },
+        compaction: {
+          trigger_input_tokens: 150_000,
+          reserved_output_tokens: 2_048,
+          keep_recent_turns: 3,
+        },
       },
       turnsBySession: runtimeInitial.turnsBySession,
       usageBySession: runtimeInitial.usageBySession ?? {},
@@ -778,6 +805,43 @@ export function installRuntimeMockFetch(
             updated_at: now,
           }
           return jsonResponse(toSearchOut(runtime.searchSettings))
+        }
+      }
+
+      // --- Application policy settings ---
+      if (path === '/api/settings/policy') {
+        base.calls.push({ method, url: fullUrl, body })
+        if (method === 'GET') return jsonResponse(runtime.policy)
+        if (method === 'PUT' || method === 'PATCH') {
+          const patch = (body ?? {}) as {
+            response?: {
+              ordinary_answer?: Partial<ApplicationPolicy['response']['ordinary_answer']>
+              worked_example?: Partial<ApplicationPolicy['response']['worked_example']>
+            }
+            study_time?: Partial<ApplicationPolicy['study_time']>
+            compaction?: Partial<ApplicationPolicy['compaction']>
+          }
+          runtime.policy = {
+            response: {
+              ordinary_answer: {
+                ...runtime.policy.response.ordinary_answer,
+                ...(patch.response?.ordinary_answer ?? {}),
+              },
+              worked_example: {
+                ...runtime.policy.response.worked_example,
+                ...(patch.response?.worked_example ?? {}),
+              },
+            },
+            study_time: {
+              ...runtime.policy.study_time,
+              ...(patch.study_time ?? {}),
+            },
+            compaction: {
+              ...runtime.policy.compaction,
+              ...(patch.compaction ?? {}),
+            },
+          }
+          return jsonResponse(runtime.policy)
         }
       }
 

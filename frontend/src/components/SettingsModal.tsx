@@ -13,11 +13,13 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
+  ApplicationPolicy,
   DiscoveryStatus,
   ProviderKind,
   ProviderModelOut,
@@ -37,7 +39,7 @@ import {
   type ThemeId,
 } from '../theme/theme'
 
-type SettingsTab = 'providers' | 'search' | 'side-questions' | 'appearance'
+type SettingsTab = 'providers' | 'search' | 'side-questions' | 'appearance' | 'policy'
 
 interface SettingsModalProps {
   open: boolean
@@ -163,6 +165,11 @@ export function SettingsModal({
   const [savingSideTitle, setSavingSideTitle] = useState(false)
   const [sideTitleError, setSideTitleError] = useState<string | null>(null)
   const [sideTitleNotice, setSideTitleNotice] = useState<string | null>(null)
+  const [policy, setPolicy] = useState<ApplicationPolicy | null>(null)
+  const [loadingPolicy, setLoadingPolicy] = useState(false)
+  const [savingPolicy, setSavingPolicy] = useState(false)
+  const [policyError, setPolicyError] = useState<string | null>(null)
+  const [policyNotice, setPolicyNotice] = useState<string | null>(null)
 
   const loadProviders = useCallback(async (signal?: AbortSignal) => {
     setLoadingProviders(true)
@@ -213,6 +220,20 @@ export function SettingsModal({
     }
   }, [])
 
+  const loadPolicy = useCallback(async (signal?: AbortSignal) => {
+    setLoadingPolicy(true)
+    try {
+      const data = await api.policySettings.get(signal)
+      setPolicy(data)
+      setPolicyError(null)
+    } catch (err) {
+      if (signal?.aborted) return
+      setPolicyError(getErrorMessage(err))
+    } finally {
+      if (!signal?.aborted) setLoadingPolicy(false)
+    }
+  }, [])
+
   const resetFormModels = useCallback(() => {
     formModelsAbortRef.current?.abort()
     formModelsAbortRef.current = null
@@ -236,16 +257,19 @@ export function SettingsModal({
     setSearchTestResult(null)
     setSideTitleNotice(null)
     setSideTitleError(null)
+    setPolicyNotice(null)
+    setPolicyError(null)
     setFormError(null)
     resetFormModels()
     void loadProviders(controller.signal)
     void loadSearch(controller.signal)
     void loadSideTitle(controller.signal)
+    void loadPolicy(controller.signal)
     return () => {
       controller.abort()
       formModelsAbortRef.current?.abort()
     }
-  }, [open, initialTab, loadProviders, loadSearch, loadSideTitle, resetFormModels])
+  }, [open, initialTab, loadProviders, loadSearch, loadSideTitle, loadPolicy, resetFormModels])
 
   const editingProvider = editingId
     ? providers.find((p) => p.id === editingId) ?? null
@@ -642,6 +666,45 @@ export function SettingsModal({
     }
   }
 
+  const handleSavePolicy = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!policy) return
+    setSavingPolicy(true)
+    setPolicyError(null)
+    setPolicyNotice(null)
+    try {
+      const updated = await api.policySettings.update({
+        response: {
+          ordinary_answer: {
+            min_words: policy.response.ordinary_answer.min_words,
+            max_words: policy.response.ordinary_answer.max_words,
+          },
+          worked_example: {
+            max_words: policy.response.worked_example.max_words,
+          },
+        },
+        study_time: {
+          max_credited_interval_seconds: policy.study_time.max_credited_interval_seconds,
+        },
+        compaction: {
+          trigger_input_tokens: policy.compaction.trigger_input_tokens,
+          reserved_output_tokens: policy.compaction.reserved_output_tokens,
+          keep_recent_turns: policy.compaction.keep_recent_turns,
+        },
+      })
+      setPolicy(updated)
+      setPolicyNotice('Application policy saved.')
+    } catch (err) {
+      if (err instanceof ApiError && err.code) {
+        setPolicyError(`${err.code}: ${err.detail}`)
+      } else {
+        setPolicyError(getErrorMessage(err))
+      }
+    } finally {
+      setSavingPolicy(false)
+    }
+  }
+
   const handleTestSearch = async () => {
     setTestingSearch(true)
     setSearchError(null)
@@ -716,7 +779,7 @@ export function SettingsModal({
                   Settings
                 </Dialog.Title>
                 <Dialog.Description className="mt-0.5 text-xs text-ink-subtle">
-                  Manage LLM provider profiles, web search API keys, side-question titles, and workspace appearance. Keys are always masked after saving.
+                  Manage LLM provider profiles, web search API keys, side-question titles, response/timing/compaction policy, and workspace appearance. Keys are always masked after saving.
                 </Dialog.Description>
               </div>
               <Dialog.Close
@@ -753,6 +816,13 @@ export function SettingsModal({
                 >
                   <MessageSquare className="h-4 w-4" />
                   Side Questions
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="policy"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-ink-muted transition hover:text-ink data-[active]:border-primary data-[active]:text-primary-strong sm:px-3.5"
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Policy
                 </Tabs.Tab>
                 <Tabs.Tab
                   value="appearance"
@@ -1556,7 +1626,7 @@ export function SettingsModal({
                           onChange={(e) => setSideTitleModelId(e.target.value)}
                           placeholder={
                             sideTitleProviderId
-                              ? 'Leave blank to use provider default model'
+                              ? 'Leave blank to derive titles from the question'
                               : 'Select a provider first'
                           }
                           className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-sm focus:border-primary-focus focus:outline-none disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-ink-faint"
@@ -1574,6 +1644,217 @@ export function SettingsModal({
                       </button>
                     </div>
                   </form>
+                )}
+              </Tabs.Panel>
+
+              <Tabs.Panel
+                value="policy"
+                data-testid="policy-panel"
+                className="flex-1 space-y-4 overflow-y-auto px-6 py-5"
+              >
+                {policyError && (
+                  <FeedbackBanner
+                    tone="error"
+                    message={policyError}
+                    onDismiss={() => setPolicyError(null)}
+                  />
+                )}
+                {policyNotice && (
+                  <FeedbackBanner
+                    tone="success"
+                    message={policyNotice}
+                    onDismiss={() => setPolicyNotice(null)}
+                  />
+                )}
+                {loadingPolicy ? (
+                  <p className="py-6 text-center text-sm text-ink-subtle">
+                    Loading application policy…
+                  </p>
+                ) : policy ? (
+                  <form onSubmit={(e) => void handleSavePolicy(e)} className="space-y-4">
+                    <div className="rounded-xl border border-line bg-surface-subtle/70 px-4 py-3 text-xs text-ink-muted">
+                      <p className="font-medium text-ink-secondary">Editable behavior policy</p>
+                      <p className="mt-1">
+                        Tune response ranges, the study-time interval cap, and context compaction
+                        thresholds in one place without editing feature literals.
+                      </p>
+                    </div>
+
+                    <fieldset className="space-y-3 rounded-xl border border-line bg-surface p-4">
+                      <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
+                        Response pacing
+                      </legend>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Ordinary answer min words</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10000}
+                            value={policy.response.ordinary_answer.min_words}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                response: {
+                                  ...policy.response,
+                                  ordinary_answer: {
+                                    ...policy.response.ordinary_answer,
+                                    min_words: Number(e.target.value),
+                                  },
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Ordinary answer max words</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10000}
+                            value={policy.response.ordinary_answer.max_words}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                response: {
+                                  ...policy.response,
+                                  ordinary_answer: {
+                                    ...policy.response.ordinary_answer,
+                                    max_words: Number(e.target.value),
+                                  },
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Worked example max words</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10000}
+                            value={policy.response.worked_example.max_words}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                response: {
+                                  ...policy.response,
+                                  worked_example: { max_words: Number(e.target.value) },
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    </fieldset>
+
+                    <fieldset className="space-y-3 rounded-xl border border-line bg-surface p-4">
+                      <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
+                        Study time
+                      </legend>
+                      <label className="block max-w-sm text-sm">
+                        <span className="font-medium text-ink-secondary">
+                          Max credited interval (seconds)
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={86400}
+                          step="any"
+                          value={policy.study_time.max_credited_interval_seconds}
+                          onChange={(e) =>
+                            setPolicy({
+                              ...policy,
+                              study_time: {
+                                max_credited_interval_seconds: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                        />
+                      </label>
+                    </fieldset>
+
+                    <fieldset className="space-y-3 rounded-xl border border-line bg-surface p-4">
+                      <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
+                        Context compaction
+                      </legend>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Trigger input tokens</span>
+                          <input
+                            type="number"
+                            min={1000}
+                            value={policy.compaction.trigger_input_tokens}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                compaction: {
+                                  ...policy.compaction,
+                                  trigger_input_tokens: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Reserved output tokens</span>
+                          <input
+                            type="number"
+                            min={128}
+                            value={policy.compaction.reserved_output_tokens}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                compaction: {
+                                  ...policy.compaction,
+                                  reserved_output_tokens: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Keep recent turns</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={policy.compaction.keep_recent_turns}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                compaction: {
+                                  ...policy.compaction,
+                                  keep_recent_turns: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    </fieldset>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingPolicy}
+                        className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+                      >
+                        {savingPolicy ? 'Saving…' : 'Save Policy'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="py-6 text-center text-sm text-ink-subtle">
+                    Application policy is unavailable.
+                  </p>
                 )}
               </Tabs.Panel>
 

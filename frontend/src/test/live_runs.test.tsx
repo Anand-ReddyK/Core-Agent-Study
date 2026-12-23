@@ -5,7 +5,6 @@ import type { SessionResponse, SubjectResponse } from '../api/types'
 import { SearchErrorBanner } from '../components/SearchErrorBanner'
 import { SessionChatView } from '../components/SessionChatView'
 import { SessionsTab } from '../components/SessionsTab'
-import { SubjectCreatorModal } from '../components/SubjectCreatorModal'
 import {
   createControlledSseResponse,
   installRuntimeMockFetch,
@@ -545,61 +544,6 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     expect(screen.getByRole('button', { name: /open search settings/i })).toBeInTheDocument()
   })
 
-  it('renders LiveProgressCard immediately in SubjectCreatorModal AI Builder during streaming', async () => {
-    let pushRef: ((text: string) => void) | null = null
-    let closeRef: (() => void) | null = null
-
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const parsed = new URL(url, 'http://localhost')
-      if (parsed.pathname === '/api/onboarding/stream') {
-        const controlled = createControlledSseResponse(init?.signal ?? undefined)
-        pushRef = controlled.push
-        closeRef = controlled.close
-        return controlled.response
-      }
-      return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 })
-    })
-
-    const user = userEvent.setup()
-    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
-
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Operating Systems')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
-
-    const card = await screen.findByTestId('live-progress-card')
-    expect(card).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
-
-    pushRef!(
-      sseEvent('stage', {
-        stage: 'research_syllabus',
-        label: 'Researching syllabus',
-        status: 'running',
-        detail: 'Checking canonical textbooks',
-        timestamp: '2026-12-22T12:00:01Z',
-      }),
-    )
-
-    await waitFor(() => {
-      expect(card).toHaveTextContent('Researching syllabus')
-      expect(card).toHaveTextContent('Checking canonical textbooks')
-    })
-
-    pushRef!(
-      sseEvent('done', {
-        thread_id: 'onb-1',
-        interrupted: false,
-        aborted: false,
-        created_subject_id: null,
-      }),
-    )
-    closeRef!()
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument()
-    })
-  })
 })
 
 

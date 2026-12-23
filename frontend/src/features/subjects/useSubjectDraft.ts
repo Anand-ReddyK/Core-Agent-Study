@@ -238,10 +238,6 @@ function mergeLocalChangesIntoLatest(
   return merged
 }
 
-function isLegacyUnavailable(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404
-}
-
 function readStorage(key: string): string | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null
@@ -455,9 +451,7 @@ export function useSubjectDraft({
         if (!(err instanceof ApiError) || err.status !== 404) throw err
       }
     } catch (err) {
-      if (mountedRef.current && !isLegacyUnavailable(err)) {
-        setError(getErrorMessage(err))
-      }
+      if (mountedRef.current) setError(getErrorMessage(err))
     } finally {
       if (mountedRef.current) setLoading(false)
     }
@@ -565,11 +559,6 @@ export function useSubjectDraft({
         delete proposalEditsRef.current[proposalId]
         syncFromServer(updated, { preserveLocal: true })
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-          // Mock/server variant without proposal edit persistence; accept still submits the edited value.
-          delete proposalEditsRef.current[proposalId]
-          continue
-        }
         if (err instanceof ApiError && err.status === 409) {
           delete proposalEditsRef.current[proposalId]
           continue
@@ -677,69 +666,20 @@ export function useSubjectDraft({
         streamCode: { value: null as string | null },
       }
       try {
-        try {
-          await streamSubjectDraft(
-            { message: prompt, use_web_search: true },
-            { onEvent: (event) => handleEvent(event, context) },
-            controller.signal,
-          )
-        } catch (err) {
-          if (!isLegacyUnavailable(err)) throw err
-          // Route shape fallback: create draft + message endpoint.
-          let created: SubjectDraftState
-          try {
-            created = await api.subjectDrafts.create(
-              { use_web_search: true },
-              controller.signal,
-            )
-          } catch (createErr) {
-            if (isLegacyUnavailable(createErr)) {
-              if (mountedRef.current) {
-                setBusy(false)
-                streamingRef.current = false
-                setStartedAt(null)
-                setPendingUserMessage(null)
-                setStages([])
-                setCurrentStage(null)
-              }
-              return false
-            }
-            throw createErr
-          }
-          syncFromServer(created)
-          try {
-            await streamSubjectDraftMessage(
-              created.draft_id,
-              { message: prompt, use_web_search: true },
-              { onEvent: (event) => handleEvent(event, context) },
-              controller.signal,
-            )
-          } catch (messageErr) {
-            if (!isLegacyUnavailable(messageErr)) throw messageErr
-            // Mock supports create only; keep the persisted draft available.
-          }
-        }
+        await streamSubjectDraft(
+          { message: prompt, use_web_search: true },
+          { onEvent: (event) => handleEvent(event, context) },
+          controller.signal,
+        )
         if (context.streamError.value) {
           if (mountedRef.current) {
             setError(context.streamError.value)
             setErrorCode(context.streamCode.value)
           }
-          return true
         }
         return true
       } catch (err) {
         if (controller.signal.aborted) return true
-        if (err instanceof ApiError && err.status === 404 && !draftRef.current) {
-          if (mountedRef.current) {
-            setBusy(false)
-            streamingRef.current = false
-            setStartedAt(null)
-            setPendingUserMessage(null)
-            setStages([])
-            setCurrentStage(null)
-          }
-          return false
-        }
         if (mountedRef.current) {
           if (err instanceof ApiError) {
             setErrorCode(err.code ?? null)

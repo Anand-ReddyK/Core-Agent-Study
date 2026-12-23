@@ -360,6 +360,14 @@ function createDraftServer(
     }
   }
 
+  const applyCadenceValue = (draft: SubjectDraftDocument, value: any) => {
+    const cadence = value && typeof value === 'object' ? value : {}
+    draft.subject = {
+      ...draft.subject,
+      cadence: { ...(draft.subject.cadence as any), ...cadence },
+    }
+  }
+
   server.fetch = async (input, init) => {
     const rawUrl =
       typeof input === 'string'
@@ -463,6 +471,7 @@ function createDraftServer(
         }
         const value = 'value' in (body ?? {}) ? body.value : prop.value
         if (prop.section === 'goal') applyGoalValue(state.draft, value)
+        if (prop.section === 'cadence') applyCadenceValue(state.draft, value)
         prop.status = 'accepted'
         prop.accepted_value = value
         prop.resolved_at = '2026-01-01T00:00:00Z'
@@ -580,6 +589,32 @@ function topicProposal() {
   }
 }
 
+function cadenceProposal(overrides: Record<string, any> = {}) {
+  return {
+    section: 'cadence',
+    summary: 'Set a weekly cadence with four sessions per week.',
+    value: {
+      frequency: 'weekly',
+      target_session_minutes: 30,
+      days_between_nudges: 7,
+      sessions_per_week: 4,
+      preferred_days: [],
+    },
+    ...overrides,
+  }
+}
+
+function milestonesProposal() {
+  return {
+    section: 'milestones',
+    summary: 'Use two focused mastery milestones.',
+    value: [
+      { id: 'base', label: 'Base', description: 'Core syntax', default_level: 1.5 },
+      { id: 'expert', label: 'Expert', description: 'Deep mastery', default_level: 3.5 },
+    ],
+  }
+}
+
 describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -596,7 +631,10 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     const { unmount } = render(
       <SubjectCreatorModal open onOpenChange={() => {}} onCreated={onCreated} />,
     )
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
+    expect(screen.getByRole('tab', { name: /ai builder/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
     await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python for backend work')
     await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
 
@@ -655,7 +693,6 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-1')
     unmount()
     render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={onCreated} />)
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
     await screen.findByTestId('subject-draft-workspace')
     expect(await screen.findByText('Learn Python for backend work')).toBeInTheDocument()
     expect(screen.getByText('Propose the first topic')).toBeInTheDocument()
@@ -768,5 +805,78 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(server.requests.filter((r) => r.path.endsWith('/create'))).toHaveLength(1)
     expect(server.createCount).toBe(1)
     expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBeNull()
+  })
+
+  it('opens chat-first by default, keeps manual form secondary, and calls only the Subject Draft stream', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true })
+    server.scriptedProposals = [goalProposal()]
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
+
+    expect(screen.getByRole('tab', { name: /ai builder/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByLabelText('Curriculum prompt')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/subject title/i)).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
+    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await screen.findByTestId('subject-draft-workspace')
+    expect(
+      server.requests.some((r) => r.path === '/api/subject-drafts/stream' && r.method === 'POST'),
+    ).toBe(true)
+    expect(server.requests.some((r) => r.path.startsWith('/api/onboarding/'))).toBe(false)
+
+    // Manual form remains available as a secondary tab.
+    const dialog = screen.getByRole('dialog')
+    await user.click(within(dialog).getByRole('tab', { name: /manual form/i }))
+    expect(within(dialog).getByLabelText(/subject title/i)).toBeInTheDocument()
+  })
+
+  it('edits sessions_per_week in proposals and supports add/remove of individual milestones', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true })
+    server.scriptedProposals = [milestonesProposal()]
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
+    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
+    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+
+    // Remove any individual draft milestone, not only the last one.
+    const fullForm = await screen.findByTestId('subject-draft-full-form')
+    expect(within(fullForm).getByLabelText('Milestone label 2')).toHaveValue('Comfortable')
+    await user.click(within(fullForm).getByRole('button', { name: /remove milestone 2/i }))
+    expect(within(fullForm).getByLabelText('Milestone label 1')).toHaveValue('Base')
+    expect(within(fullForm).getByLabelText('Milestone label 2')).toHaveValue('Expert')
+    expect(within(fullForm).queryByLabelText('Milestone label 3')).not.toBeInTheDocument()
+    await user.click(within(fullForm).getByRole('button', { name: /add milestone/i }))
+    expect(within(fullForm).getByLabelText('Milestone label 3')).toHaveValue('')
+
+    // Proposal editor also supports per-item milestone removal and addition.
+    const proposalCard = await screen.findByTestId('subject-draft-proposal-card')
+    expect(within(proposalCard).getByLabelText('Proposed Milestone Label 2')).toHaveValue('Expert')
+    await user.click(within(proposalCard).getByRole('button', { name: /remove proposed milestone 1/i }))
+    expect(within(proposalCard).queryByLabelText('Proposed Milestone Label 2')).not.toBeInTheDocument()
+    await user.click(within(proposalCard).getByRole('button', { name: /add proposed milestone/i }))
+    expect(within(proposalCard).getByLabelText('Proposed Milestone Label 2')).toHaveValue('')
+
+    // Cadence proposal exposes and persists sessions_per_week.
+    await user.click(within(proposalCard).getByRole('button', { name: /decline proposal/i }))
+    server.scriptedProposals = [cadenceProposal()]
+    await user.type(screen.getByLabelText('Message Subject Builder'), 'Propose cadence')
+    await user.click(screen.getByRole('button', { name: /send message/i }))
+    const cadenceCard = await screen.findByTestId('subject-draft-proposal-card')
+    const sessionsInput = within(cadenceCard).getByLabelText('Proposed Sessions Per Week')
+    expect(sessionsInput).toHaveValue(4)
+    await user.clear(sessionsInput)
+    await user.type(sessionsInput, '5')
+    await user.click(within(cadenceCard).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() =>
+      expect(within(fullForm).getByLabelText('Draft Sessions Per Week')).toHaveValue(5),
+    )
   })
 })

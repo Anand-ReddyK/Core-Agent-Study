@@ -5,6 +5,7 @@ import type {
   StudyCadence,
   SubjectGoal,
 } from '../../api/types'
+import { DEFAULT_STUDY_CADENCE } from './subjectCadence'
 
 export function emptyMilestone(index: number): MasteryMilestoneDef {
   return {
@@ -219,7 +220,7 @@ export function SubjectConfigFields({
         <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
           Study Cadence
         </legend>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block text-xs">
             <span className="font-medium text-ink-secondary">Study Frequency</span>
             <input
@@ -243,6 +244,22 @@ export function SubjectConfigFields({
                 onCadenceChange({
                   ...cadence,
                   target_session_minutes: Number(e.target.value),
+                })
+              }
+              className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-focus focus:outline-none"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="font-medium text-ink-secondary">Sessions Per Week</span>
+            <input
+              type="number"
+              min={1}
+              max={28}
+              value={cadence.sessions_per_week ?? DEFAULT_STUDY_CADENCE.sessions_per_week}
+              onChange={(e) =>
+                onCadenceChange({
+                  ...cadence,
+                  sessions_per_week: Number(e.target.value) || null,
                 })
               }
               className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-focus focus:outline-none"

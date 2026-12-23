@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
@@ -395,9 +395,10 @@ describe('Lesson Page React viewer', () => {
   })
 
   it('shows a Lesson Page link after low-score session close auto-generates one', async () => {
-    window.location.hash = '#/subjects/algorithms-lab/sessions'
+    window.location.hash = '#/subjects/algorithms-lab/live/sess-algo-1'
     const server = installMockFetch()
     server.state.sessions[0].status = 'active'
+    server.state.sessions[0].mode = 'study'
     const generatedPage = makeLessonPage({
       generated_reason: 'low_score_auto',
       embedded_artifacts: [],
@@ -457,8 +458,8 @@ describe('Lesson Page React viewer', () => {
 
     render(<App />)
 
-    const row = await screen.findByTestId('session-row-sess-algo-1')
-    await user.click(within(row).getByRole('button', { name: /close/i }))
+    await screen.findByTestId('live-study-workspace')
+    await user.click(screen.getByRole('button', { name: /end session/i }))
 
     const viewButton = await screen.findByRole('button', {
       name: /view lesson page/i,

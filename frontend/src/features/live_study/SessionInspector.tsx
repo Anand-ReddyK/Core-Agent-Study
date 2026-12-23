@@ -372,36 +372,36 @@ function UsageBarChart({
   )
 }
 
-function verificationBadgeClass(status: string): string {
-  switch (status) {
-    case 'verified':
-      return 'bg-success-soft text-success-text-deep ring-1 ring-inset ring-success-line'
-    case 'caution':
-      return 'bg-warning-soft text-warning-text-deep ring-1 ring-inset ring-warning-line'
-    case 'correction_needed':
-      return 'bg-danger-soft text-danger-text-deep ring-1 ring-inset ring-danger-line'
-    case 'running':
-      return 'bg-primary-soft text-primary-deep ring-1 ring-inset ring-primary-line'
-    default:
-      return 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line'
-  }
+const VERIFICATION_STATUS_META: Record<string, { label: string; badgeClass: string }> = {
+  verified: {
+    label: 'Verified',
+    badgeClass: 'bg-success-soft text-success-text-deep ring-1 ring-inset ring-success-line',
+  },
+  caution: {
+    label: 'Caution',
+    badgeClass: 'bg-warning-soft text-warning-text-deep ring-1 ring-inset ring-warning-line',
+  },
+  correction_needed: {
+    label: 'Correction needed',
+    badgeClass: 'bg-danger-soft text-danger-text-deep ring-1 ring-inset ring-danger-line',
+  },
+  running: {
+    label: 'Running',
+    badgeClass: 'bg-primary-soft text-primary-deep ring-1 ring-inset ring-primary-line',
+  },
+  unavailable: {
+    label: 'Unavailable',
+    badgeClass: 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line',
+  },
 }
 
-function verificationStatusLabel(status: string): string {
-  switch (status) {
-    case 'verified':
-      return 'Verified'
-    case 'caution':
-      return 'Caution'
-    case 'correction_needed':
-      return 'Correction needed'
-    case 'unavailable':
-      return 'Unavailable'
-    case 'running':
-      return 'Running'
-    default:
-      return titleCaseIdentifier(status)
-  }
+function verificationStatusMeta(status: string): { label: string; badgeClass: string } {
+  return (
+    VERIFICATION_STATUS_META[status] ?? {
+      label: titleCaseIdentifier(status),
+      badgeClass: 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line',
+    }
+  )
 }
 
 export function SessionInspector({
@@ -978,11 +978,9 @@ export function SessionInspector({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${verificationBadgeClass(
-                                verification.status,
-                              )}`}
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${verificationStatusMeta(verification.status).badgeClass}`}
                             >
-                              {verificationStatusLabel(verification.status)}
+                              {verificationStatusMeta(verification.status).label}
                             </span>
                             <span className="font-mono text-[10px] text-ink-faint">
                               {formatDateTime(turn.created_at)} · {turn.id}
