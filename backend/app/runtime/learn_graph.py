@@ -19,6 +19,7 @@ from app.db import connect_db
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
+from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
 from app.runtime.streaming import emit_stage, emit_tool_activity
@@ -104,6 +105,7 @@ def _build_learn_system_prompt(
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
+        f"{teaching_pacing_prompt()}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
         f"{_format_verification_pointer_lines(verification_pointers)}"
