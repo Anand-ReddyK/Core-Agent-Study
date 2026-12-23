@@ -13,6 +13,7 @@ import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { StudyToolCard, parseStudyToolResult } from '../../components/StudyToolCard'
 import { VisualArtifactFrame } from '../../components/VisualArtifactFrame'
 import { VerificationNotice } from '../../components/VerificationNotice'
+import { normalizeChatMarkdown } from './chatMarkdown'
 
 export function formatValue(val: unknown): string {
   if (val === undefined || val === null) return ''
@@ -319,6 +320,7 @@ export function AssistantMessageBody({
 
   const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
   const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
+  const renderedContent = content ? normalizeChatMarkdown(content) : ''
 
   return (
     <div className="flex min-w-0 justify-start">
@@ -368,9 +370,9 @@ export function AssistantMessageBody({
           </div>
         )}
 
-        {content && (
+        {renderedContent && (
           <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
-            <ReactMarkdown>{content}</ReactMarkdown>
+            <ReactMarkdown>{renderedContent}</ReactMarkdown>
           </div>
         )}
 
