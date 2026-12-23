@@ -38,6 +38,7 @@ import type {
   GlossaryTermResponse,
   GlossaryTermUpdate,
   HealthResponse,
+  LessonPageResponse,
   NoteResponse,
   NoteUpsert,
   SessionCreate,
@@ -456,6 +457,30 @@ export const api = {
     },
   },
 
+  lessons: {
+    get(subtopicId: string, signal?: AbortSignal): Promise<LessonPageResponse> {
+      return request<LessonPageResponse>(
+        `/api/lessons/${enc(subtopicId)}`,
+        { signal },
+      )
+    },
+    refresh(subtopicId: string): Promise<LessonPageResponse> {
+      return request<LessonPageResponse>(
+        `/api/lessons/${enc(subtopicId)}/refresh`,
+        { method: 'POST' },
+      )
+    },
+    async exportHtml(subtopicId: string): Promise<string> {
+      const response = await fetch(
+        `/api/lessons/${enc(subtopicId)}/export`,
+      )
+      if (!response.ok) {
+        throw await parseApiError(response)
+      }
+      return response.text()
+    },
+  },
+
   sources: {
     list(subjectId: string, signal?: AbortSignal): Promise<SourceResponse[]> {
       return request<SourceResponse[]>(`/api/subjects/${enc(subjectId)}/sources`, { signal })
@@ -524,8 +549,20 @@ export const api = {
         method: 'POST',
       })
     },
-    close(sessionId: string): Promise<SessionResponse & { session_summary?: SessionSummaryOut | null }> {
-      return request<SessionResponse & { session_summary?: SessionSummaryOut | null }>(
+    close(
+      sessionId: string,
+    ): Promise<
+      SessionResponse & {
+        session_summary?: SessionSummaryOut | null
+        lesson_pages?: LessonPageResponse[]
+      }
+    > {
+      return request<
+        SessionResponse & {
+          session_summary?: SessionSummaryOut | null
+          lesson_pages?: LessonPageResponse[]
+        }
+      >(
         `/api/sessions/${enc(sessionId)}/close`,
         {
           method: 'POST',
