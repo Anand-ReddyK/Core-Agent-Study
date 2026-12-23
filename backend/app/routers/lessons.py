@@ -11,8 +11,11 @@ from fastapi import APIRouter, Depends, Response
 from app.db import connect_db
 from app.domain.lesson_pages import (
     REASON_MANUAL_REFRESH,
+    REASON_ON_DEMAND,
+    build_lesson_page,
     ensure_lesson_page,
-    refresh_lesson_page,
+    generate_and_save_lesson_page,
+    get_lesson_page,
     render_lesson_page_html,
 )
 from app.routers.common import get_db_path
@@ -41,20 +44,7 @@ def refresh_lesson_page_route(
     db_path: Path = Depends(get_db_path),
 ) -> dict:
     with closing(connect_db(db_path)) as con:
-        return refresh_lesson_page(
-            con,
-            subtopic_id,
-            generated_reason=REASON_MANUAL_REFRESH,
-        )
-
-
-@router.post("/{subtopic_id}/generate", response_model=LessonPageResponse)
-def generate_lesson_page_route(
-    subtopic_id: str,
-    db_path: Path = Depends(get_db_path),
-) -> dict:
-    with closing(connect_db(db_path)) as con:
-        return refresh_lesson_page(
+        return generate_and_save_lesson_page(
             con,
             subtopic_id,
             generated_reason=REASON_MANUAL_REFRESH,
@@ -67,7 +57,13 @@ def export_lesson_page_route(
     db_path: Path = Depends(get_db_path),
 ) -> Response:
     with closing(connect_db(db_path)) as con:
-        page = ensure_lesson_page(con, subtopic_id)
+        page = get_lesson_page(con, subtopic_id)
+        if page is None:
+            page = build_lesson_page(
+                con,
+                subtopic_id,
+                generated_reason=REASON_ON_DEMAND,
+            )
     html = render_lesson_page_html(page)
     return Response(
         content=html,

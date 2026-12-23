@@ -257,6 +257,13 @@ def test_lesson_page_export_is_self_contained_static_html(
         assert "ACK State Trace" in html
         assert "sandbox=\"allow-scripts\"" in html
         assert "srcdoc=" in html
+        assert "data-artifact-id=\"art-" in html
+        assert 'style="height: 180px;"' in html
+        assert "scrolling=\"no\"" not in html
+        assert "visual-artifact-resize" in html
+        assert "frame.contentWindow !== event.source" in html
+        assert "MAX_HEIGHT = 4000" in html
+        assert "MIN_HEIGHT = 80" in html
         assert "&lt;div id=&#x27;stage&#x27;&gt;" in html or "&lt;div id='stage'&gt;" in html
         assert "document.getElementById" in html
         # Self-contained: no external stylesheets or scripts.
@@ -272,6 +279,7 @@ def _insert_session(
     session_id: str,
     targets: list[str],
     turns: list[tuple[str, str]],
+    mode: str = "learn",
 ) -> None:
     now = "2026-12-22T10:00:00Z"
     with closing(connect_db(db_path)) as con:
@@ -281,9 +289,9 @@ def _insert_session(
                 INSERT INTO sessions (
                     id, subject_id, mode, targets_json, status,
                     started_at, created_at, updated_at
-                ) VALUES (?, 'sub-a', 'learn', ?, 'active', ?, ?, ?)
+                ) VALUES (?, 'sub-a', ?, ?, 'active', ?, ?, ?)
                 """,
-                (session_id, dump_json(targets), now, now, now),
+                (session_id, mode, dump_json(targets), now, now, now),
             )
             for idx, (role, content) in enumerate(turns):
                 con.execute(
@@ -495,3 +503,97 @@ def test_close_with_multiple_targets_generates_only_below_threshold_and_no_empty
                 is None
             )
 
+
+
+
+def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject_context(client, db_path)
+        artifact = client.post(
+            "/api/subjects/sub-a/visual-artifacts",
+            json={
+                "title": "Uppercase Close Tags",
+                "description": "Exercises case-insensitive HTML end tags.",
+                "subtopic_id": "sub-a.t1.s2",
+                "html_content": "<div>Case tags</div>",
+                "css_content": "/* </STYLE> still css */",
+                "js_content": "const closing = '</SCRIPT>'; console.log(closing);",
+            },
+        )
+        assert artifact.status_code == 201, artifact.text
+
+        exported = client.get("/api/lessons/sub-a.t1.s2/export")
+        assert exported.status_code == 200, exported.text
+        html = exported.text
+        assert "\\/style" in html
+        assert "\\/script" in html
+        assert "</STYLE" not in html
+        assert "</SCRIPT" not in html
+
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
+                ).fetchone()
+                is None
+            )
+        generated = client.get("/api/lessons/sub-a.t1.s2")
+        assert generated.status_code == 200, generated.text
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
+                ).fetchone()
+                is not None
+            )
+        assert client.post("/api/lessons/sub-a.t1.s2/generate").status_code == 404
+
+
+def test_deleted_embedded_artifact_is_pruned_from_lesson_page(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject_context(client, db_path)
+        generated = client.get("/api/lessons/sub-a.t1.s1").json()
+        artifact_id = generated["embedded_artifact_ids"][0]
+        assert generated["embedded_artifacts"][0]["artifact_id"] == artifact_id
+
+        deleted = client.delete(
+            f"/api/subjects/sub-a/visual-artifacts/{artifact_id}"
+        )
+        assert deleted.status_code == 204
+
+        after = client.get("/api/lessons/sub-a.t1.s1")
+        assert after.status_code == 200, after.text
+        page = after.json()
+        assert artifact_id not in page["embedded_artifact_ids"]
+        assert page["embedded_artifacts"] == []
+
+
+def test_close_visualize_session_still_auto_generates_low_score_lesson_page(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject_context(client, db_path)
+        _set_progress(db_path, "sub-a.t1.s1", mastery=1.1, last_score=1.0)
+        _insert_session(
+            db_path,
+            session_id="sess-visualize-close",
+            targets=["sub-a.t1.s1"],
+            turns=[
+                ("user", "Show me TCP reliability"),
+                ("assistant", "Here is the cumulative ACK trace."),
+            ],
+            mode="visualize",
+        )
+        closed = client.post("/api/sessions/sess-visualize-close/close")
+        assert closed.status_code == 200, closed.text
+        body = closed.json()
+        assert body["session_summary"] is None
+        assert [p["subtopic_id"] for p in body["lesson_pages"]] == ["sub-a.t1.s1"]
+        assert body["lesson_pages"][0]["generated_reason"] == "low_score_auto"

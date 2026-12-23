@@ -405,11 +405,12 @@ export const api = {
   visualArtifacts: {
     list(
       subjectId: string,
-      params: { subtopic_id?: string } = {},
+      params: { subtopic_id?: string; q?: string } = {},
       signal?: AbortSignal,
     ): Promise<VisualArtifactResponse[]> {
       const search = new URLSearchParams()
       if (params.subtopic_id) search.set('subtopic_id', params.subtopic_id)
+      if (params.q && params.q.trim()) search.set('q', params.q.trim())
       const qs = search.toString()
       return request<VisualArtifactResponse[]>(
         `/api/subjects/${enc(subjectId)}/visual-artifacts${qs ? `?${qs}` : ''}`,

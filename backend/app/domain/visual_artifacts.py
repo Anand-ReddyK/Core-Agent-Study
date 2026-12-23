@@ -51,30 +51,37 @@ def _require_non_empty(value: str, field: str) -> None:
         raise ValueError(f"Field '{field}' cannot be empty")
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def list_visual_artifacts(
     con: sqlite3.Connection,
     subject_id: str,
     *,
     subtopic_id: str | None = None,
+    query: str | None = None,
 ) -> list[dict[str, Any]]:
+    clauses = ["subject_id = ?"]
+    params: list[Any] = [subject_id]
     if subtopic_id is not None:
-        rows = con.execute(
-            """
-            SELECT * FROM visual_artifacts
-            WHERE subject_id = ? AND subtopic_id = ?
-            ORDER BY updated_at DESC, artifact_id ASC
-            """,
-            (subject_id, subtopic_id),
-        ).fetchall()
-    else:
-        rows = con.execute(
-            """
-            SELECT * FROM visual_artifacts
-            WHERE subject_id = ?
-            ORDER BY updated_at DESC, artifact_id ASC
-            """,
-            (subject_id,),
-        ).fetchall()
+        clauses.append("subtopic_id = ?")
+        params.append(subtopic_id)
+    cleaned_query = (query or "").strip().lower()
+    if cleaned_query:
+        pattern = f"%{_escape_like(cleaned_query)}%"
+        clauses.append(
+            "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pattern, pattern])
+    rows = con.execute(
+        f"""
+        SELECT * FROM visual_artifacts
+        WHERE {' AND '.join(clauses)}
+        ORDER BY updated_at DESC, artifact_id ASC
+        """,
+        params,
+    ).fetchall()
     return [artifact_from_row(row) for row in rows]
 
 

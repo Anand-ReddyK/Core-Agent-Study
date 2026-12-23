@@ -12,6 +12,7 @@ import type {
   SessionTurnsResponse,
 } from '../api/runtimeTypes'
 import { installMockFetch, type MockState, type RecordedCall } from './mockApi'
+import { jsonResponse } from './fixtures'
 
 export interface InternalProvider {
   id: string
@@ -139,14 +140,6 @@ function toSearchOut(s: InternalSearchSettings): SearchSettingsOut {
     fallback_enabled: Boolean(s.fallback_enabled),
     updated_at: s.updated_at,
   }
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  if (status === 204) return new Response(null, { status: 204 })
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
 }
 
 function apiErrorResponse(

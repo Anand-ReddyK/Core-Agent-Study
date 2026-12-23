@@ -19,6 +19,7 @@ export function VisualArtifactStandaloneView({ artifactId }: { artifactId: strin
     api.visualArtifacts
       .get(artifactId, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return
         setArtifact(data)
       })
       .catch((err) => {

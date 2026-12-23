@@ -7,6 +7,7 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
 DEFAULT_DATA_DIR = BACKEND_DIR / "data"
+DEFAULT_LESSON_PAGE_THRESHOLD = 2.0
 
 
 def _parse_allowed_doc_roots(raw: str | None, data_dir: Path) -> tuple[Path, ...]:
@@ -32,7 +33,7 @@ class Settings:
     env_file: Path | None = None
     seed_from_env: bool = True
     allowed_doc_roots: tuple[Path, ...] = ()
-    lesson_page_threshold: float = 2.0
+    lesson_page_threshold: float = DEFAULT_LESSON_PAGE_THRESHOLD
 
     def __post_init__(self) -> None:
         if not self.allowed_doc_roots:
@@ -50,10 +51,8 @@ def get_settings() -> Settings:
     seed_raw = os.getenv("WORKBENCH_SEED_FROM_ENV")
     env_file_raw = os.getenv("WORKBENCH_ENV_FILE")
     allowed_roots_raw = os.getenv("WORKBENCH_ALLOWED_DOC_ROOTS")
-    threshold_raw = os.getenv("LESSON_PAGE_MASTERY_THRESHOLD") or os.getenv(
-        "LESSON_PAGE_THRESHOLD"
-    )
-    lesson_page_threshold = 2.0
+    threshold_raw = os.getenv("LESSON_PAGE_MASTERY_THRESHOLD")
+    lesson_page_threshold = DEFAULT_LESSON_PAGE_THRESHOLD
     if threshold_raw is not None and threshold_raw.strip():
         try:
             parsed_threshold = float(threshold_raw)

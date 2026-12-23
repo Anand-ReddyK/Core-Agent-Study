@@ -38,6 +38,9 @@ import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
 import { VisualArtifactFrame } from './VisualArtifactFrame'
 import { FeedbackBanner } from './ui/FeedbackBanner'
+import { VerificationNotice } from './VerificationNotice'
+import { VisualArtifactSelect } from './VisualArtifactSelect'
+import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
 
 interface SessionChatViewProps {
   session: SessionResponse
@@ -126,27 +129,43 @@ function optionalString(value: unknown): string | undefined {
 function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
   const raw = metadata.artifacts
   if (!Array.isArray(raw)) return []
-  return raw
+  const byId = new Map<string, ArtifactItem>()
+  raw
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item, idx) => ({
-      artifact_id: typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`,
-      title: typeof item.title === 'string' ? item.title : null,
-      kind: typeof item.kind === 'string' ? item.kind : 'markdown',
-      content: typeof item.content === 'string' ? item.content : '',
-      description: optionalString(item.description),
-      html_content: optionalString(item.html_content),
-      css_content: optionalString(item.css_content),
-      js_content: optionalString(item.js_content),
-      shared_css_tokens_enabled:
-        typeof item.shared_css_tokens_enabled === 'boolean'
-          ? item.shared_css_tokens_enabled
-          : undefined,
-      subject_id: optionalString(item.subject_id),
-      subtopic_id:
-        typeof item.subtopic_id === 'string' || item.subtopic_id === null
-          ? item.subtopic_id
-          : undefined,
-    }))
+    .forEach((item, idx) => {
+      const artifactId = typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`
+      byId.delete(artifactId)
+      byId.set(artifactId, {
+        artifact_id: artifactId,
+        title: typeof item.title === 'string' ? item.title : null,
+        kind: typeof item.kind === 'string' ? item.kind : 'markdown',
+        content: typeof item.content === 'string' ? item.content : '',
+        description: optionalString(item.description),
+        html_content: optionalString(item.html_content),
+        css_content: optionalString(item.css_content),
+        js_content: optionalString(item.js_content),
+        shared_css_tokens_enabled:
+          typeof item.shared_css_tokens_enabled === 'boolean'
+            ? item.shared_css_tokens_enabled
+            : undefined,
+        subject_id: optionalString(item.subject_id),
+        subtopic_id:
+          typeof item.subtopic_id === 'string' || item.subtopic_id === null
+            ? item.subtopic_id
+            : undefined,
+      })
+    })
+  return Array.from(byId.values())
+}
+
+function latestArtifactIdFromTurns(turns: SessionTurnOut[]): string | null {
+  for (let turnIdx = turns.length - 1; turnIdx >= 0; turnIdx -= 1) {
+    const artifacts = readArtifacts(turns[turnIdx].metadata)
+    for (let artIdx = artifacts.length - 1; artIdx >= 0; artIdx -= 1) {
+      if (artifacts[artIdx].artifact_id) return artifacts[artIdx].artifact_id
+    }
+  }
+  return null
 }
 
 function readStages(metadata: Record<string, unknown>): StageEvent[] {
@@ -312,45 +331,6 @@ function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
   )
 }
 
-function VerificationNotice({ verification }: { verification: VerificationItem }) {
-  const status = verification.status
-  const label =
-    status === 'correction_needed'
-      ? 'Correction needed'
-      : status === 'caution'
-        ? 'Caution'
-        : 'Verified'
-  const tone =
-    status === 'correction_needed'
-      ? 'border-rose-200 bg-rose-50/80 text-rose-900'
-      : status === 'caution'
-        ? 'border-amber-200 bg-amber-50/80 text-amber-900'
-        : 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
-  const badgeTone =
-    status === 'correction_needed'
-      ? 'bg-rose-100 text-rose-800 ring-rose-200'
-      : status === 'caution'
-        ? 'bg-amber-100 text-amber-800 ring-amber-200'
-        : 'bg-emerald-100 text-emerald-800 ring-emerald-200'
-  const detail = verification.note || verification.pointer || ''
-  return (
-    <div
-      data-testid="verification-note"
-      data-verification-status={status}
-      role={status === 'correction_needed' ? 'alert' : 'status'}
-      className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${tone}`}
-    >
-      <span
-        data-testid="verification-badge"
-        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${badgeTone}`}
-      >
-        {label}
-      </span>
-      {detail && <p className="min-w-0 flex-1 leading-snug">{detail}</p>}
-    </div>
-  )
-}
-
 function readDurationMs(metadata: Record<string, unknown>): number | null {
   return typeof metadata.duration_ms === 'number' && Number.isFinite(metadata.duration_ms)
     ? metadata.duration_ms
@@ -502,15 +482,17 @@ export function SessionChatView({
     session.provider_id,
   )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
-  const [visualArtifacts, setVisualArtifacts] = useState<VisualArtifactResponse[]>([])
   const [visualArtifactTarget, setVisualArtifactTarget] = useState<string>(
     visualLabArtifactId ?? '',
   )
+  const { artifacts: visualArtifacts, setArtifacts: setVisualArtifacts } =
+    useVisualArtifacts(session.subject_id, session.mode === 'visualize')
   const abortRef = useRef<AbortController | null>(null)
   const liveRef = useRef<LiveAssistantState | null>(null)
   const stopRequestedRef = useRef(false)
   const hasActiveRunRef = useRef(false)
   const autoResearchTriggeredRef = useRef<string | null>(null)
+  const visualTargetTouchedRef = useRef(false)
 
   const effectiveStatus = sessionStatus ?? session.status
 
@@ -534,24 +516,16 @@ export function SessionChatView({
 
   useEffect(() => {
     setVisualArtifactTarget(visualLabArtifactId ?? '')
+    visualTargetTouchedRef.current = Boolean(visualLabArtifactId)
   }, [session.id, visualLabArtifactId])
 
   useEffect(() => {
-    if (session.mode !== 'visualize') {
-      setVisualArtifacts([])
-      return
+    if (session.mode !== 'visualize' || visualTargetTouchedRef.current) return
+    const latestArtifactId = latestArtifactIdFromTurns(turns)
+    if (latestArtifactId) {
+      setVisualArtifactTarget(latestArtifactId)
     }
-    const controller = new AbortController()
-    api.visualArtifacts
-      .list(session.subject_id, {}, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setVisualArtifacts(items)
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setVisualArtifacts([])
-      })
-    return () => controller.abort()
-  }, [session.id, session.mode, session.subject_id])
+  }, [turns, session.mode, session.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -747,55 +721,73 @@ export function SessionChatView({
           const artifactId = event.data.artifact_id
           setVisualArtifactTarget(artifactId)
           setVisualArtifacts((prev) => {
-            if (prev.some((item) => item.artifact_id === artifactId)) return prev
-            return [
-              ...prev,
-              {
-                artifact_id: artifactId,
-                subject_id: event.data.subject_id ?? session.subject_id,
-                subtopic_id: event.data.subtopic_id ?? null,
-                title: event.data.title ?? 'Visual Artifact',
-                description: event.data.description ?? '',
-                html_content: event.data.html_content ?? event.data.content ?? '',
-                css_content: event.data.css_content ?? '',
-                js_content: event.data.js_content ?? '',
-                shared_css_tokens_enabled: event.data.shared_css_tokens_enabled ?? true,
-                created_at: '',
-                updated_at: '',
-              },
-            ]
+            const existing = prev.find((item) => item.artifact_id === artifactId)
+            const nextArtifact: VisualArtifactResponse = {
+              artifact_id: artifactId,
+              subject_id:
+                event.data.subject_id ?? existing?.subject_id ?? session.subject_id,
+              subtopic_id:
+                event.data.subtopic_id ?? existing?.subtopic_id ?? null,
+              title:
+                event.data.title ?? existing?.title ?? 'Visual Artifact',
+              description:
+                event.data.description ?? existing?.description ?? '',
+              html_content:
+                event.data.html_content ??
+                event.data.content ??
+                existing?.html_content ??
+                '',
+              css_content: event.data.css_content ?? existing?.css_content ?? '',
+              js_content: event.data.js_content ?? existing?.js_content ?? '',
+              shared_css_tokens_enabled:
+                event.data.shared_css_tokens_enabled ??
+                existing?.shared_css_tokens_enabled ??
+                true,
+              created_at: existing?.created_at ?? '',
+              updated_at: existing?.updated_at ?? '',
+            }
+            if (!existing) return [...prev, nextArtifact]
+            return prev.map((item) =>
+              item.artifact_id === artifactId ? nextArtifact : item,
+            )
           })
         }
         return
       }
       if (event.type === 'verification') {
+        const verificationPayload: VerificationItem = {
+          status: event.data.status,
+          note: event.data.note,
+          pointer: event.data.pointer ?? null,
+          claim_id: event.data.claim_id ?? null,
+          source_ids: event.data.source_ids,
+          locator: event.data.locator,
+        }
+        const targetTurnId = event.data.turn_id
         updateLive((prev) => {
-          const base: LiveAssistantState = prev ?? {
-            turnId: event.data.turn_id,
-            content: '',
-            thinking: '',
-            toolCalls: [],
-            artifacts: [],
-            verification: null,
-            stages: [],
-            currentStage: null,
-            providerId: turnProvider,
-            modelId: turnModel,
-            aborted: false,
-          }
+          if (!prev) return prev
+          if (prev.turnId && targetTurnId && prev.turnId !== targetTurnId) return prev
           return {
-            ...base,
-            turnId: base.turnId || event.data.turn_id || '',
-            verification: {
-              status: event.data.status,
-              note: event.data.note,
-              pointer: event.data.pointer ?? null,
-              claim_id: event.data.claim_id ?? null,
-              source_ids: event.data.source_ids,
-              locator: event.data.locator,
-            },
+            ...prev,
+            turnId: prev.turnId || targetTurnId || '',
+            verification: verificationPayload,
           }
         })
+        if (targetTurnId) {
+          setTurns((prev) =>
+            prev.map((turn) =>
+              turn.id === targetTurnId
+                ? {
+                    ...turn,
+                    metadata: {
+                      ...turn.metadata,
+                      verification: verificationPayload,
+                    },
+                  }
+                : turn,
+            ),
+          )
+        }
         return
       }
       if (event.type === 'interrupt') {
@@ -809,8 +801,28 @@ export function SessionChatView({
       }
       if (event.type === 'final') {
         const finalTurn = event.data.turn
-        setTurns((prev) => [...prev.filter((t) => t.id !== finalTurn.id), finalTurn])
+        const liveVerification = liveRef.current?.verification
+        const mergedTurn =
+          liveVerification && !finalTurn.metadata?.verification
+            ? {
+                ...finalTurn,
+                metadata: { ...finalTurn.metadata, verification: liveVerification },
+              }
+            : finalTurn
+        setTurns((prev) => [
+          ...prev.filter((t) => t.id !== mergedTurn.id),
+          mergedTurn,
+        ])
         updateLive(() => null)
+        setStreaming(false)
+        setRunStartedAt(null)
+        return
+      }
+      if (event.type === 'done') {
+        setStreaming(false)
+        setRunStartedAt(null)
+        setStopping(false)
+        hasActiveRunRef.current = false
         return
       }
       if (event.type === 'error') {
@@ -974,7 +986,7 @@ export function SessionChatView({
           },
           controller.signal,
         )
-        if (stopRequestedRef.current) {
+        if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
         const isIncomplete = result.aborted || Boolean(streamErrorCode)
@@ -999,7 +1011,7 @@ export function SessionChatView({
           })
         }
       } catch (err) {
-        if (stopRequestedRef.current) {
+        if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
         if (
@@ -1481,19 +1493,16 @@ export function SessionChatView({
                 </span>
               ))}
               {session.mode === 'visualize' && (
-                <select
-                  aria-label="Visual Lab active artifact"
-                  value={visualArtifactTarget}
-                  onChange={(e) => setVisualArtifactTarget(e.target.value)}
+                <VisualArtifactSelect
+                  ariaLabel="Visual Lab active artifact"
+                  artifactId={visualArtifactTarget}
+                  artifacts={visualArtifacts}
+                  onChange={(artifactId) => {
+                    visualTargetTouchedRef.current = true
+                    setVisualArtifactTarget(artifactId)
+                  }}
                   className="max-w-full rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-900 ring-1 ring-sky-200 focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="">New Visual Artifact</option>
-                  {visualArtifacts.map((artifact) => (
-                    <option key={artifact.artifact_id} value={artifact.artifact_id}>
-                      {artifact.title} ({artifact.artifact_id})
-                    </option>
-                  ))}
-                </select>
+                />
               )}
             </div>
           </div>

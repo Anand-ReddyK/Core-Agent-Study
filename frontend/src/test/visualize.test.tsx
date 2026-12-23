@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
@@ -8,6 +8,7 @@ import {
   installRuntimeMockFetch,
   sseEvent,
 } from './mockRuntimeApi'
+import { jsonResponse } from './fixtures'
 
 const EXISTING_ARTIFACT: VisualArtifactResponse = {
   artifact_id: 'art-bfs',
@@ -21,13 +22,6 @@ const EXISTING_ARTIFACT: VisualArtifactResponse = {
   shared_css_tokens_enabled: true,
   created_at: '2026-12-23T10:00:00Z',
   updated_at: '2026-12-23T10:00:00Z',
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
 }
 
 function stubVisualArtifactList(
@@ -184,8 +178,16 @@ describe('Visual Lab mode', () => {
       'Visual Lab active artifact',
     )) as HTMLSelectElement
     expect(activeTarget.value).toBe('art-bfs')
+    await waitFor(() => {
+      expect(
+        within(activeTarget).getByRole('option', { name: /Updated BFS Queue Trace/i }),
+      ).toBeInTheDocument()
+    })
+    expect(
+      within(activeTarget).queryByRole('option', { name: /^BFS Queue Trace \(/i }),
+    ).not.toBeInTheDocument()
 
-    // Persisted turn reload keeps the visual artifact frame embedded.
+    // Persisted turn reload keeps the visual artifact frame embedded and remembers the update target.
     const visualSession = server.baseState.sessions.find((s) => s.mode === 'visualize')
     expect(visualSession).toBeTruthy()
     visualSession!.turn_count = 2
@@ -194,6 +196,22 @@ describe('Visual Lab mode', () => {
     const reloadedFrames = await screen.findAllByTestId('visual-artifact-frame')
     expect(reloadedFrames.length).toBeGreaterThan(0)
     expect(reloadedFrames[0].getAttribute('srcdoc')).toContain(updatedHtml)
+    const reloadedTarget = (await screen.findByLabelText(
+      'Visual Lab active artifact',
+    )) as HTMLSelectElement
+    expect(reloadedTarget.value).toBe('art-bfs')
+
+    const reloadedComposer = await screen.findByLabelText(/chat message/i)
+    await user.type(reloadedComposer, 'Make it even clearer{Enter}')
+    await waitFor(() => {
+      const chatCalls = server.calls.filter(
+        (call) => call.method === 'POST' && call.url === '/api/chat/stream',
+      )
+      expect(chatCalls.length).toBeGreaterThanOrEqual(2)
+      expect((chatCalls[chatCalls.length - 1].body as { artifact_id?: string | null }).artifact_id).toBe(
+        'art-bfs',
+      )
+    })
   })
 
   it('creates a new artifact in Visual Lab when no existing artifact is selected', async () => {
@@ -291,5 +309,58 @@ describe('Visual Lab mode', () => {
     )
     expect(chatCall).toBeTruthy()
     expect((chatCall?.body as { artifact_id?: string | null }).artifact_id ?? null).toBeNull()
+  })
+
+  it('searches visual artifacts by query in the Visual Lab artifact picker', async () => {
+    const server = installRuntimeMockFetch()
+    const otherArtifact = {
+      ...EXISTING_ARTIFACT,
+      artifact_id: 'art-dfs',
+      title: 'DFS Stack Trace',
+      description: 'Stack-based traversal walkthrough.',
+    }
+    const originalFetch = server.fetchMock
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      const parsed = new URL(urlStr, 'http://localhost')
+      if (
+        (init?.method || 'GET').toUpperCase() === 'GET' &&
+        parsed.pathname === '/api/subjects/algorithms-lab/visual-artifacts'
+      ) {
+        const query = parsed.searchParams.get('q')?.toLowerCase() ?? ''
+        const matches = [EXISTING_ARTIFACT, otherArtifact].filter(
+          (item) =>
+            !query ||
+            item.title.toLowerCase().includes(query) ||
+            item.description.toLowerCase().includes(query),
+        )
+        return jsonResponse(matches)
+      }
+      return originalFetch(input, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.selectOptions(await screen.findByLabelText('Session mode'), 'visualize')
+    expect(await screen.findByRole('option', { name: /BFS Queue Trace/i })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /DFS Stack Trace/i })).toBeInTheDocument()
+    const search = screen.getByLabelText('Search visual artifacts')
+    await user.type(search, 'queue')
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes('/visual-artifacts?q=queue'),
+        ),
+      ).toBe(true)
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /BFS Queue Trace/i })).toBeInTheDocument()
+      expect(screen.queryByRole('option', { name: /DFS Stack Trace/i })).not.toBeInTheDocument()
+    })
   })
 })

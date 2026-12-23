@@ -5,35 +5,16 @@ import App from '../App'
 import { api } from '../api/client'
 import type { VisualArtifactResponse } from '../api/types'
 import { VisualArtifactFrame } from '../components/VisualArtifactFrame'
+import { VisualArtifactStandaloneView } from '../components/VisualArtifactStandaloneView'
 import {
   createChunkedSseResponse,
   installRuntimeMockFetch,
   sseEvent,
 } from './mockRuntimeApi'
 import { installMockFetch } from './mockApi'
+import { ARTIFACT_FIXTURE, jsonResponse } from './fixtures'
 
-const ARTIFACT: VisualArtifactResponse = {
-  artifact_id: 'art-bfs',
-  subject_id: 'algorithms-lab',
-  subtopic_id: 'algo-bfs',
-  title: 'BFS Queue State Trace',
-  description: 'Step through queue and visited set states.',
-  html_content:
-    '<div id="stage"><button id="next">Next</button><p id="queue">Queue: A</p></div>',
-  css_content: '#stage { padding: 12px; } #queue { font-weight: 700; }',
-  js_content:
-    "document.getElementById('next').addEventListener('click', () => { document.getElementById('queue').textContent = 'Queue: B'; });",
-  shared_css_tokens_enabled: true,
-  created_at: '2026-12-23T10:00:00Z',
-  updated_at: '2026-12-23T10:00:00Z',
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
+const ARTIFACT: VisualArtifactResponse = ARTIFACT_FIXTURE
 
 describe('VisualArtifactFrame sandboxed renderer', () => {
   it('renders a strict allow-scripts iframe with composed srcDoc and shared CSS tokens', () => {
@@ -66,6 +47,24 @@ describe('VisualArtifactFrame sandboxed renderer', () => {
     const srcDoc = iframe.getAttribute('srcdoc') ?? ''
     expect(srcDoc).not.toContain('--wb-accent')
     expect(srcDoc).toContain(ARTIFACT.css_content)
+  })
+
+  it('escapes case-insensitive closing style and script tags inside srcDoc', () => {
+    render(
+      <VisualArtifactFrame
+        artifact={{
+          ...ARTIFACT,
+          css_content: '/* </STYLE> still css */',
+          js_content: "const closing = '</SCRIPT>'; console.log(closing);",
+        }}
+      />,
+    )
+    const iframe = screen.getByTestId('visual-artifact-frame')
+    const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+    expect(srcDoc).not.toContain('</STYLE')
+    expect(srcDoc).not.toContain('</SCRIPT')
+    expect(srcDoc).toContain('<\\/style')
+    expect(srcDoc).toContain('<\\/script')
   })
 
   it('auto-resizes iframe height from validated postMessage resize events', async () => {
@@ -238,6 +237,50 @@ describe('Visual Artifact REST client and standalone view', () => {
     ])
   })
 
+  it('sends artifact search queries through the list endpoint', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
+      jsonResponse([ARTIFACT]),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await api.visualArtifacts.list('algorithms-lab', { q: 'queue trace' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      '/api/subjects/algorithms-lab/visual-artifacts?q=queue+trace',
+    )
+  })
+
+  it('ignores a stale standalone artifact response after rapid navigation', async () => {
+    let resolveFirst: (value: Response) => void = () => {}
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/visual-artifacts/art-first')) {
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      if (url.includes('/api/visual-artifacts/art-second')) {
+        return Promise.resolve(
+          jsonResponse({
+            ...ARTIFACT,
+            artifact_id: 'art-second',
+            title: 'Second Artifact',
+          }),
+        )
+      }
+      return Promise.resolve(jsonResponse({ detail: 'not found' }, 404))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { rerender } = render(<VisualArtifactStandaloneView artifactId="art-first" />)
+    rerender(<VisualArtifactStandaloneView artifactId="art-second" />)
+    expect(
+      await screen.findByRole('heading', { name: 'Second Artifact' }),
+    ).toBeInTheDocument()
+    resolveFirst(jsonResponse({ ...ARTIFACT, artifact_id: 'art-first', title: 'First Artifact' }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(screen.getByRole('heading', { name: 'Second Artifact' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'First Artifact' })).not.toBeInTheDocument()
+  })
+
   it('renders standalone artifact route by fetching the artifact by ID', async () => {
     const server = installMockFetch()
     const origFetch = server.fetchMock
@@ -401,5 +444,91 @@ describe('Visual Artifact inline chat rendering', () => {
     expect(reloadedFrames).toHaveLength(1)
     expect(reloadedFrames[0].getAttribute('sandbox')).toBe('allow-scripts')
     expect(reloadedFrames[0].getAttribute('srcdoc')).toContain(ARTIFACT.html_content)
+  })
+
+  it('deduplicates repeated artifact SSE frames and persisted metadata after reload', async () => {
+    const server = installRuntimeMockFetch()
+    server.baseState.sessions[0].provider_id = 'openai'
+    server.baseState.sessions[0].model_id = 'gpt-4o-mini'
+    const firstArtifact = {
+      artifact_id: 'art-dup',
+      title: 'First Title',
+      kind: 'visual_artifact',
+      content: '',
+      description: 'First version.',
+      html_content: '<div>first</div>',
+      css_content: '',
+      js_content: '',
+      shared_css_tokens_enabled: true,
+    }
+    const secondArtifact = {
+      ...firstArtifact,
+      title: 'Updated Title',
+      description: 'Latest version.',
+      html_content: '<div>updated</div>',
+    }
+    server.runtime.onChatStream = (body, _signal, ctrl) => {
+      const userTurn = {
+        id: 'turn-u-dup',
+        session_id: body.session_id,
+        role: 'user',
+        content: body.message,
+        thinking: null,
+        tool_calls: [],
+        provider_id: body.provider_id ?? null,
+        model_id: body.model_id ?? null,
+        metadata: {},
+        position: 0,
+        created_at: '2026-12-23T06:01:00Z',
+      }
+      const assistantTurn = {
+        id: 'turn-a-dup',
+        session_id: body.session_id,
+        role: 'assistant',
+        content: 'Here is one artifact.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: body.provider_id ?? 'openai',
+        model_id: body.model_id ?? 'gpt-4o-mini',
+        metadata: { artifacts: [firstArtifact, secondArtifact] },
+        position: 1,
+        created_at: '2026-12-23T06:01:05Z',
+      }
+      ctrl.runtime.turnsBySession[body.session_id] = [userTurn, assistantTurn]
+      return createChunkedSseResponse([
+        sseEvent('token', { text: 'Here is one artifact.', turn_id: 'turn-a-dup' }),
+        sseEvent('artifact', { ...firstArtifact, turn_id: 'turn-a-dup' }),
+        sseEvent('artifact', { ...secondArtifact, turn_id: 'turn-a-dup' }),
+        sseEvent('final', {
+          turn: assistantTurn,
+          provider_id: body.provider_id ?? 'openai',
+          model_id: body.model_id ?? 'gpt-4o-mini',
+          thread_id: body.session_id,
+        }),
+        sseEvent('done', {
+          session_id: body.session_id,
+          thread_id: body.session_id,
+          interrupted: false,
+          aborted: false,
+        }),
+      ])
+    }
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    const { unmount } = render(<App />)
+    const composer = await screen.findByLabelText(/chat message/i)
+    await user.type(composer, 'Show duplicate artifacts{Enter}')
+    expect(await screen.findByText('Here is one artifact.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getAllByTestId('visual-artifact-frame')).toHaveLength(1)
+    })
+    expect(screen.getByText('Updated Title')).toBeInTheDocument()
+
+    unmount()
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getAllByTestId('visual-artifact-frame')).toHaveLength(1)
+    })
+    expect(screen.getByText('Updated Title')).toBeInTheDocument()
   })
 })
