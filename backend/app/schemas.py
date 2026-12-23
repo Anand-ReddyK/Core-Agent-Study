@@ -776,3 +776,91 @@ class OnboardingStateResponse(BaseModel):
     validation_errors: list[str] = Field(default_factory=list)
     grounding_ready: bool = False
     read_sources: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# --- Subject Drafts ---
+
+class SubjectDraftCreateRequest(BaseModel):
+    prompt: str | None = None
+    message: str | None = None
+    title: str | None = None
+    description: str | None = None
+    goal: Any = None
+    milestones: Any = None
+    cadence: Any = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class SubjectDraftUpdateRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    draft: dict[str, Any] | None = None
+    subject: dict[str, Any] | None = None
+    topics: list[dict[str, Any]] | None = None
+    sources: list[dict[str, Any]] | None = None
+    section: str | None = None
+    value: Any = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision
+
+
+class SubjectDraftMessageRequest(BaseModel):
+    draft_id: str | None = None
+    message: str | None = None
+    content: str | None = None
+    prompt: str | None = None
+    revision: int | None = None
+    expected_revision: int | None = None
+    action: str | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+    @property
+    def message_text(self) -> str | None:
+        for value in (self.message, self.content, self.prompt):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+
+class SubjectDraftResearchRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+
+
+class SubjectDraftProposalResolveRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    value: Any = None
+    edited_value: Any = None
+    proposed_value: Any = None
+    decision: str | None = None
+    reason: str | None = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision
+
+    def resolved_value(self) -> tuple[Any, bool]:
+        for attr in ("value", "edited_value", "proposed_value"):
+            if attr in self.model_fields_set:
+                return getattr(self, attr), True
+        return None, False
+
+
+class SubjectDraftCreateSubjectRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision

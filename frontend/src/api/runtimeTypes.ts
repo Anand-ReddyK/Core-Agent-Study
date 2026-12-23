@@ -1,3 +1,5 @@
+import type { SubjectResponse } from './types'
+
 export interface ApiErrorDetail {
   code: string
   message: string
@@ -356,6 +358,204 @@ export type OnboardingStreamEvent =
   | { type: 'final'; data: OnboardingFinalEventData }
   | { type: 'done'; data: OnboardingDoneEventData }
   | { type: 'error'; data: ChatErrorEventData }
+
+
+// --- Conversational Subject Drafts (#45) ---
+
+export type SubjectDraftProposalStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'stale'
+  | 'superseded'
+
+export interface SubjectDraftProposal {
+  id: string
+  draft_id: string
+  base_revision: number
+  section: string
+  field_key: string
+  topic_id?: string | null
+  value: unknown
+  summary: string
+  rationale: string
+  source_ids: string[]
+  status: SubjectDraftProposalStatus
+  stale_reason: string | null
+  needs_review: boolean
+  review_reason: string | null
+  user_value?: unknown
+  accepted_value?: unknown
+  created_at: string
+  resolved_at: string | null
+}
+
+export interface SubjectDraftMessage {
+  id: string
+  draft_id?: string
+  role: 'user' | 'assistant' | string
+  content: string
+  metadata?: Record<string, unknown>
+  position?: number
+  created_at?: string
+}
+
+export interface SubjectDraftDocument {
+  subject: OnboardingSubjectDraft
+  topics: OnboardingTopicDraft[]
+  sources: CandidateSource[]
+}
+
+export interface SubjectDraftResearchState {
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
+  search_sources?: CandidateSource[]
+  search_errors?: SearchErrorPayload[]
+  search_primary_ok?: boolean
+  local_paths?: string[]
+  use_web_search?: boolean
+  query?: string | null
+  scope_signature?: string | null
+  [key: string]: unknown
+}
+
+export interface SubjectDraftState {
+  id: string
+  draft_id: string
+  thread_id: string
+  status: string
+  revision: number
+  draft: SubjectDraftDocument
+  subject: OnboardingSubjectDraft
+  topics: OnboardingTopicDraft[]
+  sources: CandidateSource[]
+  proposals: SubjectDraftProposal[]
+  pending_proposals: SubjectDraftProposal[]
+  latest_proposal: SubjectDraftProposal | null
+  messages: SubjectDraftMessage[]
+  conversation: SubjectDraftMessage[]
+  research?: SubjectDraftResearchState
+  grounding_ready: boolean
+  read_sources: ReadSourcePayload[]
+  search_sources?: CandidateSource[]
+  search_errors: SearchErrorPayload[]
+  provider_id?: string | null
+  model_id?: string | null
+  created_subject_id?: string | null
+  handoff?: Record<string, unknown> | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface SubjectDraftCreateRequest {
+  prompt?: string | null
+  message?: string | null
+  title?: string | null
+  description?: string | null
+  goal?: unknown
+  milestones?: unknown
+  cadence?: unknown
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SubjectDraftUpdateRequest {
+  revision?: number
+  expected_revision?: number
+  draft?: SubjectDraftDocument
+  subject?: Record<string, unknown>
+  topics?: OnboardingTopicDraft[]
+  sources?: CandidateSource[]
+  section?: string
+  value?: unknown
+}
+
+export interface SubjectDraftMessageRequest {
+  draft_id?: string | null
+  message?: string | null
+  content?: string | null
+  prompt?: string | null
+  revision?: number | null
+  action?: string | null
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SubjectDraftProposalResolveRequest {
+  revision?: number
+  expected_revision?: number
+  value?: unknown
+  edited_value?: unknown
+  proposed_value?: unknown
+  decision?: string
+}
+
+export interface SubjectDraftResearchRequest {
+  revision?: number
+  expected_revision?: number
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+}
+
+export interface SubjectDraftCreateSubjectRequest {
+  revision?: number
+  expected_revision?: number
+}
+
+export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
+  thread_id: string
+  draft_id: string
+  draft: SubjectDraftDocument
+  assistant_message?: string | null
+  proposal?: SubjectDraftProposal | null
+  created_subject_id?: string | null
+  cancelled?: boolean
+  summary?: string | null
+  validation_errors?: string[]
+}
+
+export type SubjectDraftStreamEvent =
+  | { type: 'stage'; data: StageEvent }
+  | { type: 'token'; data: { text: string; thread_id?: string; draft_id?: string } }
+  | { type: 'thinking'; data: { text: string; thread_id?: string; draft_id?: string } }
+  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id?: string } }
+  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id?: string } }
+  | {
+      type: 'interrupt'
+      data: {
+        interrupt_id?: string | null
+        payload: unknown
+        thread_id?: string
+        draft_id?: string
+      }
+    }
+  | { type: 'final'; data: SubjectDraftFinalEventData }
+  | {
+      type: 'done'
+      data: {
+        thread_id?: string
+        draft_id?: string
+        interrupted?: boolean
+        aborted?: boolean
+        created_subject_id?: string | null
+        duration_ms?: number
+      }
+    }
+  | { type: 'error'; data: ChatErrorEventData }
+
+export interface SubjectDraftCreateSubjectResponse extends Partial<SubjectResponse> {
+  created_subject_id: string
+  subject: SubjectResponse
+  subject_id?: string
+  idempotent: boolean
+  draft: SubjectDraftState
+  handoff: Record<string, unknown> | null
+  handoff_error?: string | null
+}
 
 export interface ResearchBatchContext {
   topicId?: string

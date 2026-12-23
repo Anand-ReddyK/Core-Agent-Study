@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -526,4 +526,59 @@ CREATE TABLE IF NOT EXISTS search_settings (
 SCHEMA_V3_SQL = """
 ALTER TABLE search_settings
     ADD COLUMN fallback_enabled INTEGER NOT NULL DEFAULT 0 CHECK (fallback_enabled IN (0, 1));
+"""
+
+
+SCHEMA_V4_SQL = """
+CREATE TABLE IF NOT EXISTS subject_drafts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'draft',
+    revision INTEGER NOT NULL DEFAULT 1,
+    draft_json TEXT NOT NULL DEFAULT '{}',
+    research_json TEXT NOT NULL DEFAULT '{}',
+    handoff_json TEXT,
+    created_subject_id TEXT REFERENCES subjects(id) ON DELETE SET NULL,
+    provider_id TEXT,
+    model_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_subject_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS subject_draft_proposals (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    base_revision INTEGER NOT NULL DEFAULT 0,
+    section TEXT NOT NULL,
+    field_key TEXT NOT NULL DEFAULT '',
+    topic_id TEXT,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    base_value_json TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    rationale TEXT NOT NULL DEFAULT '',
+    source_ids_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    stale_reason TEXT,
+    needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0, 1)),
+    review_reason TEXT,
+    user_value_json TEXT,
+    accepted_value_json TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_subject_drafts_status ON subject_drafts (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_subject_draft_proposals_draft ON subject_draft_proposals (draft_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS subject_draft_messages (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    position INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (draft_id, position)
+);
 """

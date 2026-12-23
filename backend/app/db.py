@@ -7,12 +7,13 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_VERSION
+from app.schema import SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_VERSION
 
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "initial_multi_subject_schema", SCHEMA_V1_SQL),
     (2, "multi_provider_and_search_settings", SCHEMA_V2_SQL),
     (3, "search_settings_fallback_enabled", SCHEMA_V3_SQL),
+    (4, "conversational_subject_drafts", SCHEMA_V4_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"
