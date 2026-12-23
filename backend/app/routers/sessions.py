@@ -30,6 +30,7 @@ from app.routers.common import (
     load_json,
     make_model_resolver,
 )
+from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
@@ -398,6 +399,17 @@ def update_session(
             updated = _fetch_session_row(con, session_id)
             assert updated is not None
             return _row_to_session(updated, now_iso=now_iso)
+
+
+@router.get("/{session_id}/usage")
+def get_session_usage(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    report = build_session_usage_report(db_path, session_id)
+    if report is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
+    return report
 
 
 @router.get("/{session_id}/turns", response_model=SessionTurnsResponse)

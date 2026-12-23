@@ -1,6 +1,7 @@
 """Multi-provider LangChain chat model factory."""
 
 from typing import Any
+from urllib.parse import urlparse
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -25,6 +26,30 @@ _KEYLESS_PLACEHOLDER = "not-needed"
 
 def _is_opencode_provider(provider: ProviderRecord, base_url: str | None) -> bool:
     return "opencode" in provider.id.lower() or "opencode" in (base_url or "").lower()
+
+
+def _url_matches(base_url: str | None, *, hosts: tuple[str, ...], path_prefix: str | None = None) -> bool:
+    if not base_url:
+        return False
+    parsed = urlparse(base_url)
+    host = (parsed.hostname or "").lower()
+    if not any(host == candidate or host.endswith(f".{candidate}") for candidate in hosts):
+        return False
+    return path_prefix is None or parsed.path.lower().startswith(path_prefix)
+
+
+def _commandcode_route(base_url: str | None) -> bool:
+    return _url_matches(base_url, hosts=("commandcode.ai",), path_prefix="/provider")
+
+
+def _xai_route(base_url: str | None) -> bool:
+    return _url_matches(base_url, hosts=("x.ai",))
+
+
+def _with_header(headers: dict[str, str], name: str, value: str) -> dict[str, str]:
+    cleaned = {k: v for k, v in headers.items() if k.lower() != name.lower()}
+    cleaned[name] = value
+    return cleaned
 
 
 def _google_thinking_kwargs(thinking: bool | dict[str, Any] | None) -> dict[str, Any]:
@@ -127,9 +152,16 @@ def _build_headers(
     session_id: str | None,
 ) -> dict[str, str]:
     headers = dict(provider.extra_headers)
-    if session_id and _is_opencode_provider(provider, base_url):
-        headers = {k: v for k, v in headers.items() if k.lower() != "x-opencode-session"}
-        headers["x-opencode-session"] = session_id
+    if not session_id:
+        return headers
+    if session_id and _is_opencode_provider(provider, base_url) and provider.kind == "openai_compatible":
+        # Documents x-opencode-session for Responses WebSocket; keep the existing
+        # compatible HTTP header behavior without changing transport here.
+        headers = _with_header(headers, "x-opencode-session", session_id)
+    if _commandcode_route(base_url):
+        headers = _with_header(headers, "CommandCode-Session-Id", session_id)
+    if _xai_route(base_url):
+        headers = _with_header(headers, "x-grok-conv-id", session_id)
     return headers
 
 
@@ -174,17 +206,14 @@ def build_chat_model(
                 kwargs["base_url"] = base_url
             if temperature is not None:
                 kwargs["temperature"] = temperature
-            if provider.extra_headers:
-                kwargs["additional_headers"] = dict(provider.extra_headers)
+            headers = _build_headers(provider, base_url, session_id=session_id)
+            if headers:
+                kwargs["additional_headers"] = headers
             return ChatGoogleGenerativeAI(**kwargs)
 
         if provider.kind in {"openai", "openai_compatible"}:
             is_compat = provider.kind == "openai_compatible"
-            headers = (
-                _build_headers(provider, base_url, session_id=session_id)
-                if is_compat
-                else dict(provider.extra_headers)
-            )
+            headers = _build_headers(provider, base_url, session_id=session_id)
             kwargs = {
                 "model": cleaned_model,
                 "api_key": (api_key or _KEYLESS_PLACEHOLDER) if is_compat else api_key,
@@ -214,8 +243,9 @@ def build_chat_model(
                     kwargs["base_url"] = normalized_base
             if temperature is not None:
                 kwargs["temperature"] = temperature
-            if provider.extra_headers:
-                kwargs["default_headers"] = dict(provider.extra_headers)
+            headers = _build_headers(provider, base_url, session_id=session_id)
+            if headers:
+                kwargs["default_headers"] = headers
             return ChatAnthropic(**kwargs)
     except ApiProblem:
         raise
