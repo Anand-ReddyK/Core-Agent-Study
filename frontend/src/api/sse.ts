@@ -11,6 +11,7 @@ import type {
   OnboardingStreamRequest,
   SubjectDraftMessageRequest,
   SubjectDraftStreamEvent,
+  SubjectEditStreamRequest,
 } from './runtimeTypes'
 
 const KNOWN_EVENTS = new Set<string>([
@@ -233,6 +234,28 @@ export function streamSubjectDraftMessage(
 ): Promise<SseStreamResult> {
   return postSse<SubjectDraftStreamEvent>(
     `/api/subject-drafts/${encodeURIComponent(draftId)}/messages`,
+    req,
+    handlers,
+    signal,
+  )
+}
+
+export function streamSubjectEdit(
+  req: SubjectEditStreamRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>('/api/subject-edits/stream', req, handlers, signal)
+}
+
+export function streamSubjectEditMessage(
+  editId: string,
+  req: SubjectEditStreamRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>(
+    `/api/subject-edits/${encodeURIComponent(editId)}/messages`,
     req,
     handlers,
     signal,

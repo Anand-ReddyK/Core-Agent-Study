@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
@@ -82,6 +83,103 @@ Rules:
     "__DAYS_BETWEEN_NUDGES__",
     str(DEFAULT_STUDY_CADENCE["days_between_nudges"]),
 )
+
+_EDIT_BUILDER_INSTRUCTIONS = """
+You are editing an existing Subject. Start from the live configuration and creation handoff supplied in the payload.
+Preserve the Subject ID, learning history, notes, evidence, Knowledge Packs, and source links. Removed studied Subtopics are archived rather than hard-deleted; do not claim they will erase history.
+Purely organizational edits (renaming, reordering, moving, removing/archiving, Study Cadence, Mastery Milestones, or goal wording) do not require new external research.
+Before proposing material factual additions (new Topic/Subtopic content or new Sources), use the supplied read source excerpts, cite only supplied source_ids, and never invent provenance.
+Use the handoff for the original intent, reasons actually given, and sources behind accepted choices.
+Use the latest draft values supplied in the payload; if the learner edited the draft while you were responding, treat their edit as authoritative.
+"""
+
+
+def message_requests_material_research(message: str | None, action: str | None) -> bool:
+    """Classify edit-turn intent so organizational edits skip external search."""
+    if (action or "").strip().lower() in {"research", "retry_research"}:
+        return True
+    if not message:
+        return False
+    text = message.lower()
+    organizational = re.search(
+        r"\b(rename|reword|reorder|re-order|move|remove|delete|archive|drop|merge|split|"
+        r"clean\s*up|simplify|clarify|reorganize|change\s+(?:the\s+)?(?:title|name|goal|"
+        r"description|cadence|milestones?|frequency)|update\s+(?:the\s+)?(?:title|name|goal|"
+        r"description|cadence|milestones?|frequency))\b",
+        text,
+    )
+    if organizational:
+        return False
+    return bool(
+        re.search(
+            r"\b(add|new|include|introduce|cover|expand|research|source|sources|"
+            r"topic|topics|subtopic|subtopics|material|curriculum|teach)\b",
+            text,
+        )
+    )
+
+
+def proposal_requires_material_research(
+    proposal: Mapping[str, Any] | None,
+    draft: Mapping[str, Any],
+) -> bool:
+    """Detect proposals that add new curriculum/source material requiring fresh grounding."""
+    if not isinstance(proposal, Mapping):
+        return False
+    section = str(proposal.get("section") or "").strip().lower()
+    value = proposal.get("value")
+    if section == "sources":
+        return True
+    existing_topics = {
+        str(topic.get("id") or "")
+        for topic in draft.get("topics") or []
+        if isinstance(topic, Mapping)
+    }
+    existing_subs = {
+        str(sub.get("id") or "")
+        for topic in draft.get("topics") or []
+        if isinstance(topic, Mapping)
+        for sub in topic.get("subtopics") or []
+        if isinstance(sub, Mapping)
+    }
+    if section == "topic":
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            tid = str(item.get("id") or "").strip()
+            if tid and tid not in existing_topics:
+                return True
+            for sub in item.get("subtopics") or []:
+                if isinstance(sub, Mapping):
+                    sid = str(sub.get("id") or "").strip()
+                    if sid and sid not in existing_subs:
+                        return True
+        return False
+    if section == "subtopic":
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if isinstance(item, Mapping):
+                sid = str(item.get("id") or "").strip()
+                if sid and sid not in existing_subs:
+                    return True
+        return False
+    return False
+
+
+def proposal_research_hint(proposal: Mapping[str, Any] | None, message: str | None) -> str:
+    parts = [message or ""]
+    if isinstance(proposal, Mapping):
+        value = proposal.get("value")
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if isinstance(item, Mapping):
+                for key in ("title", "name", "id"):
+                    candidate = str(item.get(key) or "").strip()
+                    if candidate:
+                        parts.append(candidate)
+                        break
+    return " ".join(part for part in parts if part.strip())[:240]
 
 
 def scope_signature(draft: Mapping[str, Any]) -> str:
@@ -590,8 +688,16 @@ async def run_builder_turn(
     state = load_draft_state(db_path, draft_id)
     if state is None:
         raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
-    if state["status"] != "draft":
+    if state["status"] not in {"draft", "editing"}:
         raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+
+    is_edit = state.get("mode") == "edit" or state["status"] == "editing"
+    if is_edit:
+        mode = "edit"
+        if existing_subject is None:
+            existing_subject = state.get("base_draft") or state.get("draft")
+        if handoff is None:
+            handoff = state.get("handoff")
 
     action_clean = (action or "").strip().lower()
     force_research = action_clean in {"retry_research", "research"}
@@ -614,26 +720,26 @@ async def run_builder_turn(
     existing_use_web = research.get("use_web_search")
     effective_use_web = bool(existing_use_web) if use_web_search is None else bool(use_web_search)
     effective_local = list(local_paths) if local_paths is not None else list(research.get("local_paths") or [])
-    need_research = (
-        force_research
-        or research.get("query") is None
-        or research.get("scope_signature") != current_sig
-    )
-    if need_research:
+    pre_research = is_edit and message_requests_material_research(clean_message, action_clean)
+    if is_edit:
+        need_research = force_research or pre_research
+    else:
+        need_research = (
+            force_research
+            or research.get("query") is None
+            or research.get("scope_signature") != current_sig
+        )
+
+    async def perform_research(hint: str) -> dict[str, Any]:
+        nonlocal state
         await stage(
             "research_sources",
             "Researching Grounded Sources",
             "running",
             "Searching for source material...",
         )
-        hint = clean_message or ""
-        if not hint:
-            for item in reversed(state.get("messages") or []):
-                if item.get("role") == "user" and item.get("content"):
-                    hint = str(item["content"])
-                    break
         result = await research_builder_sources(
-            draft_for_research,
+            state.get("draft") or {},
             db_path=db_path,
             query_hint=hint,
             use_web_search=effective_use_web,
@@ -645,9 +751,23 @@ async def run_builder_turn(
         detail = (
             f"Grounded with {len(state.get('read_sources') or [])} read source(s)."
             if state.get("grounding_ready")
-            else "Source grounding incomplete; creation stays blocked until research succeeds."
+            else (
+                "Source grounding incomplete; factual additions remain ungrounded."
+                if is_edit
+                else "Source grounding incomplete; creation stays blocked until research succeeds."
+            )
         )
         await stage("research_sources", "Researching Grounded Sources", "done", detail)
+        return state
+
+    if need_research:
+        hint = clean_message or ""
+        if not hint:
+            for item in reversed(state.get("messages") or []):
+                if item.get("role") == "user" and item.get("content"):
+                    hint = str(item["content"])
+                    break
+        state = await perform_research(hint)
     elif use_web_search is not None or local_paths is not None:
         update_draft_research_metadata(
             db_path,
@@ -664,6 +784,7 @@ async def run_builder_turn(
     state = load_draft_state(db_path, draft_id) or state
     base_revision = state["revision"]
     base_doc = json.loads(json.dumps(state.get("draft") or {}))
+    system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
     payload = build_builder_model_payload(
         state,
         mode=mode,
@@ -672,7 +793,7 @@ async def run_builder_turn(
         user_message=clean_message,
     )
     messages_payload = [
-        SystemMessage(content=_BUILDER_SYSTEM_PROMPT),
+        SystemMessage(content=system_prompt),
         HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
     ]
     await stage(
@@ -685,6 +806,42 @@ async def run_builder_turn(
     response = await model.ainvoke(messages_payload)
     raw_text = extract_text_content(response)
     assistant_message, proposal_raw = parse_builder_response(raw_text, state)
+
+    # Edit turns that were not clearly organizational still research material
+    # factual additions before the proposal is saved, then re-draft from read sources.
+    if (
+        is_edit
+        and not pre_research
+        and not force_research
+        and proposal_requires_material_research(proposal_raw, state.get("draft") or {})
+    ):
+        hint = proposal_research_hint(proposal_raw, clean_message)
+        state = await perform_research(hint)
+        await stage(
+            "draft_section",
+            "Drafting Draft Section",
+            "running",
+            f"Generating the next section with {model_id}...",
+        )
+        state = load_draft_state(db_path, draft_id) or state
+        base_revision = state["revision"]
+        base_doc = json.loads(json.dumps(state.get("draft") or {}))
+        payload = build_builder_model_payload(
+            state,
+            mode=mode,
+            existing_subject=existing_subject,
+            handoff=handoff,
+            user_message=clean_message,
+        )
+        messages_payload = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
+        ]
+        model = model_resolver(provider_id, model_id, draft_id)
+        response = await model.ainvoke(messages_payload)
+        raw_text = extract_text_content(response)
+        assistant_message, proposal_raw = parse_builder_response(raw_text, state)
+
     state, proposal = save_assistant_proposal(
         db_path,
         draft_id,

@@ -33,6 +33,7 @@ from app.features.subject_authoring import (
     onboarding_drafts_router,
     onboarding_router,
     subject_drafts_router,
+    subject_edits_router,
     subjects_router,
 )
 from app.runtime.runs import SessionRunRegistry
@@ -106,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(onboarding_drafts_router)
     app.include_router(onboarding_router)
     app.include_router(subject_drafts_router)
+    app.include_router(subject_edits_router)
     app.include_router(visual_artifacts.subject_router)
     app.include_router(visual_artifacts.global_router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)

@@ -4,6 +4,12 @@ from app.features.subject_authoring.draft_routes import (
     onboarding_drafts_router,
     subject_drafts_router,
 )
+from app.features.subject_authoring.edit_routes import subject_edits_router
+from app.features.subject_authoring.edits import (
+    apply_subject_edit,
+    create_edit_draft,
+    list_edit_states,
+)
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
@@ -28,18 +34,22 @@ __all__ = [
     "SubjectImportError",
     "apply_draft_patch",
     "apply_research_result",
+    "apply_subject_edit",
     "build_creation_handoff",
     "build_onboarding_graph",
     "create_draft",
+    "create_edit_draft",
     "create_subject_from_draft",
     "import_subject_atomic",
     "import_subject_tx",
+    "list_edit_states",
     "load_draft_state",
     "normalize_onboarding_draft",
     "onboarding_drafts_router",
     "onboarding_router",
     "resolve_proposal",
     "subject_drafts_router",
+    "subject_edits_router",
     "subjects_router",
     "validate_onboarding_draft",
 ]
