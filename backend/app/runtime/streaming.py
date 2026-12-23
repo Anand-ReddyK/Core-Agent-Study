@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import closing
 from datetime import date, datetime
-import inspect
 import json
 import logging
 from pathlib import Path
@@ -565,7 +564,6 @@ async def stream_graph_events(
     final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
     done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
-    on_turn_persisted: Callable[[], Any] | None = None,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
 
@@ -866,20 +864,6 @@ async def stream_graph_events(
         for frame in _flush_sanitizer():
             yield frame
 
-        async def _notify_turn_persisted() -> None:
-            if on_turn_persisted is None:
-                return
-            try:
-                hook_result = on_turn_persisted()
-                if inspect.isawaitable(hook_result):
-                    await hook_result
-            except Exception:
-                logger.warning(
-                    "Post-persistence hook failed for session %s",
-                    session_id,
-                    exc_info=True,
-                )
-
         async def _run_verification(content: str) -> dict[str, Any] | None:
             if verification_runner is None:
                 return None
@@ -887,12 +871,32 @@ async def stream_graph_events(
                 verification_result = await verification_runner(content)
             except Exception:
                 logger.warning(
-                    "Live verification failed for session %s; continuing without verification",
+                    "Live verification runner failed for session %s",
                     session_id,
-                    exc_info=True,
                 )
-                return None
+                verification_result = {
+                    "status": "unavailable",
+                    "note": "Live verification failed before checking this reply; this reply was not checked.",
+                    "pointer": None,
+                    "claim_id": None,
+                    "source_ids": [],
+                    "locator": None,
+                    "error_code": "VERIFIER_ERROR",
+                }
             if isinstance(verification_result, dict):
+                stage_status = (
+                    "error"
+                    if verification_result.get("status") == "unavailable"
+                    else "done"
+                )
+                for stage in stages:
+                    if stage.get("stage") == "verification":
+                        stage["status"] = stage_status
+                        stage["detail"] = str(
+                            verification_result.get("note")
+                            or verification_result.get("error_code")
+                            or ""
+                        ) or None
                 if persist_turns and db_path is not None and session_id is not None:
                     try:
                         await asyncio.to_thread(
@@ -900,7 +904,10 @@ async def stream_graph_events(
                             db_path,
                             session_id,
                             assistant_turn_id,
-                            {"verification": dict(verification_result)},
+                            {
+                                "verification": dict(verification_result),
+                                "stages": [dict(stage) for stage in stages],
+                            },
                         )
                     except Exception:
                         logger.warning(
@@ -909,6 +916,22 @@ async def stream_graph_events(
                             exc_info=True,
                         )
                 return verification_result
+            stages[:] = [stage for stage in stages if stage.get("stage") != "verification"]
+            if persist_turns and db_path is not None and session_id is not None:
+                try:
+                    await asyncio.to_thread(
+                        update_session_turn_metadata,
+                        db_path,
+                        session_id,
+                        assistant_turn_id,
+                        {"stages": [dict(stage) for stage in stages]},
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to clear verification stage for session %s",
+                        session_id,
+                        exc_info=True,
+                    )
             return None
 
         def _maybe_start_verification(content: str) -> asyncio.Task[dict[str, Any] | None] | None:
@@ -921,6 +944,36 @@ async def stream_graph_events(
             ):
                 return None
             return asyncio.create_task(_run_verification(content))
+
+        def _verification_applicable(content: str, state_snapshot: Any) -> bool:
+            values = getattr(state_snapshot, "values", None)
+            pack_missing = isinstance(values, dict) and bool(
+                values.get("pack_missing_readiness")
+            )
+            return (
+                verification_runner is not None
+                and persist_turns
+                and db_path is not None
+                and session_id is not None
+                and bool(content.strip())
+                and not pack_missing
+            )
+
+        def _mark_verification_running() -> dict[str, Any]:
+            record: dict[str, Any] = {
+                "stage": "verification",
+                "label": "Verifying reply",
+                "status": "running",
+                "timestamp": utc_now_iso(),
+            }
+            if "verification" in stage_index_by_key:
+                stages[stage_index_by_key["verification"]] = record
+            else:
+                stage_index_by_key["verification"] = len(stages)
+                stages.append(record)
+            nonlocal current_stage
+            current_stage = record
+            return record
 
         async def _await_verification(
             task: asyncio.Task[dict[str, Any] | None] | None,
@@ -950,7 +1003,11 @@ async def stream_graph_events(
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
 
         if pending is not None:
-            persisted = False
+            verification_stage = (
+                _mark_verification_running()
+                if _verification_applicable(final_content, state_snapshot)
+                else None
+            )
             if persist_turns and db_path is not None and session_id is not None:
                 if final_content or final_thinking or final_tools or artifacts or stages:
                     await asyncio.to_thread(
@@ -966,10 +1023,13 @@ async def stream_graph_events(
                         metadata=_build_metadata(interrupted=True, interrupt=pending),
                         turn_id=assistant_turn_id,
                     )
-                    persisted = True
-            if persisted:
-                await _notify_turn_persisted()
-            verification_task = _maybe_start_verification(final_content)
+            verification_task = (
+                _maybe_start_verification(final_content)
+                if verification_stage is not None
+                else None
+            )
+            if verification_stage is not None:
+                yield format_sse("stage", {**verification_stage, **frame_scope})
             yield format_sse("interrupt", {**pending, **frame_scope})
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
@@ -985,8 +1045,19 @@ async def stream_graph_events(
                 yield format_sse("token", {"text": trailing_text, **frame_scope})
 
         verification_task: asyncio.Task[dict[str, Any] | None] | None = None
+        verification_stage = (
+            _mark_verification_running()
+            if _verification_applicable(final_content, state_snapshot)
+            else None
+        )
         if final_payload_builder is not None:
-            verification_task = _maybe_start_verification(final_content)
+            verification_task = (
+                _maybe_start_verification(final_content)
+                if verification_stage is not None
+                else None
+            )
+            if verification_stage is not None:
+                yield format_sse("stage", {**verification_stage, **frame_scope})
             yield format_sse("final", final_payload_builder(state_snapshot))
         elif persist_turns and db_path is not None and session_id is not None:
             turn_out = await asyncio.to_thread(
@@ -1002,8 +1073,13 @@ async def stream_graph_events(
                 metadata=_build_metadata(),
                 turn_id=assistant_turn_id,
             )
-            await _notify_turn_persisted()
-            verification_task = _maybe_start_verification(final_content)
+            verification_task = (
+                _maybe_start_verification(final_content)
+                if verification_stage is not None
+                else None
+            )
+            if verification_stage is not None:
+                yield format_sse("stage", {**verification_stage, **frame_scope})
             yield format_sse(
                 "final",
                 {

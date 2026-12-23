@@ -579,7 +579,12 @@ export interface ChatToolEndEventData {
   turn_id: string
 }
 
-export type VerificationStatus = 'verified' | 'caution' | 'correction_needed'
+export type VerificationStatus =
+  | 'running'
+  | 'verified'
+  | 'caution'
+  | 'correction_needed'
+  | 'unavailable'
 
 export interface VerificationItem {
   status: VerificationStatus
@@ -588,6 +593,7 @@ export interface VerificationItem {
   claim_id?: string | null
   source_ids?: string[]
   locator?: unknown
+  error_code?: string | null
 }
 
 export interface ChatArtifactEventData extends VisualArtifactPayloadFields {

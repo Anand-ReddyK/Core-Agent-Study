@@ -7,6 +7,7 @@ import type {
   OnboardingTopicDraft,
 } from '../api/runtimeTypes'
 import { safeHttpUrl, splitCommaList } from '../lib/format'
+import { DEFAULT_STUDY_CADENCE } from '../features/subjects/subjectCadence'
 import { OutcomesTextarea } from './KnowledgePackEditors'
 import { SearchErrorBanner } from './SearchErrorBanner'
 
@@ -373,9 +374,14 @@ export function CurriculumOnboardingReviewCard({
               type="number"
               min={5}
               aria-label="Draft Session Minutes"
-              value={subject.cadence?.target_session_minutes ?? 30}
+              value={
+                subject.cadence?.target_session_minutes ?? DEFAULT_STUDY_CADENCE.target_session_minutes
+              }
               onChange={(e) =>
-                updateCadence({ target_session_minutes: Number(e.target.value) || 30 })
+                updateCadence({
+                  target_session_minutes:
+                    Number(e.target.value) || DEFAULT_STUDY_CADENCE.target_session_minutes,
+                })
               }
               className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
             />
