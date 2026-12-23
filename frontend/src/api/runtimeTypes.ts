@@ -524,6 +524,40 @@ export interface SessionTurnOut {
   created_at: string
 }
 
+export interface SideQuestionQuoteOut {
+  text: string
+  turn_id: string | null
+}
+
+export interface SideQuestionGroupOut {
+  id: string
+  title: string
+  status?: 'open' | 'frozen' | string
+  frozen?: boolean
+  frozen_at?: string | null
+  frozen_by_turn_id?: string | null
+  title_source?: 'derived' | 'model' | string
+  quote?: SideQuestionQuoteOut | null
+  anchor_turn_id?: string | null
+  created_at?: string
+}
+
+export interface SideQuestionInput {
+  group_id?: string | null
+  quote?: SideQuestionQuoteOut | string | null
+}
+
+export interface SideQuestionTitleSettings {
+  provider_id: string | null
+  model_id: string | null
+  configured: boolean
+}
+
+export interface SideQuestionTitleSettingsUpdate {
+  provider_id?: string | null
+  model_id?: string | null
+}
+
 export interface SessionTurnsResponse {
   session_id: string
   thread_id: string | null
@@ -533,6 +567,7 @@ export interface SessionTurnsResponse {
   session_status?: 'active' | 'paused' | 'closed' | string
   active_run?: ActiveRunInfo | null
   stalled_at?: string[]
+  side_question_groups?: SideQuestionGroupOut[]
 }
 
 export interface ChatStreamRequest {
@@ -546,6 +581,7 @@ export interface ChatStreamRequest {
   artifact_id?: string | null
   resume_checkpoint?: boolean
   opener?: boolean
+  side_question?: SideQuestionInput | null
 }
 
 export interface ChatResumeRequest {

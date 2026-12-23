@@ -29,6 +29,7 @@ from app.routers import (
     sources,
     visual_artifacts,
 )
+from app.features.side_questions.router import router as side_questions_router
 from app.features.subject_authoring import onboarding_router, subjects_router
 from app.runtime.runs import SessionRunRegistry
 
@@ -99,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lessons.subject_router)
     app.include_router(coach.router)
     app.include_router(onboarding_router)
+    app.include_router(side_questions_router)
     app.include_router(visual_artifacts.subject_router)
     app.include_router(visual_artifacts.global_router)
     _mount_spa_if_present(app, cfg.frontend_dist_dir)

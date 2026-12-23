@@ -568,6 +568,7 @@ async def stream_graph_events(
     final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
     done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
+    turn_metadata: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
 
@@ -638,10 +639,11 @@ async def stream_graph_events(
                 return entry
         return current_stage or (stages[-1] if stages else None)
 
+    base_turn_metadata = _to_json_safe(turn_metadata or {})
+
     def _build_metadata(**extra: Any) -> dict[str, Any]:
-        meta: dict[str, Any] = {
-            "duration_ms": max(0, int((time.monotonic() - stream_started_mono) * 1000)),
-        }
+        meta: dict[str, Any] = dict(base_turn_metadata)
+        meta["duration_ms"] = max(0, int((time.monotonic() - stream_started_mono) * 1000))
         if artifacts:
             meta["artifacts"] = artifacts
         if stages:

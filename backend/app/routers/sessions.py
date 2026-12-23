@@ -26,6 +26,7 @@ from app.features.live_study.session_policy import (
     pause_credit,
     resume_credit,
 )
+from app.features.side_questions import list_side_question_groups
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
@@ -451,7 +452,7 @@ async def list_session_turns(
 ) -> SessionTurnsResponse:
     with closing(connect_db(db_path)) as con:
         session = con.execute(
-            "SELECT id, mode, status, thread_id FROM sessions WHERE id = ?",
+            "SELECT id, mode, status, thread_id, data_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -460,6 +461,10 @@ async def list_session_turns(
             "SELECT * FROM session_turns WHERE session_id = ? ORDER BY position ASC",
             (session_id,),
         ).fetchall()
+    side_question_groups = list_side_question_groups(
+        session["data_json"],
+        session_status=str(session["status"]),
+    )
 
     turns = [
         SessionTurnOut(
@@ -510,6 +515,7 @@ async def list_session_turns(
         pending_interrupt=pending_interrupt,
         active_run=active_run,
         stalled_at=stalled_at,
+        side_question_groups=side_question_groups,
     )
 
 

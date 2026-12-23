@@ -724,6 +724,17 @@ class SessionTurnsResponse(BaseModel):
     pending_interrupt: dict[str, Any] | None = None
     active_run: ActiveRunOut | None = None
     stalled_at: list[str] = Field(default_factory=list)
+    side_question_groups: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SideQuestionQuoteInput(BaseModel):
+    text: str = ""
+    turn_id: str | None = None
+
+
+class SideQuestionInput(BaseModel):
+    group_id: str | None = None
+    quote: SideQuestionQuoteInput | str | None = None
 
 
 class ChatStreamRequest(BaseModel):
@@ -737,6 +748,9 @@ class ChatStreamRequest(BaseModel):
     artifact_id: str | None = None
     resume_checkpoint: bool = False
     opener: bool = False
+    side_question: SideQuestionInput | None = None
+    side_question_group_id: str | None = None
+    quote: SideQuestionQuoteInput | str | None = None
 
     @model_validator(mode="after")
     def _require_message_for_learner_turn(self) -> "ChatStreamRequest":

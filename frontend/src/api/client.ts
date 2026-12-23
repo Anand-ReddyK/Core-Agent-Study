@@ -20,6 +20,8 @@ import type {
   SearchSettingsUpdate,
   SearchTestRequest,
   SearchTestResult,
+  SideQuestionTitleSettings,
+  SideQuestionTitleSettingsUpdate,
   SessionStopResponse,
   SessionSummaryOut,
   SessionTurnsResponse,
@@ -669,6 +671,18 @@ export const api = {
         `/api/providers/${enc(providerId)}/models/${enc(modelId)}`,
         { method: 'DELETE' },
       )
+    },
+  },
+
+  sideQuestionSettings: {
+    get(signal?: AbortSignal): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', { signal })
+    },
+    update(payload: SideQuestionTitleSettingsUpdate): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 
