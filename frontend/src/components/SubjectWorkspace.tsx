@@ -3,6 +3,7 @@ import { Tabs } from '@base-ui/react/tabs'
 import {
   Activity,
   BookMarked,
+  BookOpen,
   BookText,
   Clock,
   FileText,
@@ -26,6 +27,7 @@ import { navigate, type WorkspaceTab } from '../lib/router'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
@@ -191,6 +193,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
             { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
           ].map((item) => {
             const Icon = item.icon
@@ -261,6 +264,14 @@ export function SubjectWorkspace({
             sources={sources}
             cards={flashcards}
             onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="lessons">
+          <LessonPageTab
+            subject={subject}
+            curriculum={curriculum}
+            initialSubtopicId={tab === 'lessons' ? initialSubtopicId : undefined}
           />
         </Tabs.Panel>
 
