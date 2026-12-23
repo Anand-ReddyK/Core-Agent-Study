@@ -3,10 +3,13 @@ import type {
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
   KnowledgePackDetailResponse,
   KnowledgePackDraft,
   KnowledgePackListResponse,
   ManualModelCreate,
+  OpeningPromptResponse,
   OnboardingStateResponse,
   ProviderCreate,
   ProviderModelOut,
@@ -636,6 +639,15 @@ export const api = {
         signal,
       })
     },
+    openingPrompt(
+      sessionId: string,
+      signal?: AbortSignal,
+    ): Promise<OpeningPromptResponse> {
+      return request<OpeningPromptResponse>(
+        `/api/sessions/${enc(sessionId)}/opening-prompt`,
+        { signal },
+      )
+    },
     updateToolCall(
       sessionId: string,
       turnId: string,
@@ -649,6 +661,18 @@ export const api = {
           body: JSON.stringify(payload),
         },
       )
+    },
+  },
+
+  diagnostics: {
+    get(signal?: AbortSignal): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', { signal })
+    },
+    update(payload: DiagnosticsSettingsUpdate): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 

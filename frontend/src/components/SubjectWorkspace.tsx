@@ -13,7 +13,11 @@ import {
   Target,
 } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
-import type { ResearchBatchContext } from '../api/runtimeTypes'
+import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+  ResearchBatchContext,
+} from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -49,6 +53,10 @@ interface SubjectWorkspaceProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
@@ -68,6 +76,8 @@ export function SubjectWorkspace({
   sessions,
   loading,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   onOpenSettings,
   onSessionUpdated,
   onRefreshWorkspace,
@@ -301,6 +311,8 @@ export function SubjectWorkspace({
             subject={subject}
             sessions={sessions}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={onDiagnosticsUpdate}
             focusSessionId={focusSessionId}
             researchContextBySession={researchContextBySession}
             onOpenSettings={onOpenSettings}

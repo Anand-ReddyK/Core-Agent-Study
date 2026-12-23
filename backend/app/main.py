@@ -12,6 +12,7 @@ from app.config import Settings, get_settings
 from app.db import db_health, init_db
 from app.domain.providers import seed_providers_from_env
 from app.errors import ApiProblem, api_error_response
+from app.features.live_study import diagnostics_router
 from app.routers import (
     chat,
     coach,
@@ -98,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge_packs.router)
     app.include_router(evidence.router)
     app.include_router(sessions.router)
+    app.include_router(diagnostics_router)
     app.include_router(study_history_router)
     app.include_router(continuity.router)
     app.include_router(providers.router)

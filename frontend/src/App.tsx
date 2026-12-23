@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, getErrorMessage } from './api/client'
 import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+} from './api/runtimeTypes'
+import type {
   CurriculumTreeResponse,
   FlashcardResponse,
   GlossaryResponse,
@@ -30,6 +34,11 @@ export default function App() {
   const [subjects, setSubjects] = useState<SubjectResponse[]>([])
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsSettings>({
+    debug_mode: false,
+    prompt_capture_enabled: false,
+    updated_at: null,
+  })
   const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'providers' | 'search' | 'appearance'
@@ -148,12 +157,38 @@ export default function App() {
     [],
   )
 
+  const loadDiagnostics = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await api.diagnostics.get(signal)
+      setDiagnostics(data)
+    } catch (err) {
+      if (signal?.aborted) return
+      // Diagnostics are optional; keep Debug Mode off if settings cannot be read.
+      void err
+    }
+  }, [])
+
+  const updateDiagnostics = useCallback(
+    async (patch: DiagnosticsSettingsUpdate): Promise<DiagnosticsSettings> => {
+      try {
+        const updated = await api.diagnostics.update(patch)
+        setDiagnostics(updated)
+        return updated
+      } catch (err) {
+        setGlobalError(getErrorMessage(err))
+        throw err
+      }
+    },
+    [],
+  )
+
   useEffect(() => {
     const controller = new AbortController()
     void loadHealth(controller.signal)
     void loadSubjects(controller.signal)
+    void loadDiagnostics(controller.signal)
     return () => controller.abort()
-  }, [loadHealth, loadSubjects])
+  }, [loadHealth, loadSubjects, loadDiagnostics])
 
   const activeSubjectId =
     route.view === 'subject' || route.view === 'live' ? route.subjectId : null
@@ -244,6 +279,10 @@ export default function App() {
       health={health}
       healthError={healthError}
       sessionBusy={sessionBusy}
+      debugMode={diagnostics.debug_mode}
+      onDebugModeChange={(enabled) => {
+        void updateDiagnostics({ debug_mode: enabled }).catch(() => undefined)
+      }}
       onStartQuickSession={() => void handleStartQuickSession()}
       onPauseSession={(id) => void handleSessionAction(id, 'pause')}
       onResumeSession={(id) => void handleSessionAction(id, 'resume')}
@@ -294,6 +333,8 @@ export default function App() {
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={updateDiagnostics}
             onOpenSettings={openSettingsModal}
             onSessionUpdated={(updated) =>
               setSessions((prev) =>
@@ -325,6 +366,8 @@ export default function App() {
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={updateDiagnostics}
             onOpenSettings={openSettingsModal}
             onSessionUpdated={(updated) =>
               setSessions((prev) =>

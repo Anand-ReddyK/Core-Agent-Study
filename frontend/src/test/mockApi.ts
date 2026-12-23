@@ -1,3 +1,4 @@
+import type { DiagnosticsSettings } from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -21,6 +22,7 @@ export interface MockState {
   glossaries: Record<string, GlossaryResponse>
   sources: Record<string, SourceResponse[]>
   sessions: SessionResponse[]
+  diagnostics: DiagnosticsSettings
 }
 
 export interface RecordedCall {
@@ -396,6 +398,11 @@ export function createSeedState(): MockState {
         },
       ],
     },
+    diagnostics: {
+      debug_mode: false,
+      prompt_capture_enabled: false,
+      updated_at: null,
+    },
     sessions: [
       {
         id: 'sess-algo-1',
@@ -506,6 +513,26 @@ export function installMockFetch(initial: MockState = createSeedState()) {
     // Health
     if (method === 'GET' && path === '/api/health') {
       return jsonResponse(state.health)
+    }
+
+    // Diagnostics settings
+    if (path === '/api/settings/diagnostics') {
+      if (method === 'GET') return jsonResponse(state.diagnostics)
+      if (method === 'PUT' || method === 'PATCH') {
+        const patch = (body ?? {}) as Partial<DiagnosticsSettings>
+        state.diagnostics = {
+          debug_mode:
+            typeof patch.debug_mode === 'boolean'
+              ? patch.debug_mode
+              : state.diagnostics.debug_mode,
+          prompt_capture_enabled:
+            typeof patch.prompt_capture_enabled === 'boolean'
+              ? patch.prompt_capture_enabled
+              : state.diagnostics.prompt_capture_enabled,
+          updated_at: now,
+        }
+        return jsonResponse(state.diagnostics)
+      }
     }
 
     // Subjects
@@ -1043,6 +1070,43 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         turns: [],
         has_pending_interrupt: false,
         pending_interrupt: null,
+      })
+    }
+    const openingPromptMatch = path.match(/^\/api\/sessions\/([^/]+)\/opening-prompt$/)
+    if (method === 'GET' && openingPromptMatch) {
+      const sessionId = decodeURIComponent(openingPromptMatch[1])
+      return jsonResponse({
+        session_id: sessionId,
+        captured: false,
+        captured_at: null,
+        provider_id: null,
+        model_id: null,
+        messages: [],
+        raw_text: '',
+        sections: [],
+      })
+    }
+    const sessionUsageMatch = path.match(/^\/api\/sessions\/([^/]+)\/usage$/)
+    if (method === 'GET' && sessionUsageMatch) {
+      const sessionId = decodeURIComponent(sessionUsageMatch[1])
+      const empty = {
+        call_count: 0,
+        input_tokens: null,
+        output_tokens: null,
+        cached_input_tokens: null,
+        total_tokens: null,
+        input_complete: false,
+        output_complete: false,
+        cached_input_complete: false,
+        total_complete: false,
+        cache_read_percent: null,
+      }
+      return jsonResponse({
+        session_id: sessionId,
+        calls: [],
+        groups: [],
+        totals: empty,
+        by_kind: { foreground: empty, background: empty },
       })
     }
 

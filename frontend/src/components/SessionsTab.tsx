@@ -15,6 +15,8 @@ import {
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
   KnowledgePackStatusItem,
   ReadinessResult,
   ResearchBatchContext,
@@ -89,6 +91,10 @@ interface SessionsTabProps {
   subject: SubjectResponse
   sessions: SessionResponse[]
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   focusSessionId?: string | null
   researchContextBySession?: Record<string, ResearchBatchContext>
   onOpenSettings?: (tab?: 'providers' | 'search') => void
@@ -102,6 +108,8 @@ export function SessionsTab({
   subject,
   sessions,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   focusSessionId = null,
   researchContextBySession = {},
   onOpenSettings,
@@ -583,6 +591,8 @@ export function SessionsTab({
                     ) : undefined
                   }
                   providersVersion={providersVersion}
+                  diagnostics={diagnostics}
+                  onDiagnosticsUpdate={onDiagnosticsUpdate}
                   initialResearchContext={researchContextBySession[selectedSession.id] ?? null}
                   visualLabArtifactId={
                     selectedSession.mode === 'visualize'
