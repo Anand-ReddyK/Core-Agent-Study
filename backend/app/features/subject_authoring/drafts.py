@@ -207,6 +207,141 @@ def _read_record_for_source(
     return record
 
 
+def _value_cited_source_ids(value: Any) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: Any) -> None:
+        if not isinstance(raw, list):
+            return
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                sid = item.strip()
+                if sid not in seen:
+                    seen.add(sid)
+                    ids.append(sid)
+
+    items = value if isinstance(value, list) else [value]
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        add(item.get("source_ids"))
+        for sub in item.get("subtopics") or []:
+            if isinstance(sub, Mapping):
+                add(sub.get("source_ids"))
+    return ids
+
+
+def proposal_effective_citation_ids(proposal: Mapping[str, Any]) -> list[str]:
+    """Return citations that actively support a pending or accepted proposal."""
+    original_value = proposal.get("value")
+    if proposal.get("accepted_value") is not None:
+        effective_value = proposal.get("accepted_value")
+    elif proposal.get("user_value") is not None:
+        effective_value = proposal.get("user_value")
+    else:
+        effective_value = original_value
+    nested_original = _value_cited_source_ids(original_value)
+    nested_effective = _value_cited_source_ids(effective_value)
+    user_value = proposal.get("user_value")
+    # An explicitly edited value with changed nested citations is a reviewed
+    # replacement of the proposal's citation set, not a silent swap.
+    if (
+        user_value is not None
+        and nested_effective
+        and set(nested_effective) != set(nested_original)
+    ):
+        return nested_effective
+    ordered: list[str] = []
+    seen: set[str] = set()
+    raw_top = proposal.get("source_ids") or []
+    for sid in [*raw_top, *nested_effective]:
+        if isinstance(sid, str) and sid.strip():
+            cleaned = sid.strip()
+            if cleaned not in seen:
+                seen.add(cleaned)
+                ordered.append(cleaned)
+    return ordered
+
+
+def proposal_cited_source_ids(proposal: Mapping[str, Any]) -> list[str]:
+    return proposal_effective_citation_ids(proposal)
+
+
+def active_citation_origins(
+    draft: Mapping[str, Any],
+    proposals: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """Map active citation source ids to the draft/current recommendations they support.
+
+    Archived subtopics and historical (superseded/stale/declined/pending)
+    proposals are audit history and are intentionally excluded.
+    """
+    origins: dict[str, list[str]] = {}
+
+    def add(sid: str, origin: str) -> None:
+        if sid not in origins:
+            origins[sid] = []
+        if origin not in origins[sid]:
+            origins[sid].append(origin)
+
+    for topic in draft.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if not isinstance(sub, Mapping) or sub.get("archived"):
+                continue
+            sub_id = str(sub.get("id") or "").strip()
+            for raw in sub.get("source_ids") or []:
+                if isinstance(raw, str) and raw.strip():
+                    add(raw.strip(), f"subtopic:{sub_id or '?'}")
+    for proposal in proposals or []:
+        if not isinstance(proposal, Mapping):
+            continue
+        if str(proposal.get("status") or "") != "accepted":
+            continue
+        pid = str(proposal.get("id") or "").strip() or "?"
+        for sid in proposal_effective_citation_ids(proposal):
+            add(sid, f"proposal:{pid}")
+    return origins
+
+
+def active_citation_source_ids(
+    draft: Mapping[str, Any],
+    proposals: Sequence[Mapping[str, Any]] | None = None,
+) -> list[str]:
+    return list(active_citation_origins(draft, proposals).keys())
+
+
+def read_replacement_candidates(
+    draft: Mapping[str, Any],
+    read_sources: Sequence[Mapping[str, Any]] | None,
+    *,
+    exclude_source_id: str | None = None,
+) -> list[dict[str, Any]]:
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    candidates: list[dict[str, Any]] = []
+    for src in draft.get("sources") or []:
+        if not isinstance(src, Mapping):
+            continue
+        sid = str(src.get("id") or "").strip()
+        if not sid or sid == exclude_source_id:
+            continue
+        record = _read_record_for_source(src, read_by_id, read_by_url)
+        if record is None:
+            continue
+        candidate: dict[str, Any] = {
+            "source_id": sid,
+            "title": str(src.get("title") or record.get("title") or sid),
+            "url": src.get("url") or record.get("url"),
+        }
+        excerpt = record.get("excerpt")
+        if isinstance(excerpt, str) and excerpt.strip():
+            candidate["excerpt"] = excerpt.strip()[:300]
+        candidates.append(candidate)
+    return candidates
+
+
 def empty_draft_document() -> dict[str, Any]:
     """Return the initial canonical Subject Draft document."""
     subject, topics, sources = normalize_onboarding_draft(
@@ -1180,6 +1315,45 @@ def _mark_overlapping_pending(
             )
 
 
+def _mark_overlapping_accepted(
+    con: sqlite3.Connection,
+    draft_id: str,
+    changed_keys: set[str],
+    ts: str,
+    *,
+    reason: str,
+    exclude_id: str | None = None,
+) -> None:
+    rows = con.execute(
+        "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted'",
+        (draft_id,),
+    ).fetchall()
+    for row in rows:
+        if exclude_id and row["id"] == exclude_id:
+            continue
+        proposal = _row_to_proposal(row)
+        value = (
+            proposal.get("accepted_value")
+            if proposal.get("accepted_value") is not None
+            else proposal.get("value")
+        )
+        keys = _proposal_keys(
+            proposal["section"],
+            value,
+            field_key=proposal["field_key"],
+            topic_id=proposal["topic_id"],
+        )
+        if _keys_overlap(keys, changed_keys):
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET status = 'superseded', stale_reason = ?, resolved_at = ?
+                WHERE id = ?
+                """,
+                (reason, ts, row["id"]),
+            )
+
+
 def _mark_dependents_for_review(
     con: sqlite3.Connection,
     draft_id: str,
@@ -1439,6 +1613,25 @@ def apply_draft_patch(
                 state = load_draft_state(db_path, draft_id)
                 assert state is not None
                 return state
+            removal_errors = (
+                []
+                if is_edit_draft
+                else _draft_citation_removal_errors(
+                    old_doc, new_doc, updated_research.get("read_sources") or []
+                )
+            )
+            if removal_errors:
+                message = (
+                    "Citation removal requires changed content or explicit review of a "
+                    "specific read replacement: "
+                    + "; ".join(str(err.get("message") or "Citation removed.") for err in removal_errors)
+                )
+                raise ValidationFailure(
+                    "CITATION_REMOVAL_REVIEW_REQUIRED",
+                    message,
+                    removal_errors,
+                    status_code=409,
+                )
             new_revision = current_revision + 1
             con.execute(
                 """
@@ -1454,6 +1647,13 @@ def apply_draft_patch(
                 changed_keys,
                 ts,
                 reason="Draft was edited while this proposal was pending; review the latest draft or regenerate.",
+            )
+            _mark_overlapping_accepted(
+                con,
+                draft_id,
+                changed_keys,
+                ts,
+                reason="Draft was edited directly; accepted recommendation is superseded by the current draft.",
             )
             _mark_dependents_for_review(con, draft_id, changed_keys, ts)
     state = load_draft_state(db_path, draft_id)
@@ -1904,6 +2104,405 @@ def _proposal_target_id(proposal: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _accepted_value_choice(
+    proposal: Mapping[str, Any],
+    value: Any,
+    has_value: bool,
+) -> tuple[Any, bool]:
+    if has_value and value is not None:
+        return value, True
+    stored_user_value = proposal.get("user_value")
+    if stored_user_value is not None:
+        return stored_user_value, True
+    return proposal.get("value"), False
+
+
+def _proposal_value_keys(proposal: Mapping[str, Any], value: Any) -> set[str]:
+    return _proposal_keys(
+        str(proposal.get("section") or ""),
+        value,
+        field_key=str(proposal.get("field_key") or ""),
+        topic_id=proposal.get("topic_id"),
+    )
+
+
+def _subtopic_content_signature(sub: Mapping[str, Any]) -> str:
+    content = {
+        key: value
+        for key, value in sub.items()
+        if key not in {"id", "owner_index", "order_index", "source_ids"}
+    }
+    return _canonical_json(content)
+
+
+def _without_source_ids(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(key): _without_source_ids(item)
+            for key, item in value.items()
+            if key != "source_ids"
+        }
+    if isinstance(value, list):
+        return [_without_source_ids(item) for item in value]
+    return value
+
+
+def _active_subtopic_map(doc: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    result: dict[str, Mapping[str, Any]] = {}
+    for topic in doc.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if not isinstance(sub, Mapping) or sub.get("archived"):
+                continue
+            sid = str(sub.get("id") or "").strip()
+            if sid and sid not in result:
+                result[sid] = sub
+    return result
+
+
+def _unread_citation_errors(
+    doc: Mapping[str, Any],
+    proposals: Sequence[Mapping[str, Any]] | None,
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    origins = active_citation_origins(doc, proposals)
+    sources_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in doc.get("sources") or []
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    }
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    for sid, where in origins.items():
+        src = sources_by_id.get(sid)
+        if src is None:
+            message = (
+                f"Cited source '{sid}' ({', '.join(where)}) is not present in the current draft sources."
+            )
+            error: dict[str, Any] = field_error(
+                "MISSING_CITATION_SOURCE", "proposal.citations", message
+            )
+            error["source_id"] = sid
+            error["origins"] = list(where)
+            errors.append(error)
+            continue
+        if _read_record_for_source(src, read_by_id, read_by_url) is not None:
+            continue
+        replacements = read_replacement_candidates(
+            doc, read_sources, exclude_source_id=sid
+        )
+        replacement_text = (
+            " Specific read replacements available for explicit review: "
+            + ", ".join(
+                f"{item['source_id']} ({item['title']})" for item in replacements
+            )
+            + "."
+            if replacements
+            else " No read replacement is available; read this source with research first."
+        )
+        message = (
+            f"Cited source '{sid}' ({', '.join(where)}) is unread and has not been "
+            "successfully read as a Read Source." + replacement_text
+        )
+        error = field_error("UNREAD_CITATION", "proposal.citations", message)
+        error["source_id"] = sid
+        error["origins"] = list(where)
+        error["read_replacements"] = replacements
+        errors.append(error)
+    return errors
+
+
+def _draft_citation_removal_errors(
+    old_doc: Mapping[str, Any],
+    new_doc: Mapping[str, Any],
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    new_sources = {
+        str(src.get("id") or "").strip(): src
+        for src in new_doc.get("sources") or []
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    }
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+
+    def is_read_source(sid: str) -> bool:
+        src = new_sources.get(sid)
+        return bool(
+            src
+            and _read_record_for_source(src, read_by_id, read_by_url) is not None
+        )
+
+    def removal_error(sid: str, origin: str) -> dict[str, Any]:
+        error = field_error(
+            "UNREVIEWED_CITATION_REMOVAL",
+            "proposal.citations",
+            f"Citation '{sid}' ({origin}) still supports unchanged content; change that "
+            "content or explicitly review a specific read replacement instead of removing "
+            "the citation without replacement.",
+        )
+        error["source_id"] = sid
+        error["origins"] = [origin]
+        error["read_replacements"] = read_replacement_candidates(
+            new_doc, read_sources, exclude_source_id=sid
+        )
+        return error
+
+    old_subs = _active_subtopic_map(old_doc)
+    new_subs = _active_subtopic_map(new_doc)
+    for sid, old_sub in old_subs.items():
+        new_sub = new_subs.get(sid)
+        if new_sub is None:
+            continue
+        old_ids = [
+            str(raw).strip()
+            for raw in old_sub.get("source_ids") or []
+            if isinstance(raw, str) and str(raw).strip()
+        ]
+        new_ids = [
+            str(raw).strip()
+            for raw in new_sub.get("source_ids") or []
+            if isinstance(raw, str) and str(raw).strip()
+        ]
+        removed = [item for item in old_ids if item not in set(new_ids)]
+        if not removed:
+            continue
+        content_changed = _subtopic_content_signature(old_sub) != _subtopic_content_signature(
+            new_sub
+        )
+        has_read_replacement = any(is_read_source(item) for item in new_ids)
+        if content_changed or has_read_replacement:
+            continue
+        for old_id in removed:
+            errors.append(removal_error(old_id, f"subtopic:{sid}"))
+    return errors
+
+
+def _citation_removal_errors(
+    old_doc: Mapping[str, Any],
+    new_doc: Mapping[str, Any],
+    old_accepted_proposals: Sequence[Mapping[str, Any]],
+    candidate_proposal: Mapping[str, Any],
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    errors = _draft_citation_removal_errors(old_doc, new_doc, read_sources)
+    new_sources = {
+        str(src.get("id") or "").strip(): src
+        for src in new_doc.get("sources") or []
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    }
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+
+    def is_read_source(sid: str) -> bool:
+        src = new_sources.get(sid)
+        return bool(
+            src
+            and _read_record_for_source(src, read_by_id, read_by_url) is not None
+        )
+
+    candidate_keys = _proposal_value_keys(
+        candidate_proposal,
+        candidate_proposal.get("accepted_value")
+        if candidate_proposal.get("accepted_value") is not None
+        else candidate_proposal.get("value"),
+    )
+    for old_proposal in old_accepted_proposals:
+        old_value = (
+            old_proposal.get("accepted_value")
+            if old_proposal.get("accepted_value") is not None
+            else old_proposal.get("value")
+        )
+        if not _keys_overlap(
+            _proposal_value_keys(old_proposal, old_value), candidate_keys
+        ):
+            continue
+        old_ids = proposal_effective_citation_ids(old_proposal)
+        new_ids = proposal_effective_citation_ids(candidate_proposal)
+        removed = [item for item in old_ids if item not in set(new_ids)]
+        if not removed:
+            continue
+        content_changed = _without_source_ids(old_value) != _without_source_ids(
+            candidate_proposal.get("accepted_value")
+        )
+        has_read_replacement = any(is_read_source(item) for item in new_ids)
+        if content_changed or has_read_replacement:
+            continue
+        origin = f"proposal:{old_proposal.get('id') or '?'}"
+        for old_id in removed:
+            error = field_error(
+                "UNREVIEWED_CITATION_REMOVAL",
+                "proposal.citations",
+                f"Citation '{old_id}' ({origin}) still supports unchanged content; change that "
+                "content or explicitly review a specific read replacement instead of removing "
+                "the citation without replacement.",
+            )
+            error["source_id"] = old_id
+            error["origins"] = [origin]
+            error["read_replacements"] = read_replacement_candidates(
+                new_doc, read_sources, exclude_source_id=old_id
+            )
+            errors.append(error)
+    return errors
+
+
+def _candidate_acceptance(
+    old_doc: Mapping[str, Any],
+    proposal: Mapping[str, Any],
+    all_proposals: Sequence[Mapping[str, Any]],
+    accepted_value: Any,
+    user_edited: bool,
+) -> dict[str, Any]:
+    target_id = _proposal_target_id(proposal)
+    new_doc, changed_keys = apply_section_value(
+        json.loads(json.dumps(old_doc)),
+        str(proposal.get("section") or ""),
+        accepted_value,
+        topic_id=str(proposal["topic_id"]) if proposal.get("topic_id") else None,
+        target_id=target_id,
+    )
+    keys = _proposal_value_keys(proposal, accepted_value)
+    original_keys = _proposal_value_keys(proposal, proposal.get("value"))
+    check_keys = keys | original_keys
+    superseded: list[Mapping[str, Any]] = []
+    active: list[Mapping[str, Any]] = []
+    for item in all_proposals:
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("id") == proposal.get("id"):
+            continue
+        if str(item.get("status") or "") != "accepted":
+            continue
+        item_value = (
+            item.get("accepted_value")
+            if item.get("accepted_value") is not None
+            else item.get("value")
+        )
+        if _keys_overlap(_proposal_value_keys(item, item_value), check_keys):
+            superseded.append(item)
+            continue
+        active.append(item)
+    synthetic = {
+        **dict(proposal),
+        "status": "accepted",
+        "accepted_value": accepted_value,
+        "user_value": accepted_value if user_edited else proposal.get("user_value"),
+    }
+    active.append(synthetic)
+    return {
+        "new_doc": new_doc,
+        "changed_keys": changed_keys,
+        "check_keys": check_keys,
+        "candidate_proposals": active,
+        "superseded_accepted": superseded,
+        "synthetic_proposal": synthetic,
+    }
+
+
+def _merge_read_result_into_doc_research(
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+    read_result: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    merged_reads = dedupe_read_sources(
+        [
+            *(research.get("read_sources") or []),
+            *(read_result.get("read_sources") or []),
+        ]
+    )
+    new_doc = json.loads(json.dumps(doc))
+    new_doc["sources"] = _merge_draft_sources(
+        list(new_doc.get("sources") or []),
+        [],
+        read_sources=merged_reads,
+    )
+    new_research = {
+        **dict(research),
+        "read_sources": merged_reads,
+        "grounding_ready": bool(merged_reads),
+    }
+    if read_result.get("search_errors"):
+        new_research["search_errors"] = [
+            *(research.get("search_errors") or []),
+            *list(read_result.get("search_errors") or []),
+        ]
+    return new_doc, new_research
+
+
+def unread_citations_for_acceptance(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    *,
+    value: Any = None,
+    has_value: bool = False,
+) -> list[dict[str, Any]]:
+    """Return unread http(s) citation source records a real read attempt can resolve."""
+    with closing(connect_db(db_path)) as con:
+        draft_row = _fetch_draft_row(con, draft_id)
+        if draft_row is None:
+            return []
+        proposal_row = con.execute(
+            "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND id = ?",
+            (draft_id, proposal_id),
+        ).fetchone()
+        if proposal_row is None:
+            return []
+        proposal = _row_to_proposal(proposal_row)
+        if proposal["status"] != "pending":
+            return []
+        old_doc = _load_draft_document(draft_row)
+        research = load_json(draft_row["research_json"], {})
+        if not isinstance(research, dict):
+            research = {}
+        accepted_value, user_edited = _accepted_value_choice(
+            proposal, value, has_value
+        )
+        all_proposals = [
+            _row_to_proposal(row)
+            for row in con.execute(
+                "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+                (draft_id,),
+            ).fetchall()
+        ]
+        read_sources = list(research.get("read_sources") or [])
+        try:
+            candidate = _candidate_acceptance(
+                old_doc,
+                proposal,
+                all_proposals,
+                accepted_value,
+                user_edited,
+            )
+        except ApiProblem:
+            # Malformed proposals are rejected by the normal resolution validation.
+            return []
+        errors = _unread_citation_errors(
+            candidate["new_doc"],
+            candidate["candidate_proposals"],
+            read_sources,
+        )
+        sources_by_id = {
+            str(src.get("id") or "").strip(): dict(src)
+            for src in candidate["new_doc"].get("sources") or []
+            if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+        }
+        unread: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for error in errors:
+            if error.get("code") != "UNREAD_CITATION":
+                continue
+            sid = str(error.get("source_id") or "").strip()
+            src = sources_by_id.get(sid)
+            url = str((src or {}).get("url") or "").strip()
+            if src is None or not url.startswith(("http://", "https://")):
+                continue
+            if sid in seen:
+                continue
+            seen.add(sid)
+            unread.append(src)
+        return unread
+
+
 def _validate_proposal_value_for_draft(
     con: sqlite3.Connection,
     current_doc: Mapping[str, Any],
@@ -1945,6 +2544,7 @@ def resolve_proposal(
     expected_revision: int | None = None,
     value: Any = None,
     has_value: bool = False,
+    read_result: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Accept, edit, or decline one proposal against the latest draft revision."""
     decision_clean = decision.strip().lower()
@@ -2039,16 +2639,9 @@ def resolve_proposal(
                     )
                     produced_state = True
                 else:
-                    stored_user_value = proposal.get("user_value")
-                    if has_value and value is not None:
-                        accepted_value = value
-                        user_edited = True
-                    elif stored_user_value is not None:
-                        accepted_value = stored_user_value
-                        user_edited = True
-                    else:
-                        accepted_value = proposal["value"]
-                        user_edited = False
+                    accepted_value, user_edited = _accepted_value_choice(
+                        proposal, value, has_value
+                    )
                     keys = _proposal_keys(
                         proposal["section"],
                         accepted_value,
@@ -2097,20 +2690,34 @@ def resolve_proposal(
                             lock_subject_id=lock_subject_id,
                             action_label="acceptance",
                         )
-                        target_id = _proposal_target_id(proposal)
-                        new_doc, changed_keys = apply_section_value(
-                            old_doc,
-                            proposal["section"],
+                        old_research = dict(research)
+                        working_doc = old_doc
+                        working_research = old_research
+                        if read_result is not None:
+                            working_doc, working_research = (
+                                _merge_read_result_into_doc_research(
+                                    old_doc, old_research, read_result
+                                )
+                            )
+                        all_proposals = [
+                            _row_to_proposal(row)
+                            for row in con.execute(
+                                "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+                                (draft_id,),
+                            ).fetchall()
+                        ]
+                        candidate = _candidate_acceptance(
+                            working_doc,
+                            proposal,
+                            all_proposals,
                             accepted_value,
-                            topic_id=proposal["topic_id"],
-                            target_id=target_id,
+                            user_edited,
                         )
-                        old_research = load_json(draft_row["research_json"], {})
-                        if not isinstance(old_research, dict):
-                            old_research = {}
-                        scope_changed = scope_signature(old_doc) != scope_signature(new_doc)
+                        new_doc = candidate["new_doc"]
+                        check_keys = candidate["check_keys"]
+                        scope_changed = scope_signature(working_doc) != scope_signature(new_doc)
                         updated_research = _research_after_draft_change(
-                            old_research, old_doc, new_doc
+                            working_research, working_doc, new_doc
                         )
                         if scope_changed:
                             new_doc["sources"] = _merge_draft_sources(
@@ -2118,7 +2725,37 @@ def resolve_proposal(
                                 [],
                                 read_sources=updated_research.get("read_sources") or [],
                             )
-                            changed_keys = _diff_draft_keys(old_doc, new_doc)
+                        changed_keys = _diff_draft_keys(old_doc, new_doc)
+                        updated_read_sources = updated_research.get("read_sources") or []
+                        citation_errors = _unread_citation_errors(
+                            new_doc,
+                            candidate["candidate_proposals"],
+                            updated_read_sources,
+                        )
+                        citation_errors.extend(
+                            _citation_removal_errors(
+                                old_doc,
+                                new_doc,
+                                candidate["superseded_accepted"],
+                                candidate["synthetic_proposal"],
+                                updated_read_sources,
+                            )
+                        )
+                        if citation_errors:
+                            message = (
+                                "Proposal acceptance requires successfully read citations for the "
+                                "current draft: "
+                                + "; ".join(
+                                    str(err.get("message") or "Unread citation.")
+                                    for err in citation_errors
+                                )
+                            )
+                            raise ValidationFailure(
+                                "PROPOSAL_CITATIONS_UNREVIEWED",
+                                message,
+                                citation_errors,
+                                status_code=409,
+                            )
                         new_revision = current_revision + 1
                         con.execute(
                             """
@@ -2155,6 +2792,14 @@ def resolve_proposal(
                             check_keys,
                             ts,
                             reason="A related proposal was accepted; review the latest draft or regenerate.",
+                            exclude_id=proposal_id,
+                        )
+                        _mark_overlapping_accepted(
+                            con,
+                            draft_id,
+                            check_keys,
+                            ts,
+                            reason="Superseded by a newer accepted recommendation.",
                             exclude_id=proposal_id,
                         )
                         _mark_dependents_for_review(con, draft_id, changed_keys, ts)
@@ -2327,26 +2972,14 @@ def _creation_grounding_errors(
     if not any(actual_by_id.values()):
         errors.append("Stored read provenance does not match any source in the current draft.")
 
-    cited: set[str] = set()
-    for topic in doc.get("topics") or []:
-        if not isinstance(topic, Mapping):
-            continue
-        for sub in topic.get("subtopics") or []:
-            if not isinstance(sub, Mapping):
-                continue
-            for sid in sub.get("source_ids") or []:
-                if isinstance(sid, str) and sid.strip():
-                    cited.add(sid.strip())
-    for row in con.execute(
-        "SELECT source_ids_json FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted'",
-        (draft_id,),
-    ).fetchall():
-        raw_ids = load_json(row["source_ids_json"], [])
-        if isinstance(raw_ids, list):
-            for sid in raw_ids:
-                if isinstance(sid, str) and sid.strip():
-                    cited.add(sid.strip())
-    for sid in sorted(cited):
+    proposals = [
+        _row_to_proposal(row)
+        for row in con.execute(
+            "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+            (draft_id,),
+        ).fetchall()
+    ]
+    for sid in sorted(active_citation_origins(doc, proposals)):
         if sid not in actual_by_id:
             errors.append(f"Cited source '{sid}' is not present in the draft sources.")
         elif not actual_by_id[sid]:

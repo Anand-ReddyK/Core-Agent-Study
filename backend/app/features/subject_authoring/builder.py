@@ -20,13 +20,16 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from app.db import connect_db, load_json, utc_now_iso
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
+    active_citation_source_ids,
     append_draft_message,
     apply_research_result,
     apply_section_value,
     load_draft_state,
+    proposal_cited_source_ids,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
+    unread_citations_for_acceptance,
     update_draft_research_metadata,
     _canonical_json,
 )
@@ -112,24 +115,7 @@ If the payload carries `validation_feedback`, fix every structured field error a
 
 
 def _proposal_cited_source_ids(proposal: Mapping[str, Any]) -> set[str]:
-    ids: set[str] = set()
-    for sid in proposal.get("source_ids") or []:
-        if isinstance(sid, str) and sid.strip():
-            ids.add(sid.strip())
-    value = proposal.get("value")
-    items = value if isinstance(value, list) else [value]
-    for item in items:
-        if not isinstance(item, Mapping):
-            continue
-        for sid in item.get("source_ids") or []:
-            if isinstance(sid, str) and sid.strip():
-                ids.add(sid.strip())
-        for sub in item.get("subtopics") or []:
-            if isinstance(sub, Mapping):
-                for sid in sub.get("source_ids") or []:
-                    if isinstance(sid, str) and sid.strip():
-                        ids.add(sid.strip())
-    return ids
+    return set(proposal_cited_source_ids(proposal))
 
 
 def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any]) -> bool:
@@ -335,33 +321,9 @@ def builder_research_priority_ids(state: Mapping[str, Any]) -> list[str]:
         return bool((sid and sid in read_ids) or (url and url in read_urls))
 
     draft = state.get("draft") or {}
-    cited_ids: list[str] = []
-
-    def add_cited(raw_ids: Any) -> None:
-        if not isinstance(raw_ids, list):
-            return
-        for sid in raw_ids:
-            if isinstance(sid, str) and sid.strip() and sid.strip() not in cited_ids:
-                cited_ids.append(sid.strip())
-
-    for topic in draft.get("topics") or []:
-        if not isinstance(topic, Mapping):
-            continue
-        for sub in topic.get("subtopics") or []:
-            if isinstance(sub, Mapping) and not sub.get("archived"):
-                add_cited(sub.get("source_ids") or [])
-    for proposal in state.get("proposals") or []:
-        if not isinstance(proposal, Mapping) or proposal.get("status") != "accepted":
-            continue
-        add_cited(list(_proposal_cited_source_ids(proposal)))
-        if proposal.get("accepted_value") is not None:
-            add_cited(
-                list(
-                    _proposal_cited_source_ids(
-                        {"value": proposal.get("accepted_value")}
-                    )
-                )
-            )
+    cited_ids = active_citation_source_ids(
+        draft, state.get("proposals") or []
+    )
 
     priority: list[str] = []
     seen: set[str] = set()
@@ -430,6 +392,47 @@ async def research_builder_sources(
         "provider": acquired["provider"],
         "used_fallback": acquired["used_fallback"],
     }
+
+
+async def attempt_proposal_citation_reads(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    *,
+    value: Any = None,
+    has_value: bool = False,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> dict[str, Any] | None:
+    """Attempt real reads for unresolved active citations before proposal acceptance."""
+    unread = unread_citations_for_acceptance(
+        db_path,
+        draft_id,
+        proposal_id,
+        value=value,
+        has_value=has_value,
+    )
+    if not unread:
+        return None
+    acquired = await acquire_sources(
+        db_path=db_path,
+        query=None,
+        use_web_search=False,
+        local_paths=[],
+        seed_sources=unread,
+        priority_source_ids=[
+            str(src.get("id") or "").strip() for src in unread if src.get("id")
+        ],
+        source_id_prefix="WEB-",
+        max_search_results=1,
+        max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
+        excerpt_chars=_EXCERPT_CHAR_LIMIT,
+        http_transport=http_transport,
+        allowed_roots=allowed_roots,
+    )
+    if not acquired.get("read_sources"):
+        return None
+    return acquired
 
 
 def _without_archived_subtopics(doc: Mapping[str, Any]) -> dict[str, Any]:

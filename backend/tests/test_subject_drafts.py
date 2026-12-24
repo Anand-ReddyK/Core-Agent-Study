@@ -1869,3 +1869,762 @@ def test_all_candidates_fail_keeps_draft_editable_and_retry_recovers(
         created = client.post(f"/api/subject-drafts/{draft_id}/create")
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
+
+
+def _topic_proposal_for_source(
+    source_id: str,
+    *,
+    description: str = "Lazy iteration",
+    outcome: str = "Explain iteration protocol",
+) -> str:
+    return json.dumps(
+        {
+            "message": "Here is the topic proposal grounded in the cited source.",
+            "proposal": {
+                "section": "topic",
+                "summary": "Start with the iterator protocol.",
+                "source_ids": [source_id],
+                "value": {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": description,
+                            "outcomes": {"o1": outcome},
+                            "prerequisites": [],
+                            "source_ids": [source_id],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+
+def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_decline_keeps_state(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    allow_unread = {"enabled": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host == "unread.example.test":
+            if allow_unread["enabled"]:
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html; charset=utf-8"},
+                    text=(
+                        "<html><head><title>Unread Guide</title></head><body>"
+                        "<p>This guide explains iterator state.</p>"
+                        "</body></html>"
+                    ),
+                )
+            return httpx.Response(403, text="denied")
+        return httpx.Response(503, text="unavailable")
+
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        ]
+    )
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+        assert final["grounding_ready"] is True
+        assert final["read_sources"][0]["source_id"] == "WEB-PYTHON-DOCS"
+
+        def add_unread(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["sources"].append(
+                {
+                    "id": "WEB-UNREAD-GUIDE",
+                    "title": "Unread Guide",
+                    "url": "https://unread.example.test/guide",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": False,
+                }
+            )
+
+        patched = _patch_doc(client, draft_id, add_unread)
+        assert patched["search_primary_ok"] is True
+        assert patched["grounding_ready"] is True
+
+        proposal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose the first topic with the unread guide."},
+        )
+        assert proposal_resp.status_code == 200, proposal_resp.text
+        proposal_final = next(
+            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
+        )
+        proposal = proposal_final["proposal"]
+        assert proposal["section"] == "topic"
+        assert proposal["status"] == "pending"
+        before_block = client.get(f"/api/subject-drafts/{draft_id}").json()
+
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert blocked.status_code == 409, blocked.text
+        blocked_body = blocked.json()
+        assert "WEB-UNREAD-GUIDE" in blocked.text
+        assert "WEB-PYTHON-DOCS" in blocked.text
+        assert any(
+            err.get("code") == "UNREAD_CITATION" for err in blocked_body.get("validation_errors", [])
+        )
+        after_block = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert after_block["revision"] == before_block["revision"]
+        assert after_block["draft"] == before_block["draft"]
+        assert after_block["proposals"][0]["status"] == "pending"
+        assert after_block["search_primary_ok"] is True
+        assert after_block["grounding_ready"] is True
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in after_block["read_sources"]
+        } == {"WEB-PYTHON-DOCS"}
+
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+        declined_state = declined.json()
+        assert declined_state["proposals"][0]["status"] == "declined"
+        assert declined_state["revision"] == before_block["revision"]
+        assert declined_state["draft"] == before_block["draft"]
+        assert declined_state["search_primary_ok"] is True
+
+        second_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose the topic again for explicit citation review."},
+        )
+        assert second_resp.status_code == 200, second_resp.text
+        second_final = next(
+            data for name, data in _parse_sse(second_resp.text) if name == "final"
+        )
+        second_proposal = second_final["proposal"]
+        assert second_proposal["status"] == "pending"
+        edited_value = json.loads(json.dumps(second_proposal["value"]))
+        edited_value["subtopics"][0]["source_ids"] = ["WEB-PYTHON-DOCS"]
+        edited = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/edit",
+            json={"value": edited_value},
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["pending_proposals"][0]["user_value"] == edited_value
+
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        assert accepted_state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
+            "WEB-PYTHON-DOCS"
+        ]
+        accepted_proposal = next(
+            p for p in accepted_state["proposals"] if p["id"] == second_proposal["id"]
+        )
+        assert accepted_proposal["status"] == "accepted"
+        assert accepted_proposal["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert accepted_proposal["user_value"] == edited_value
+        assert accepted_proposal["accepted_value"] == edited_value
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in accepted_state["read_sources"]
+        } == {"WEB-PYTHON-DOCS"}
+        assert accepted_state["search_primary_ok"] is True
+        assert accepted_state["grounding_ready"] is True
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert [p["status"] for p in reloaded["proposals"]] == ["declined", "accepted"]
+        assert reloaded["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
+            "WEB-PYTHON-DOCS"
+        ]
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"
+
+
+def test_accepting_unread_citation_attempts_real_read_and_preserves_same_scope_keyed_proof(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fetched_unread: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host == "unread.example.test":
+            fetched_unread.append(str(request.url))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Unread Guide</title></head><body>"
+                    "<p>This guide explains iterator state.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(503, text="unavailable")
+
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        ]
+    )
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def add_unread(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["sources"].append(
+                {
+                    "id": "WEB-UNREAD-GUIDE",
+                    "title": "Unread Guide",
+                    "url": "https://unread.example.test/guide",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": False,
+                }
+            )
+
+        patched = _patch_doc(client, draft_id, add_unread)
+        assert patched["search_primary_ok"] is True
+
+        proposal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose a topic grounded in the unread guide."},
+        )
+        assert proposal_resp.status_code == 200, proposal_resp.text
+        proposal = next(
+            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
+        )["proposal"]
+        assert proposal["status"] == "pending"
+
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        state = accepted.json()
+        assert fetched_unread == ["https://unread.example.test/guide"]
+        assert state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
+            "WEB-UNREAD-GUIDE"
+        ]
+        source_by_id = {src["id"]: src for src in state["draft"]["sources"]}
+        assert source_by_id["WEB-UNREAD-GUIDE"]["read"] is True
+        assert source_by_id["WEB-PYTHON-DOCS"]["read"] is True
+        read_by_id = {
+            str(item.get("source_id") or item.get("id")): item
+            for item in state["read_sources"]
+        }
+        assert "iterator state" in read_by_id["WEB-UNREAD-GUIDE"]["excerpt"]
+        assert "iterator protocol" in read_by_id["WEB-PYTHON-DOCS"]["excerpt"]
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        assert all(
+            p["status"] == "accepted"
+            for p in state["proposals"]
+            if p["id"] == proposal["id"]
+        )
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["search_primary_ok"] is True
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in reloaded["read_sources"]
+        } == {"WEB-PYTHON-DOCS", "WEB-UNREAD-GUIDE"}
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"
+
+
+def _topic_proposal_with_sources(
+    source_ids: list[str],
+    *,
+    description: str = "Lazy iteration",
+    outcome: str = "Explain iteration protocol",
+) -> str:
+    return json.dumps(
+        {
+            "message": "Here is the updated topic proposal.",
+            "proposal": {
+                "section": "topic",
+                "summary": "Update the iterator subtopic.",
+                "source_ids": list(source_ids),
+                "value": {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": description,
+                            "outcomes": {"o1": outcome},
+                            "prerequisites": [],
+                            "source_ids": list(source_ids),
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+
+def test_removing_active_citation_without_replacement_requires_changed_content_or_read_replacement(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(403, text="denied")
+
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_with_sources([]),
+            _topic_proposal_with_sources(
+                [],
+                description="New reviewed explanation without the old citation",
+                outcome="Explain reviewed iteration behavior",
+            ),
+        ]
+    )
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def add_unread_citation(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["sources"].append(
+                {
+                    "id": "WEB-UNREAD-GUIDE",
+                    "title": "Unread Guide",
+                    "url": "https://unread.example.test/guide",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": False,
+                }
+            )
+            doc["topics"] = [
+                {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": "Lazy iteration",
+                            "order_index": 0,
+                            "tier": "core",
+                            "outcomes": {"o1": "Explain iteration protocol"},
+                            "prerequisites": [],
+                            "source_ids": ["WEB-UNREAD-GUIDE"],
+                        }
+                    ],
+                }
+            ]
+
+        before = _patch_doc(client, draft_id, add_unread_citation)
+        assert before["search_primary_ok"] is True
+        assert before["grounding_ready"] is True
+
+        first_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Remove the old citation reference only."},
+        )
+        assert first_resp.status_code == 200, first_resp.text
+        first_proposal = next(
+            data for name, data in _parse_sse(first_resp.text) if name == "final"
+        )["proposal"]
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first_proposal['id']}/accept"
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert any(
+            err.get("code") == "UNREVIEWED_CITATION_REMOVAL"
+            for err in blocked.json().get("validation_errors", [])
+        )
+        assert "WEB-UNREAD-GUIDE" in blocked.text
+        after_block = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert after_block["revision"] == before["revision"]
+        assert after_block["draft"] == before["draft"]
+        assert after_block["proposals"][0]["status"] == "pending"
+
+        patch_doc = json.loads(json.dumps(after_block["draft"]))
+        patch_doc["topics"][0]["subtopics"][0]["source_ids"] = []
+        patch_blocked = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": after_block["revision"], "draft": patch_doc},
+        )
+        assert patch_blocked.status_code == 409, patch_blocked.text
+        assert patch_blocked.json()["error"]["code"] == "CITATION_REMOVAL_REVIEW_REQUIRED"
+        after_patch_block = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert after_patch_block["revision"] == after_block["revision"]
+        assert after_patch_block["draft"] == after_block["draft"]
+
+        second_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Rewrite the subtopic content without the old citation."},
+        )
+        assert second_resp.status_code == 200, second_resp.text
+        second_proposal = next(
+            data for name, data in _parse_sse(second_resp.text) if name == "final"
+        )["proposal"]
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        state = accepted.json()
+        subtopic = state["draft"]["topics"][0]["subtopics"][0]
+        assert subtopic["source_ids"] == []
+        assert subtopic["description"] == "New reviewed explanation without the old citation"
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        assert state["proposals"][0]["status"] == "superseded"
+
+
+def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_creation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_for_source("WEB-PYTHON-DOCS"),
+            _topic_proposal_with_sources(
+                [],
+                description="Rewritten iterator coverage",
+                outcome="Explain rewritten iterator coverage",
+            ),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def set_id(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["topics"] = [
+                {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": "Lazy iteration",
+                            "order_index": 0,
+                            "tier": "core",
+                            "outcomes": {"o1": "Explain iteration protocol"},
+                            "prerequisites": [],
+                            "source_ids": ["WEB-PYTHON-DOCS"],
+                        }
+                    ],
+                }
+            ]
+
+        patched = _patch_doc(client, draft_id, set_id)
+        assert patched["search_primary_ok"] is True
+
+        first_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose a topic citing the read docs."},
+        )
+        assert first_resp.status_code == 200, first_resp.text
+        first_proposal = next(
+            data for name, data in _parse_sse(first_resp.text) if name == "final"
+        )["proposal"]
+        first_accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first_proposal['id']}/accept"
+        )
+        assert first_accepted.status_code == 200, first_accepted.text
+
+        second_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Rewrite the subtopic with no old citation."},
+        )
+        assert second_resp.status_code == 200, second_resp.text
+        second_proposal = next(
+            data for name, data in _parse_sse(second_resp.text) if name == "final"
+        )["proposal"]
+        second_accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept"
+        )
+        assert second_accepted.status_code == 200, second_accepted.text
+        state = second_accepted.json()
+        old_row = next(p for p in state["proposals"] if p["id"] == first_proposal["id"])
+        new_row = next(p for p in state["proposals"] if p["id"] == second_proposal["id"])
+        assert old_row["status"] == "superseded"
+        assert "newer accepted recommendation" in old_row["stale_reason"]
+        assert old_row["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert old_row["accepted_value"] == first_proposal["value"]
+        assert new_row["status"] == "accepted"
+        assert state["search_primary_ok"] is True
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        persisted = {p["id"]: p for p in reloaded["proposals"]}
+        assert persisted[first_proposal["id"]]["status"] == "superseded"
+        assert persisted[first_proposal["id"]]["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert persisted[second_proposal["id"]]["status"] == "accepted"
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"
+
+
+def test_legacy_accepted_unread_citation_blocks_acceptance_until_superseded_with_audit_history(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(403, text="denied")
+
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _goal_proposal_response(purpose="Legacy proposal check"),
+            _topic_proposal_with_sources(
+                ["WEB-PYTHON-DOCS"],
+                description="Reviewed iterator coverage",
+                outcome="Explain reviewed iterator coverage",
+            ),
+        ]
+    )
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def add_legacy_state(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["sources"].append(
+                {
+                    "id": "WEB-UNREAD-GUIDE",
+                    "title": "Unread Guide",
+                    "url": "https://unread.example.test/guide",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": False,
+                }
+            )
+            doc["topics"] = [
+                {
+                    "id": "python-prep.core",
+                    "title": "Core Language",
+                    "description": "Syntax and runtime fundamentals",
+                    "order_index": 0,
+                    "subtopics": [
+                        {
+                            "id": "python-prep.core.iterators",
+                            "title": "Iterators",
+                            "description": "Lazy iteration",
+                            "order_index": 0,
+                            "tier": "core",
+                            "outcomes": {"o1": "Explain iteration protocol"},
+                            "prerequisites": [],
+                            "source_ids": ["WEB-PYTHON-DOCS"],
+                        }
+                    ],
+                }
+            ]
+
+        patched = _patch_doc(client, draft_id, add_legacy_state)
+        assert patched["search_primary_ok"] is True
+        topic_value = patched["draft"]["topics"][0]
+        ts = patched["created_at"]
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO subject_draft_proposals (
+                        id, draft_id, base_revision, section, field_key, topic_id,
+                        value_json, base_value_json, summary, rationale, source_ids_json,
+                        status, needs_review, user_value_json, accepted_value_json,
+                        created_at, resolved_at
+                    ) VALUES (?, ?, ?, 'topic', 'subtopics.python-prep.core.iterators,topics.python-prep.core',
+                        NULL, ?, '{}', 'Legacy accepted recommendation', '',
+                        '["WEB-UNREAD-GUIDE"]', 'accepted', 0, NULL, ?, ?, ?)
+                    """,
+                    (
+                        "prop-legacy-unread",
+                        draft_id,
+                        patched["revision"],
+                        json.dumps(topic_value),
+                        json.dumps(topic_value),
+                        ts,
+                        ts,
+                    ),
+                )
+
+        goal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose a goal while legacy accepted citation exists."},
+        )
+        assert goal_resp.status_code == 200, goal_resp.text
+        goal_proposal = next(
+            data for name, data in _parse_sse(goal_resp.text) if name == "final"
+        )["proposal"]
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{goal_proposal['id']}/accept"
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert any(
+            err.get("code") == "UNREAD_CITATION"
+            and err.get("source_id") == "WEB-UNREAD-GUIDE"
+            for err in blocked.json().get("validation_errors", [])
+        )
+        after_block = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert after_block["search_primary_ok"] is True
+        assert after_block["draft"]["subject"]["goal"]["purpose"] == "Backend interviews"
+        declined_goal = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{goal_proposal['id']}/decline"
+        )
+        assert declined_goal.status_code == 200, declined_goal.text
+
+        replacement_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Replace the legacy topic recommendation with read docs."},
+        )
+        assert replacement_resp.status_code == 200, replacement_resp.text
+        replacement = next(
+            data for name, data in _parse_sse(replacement_resp.text) if name == "final"
+        )["proposal"]
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{replacement['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        state = accepted.json()
+        legacy_row = next(
+            p for p in state["proposals"] if p["id"] == "prop-legacy-unread"
+        )
+        assert legacy_row["status"] == "superseded"
+        assert legacy_row["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert legacy_row["accepted_value"] == topic_value
+        assert legacy_row["summary"] == "Legacy accepted recommendation"
+        assert next(p for p in state["proposals"] if p["id"] == replacement["id"])[
+            "status"
+        ] == "accepted"
+        assert state["search_primary_ok"] is True
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert next(p for p in reloaded["proposals"] if p["id"] == "prop-legacy-unread")[
+            "status"
+        ] == "superseded"
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"

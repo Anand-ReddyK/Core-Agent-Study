@@ -7,12 +7,16 @@ from app.features.subject_authoring.edits import (
     list_edit_states,
 )
 from app.features.subject_authoring.drafts import (
+    active_citation_origins,
+    active_citation_source_ids,
     apply_draft_patch,
     apply_research_result,
     build_creation_handoff,
     create_draft,
     create_subject_from_draft,
     load_draft_state,
+    proposal_effective_citation_ids,
+    read_replacement_candidates,
     resolve_proposal,
 )
 from app.features.subject_authoring.onboarding_graph import build_onboarding_graph
@@ -26,6 +30,8 @@ from app.features.subject_authoring.subject_import import (
 
 __all__ = [
     "SubjectImportError",
+    "active_citation_origins",
+    "active_citation_source_ids",
     "apply_draft_patch",
     "apply_research_result",
     "apply_subject_edit",
@@ -40,6 +46,8 @@ __all__ = [
     "list_edit_states",
     "load_draft_state",
     "normalize_onboarding_draft",
+    "proposal_effective_citation_ids",
+    "read_replacement_candidates",
     "resolve_proposal",
     "validate_onboarding_draft",
 ]
