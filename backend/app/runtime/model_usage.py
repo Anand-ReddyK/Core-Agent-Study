@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.runnables import Runnable
+from langchain_core.runnables.config import ensure_config
 
 from app.db import connect_db, utc_now_iso
 from app.features.live_study.diagnostics import capture_opening_learn_prompt
@@ -672,6 +674,21 @@ class UsageCallbackHandler(AsyncCallbackHandler):
             context.calls.append(record)
 
 
+def _usage_invocation_config(config: Any, handler: UsageCallbackHandler) -> dict[str, Any]:
+    resolved = ensure_config(config)
+    callbacks = resolved.get("callbacks")
+    if callbacks is None:
+        resolved["callbacks"] = [handler]
+    elif isinstance(callbacks, list):
+        if handler not in callbacks:
+            resolved["callbacks"] = [*callbacks, handler]
+    else:
+        manager = callbacks.copy()
+        manager.add_handler(handler, inherit=True)
+        resolved["callbacks"] = manager
+    return resolved
+
+
 class _TrackedModelProxy:
     """Usage wrapper delegating to the original model instance without cloning its state."""
 
@@ -689,31 +706,16 @@ class _TrackedModelProxy:
         bound = bind(tools, **kwargs)
         if bound is self._inner:
             return self
-        callbacks_attr = getattr(bound, "callbacks", None)
-        if callbacks_attr is not None or "callbacks" in getattr(type(bound), "model_fields", {}):
-            try:
-                bound.callbacks = [*(callbacks_attr or []), self._handler]
-                return bound
-            except Exception:
-                pass
         return _TrackedModelProxy(bound, self._handler)
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         inner = self._inner
-        has_callbacks_field = hasattr(inner, "callbacks") or "callbacks" in getattr(
-            type(inner), "model_fields", {}
-        )
-        if has_callbacks_field:
-            previous = getattr(inner, "callbacks", None)
-            try:
-                inner.callbacks = [*(previous or []), self._handler]
-                if config is None:
-                    response = await inner.ainvoke(input, **kwargs)
-                else:
-                    response = await inner.ainvoke(input, config=config, **kwargs)
-            finally:
-                inner.callbacks = previous
-            return response
+        if isinstance(inner, Runnable):
+            return await inner.ainvoke(
+                input,
+                config=_usage_invocation_config(config, self._handler),
+                **kwargs,
+            )
         if isinstance(input, (list, tuple)):
             try:
                 await self._handler._maybe_capture_prompt(input)

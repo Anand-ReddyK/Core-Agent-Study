@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.callbacks import (
+    AsyncCallbackHandler,
+    AsyncCallbackManagerForLLMRun,
+    CallbackManagerForLLMRun,
+)
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 from pydantic import Field
 
 from app.main import create_app
+from app.runtime.model_usage import build_session_usage_report, wrap_model_with_usage
 from spec5_support import (
     parse_sse,
     seed_active_pack,
@@ -63,6 +70,54 @@ class FakeUsageModel(BaseChatModel):
             yield ChatGenerationChunk(message=chunk)
 
 
+class _RecordingCallback(AsyncCallbackHandler):
+    def __init__(self) -> None:
+        self.starts: list[tuple[list[str], dict[str, Any]]] = []
+        self.ends = 0
+
+    async def on_chat_model_start(
+        self,
+        serialized: dict[str, Any],
+        messages: list[list[BaseMessage]],
+        *,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        del serialized, messages, kwargs
+        self.starts.append((list(tags or []), dict(metadata or {})))
+
+    async def on_llm_end(self, response: Any, **kwargs: Any) -> None:
+        del response, kwargs
+        self.ends += 1
+
+
+class _StubOpenAIUsageModel(ChatOpenAI):
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content="Tracked answer.",
+                        usage_metadata={
+                            "input_tokens": 90,
+                            "output_tokens": 12,
+                            "total_tokens": 102,
+                            "input_token_details": {"cache_read": 30},
+                        },
+                    )
+                )
+            ]
+        )
+
+
 def _seed_provider_and_session(
     client: TestClient,
     *,
@@ -101,6 +156,77 @@ def _seed_provider_and_session(
     )
     assert session.status_code == 201, session.text
     return session.json()["id"]
+
+
+def test_tracked_invocation_supports_real_tool_binding_and_preserves_callbacks_and_config(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    @tool
+    def echo_tool(text: str) -> str:
+        """Echo text back."""
+        return f"echo:{text}"
+
+    workbench_db = temp_db_paths["workbench_db"]
+    app = create_app()
+    with TestClient(app) as client:
+        session_id = _seed_provider_and_session(client)
+
+    model_callback = _RecordingCallback()
+    config_callback = _RecordingCallback()
+    model = _StubOpenAIUsageModel(
+        model="gpt-4o-mini",
+        api_key="sk-test-no-network",
+        callbacks=[model_callback],
+    )
+    assert type(model.bind_tools([echo_tool])).__name__ == "_ChatModelBinding"
+    tracked = wrap_model_with_usage(
+        model,
+        db_path=workbench_db,
+        provider_id="openai",
+        model_id="gpt-4o-mini",
+        session_id=session_id,
+    )
+    invocation_config = {
+        "callbacks": [config_callback],
+        "tags": ["existing-tag"],
+        "metadata": {"existing_key": "existing_value"},
+    }
+
+    async def _invoke() -> tuple[AIMessage, AIMessage]:
+        messages = [HumanMessage(content="Tracked prompt")]
+        plain = await tracked.ainvoke(messages, config=invocation_config)
+        bound_runnable = tracked.bind_tools([echo_tool])
+        bound = await bound_runnable.ainvoke(messages, config=invocation_config)
+        return plain, bound
+
+    plain_response, bound_response = asyncio.run(_invoke())
+    assert isinstance(plain_response, AIMessage)
+    assert isinstance(bound_response, AIMessage)
+    assert plain_response.content == bound_response.content == "Tracked answer."
+    assert model.callbacks == [model_callback]
+    assert invocation_config["callbacks"] == [config_callback]
+    for callback in (model_callback, config_callback):
+        assert len(callback.starts) == 2
+        assert callback.ends == 2
+        assert all("existing-tag" in tags for tags, _ in callback.starts)
+        assert all(
+            metadata.get("existing_key") == "existing_value"
+            for _, metadata in callback.starts
+        )
+
+    usage = build_session_usage_report(workbench_db, session_id)
+    assert usage is not None
+    assert usage["totals"]["call_count"] == 2
+    assert usage["totals"]["input_tokens"] == 180
+    assert usage["totals"]["output_tokens"] == 24
+    assert usage["totals"]["cached_input_tokens"] == 60
+    assert [
+        (c["provider_id"], c["model_id"], c["role"], c["kind"])
+        for c in usage["calls"]
+    ] == [
+        ("openai", "gpt-4o-mini", "tutor", "foreground"),
+        ("openai", "gpt-4o-mini", "tutor", "foreground"),
+    ]
 
 
 def test_stream_persists_normalized_usage_across_tool_rounds_and_exposes_usage_api(
