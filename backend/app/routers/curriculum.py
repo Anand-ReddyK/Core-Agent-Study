@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.db import connect_db, utc_now_iso
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
+from app.errors import ApiProblem
 from app.routers.common import (
     dedupe_preserve_order,
     dump_json,
@@ -28,6 +29,24 @@ from app.schemas import (
 )
 
 router = APIRouter(tags=["curriculum"])
+
+
+class ManualSubtopicCreate(SubtopicCreate):
+    """Subtopic creation payload for manually authored Curriculum entries.
+
+    The generic POST endpoint stays permissive for low-level legacy, recovery,
+    and test-fixture callers that create records without outcomes. The manual
+    Curriculum UI opts into the Intended Outcome requirement with this flag.
+    """
+
+    require_intended_outcomes: bool = False
+
+
+def _has_descriptive_outcome(outcomes: dict[str, str]) -> bool:
+    return any(
+        isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
+        for key, value in outcomes.items()
+    )
 
 
 def _milestone_thresholds_for_subtopic(
@@ -309,7 +328,23 @@ def delete_topic(topic_id: str, db_path: Path = Depends(get_db_path)) -> Respons
 
 
 @router.post("/api/curriculum/subtopics", response_model=SubtopicNode, status_code=status.HTTP_201_CREATED)
-def create_subtopic(payload: SubtopicCreate, db_path: Path = Depends(get_db_path)) -> SubtopicNode:
+def create_subtopic(
+    payload: ManualSubtopicCreate,
+    db_path: Path = Depends(get_db_path),
+) -> SubtopicNode:
+    if payload.require_intended_outcomes and not _has_descriptive_outcome(payload.outcomes):
+        raise ApiProblem(
+            422,
+            "OUTCOMES_REQUIRED",
+            (
+                f"New subtopic '{payload.title}' requires at least one descriptive Intended "
+                "Outcome describing what the learner should be able to do or understand. "
+                'Add a nonempty statement in `outcomes` (for example '
+                '{"o1": "Explain how depth-first search explores a branch before backtracking."}) '
+                "before saving. Mastery Milestones remain separate measurable thresholds."
+            ),
+            field="outcomes",
+        )
     now_iso = utc_now_iso()
     try:
         with closing(connect_db(db_path)) as con:

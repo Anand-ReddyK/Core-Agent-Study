@@ -46,6 +46,142 @@ interface CurriculumTabProps {
   onStartLearn?: (subtopicId: string) => Promise<void> | void
 }
 
+interface OutcomeDraftEntry {
+  key: string
+  value: string
+  isNew: boolean
+}
+
+function outcomeEntriesFromRecord(
+  outcomes: Record<string, string> | undefined | null,
+): OutcomeDraftEntry[] {
+  if (!outcomes || typeof outcomes !== 'object' || Array.isArray(outcomes)) return []
+  return Object.entries(outcomes).map(([key, value]) => ({
+    key,
+    value: typeof value === 'string' ? value : String(value ?? ''),
+    isNew: false,
+  }))
+}
+
+function nextOutcomeEntry(entries: OutcomeDraftEntry[]): OutcomeDraftEntry {
+  const used = new Set(entries.map((entry) => entry.key))
+  let index = 1
+  while (used.has(`o${index}`)) index += 1
+  return { key: `o${index}`, value: '', isNew: true }
+}
+
+function outcomesRecordFromEntries(entries: OutcomeDraftEntry[]): Record<string, string> {
+  const outcomes: Record<string, string> = {}
+  for (const entry of entries) {
+    const key = entry.key.trim()
+    if (!key) continue
+    const value = entry.value.trim()
+    if (!value && entry.isNew) continue
+    outcomes[key] = value
+  }
+  return outcomes
+}
+
+function IntendedOutcomesEditor({
+  entries,
+  onChange,
+  idPrefix,
+  error,
+}: {
+  entries: OutcomeDraftEntry[]
+  onChange: (next: OutcomeDraftEntry[]) => void
+  idPrefix: string
+  error?: string | null
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <span className="block text-xs font-medium text-ink-secondary">
+            Intended Outcomes
+          </span>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-subtle">
+            Plain-language statements of what this subtopic should let you do or understand.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onChange([...entries, nextOutcomeEntry(entries)])}
+          className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:border-primary-line-strong hover:text-primary-strong"
+        >
+          <Plus className="h-3 w-3" />
+          Add Intended Outcome
+        </button>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          className="rounded-md border border-danger-line bg-danger-soft px-2.5 py-2 text-xs font-medium text-danger-text-strong"
+        >
+          {error}
+        </p>
+      )}
+      {entries.length === 0 ? (
+        <p className="text-xs text-ink-subtle">
+          No intended outcomes yet. Add one to describe what this subtopic should let you do.
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          {entries.map((entry, index) => {
+            const fieldId = `${idPrefix}-intended-outcome-${index}`
+            return (
+              <div key={entry.key} className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={fieldId}
+                    className="text-xs font-medium text-ink-secondary"
+                  >
+                    Intended Outcome {index + 1}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="font-mono text-[10px] text-ink-faint"
+                      title="Stored outcome identifier"
+                    >
+                      {entry.key}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange(entries.filter((_, itemIndex) => itemIndex !== index))
+                      }
+                      aria-label={`Remove intended outcome ${index + 1}`}
+                      className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  id={fieldId}
+                  rows={3}
+                  value={entry.value}
+                  aria-invalid={error ? true : undefined}
+                  onChange={(e) => {
+                    const value = e.target.value
+                    onChange(
+                      entries.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, value } : item,
+                      ),
+                    )
+                  }}
+                  placeholder="e.g., Explain how a protocol recovers from packet loss"
+                  className="block w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-subtle focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
+                />
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CurriculumTab({
   subject,
   curriculum,
@@ -155,11 +291,16 @@ export function CurriculumTab({
   const [newSubIdTouched, setNewSubIdTouched] = useState(false)
   const [newSubTier, setNewSubTier] = useState<SubtopicTier>('core')
   const [newSubDesc, setNewSubDesc] = useState('')
+  const [newSubOutcomes, setNewSubOutcomes] = useState<OutcomeDraftEntry[]>(() => [
+    nextOutcomeEntry([]),
+  ])
+  const [newSubOutcomeError, setNewSubOutcomeError] = useState<string | null>(null)
 
   const [editingSubId, setEditingSubId] = useState<string | null>(null)
   const [editSubTitle, setEditSubTitle] = useState('')
   const [editSubTier, setEditSubTier] = useState<SubtopicTier>('core')
   const [editSubDesc, setEditSubDesc] = useState('')
+  const [editSubOutcomes, setEditSubOutcomes] = useState<OutcomeDraftEntry[]>([])
   const [editSubOrderIndex, setEditSubOrderIndex] = useState(0)
   const [editSubSourceIds, setEditSubSourceIds] = useState('')
   const [editSubArchived, setEditSubArchived] = useState(false)
@@ -258,27 +399,47 @@ export function CurriculumTab({
   const handleCreateSubtopic = async (e: React.FormEvent, topic: TopicNode) => {
     e.preventDefault()
     if (!newSubId.trim() || !newSubTitle.trim()) return
+    const outcomes = outcomesRecordFromEntries(newSubOutcomes)
+    if (Object.keys(outcomes).length === 0) {
+      setNewSubOutcomeError(
+        'Add at least one Intended Outcome describing what this subtopic should let you do or understand before saving.',
+      )
+      return
+    }
+    setNewSubOutcomeError(null)
     setBusy(true)
     setError(null)
     try {
-      await api.curriculum.createSubtopic({
+      const payload = {
         id: newSubId.trim(),
         subject_id: subject.id,
         topic_id: topic.id,
         title: newSubTitle.trim(),
         description: newSubDesc.trim(),
         tier: newSubTier,
+        outcomes,
         order_index: topic.subtopics.length,
-      })
+        require_intended_outcomes: true,
+      }
+      await api.curriculum.createSubtopic(payload)
       setAddingSubToTopic(null)
       setNewSubTitle('')
       setNewSubId('')
       setNewSubIdTouched(false)
       setNewSubDesc('')
       setNewSubTier('core')
+      setNewSubOutcomes([nextOutcomeEntry([])])
+      setNewSubOutcomeError(null)
       await onRefresh()
     } catch (err) {
-      setError(getErrorMessage(err))
+      if (
+        err instanceof ApiError &&
+        (err.code === 'OUTCOMES_REQUIRED' || err.field === 'outcomes')
+      ) {
+        setNewSubOutcomeError(err.detail)
+      } else {
+        setError(getErrorMessage(err))
+      }
     } finally {
       setBusy(false)
     }
@@ -289,6 +450,7 @@ export function CurriculumTab({
     setEditingSubId(sub.id)
     setEditSubTitle(sub.title)
     setEditSubDesc(sub.description)
+    setEditSubOutcomes(outcomeEntriesFromRecord(sub.outcomes))
     setEditSubTier((sub.tier as SubtopicTier) || 'core')
     setEditSubOrderIndex(sub.order_index)
     setEditSubSourceIds(sub.source_ids.join(', '))
@@ -314,6 +476,7 @@ export function CurriculumTab({
         description: editSubDesc.trim(),
         tier: editSubTier,
         order_index: Number(editSubOrderIndex) || 0,
+        outcomes: outcomesRecordFromEntries(editSubOutcomes),
         source_ids: splitCommaList(editSubSourceIds),
         archived: editSubArchived,
       })
@@ -599,6 +762,8 @@ export function CurriculumTab({
                             setNewSubIdTouched(false)
                             setNewSubDesc('')
                             setNewSubTier('core')
+                            setNewSubOutcomes([nextOutcomeEntry([])])
+                            setNewSubOutcomeError(null)
                             if (isCollapsed) toggleTopic(topic.id)
                           }}
                           className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:border-primary-line-strong hover:text-primary-strong"
@@ -636,6 +801,9 @@ export function CurriculumTab({
                       const isEditingSub = editingSubId === sub.id
                       const isEditingPrereqs = editingPrereqsSubId === sub.id
                       const thresholdEntries = Object.entries(sub.milestone_thresholds)
+                      const outcomeEntries = Object.entries(sub.outcomes ?? {}).filter(
+                        ([, statement]) => String(statement ?? '').trim().length > 0,
+                      )
 
                       return (
                         <div
@@ -682,6 +850,13 @@ export function CurriculumTab({
                                     className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                                   />
                                 </label>
+                                <div className="sm:col-span-3 border-t border-primary-line-subtle pt-2.5">
+                                  <IntendedOutcomesEditor
+                                    entries={editSubOutcomes}
+                                    onChange={setEditSubOutcomes}
+                                    idPrefix={`edit-sub-${sub.id}`}
+                                  />
+                                </div>
                                 <label className="block text-xs">
                                   <span className="font-medium text-ink-secondary">Order Index</span>
                                   <input
@@ -713,6 +888,26 @@ export function CurriculumTab({
                                 </label>
                                 {subject.milestones.length > 0 && (
                                   <div className="sm:col-span-3 space-y-1.5 border-t border-primary-line-subtle pt-2">
+                                    {Object.keys(sub.milestone_thresholds).length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                                        <span className="font-medium">
+                                          Mastery Milestone thresholds:
+                                        </span>
+                                        {Object.entries(sub.milestone_thresholds).map(
+                                          ([mid, target]) => (
+                                            <span
+                                              key={mid}
+                                              className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-ink-muted"
+                                            >
+                                              {milestoneLabels.get(mid) ?? mid}:{' '}
+                                              <strong className="font-mono">
+                                                {target.toFixed(1)}
+                                              </strong>
+                                            </span>
+                                          ),
+                                        )}
+                                      </div>
+                                    )}
                                     <span className="block text-[11px] font-medium text-ink-muted">
                                       Milestone Target Overrides (1–4, blank = use tier/default)
                                     </span>
@@ -786,11 +981,32 @@ export function CurriculumTab({
                                 )}
 
                                 <div className="space-y-1.5 text-xs">
+                                  {outcomeEntries.length > 0 && (
+                                    <div
+                                      data-testid={`intended-outcomes-${sub.id}`}
+                                      className="space-y-1"
+                                    >
+                                      <span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+                                        Intended Outcomes
+                                      </span>
+                                      <ul className="list-disc space-y-1 pl-4 leading-relaxed text-ink-secondary">
+                                        {outcomeEntries.map(([key, statement]) => (
+                                          <li key={key}>{String(statement)}</li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+
                                   {/* Milestones */}
                                   <div
                                     data-testid={`milestone-thresholds-${sub.id}`}
                                     className="flex flex-wrap items-center gap-x-3 gap-y-1.5"
                                   >
+                                    {thresholdEntries.length > 0 && (
+                                      <span className="text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+                                        Mastery Milestones
+                                      </span>
+                                    )}
                                     {thresholdEntries.map(([mid, target]) => (
                                       <span
                                         key={mid}
@@ -1053,11 +1269,25 @@ export function CurriculumTab({
                               className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                             />
                           </label>
+                          <div className="sm:col-span-3 border-t border-line-subtle pt-2.5">
+                            <IntendedOutcomesEditor
+                              entries={newSubOutcomes}
+                              onChange={(next) => {
+                                setNewSubOutcomes(next)
+                                if (newSubOutcomeError) setNewSubOutcomeError(null)
+                              }}
+                              idPrefix={`new-sub-${topic.id}`}
+                              error={newSubOutcomeError}
+                            />
+                          </div>
                         </div>
                         <div className="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setAddingSubToTopic(null)}
+                            onClick={() => {
+                              setAddingSubToTopic(null)
+                              setNewSubOutcomeError(null)
+                            }}
                             className="rounded border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink-muted"
                           >
                             Cancel

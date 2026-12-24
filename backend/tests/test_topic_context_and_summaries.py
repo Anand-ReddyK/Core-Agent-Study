@@ -345,6 +345,10 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         assert [c["id"] for c in ctx.due_flashcards] == ["fc-1"]
 
         prompt_text = ctx.to_prompt_text()
+        assert "### Intended Outcomes" in prompt_text
+        assert "- interview_ready: Trace handshake and loss recovery" in prompt_text
+        assert "Pack outcomes:\n- interview_ready: Explain cumulative ACKs" in prompt_text
+        assert "{'interview_ready'" not in prompt_text
         assert "Receipt Tape Analogy" in prompt_text
         assert "Cumulative ACK watermark" in prompt_text
         assert "TCP uses cumulative acknowledgments." in prompt_text

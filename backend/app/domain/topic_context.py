@@ -13,6 +13,27 @@ from app.errors import ApiProblem
 from app.runtime.session_summary import row_to_session_summary
 
 
+def _format_outcome_statements(outcomes: Any) -> list[str]:
+    """Render outcomes as readable bullet statements while preserving identifiers."""
+    if isinstance(outcomes, dict):
+        statements: list[str] = []
+        for key, value in outcomes.items():
+            identifier = str(key).strip()
+            statement = str(value).strip() if value is not None else ""
+            if identifier and statement:
+                statements.append(f"- {identifier}: {statement}")
+            elif statement:
+                statements.append(f"- {statement}")
+            elif identifier:
+                statements.append(f"- {identifier}")
+        return statements
+    if isinstance(outcomes, list):
+        return [f"- {str(item).strip()}" for item in outcomes if str(item).strip()]
+    if isinstance(outcomes, str) and outcomes.strip():
+        return [f"- {outcomes.strip()}"]
+    return []
+
+
 @dataclass(frozen=True)
 class TopicContext:
     """Immutable deterministic study context assembled for a single (subject_id, subtopic_id)."""
@@ -63,8 +84,10 @@ class TopicContext:
         lines.append(f"Topic: {self.subtopic['topic_title']} ({self.subtopic['topic_id']})")
         if self.subtopic.get("description"):
             lines.append(str(self.subtopic["description"]))
-        if self.subtopic.get("outcomes"):
-            lines.append(f"Outcomes: {self.subtopic['outcomes']}")
+        outcome_statements = _format_outcome_statements(self.subtopic.get("outcomes"))
+        if outcome_statements:
+            lines.append("### Intended Outcomes")
+            lines.extend(outcome_statements)
 
         if self.prerequisites:
             lines.append("")
@@ -91,8 +114,10 @@ class TopicContext:
                 )
             if kp.get("version_scope"):
                 lines.append(f"Version scope: {kp['version_scope']}")
-            if kp.get("outcomes"):
-                lines.append(f"Pack outcomes: {kp['outcomes']}")
+            pack_outcome_statements = _format_outcome_statements(kp.get("outcomes"))
+            if pack_outcome_statements:
+                lines.append("Pack outcomes:")
+                lines.extend(pack_outcome_statements)
             if kp.get("sources"):
                 lines.append(f"Sources: {', '.join(str(s) for s in kp['sources'])}")
             for claim in kp.get("claims") or []:

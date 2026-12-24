@@ -213,3 +213,71 @@ def test_notes_crud_and_subject_isolation(temp_db_paths: dict[str, Path]) -> Non
         # Delete
         assert client.delete("/api/subjects/sub-a/notes/sub-a.t1.s1").status_code == 204
         assert client.get("/api/subjects/sub-a/notes/sub-a.t1.s1").status_code == 404
+
+
+def test_manual_subtopic_create_requires_descriptive_outcome_and_legacy_seams_remain(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed_two_subjects(client)
+        assert (
+            client.post(
+                "/api/curriculum/topics",
+                json={"id": "sub-a.t1", "subject_id": "sub-a", "title": "T1"},
+            ).status_code
+            == 201
+        )
+        base_payload = {
+            "id": "sub-a.t1.manual",
+            "subject_id": "sub-a",
+            "topic_id": "sub-a.t1",
+            "title": "Manual Subtopic",
+            "require_intended_outcomes": True,
+        }
+        for outcomes in ({}, {"o1": "   "}):
+            rejected = client.post(
+                "/api/curriculum/subtopics",
+                json={**base_payload, "outcomes": outcomes},
+            )
+            assert rejected.status_code == 422
+            body = rejected.json()
+            assert body["error"]["code"] == "OUTCOMES_REQUIRED"
+            assert body["error"]["field"] == "outcomes"
+            assert "Intended Outcome" in body["detail"]
+        assert (
+            client.get("/api/subjects/sub-a/curriculum").json()["topics"][0]["subtopics"]
+            == []
+        )
+
+        created = client.post(
+            "/api/curriculum/subtopics",
+            json={
+                **base_payload,
+                "outcomes": {"o1": "Explain the invocation boundary."},
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["outcomes"] == {"o1": "Explain the invocation boundary."}
+
+        # Low-level legacy/fixture creation and updates stay permissive.
+        legacy = client.post(
+            "/api/curriculum/subtopics",
+            json={
+                "id": "sub-a.t1.legacy",
+                "subject_id": "sub-a",
+                "topic_id": "sub-a.t1",
+                "title": "Legacy Subtopic",
+                "description": "Still editable",
+                "outcomes": {},
+            },
+        )
+        assert legacy.status_code == 201, legacy.text
+        assert legacy.json()["outcomes"] == {}
+        renamed = client.patch(
+            "/api/curriculum/subtopics/sub-a.t1.legacy",
+            json={"title": "Renamed Legacy", "outcomes": {}},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["title"] == "Renamed Legacy"
+        assert renamed.json()["outcomes"] == {}
+        assert renamed.json()["description"] == "Still editable"

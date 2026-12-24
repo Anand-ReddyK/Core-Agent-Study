@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { installMockFetch } from './mockApi'
+import { createSeedState, installMockFetch } from './mockApi'
 
 describe('Core Study Workbench UI', () => {
   beforeEach(() => {
@@ -158,6 +158,105 @@ describe('Core Study Workbench UI', () => {
     expect(thresholds.parentElement?.className).toContain('space-y-1.5')
     expect(prereqs.className).toContain('flex-wrap')
     expect(prereqs.className).not.toContain('inline-flex')
+  })
+
+  it('shows and edits Intended Outcomes with preserved identifiers alongside Mastery Milestone thresholds', async () => {
+    const state = createSeedState()
+    const bfs = state.curriculum['algorithms-lab'].topics[0].subtopics.find(
+      (subtopic) => subtopic.id === 'algo-bfs',
+    )
+    if (!bfs) throw new Error('Expected seeded algo-bfs subtopic')
+    bfs.outcomes = { interview_ready: 'Explain the BFS queue invariant.' }
+    const server = installMockFetch(state)
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+
+    const row = await screen.findByTestId('subtopic-row-algo-bfs')
+    const outcomes = within(row).getByTestId('intended-outcomes-algo-bfs')
+    expect(outcomes).toHaveTextContent('Intended Outcomes')
+    expect(outcomes).toHaveTextContent('Explain the BFS queue invariant.')
+    const thresholds = within(row).getByTestId('milestone-thresholds-algo-bfs')
+    expect(thresholds).toHaveTextContent('Mastery Milestones')
+    expect(thresholds).toHaveTextContent('Round Ready: 3.0')
+    expect(within(row).queryByText(/done when/i)).not.toBeInTheDocument()
+
+    await user.click(within(row).getByRole('button', { name: /edit subtopic breadth-first search/i }))
+
+    const outcomeField = within(row).getByLabelText('Intended Outcome 1')
+    expect(outcomeField.tagName).toBe('TEXTAREA')
+    expect(outcomeField).toHaveAttribute('rows', '3')
+    expect(outcomeField).toHaveValue('Explain the BFS queue invariant.')
+    expect(within(row).getByText(/mastery milestone thresholds:/i)).toBeInTheDocument()
+
+    await user.clear(outcomeField)
+    await user.type(outcomeField, 'Trace BFS layers and explain queue order.')
+    await user.click(within(row).getByRole('button', { name: /add intended outcome/i }))
+    const secondOutcomeField = within(row).getByLabelText('Intended Outcome 2')
+    expect(secondOutcomeField.tagName).toBe('TEXTAREA')
+    expect(secondOutcomeField).toHaveAttribute('rows', '3')
+    await user.type(secondOutcomeField, 'Choose BFS for unweighted shortest paths.')
+    await user.click(within(row).getByRole('button', { name: /save subtopic/i }))
+
+    await waitFor(() => {
+      expect(
+        server.calls.some(
+          (call) =>
+            call.method === 'PATCH' &&
+            call.url === '/api/curriculum/subtopics/algo-bfs',
+        ),
+      ).toBe(true)
+    })
+    const updateCall = server.calls.find(
+      (call) =>
+        call.method === 'PATCH' && call.url === '/api/curriculum/subtopics/algo-bfs',
+    )
+    expect(updateCall?.body).toMatchObject({
+      outcomes: {
+        interview_ready: 'Trace BFS layers and explain queue order.',
+        o1: 'Choose BFS for unweighted shortest paths.',
+      },
+    })
+    expect(await screen.findByText('Trace BFS layers and explain queue order.')).toBeInTheDocument()
+    const updatedRow = await screen.findByTestId('subtopic-row-algo-bfs')
+    expect(within(updatedRow).getByTestId('milestone-thresholds-algo-bfs')).toHaveTextContent(
+      'Round Ready: 3.0',
+    )
+  })
+
+  it('creates a subtopic with descriptive Intended Outcomes', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+
+    await screen.findByTestId('subtopic-row-algo-bfs')
+    await user.click(screen.getByRole('button', { name: /^subtopic$/i }))
+    await user.type(screen.getByLabelText(/subtopic title/i), 'Depth-First Search')
+    const outcomeField = screen.getByLabelText('Intended Outcome 1')
+    expect(outcomeField.tagName).toBe('TEXTAREA')
+    expect(outcomeField).toHaveAttribute('rows', '3')
+    await user.type(outcomeField, 'Trace DFS preorder and back edges.')
+    await user.click(screen.getByRole('button', { name: /save subtopic/i }))
+
+    await waitFor(() => {
+      expect(
+        server.calls.some(
+          (call) => call.method === 'POST' && call.url === '/api/curriculum/subtopics',
+        ),
+      ).toBe(true)
+    })
+    const createCall = server.calls.find(
+      (call) => call.method === 'POST' && call.url === '/api/curriculum/subtopics',
+    )
+    expect(createCall?.body).toMatchObject({
+      title: 'Depth-First Search',
+      outcomes: { o1: 'Trace DFS preorder and back edges.' },
+    })
   })
 
   it('views rendered markdown, edits, saves (PUT), and deletes (DELETE) a subtopic note', async () => {
