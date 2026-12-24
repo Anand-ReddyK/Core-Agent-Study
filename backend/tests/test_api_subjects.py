@@ -9,6 +9,34 @@ def _make_client() -> TestClient:
     return TestClient(create_app())
 
 
+def test_subject_cadence_defaults_and_partial_overrides(temp_db_paths: dict[str, Path]) -> None:
+    with _make_client() as client:
+        created = client.post("/api/subjects", json={"id": "defaults", "title": "Defaults"})
+        assert created.status_code == 201
+        assert created.json()["cadence"] == {
+            "frequency": "weekly",
+            "target_session_minutes": 30,
+            "days_between_nudges": 7,
+            "preferred_days": [],
+        }
+
+        imported = client.post(
+            "/api/subjects/import",
+            json={"subject": {
+                "id": "custom",
+                "title": "Custom",
+                "cadence": {"target_session_minutes": 50, "preferred_days": ["fri"]},
+            }},
+        )
+        assert imported.status_code == 201
+        assert client.get("/api/subjects/custom").json()["cadence"] == {
+            "frequency": "weekly",
+            "target_session_minutes": 50,
+            "days_between_nudges": 7,
+            "preferred_days": ["fri"],
+        }
+
+
 def test_subjects_crud_and_summary_stats(temp_db_paths: dict[str, Path]) -> None:
     with _make_client() as client:
         # Initially empty
@@ -248,40 +276,3 @@ def test_subject_import_atomic_success_and_rollback(temp_db_paths: dict[str, Pat
         # Verify deleting subject cleans up orphan source
         assert client.delete("/api/subjects/rust-lab").status_code == 204
         assert client.get("/api/subjects/rust-lab").status_code == 404
-
-
-def test_rest_endpoints_serve_migrated_legacy_data(temp_db_paths: dict[str, Path]) -> None:
-    from app.migration import migrate_legacy_data
-
-    repo_root = Path(__file__).resolve().parents[2]
-    migrate_legacy_data(
-        repo_root / "state" / "study.db",
-        repo_root / "notes",
-        temp_db_paths["workbench_db"],
-    )
-
-    with _make_client() as client:
-        subjects = client.get("/api/subjects")
-        assert subjects.status_code == 200
-        by_id = {s["id"]: s for s in subjects.json()}
-        assert set(by_id) == {"db", "oop", "os", "cn"}
-        assert by_id["db"]["stats"]["subtopic_count"] == 21
-        assert by_id["db"]["stats"]["due_flashcard_count"] == 7
-        assert by_id["db"]["stats"]["notes_count"] == 2
-        assert any(m["id"] == "safe-target" for m in by_id["db"]["milestones"])
-        assert all(m["label"] for m in by_id["db"]["milestones"])
-
-        tree = client.get("/api/subjects/db/curriculum")
-        assert tree.status_code == 200
-        first_sub = tree.json()["topics"][0]["subtopics"][0]
-        assert "safe-target" in first_sub["milestone_thresholds"]
-        assert client.get("/api/subjects/db/notes").status_code == 200
-        assert len(client.get("/api/flashcards").json()) == 46
-        assert len(client.get("/api/subjects/db/glossary").json()["terms"]) == 32
-        assert len(client.get("/api/subjects/db/sources").json()) == 14
-        assert len(client.get("/api/sessions").json()) == 13
-        closed_sessions = client.get("/api/sessions?status=closed").json()
-        active_sessions = client.get("/api/sessions?status=active").json()
-        assert len(closed_sessions) == 12
-        assert len(active_sessions) == 1
-        assert client.post(f"/api/sessions/{closed_sessions[0]['id']}/close").status_code == 409

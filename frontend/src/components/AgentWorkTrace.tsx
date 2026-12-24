@@ -46,14 +46,14 @@ function isRunningStatus(status: StageStatus): boolean {
 
 function StageIcon({ status }: { status: StageStatus }) {
   if (status === 'done') {
-    return <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" aria-label="done" />
+    return <CheckCircle2 className="h-3 w-3 shrink-0 text-success-text" aria-label="done" />
   }
   if (status === 'error') {
-    return <XCircle className="h-3 w-3 shrink-0 text-rose-600" aria-label="error" />
+    return <XCircle className="h-3 w-3 shrink-0 text-danger-text" aria-label="error" />
   }
   return (
     <Loader2
-      className="h-3 w-3 shrink-0 animate-spin text-indigo-600"
+      className="h-3 w-3 shrink-0 animate-spin text-primary"
       aria-label={status}
     />
   )
@@ -69,14 +69,14 @@ export function ThinkingLine({
   return (
     <details
       data-testid="thinking-line"
-      className="group rounded-md border border-slate-200/80 bg-slate-50/70 text-xs"
+      className="group rounded-md border border-line/80 bg-surface-subtle/70 text-xs"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1 text-slate-600 transition hover:text-slate-900">
-        <ChevronRight className="h-3 w-3 shrink-0 text-slate-400 transition-transform group-open:rotate-90" />
-        <Brain className={`h-3 w-3 shrink-0 ${active ? 'text-indigo-500' : 'text-slate-400'}`} />
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1 text-ink-muted transition hover:text-ink">
+        <ChevronRight className="h-3 w-3 shrink-0 text-ink-faint transition-transform group-open:rotate-90" />
+        <Brain className={`h-3 w-3 shrink-0 ${active ? 'text-primary-bright' : 'text-ink-faint'}`} />
         <span className="font-medium">{active ? 'Reasoning…' : 'Thinking'}</span>
       </summary>
-      <div className="border-t border-slate-200/80 px-2.5 py-2 text-[11px] leading-relaxed whitespace-pre-wrap text-slate-600">
+      <div className="border-t border-line/80 px-2.5 py-2 text-[11px] leading-relaxed whitespace-pre-wrap text-ink-muted">
         {text}
       </div>
     </details>
@@ -86,31 +86,31 @@ export function ThinkingLine({
 export function CompactToolCallRow({ tool }: { tool: ToolCallSummary }) {
   const statusDot =
     tool.status === 'error'
-      ? 'bg-rose-500'
+      ? 'bg-danger-bright'
       : tool.status === 'running'
-        ? 'bg-amber-400 animate-pulse'
+        ? 'bg-warning-bright animate-pulse'
         : tool.status === 'aborted'
-          ? 'bg-slate-400'
-          : 'bg-emerald-500'
+          ? 'bg-ink-faint'
+          : 'bg-success'
 
   const statusTextClass =
     tool.status === 'error'
-      ? 'text-rose-700'
+      ? 'text-danger-text-strong'
       : tool.status === 'running'
-        ? 'text-amber-700'
+        ? 'text-warning-text-strong'
         : tool.status === 'aborted'
-          ? 'text-slate-500'
-          : 'text-emerald-700'
+          ? 'text-ink-subtle'
+          : 'text-success-text-strong'
 
   return (
     <details
       data-testid={`tool-line-${tool.name}`}
-      className="group rounded-md border border-slate-200/80 bg-slate-50/70 text-xs"
+      className="group rounded-md border border-line/80 bg-surface-subtle/70 text-xs"
     >
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1 transition hover:bg-slate-100/70">
-        <span className="flex min-w-0 items-center gap-1.5 text-slate-700">
-          <ChevronRight className="h-3 w-3 shrink-0 text-slate-400 transition-transform group-open:rotate-90" />
-          <Wrench className="h-3 w-3 shrink-0 text-slate-400" />
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1 transition hover:bg-surface-muted/70">
+        <span className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
+          <ChevronRight className="h-3 w-3 shrink-0 text-ink-faint transition-transform group-open:rotate-90" />
+          <Wrench className="h-3 w-3 shrink-0 text-ink-faint" />
           <span className="truncate font-mono text-[11px]">{tool.name}</span>
         </span>
         <span className={`flex shrink-0 items-center gap-1 text-[10px] font-medium ${statusTextClass}`}>
@@ -118,19 +118,19 @@ export function CompactToolCallRow({ tool }: { tool: ToolCallSummary }) {
           {tool.status}
         </span>
       </summary>
-      <div className="space-y-1.5 border-t border-slate-200/80 px-2.5 py-2 text-[11px]">
+      <div className="space-y-1.5 border-t border-line/80 px-2.5 py-2 text-[11px]">
         {tool.input !== undefined && tool.input !== null && (
           <div>
-            <p className="text-[10px] font-medium text-slate-500">Input</p>
-            <pre className="mt-0.5 max-h-40 overflow-auto rounded bg-white p-1.5 font-mono text-[10px] text-slate-700 ring-1 ring-slate-200/80">
+            <p className="text-[10px] font-medium text-ink-subtle">Input</p>
+            <pre className="mt-0.5 max-h-40 overflow-auto rounded bg-surface p-1.5 font-mono text-[10px] text-ink-secondary ring-1 ring-line/80">
               {formatValue(tool.input)}
             </pre>
           </div>
         )}
         {tool.output !== undefined && tool.output !== null && (
           <div>
-            <p className="text-[10px] font-medium text-slate-500">Output</p>
-            <pre className="mt-0.5 max-h-48 overflow-auto rounded bg-white p-1.5 font-mono text-[10px] text-slate-700 ring-1 ring-slate-200/80">
+            <p className="text-[10px] font-medium text-ink-subtle">Output</p>
+            <pre className="mt-0.5 max-h-48 overflow-auto rounded bg-surface p-1.5 font-mono text-[10px] text-ink-secondary ring-1 ring-line/80">
               {formatValue(tool.output)}
             </pre>
           </div>
@@ -144,21 +144,21 @@ function StageList({ stages }: { stages: StageEvent[] }) {
   return (
     <ol className="space-y-1 px-1 py-0.5 text-[11px]">
       {stages.map((stage) => (
-        <li key={stage.stage} className="flex items-start gap-1.5 text-slate-600">
+        <li key={stage.stage} className="flex items-start gap-1.5 text-ink-muted">
           <span className="mt-0.5">
             <StageIcon status={stage.status} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className={stage.status === 'done' ? 'text-slate-600' : 'font-medium text-slate-800'}>
+              <span className={stage.status === 'done' ? 'text-ink-muted' : 'font-medium text-ink-soft'}>
                 {stage.label}
               </span>
               {stage.status !== 'done' && (
-                <span className="font-mono text-[10px] text-slate-400">{stage.status}</span>
+                <span className="font-mono text-[10px] text-ink-faint">{stage.status}</span>
               )}
             </div>
             {stage.detail && (
-              <p className="mt-0.5 text-[10px] text-slate-500">{stage.detail}</p>
+              <p className="mt-0.5 text-[10px] text-ink-subtle">{stage.detail}</p>
             )}
           </div>
         </li>
@@ -225,11 +225,11 @@ export function AgentWorkTrace({
         data-testid="agent-steps-history"
         className={`group rounded-lg text-xs ${className}`}
       >
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 py-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800">
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-open:rotate-90" />
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ink-subtle transition hover:bg-surface-muted hover:text-ink-soft">
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-faint transition-transform group-open:rotate-90" />
           <span className="font-medium tabular-nums">{summaryLabel}</span>
           {metaParts.length > 0 && (
-            <span className="text-[11px] text-slate-400">· {metaParts.join(' · ')}</span>
+            <span className="text-[11px] text-ink-faint">· {metaParts.join(' · ')}</span>
           )}
         </summary>
         <div className="mt-1.5 space-y-1.5 pl-4">
@@ -264,19 +264,19 @@ export function AgentWorkTrace({
       role="status"
       aria-live="polite"
       data-testid="live-progress-card"
-      className={`space-y-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-3 py-2 text-xs text-slate-700 ${className}`}
+      className={`space-y-1.5 rounded-lg border border-line/80 bg-surface-subtle/80 px-3 py-2 text-xs text-ink-secondary ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Loader2
-            className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600"
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
             aria-hidden="true"
           />
-          <span className="truncate font-medium text-slate-800">{headline}</span>
+          <span className="truncate font-medium text-ink-soft">{headline}</span>
         </div>
         <span
           data-testid="live-progress-elapsed"
-          className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums"
+          className="shrink-0 font-mono text-[11px] text-ink-subtle tabular-nums"
         >
           {formatElapsedTimer(startedAtMs, nowMs)}
         </span>

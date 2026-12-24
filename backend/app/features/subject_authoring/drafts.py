@@ -1,0 +1,2027 @@
+"""Persisted, revisioned Subject Drafts, proposals, and atomic creation.
+
+A Subject Draft is intentionally separate from Subjects and study sessions. The
+conversational Builder (and later the AI-assisted edit Builder, #46) operates on
+one shared draft document with explicitly approved section proposals. This
+module owns the draft/proposal rules and exposes reusable functions for #46:
+``create_draft``, ``load_draft_state``, ``apply_draft_patch``,
+``resolve_proposal``, ``apply_research_result``, ``build_creation_handoff``,
+and ``create_subject_from_draft``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+import uuid
+
+from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.errors import ApiProblem
+from app.features.subject_authoring.subject_import import (
+    SubjectImportError,
+    _normalize_cadence,
+    _normalize_goal,
+    _normalize_milestones,
+    _normalize_outcomes,
+    _normalize_source_dict,
+    import_subject_tx,
+    normalize_onboarding_draft,
+    validate_onboarding_draft,
+)
+from app.routers.subjects import (
+    _build_subject_response,
+    _compute_stats_map,
+)
+from app.schemas import StudyCadence, SubjectGoal
+from app.runtime._llm_json import slugify
+from app.runtime.acquisition import dedupe_read_sources
+
+_DEFAULT_MILESTONES: list[dict[str, Any]] = [
+    {
+        "id": "base",
+        "label": "Base",
+        "description": "Recall and recognise the core vocabulary and mechanics.",
+        "default_level": 1.5,
+    },
+    {
+        "id": "comfortable",
+        "label": "Comfortable",
+        "description": "Explain and apply the main ideas without prompts.",
+        "default_level": 2.5,
+    },
+    {
+        "id": "expert",
+        "label": "Expert",
+        "description": "Reason through edge cases and teach the material clearly.",
+        "default_level": 3.5,
+    },
+]
+
+_SOURCE_META_KEYS = ("read", "local_path", "snippet", "kind", "provenance")
+_SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description", "subject.id"})
+_MATERIAL_SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description"})
+_DEPENDENT_SECTIONS = frozenset({"milestones", "cadence", "topic", "subtopic", "sources"})
+
+
+def scope_signature(draft: Mapping[str, Any]) -> str:
+    """Canonical material-scope signature used to validate research freshness."""
+    subject = draft.get("subject") or {}
+    goal = subject.get("goal") or {}
+    scope = {
+        "title": subject.get("title") or "",
+        "description": subject.get("description") or "",
+        "purpose": goal.get("purpose") or "",
+        "target_depth": goal.get("target_depth") or "",
+    }
+    return _canonical_json(scope)
+
+
+def _is_material_draft_change(changed_keys: set[str]) -> bool:
+    return any(
+        key in _MATERIAL_SCOPE_KEYS or key == "sources" or key.startswith("sources.")
+        for key in changed_keys
+    )
+
+
+def _research_after_draft_change(
+    research: Mapping[str, Any],
+    changed_keys: set[str],
+) -> dict[str, Any]:
+    updated = dict(research)
+    if _is_material_draft_change(changed_keys):
+        updated["grounding_ready"] = False
+        updated["search_primary_ok"] = False
+    return updated
+
+
+def _read_provenance_maps(
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    by_url: dict[str, dict[str, Any]] = {}
+    for item in read_sources or []:
+        if not isinstance(item, Mapping):
+            continue
+        entry = dict(item)
+        sid = str(item.get("source_id") or item.get("id") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if sid:
+            by_id[sid] = entry
+        if url:
+            by_url[url] = entry
+    return by_id, by_url
+
+
+def _read_record_for_source(
+    source: Mapping[str, Any],
+    by_id: Mapping[str, Mapping[str, Any]],
+    by_url: Mapping[str, Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    sid = str(source.get("id") or "").strip()
+    url = str(source.get("url") or "").strip()
+    record = by_id.get(sid) if sid else None
+    if record is None and url:
+        record = by_url.get(url)
+    return record
+
+
+def empty_draft_document() -> dict[str, Any]:
+    """Return the initial canonical Subject Draft document."""
+    subject, topics, sources = normalize_onboarding_draft(
+        {
+            "id": "",
+            "title": "",
+            "description": "",
+            "goal": SubjectGoal().model_dump(),
+            "cadence": StudyCadence().model_dump(),
+            "milestones": _DEFAULT_MILESTONES,
+        },
+        [],
+        [],
+    )
+    subject["id"] = ""
+    return {"subject": subject, "topics": topics, "sources": sources}
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _copy_meta(raw_sources: list[Mapping[str, Any]] | None, normalized: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id: dict[str, Mapping[str, Any]] = {}
+    by_url: dict[str, Mapping[str, Any]] = {}
+    for src in raw_sources or []:
+        if not isinstance(src, Mapping):
+            continue
+        sid = str(src.get("id") or "").strip()
+        url = str(src.get("url") or "").strip()
+        if sid:
+            by_id[sid] = src
+        if url:
+            by_url[url] = src
+    result: list[dict[str, Any]] = []
+    for src in normalized:
+        entry = dict(src)
+        match = by_id.get(str(entry.get("id") or "").strip()) or by_url.get(
+            str(entry.get("url") or "").strip()
+        )
+        if match:
+            for key in _SOURCE_META_KEYS:
+                if key in match:
+                    entry[key] = match[key]
+        result.append(entry)
+    return result
+
+
+def normalize_draft_document(
+    subject_raw: Mapping[str, Any] | None,
+    topics_raw: list[Mapping[str, Any]] | None,
+    sources_raw: list[Mapping[str, Any]] | None,
+    *,
+    previous_sources: list[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Normalize a full draft while retaining source read/provenance metadata."""
+    subject, topics, sources = normalize_onboarding_draft(subject_raw, topics_raw, sources_raw)
+    combined_raw = list(previous_sources or []) + list(sources_raw or [])
+    sources = _copy_meta(combined_raw, sources)
+    return {"subject": subject, "topics": topics, "sources": sources}
+
+
+def _normalize_topic(raw: Mapping[str, Any], idx: int, subject_id: str) -> dict[str, Any]:
+    t_pos = raw.get("order_index")
+    if t_pos is None:
+        t_pos = raw.get("position")
+    title = str(raw.get("title") or "").strip()
+    topic_id = str(raw.get("id") or "").strip()
+    if not topic_id and title:
+        prefix = f"{subject_id}." if subject_id else ""
+        topic_id = f"{prefix}{slugify(title, f'topic-{idx + 1}')}"
+    subtopics: list[dict[str, Any]] = []
+    for s_idx, sub in enumerate(raw.get("subtopics") or []):
+        if not isinstance(sub, Mapping):
+            continue
+        s_pos = sub.get("order_index")
+        if s_pos is None:
+            s_pos = sub.get("position")
+        sub_title = str(sub.get("title") or "").strip()
+        sub_id = str(sub.get("id") or "").strip()
+        if not sub_id and sub_title:
+            sub_id = f"{topic_id or 'topic'}.{slugify(sub_title, f'sub-{s_idx + 1}')}"
+        subtopics.append(
+            {
+                "id": sub_id,
+                "title": sub_title,
+                "description": str(sub.get("description") or "").strip(),
+                "order_index": int(s_pos) if isinstance(s_pos, int) else s_idx,
+                "tier": str(sub.get("tier") or "core").strip() or "core",
+                "outcomes": _normalize_outcomes(sub.get("outcomes")),
+                "source_ids": [
+                    str(x).strip() for x in (sub.get("source_ids") or []) if str(x).strip()
+                ],
+                "prerequisites": [
+                    str(x).strip() for x in (sub.get("prerequisites") or []) if str(x).strip()
+                ],
+                **({"archived": bool(sub.get("archived"))} if "archived" in sub else {}),
+            }
+        )
+    return {
+        "id": topic_id,
+        "title": title,
+        "description": str(raw.get("description") or "").strip(),
+        "order_index": int(t_pos) if isinstance(t_pos, int) else idx,
+        "subtopics": subtopics,
+    }
+
+
+def _canonicalize_doc(
+    doc: dict[str, Any],
+    *,
+    previous_sources: list[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    subject_raw = dict(doc.get("subject") or {})
+    subject, _, _ = normalize_onboarding_draft(subject_raw, [], [])
+    # Preserve an intentionally blank id while drafting; title-derived ids are generated at submit.
+    subject["id"] = str(subject_raw.get("id") or "").strip()
+    if not subject["id"]:
+        # Normalize kept title-derived fallback only if the caller supplied an id/title pair.
+        pass
+    topics = [
+        _normalize_topic(topic, idx, subject["id"])
+        for idx, topic in enumerate(doc.get("topics") or [])
+        if isinstance(topic, Mapping)
+    ]
+    sources_raw = [src for src in (doc.get("sources") or []) if isinstance(src, Mapping)]
+    normalized_sources = [
+        _normalize_source_dict(src, idx) for idx, src in enumerate(sources_raw)
+    ]
+    sources = _copy_meta(list(previous_sources or []) + sources_raw, normalized_sources)
+    return {"subject": subject, "topics": topics, "sources": sources}
+
+
+def _merge_draft_sources(
+    existing: list[dict[str, Any]],
+    incoming: list[Mapping[str, Any]],
+    *,
+    read_sources: list[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    result = [dict(src) for src in existing]
+    by_id = {str(src.get("id") or ""): idx for idx, src in enumerate(result) if src.get("id")}
+    by_url = {str(src.get("url") or ""): idx for idx, src in enumerate(result) if src.get("url")}
+    for idx, raw in enumerate(incoming):
+        if not isinstance(raw, Mapping):
+            continue
+        norm = _normalize_source_dict(dict(raw), len(result) + idx)
+        sid = str(norm.get("id") or "").strip()
+        url = str(norm.get("url") or "").strip()
+        existing_idx = by_id.get(sid) if sid else None
+        if existing_idx is None and url:
+            existing_idx = by_url.get(url)
+        meta = {key: raw[key] for key in _SOURCE_META_KEYS if key in raw}
+        if existing_idx is not None:
+            merged = {**result[existing_idx], **norm, **meta}
+            if "read" not in meta:
+                merged["read"] = bool(result[existing_idx].get("read")) or bool(norm.get("read"))
+            merged["id"] = result[existing_idx].get("id") or sid
+            result[existing_idx] = merged
+        else:
+            entry = {**norm, **meta}
+            result.append(entry)
+            if entry.get("id"):
+                by_id[str(entry["id"])] = len(result) - 1
+            if entry.get("url"):
+                by_url[str(entry["url"])] = len(result) - 1
+    if read_sources is not None:
+        read_by_id, read_by_url = _read_provenance_maps(read_sources)
+        for src in result:
+            sid = str(src.get("id") or "").strip()
+            url = str(src.get("url") or "").strip()
+            src["read"] = bool(
+                (sid and sid in read_by_id) or (url and url in read_by_url)
+            )
+    return result
+
+
+def _proposal_keys(
+    section: str,
+    value: Any,
+    *,
+    field_key: str = "",
+    topic_id: str | None = None,
+    target_id: str | None = None,
+) -> set[str]:
+    section = section.lower()
+    if section == "goal":
+        return {"subject.goal"}
+    if section == "milestones":
+        return {"subject.milestones"}
+    if section == "cadence":
+        return {"subject.cadence"}
+    if section == "subject":
+        if isinstance(value, Mapping):
+            keys = {
+                f"subject.{field}"
+                for field in ("id", "title", "description", "order_index")
+                if field in value
+            }
+            return keys or {"subject"}
+        return {"subject"}
+    if section == "sources":
+        ids: set[str] = set()
+        if isinstance(value, Mapping):
+            if value.get("id"):
+                ids.add(str(value["id"]))
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, Mapping) and item.get("id"):
+                    ids.add(str(item["id"]))
+        keys = {f"sources.{sid}" for sid in ids}
+        return keys or {"sources"}
+    if section == "topic":
+        topic_ids = set()
+        subtopic_ids: set[str] = set()
+        items: list[Any] = []
+        if isinstance(value, Mapping):
+            items = value.get("topics") if isinstance(value.get("topics"), list) else [value]
+        elif isinstance(value, list):
+            items = value
+        for item in items:
+            if isinstance(item, Mapping):
+                if item.get("id"):
+                    topic_ids.add(str(item["id"]))
+                for sub in item.get("subtopics") or []:
+                    if isinstance(sub, Mapping) and sub.get("id"):
+                        subtopic_ids.add(str(sub["id"]))
+        if target_id:
+            topic_ids.add(str(target_id))
+        keys = {f"topics.{tid}" for tid in topic_ids}
+        keys.update(f"subtopics.{sid}" for sid in subtopic_ids)
+        return keys or {"topics"}
+    if section == "subtopic":
+        ids = set()
+        if target_id:
+            ids.add(str(target_id))
+        if isinstance(value, Mapping) and value.get("id"):
+            ids.add(str(value["id"]))
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, Mapping) and item.get("id"):
+                    ids.add(str(item["id"]))
+        keys = {f"subtopics.{tid}" for tid in ids}
+        if topic_id:
+            keys.add(f"topics.{topic_id}")
+        return keys or {"subtopics"}
+    if field_key:
+        return {field_key}
+    return {section}
+
+
+def _keys_overlap(a: set[str], b: set[str]) -> bool:
+    for left in a:
+        for right in b:
+            if left == right:
+                return True
+            if left.startswith(f"{right}.") or right.startswith(f"{left}."):
+                return True
+    return False
+
+
+def _snapshot_for_keys(doc: dict[str, Any], keys: set[str]) -> dict[str, Any]:
+    subject = doc.get("subject") or {}
+    snapshot: dict[str, Any] = {}
+    for key in sorted(keys):
+        if key == "subject.goal":
+            snapshot[key] = subject.get("goal")
+        elif key == "subject.milestones":
+            snapshot[key] = subject.get("milestones")
+        elif key == "subject.cadence":
+            snapshot[key] = subject.get("cadence")
+        elif key.startswith("subject."):
+            field = key.split(".", 1)[1]
+            snapshot[key] = subject.get(field)
+        elif key == "subject":
+            snapshot[key] = subject
+        elif key == "sources":
+            snapshot[key] = doc.get("sources")
+        elif key.startswith("sources."):
+            sid = key.split(".", 1)[1]
+            snapshot[key] = next(
+                (src for src in doc.get("sources") or [] if str(src.get("id")) == sid),
+                None,
+            )
+        elif key == "topics":
+            snapshot[key] = doc.get("topics")
+        elif key.startswith("topics."):
+            tid = key.split(".", 1)[1]
+            topic = next(
+                (t for t in doc.get("topics") or [] if str(t.get("id")) == tid),
+                None,
+            )
+            snapshot[key] = topic if isinstance(topic, dict) else None
+        elif key == "subtopics":
+            snapshot[key] = [
+                sub
+                for topic in doc.get("topics") or []
+                for sub in topic.get("subtopics") or []
+            ]
+        elif key.startswith("subtopics."):
+            sid = key.split(".", 1)[1]
+            found = None
+            for topic in doc.get("topics") or []:
+                for sub in topic.get("subtopics") or []:
+                    if str(sub.get("id")) == sid:
+                        found = sub
+                        break
+                if found is not None:
+                    break
+            snapshot[key] = found
+        else:
+            snapshot[key] = None
+    return snapshot
+
+
+def _diff_draft_keys(old: dict[str, Any], new: dict[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    old_subject = old.get("subject") or {}
+    new_subject = new.get("subject") or {}
+    for field in ("id", "title", "description", "order_index"):
+        if old_subject.get(field) != new_subject.get(field):
+            keys.add(f"subject.{field}")
+    for field in ("goal", "cadence", "milestones"):
+        if _canonical_json(old_subject.get(field)) != _canonical_json(new_subject.get(field)):
+            keys.add(f"subject.{field}")
+
+    old_sources = {str(s.get("id") or ""): s for s in old.get("sources") or []}
+    new_sources = {str(s.get("id") or ""): s for s in new.get("sources") or []}
+    for sid in old_sources.keys() | new_sources.keys():
+        if _canonical_json(old_sources.get(sid)) != _canonical_json(new_sources.get(sid)):
+            keys.add(f"sources.{sid}" if sid else "sources")
+    if [str(s.get("id") or "") for s in old.get("sources") or []] != [
+        str(s.get("id") or "") for s in new.get("sources") or []
+    ]:
+        keys.add("sources")
+
+    old_topics = {str(t.get("id") or ""): t for t in old.get("topics") or []}
+    new_topics = {str(t.get("id") or ""): t for t in new.get("topics") or []}
+    for tid in old_topics.keys() | new_topics.keys():
+        old_topic = old_topics.get(tid) or {}
+        new_topic = new_topics.get(tid) or {}
+        old_meta = {k: v for k, v in old_topic.items() if k != "subtopics"}
+        new_meta = {k: v for k, v in new_topic.items() if k != "subtopics"}
+        if _canonical_json(old_meta) != _canonical_json(new_meta):
+            keys.add(f"topics.{tid}" if tid else "topics")
+        old_subs = {
+            str(s.get("id") or ""): s for s in old_topic.get("subtopics") or []
+        }
+        new_subs = {
+            str(s.get("id") or ""): s for s in new_topic.get("subtopics") or []
+        }
+        for sid in old_subs.keys() | new_subs.keys():
+            if _canonical_json(old_subs.get(sid)) != _canonical_json(new_subs.get(sid)):
+                keys.add(f"subtopics.{sid}" if sid else "subtopics")
+                if sid and (sid not in old_subs or sid not in new_subs):
+                    keys.add(f"topics.{tid}" if tid else "topics")
+        if [str(s.get("id") or "") for s in old_topic.get("subtopics") or []] != [
+            str(s.get("id") or "") for s in new_topic.get("subtopics") or []
+        ]:
+            keys.add(f"topics.{tid}" if tid else "topics")
+    if [str(t.get("id") or "") for t in old.get("topics") or []] != [
+        str(t.get("id") or "") for t in new.get("topics") or []
+    ]:
+        keys.add("topics")
+    return keys
+
+
+def apply_section_value(
+    doc: dict[str, Any],
+    section: str,
+    value: Any,
+    *,
+    topic_id: str | None = None,
+    target_id: str | None = None,
+) -> tuple[dict[str, Any], set[str]]:
+    """Apply one structured section value to a draft document."""
+    previous_sources = doc.get("sources") or []
+    updated = {
+        "subject": json.loads(json.dumps(doc.get("subject") or {})),
+        "topics": json.loads(json.dumps(doc.get("topics") or [])),
+        "sources": [dict(src) for src in previous_sources if isinstance(src, Mapping)],
+    }
+    section = section.lower()
+    subject = updated["subject"]
+
+    if section == "goal":
+        if isinstance(value, str):
+            patch: dict[str, Any] = {"purpose": value.strip()}
+        elif isinstance(value, Mapping):
+            patch = dict(value)
+            if "purpose" not in patch and "summary" in patch:
+                patch["purpose"] = patch.pop("summary")
+        else:
+            patch = {}
+        current_goal = dict(subject.get("goal") or {})
+        normalized = _normalize_goal(patch)
+        allowed = {
+            "purpose",
+            "urgency",
+            "target_depth",
+            "target_date",
+            "coaching_profile",
+            "legacy_default_target",
+        }
+        merged_goal = {**current_goal, **{k: v for k, v in normalized.items() if k in allowed}}
+        subject["goal"] = _normalize_goal(merged_goal)
+        if not subject["goal"].get("purpose") and isinstance(value, str):
+            subject["goal"]["purpose"] = value.strip()
+    elif section == "cadence":
+        if isinstance(value, str):
+            patch = {"frequency": value.strip()}
+        elif isinstance(value, Mapping):
+            patch = dict(value)
+        else:
+            patch = {}
+        current_cadence = dict(subject.get("cadence") or {})
+        normalized = _normalize_cadence(patch)
+        subject["cadence"] = {**current_cadence, **normalized}
+    elif section == "milestones":
+        raw_milestones = value
+        if isinstance(value, Mapping) and "milestones" in value:
+            raw_milestones = value.get("milestones")
+        subject["milestones"] = _normalize_milestones(raw_milestones)
+    elif section == "subject":
+        if isinstance(value, str):
+            subject["title"] = value.strip()
+        elif isinstance(value, Mapping):
+            for field in ("id", "title", "description"):
+                if field in value and value[field] is not None:
+                    subject[field] = str(value[field]).strip()
+            if "order_index" in value and isinstance(value["order_index"], int):
+                subject["order_index"] = value["order_index"]
+            if "goal" in value:
+                updated, _ = apply_section_value(updated, "goal", value["goal"])
+                subject = updated["subject"]
+            if "cadence" in value:
+                updated, _ = apply_section_value(updated, "cadence", value["cadence"])
+                subject = updated["subject"]
+            if "milestones" in value:
+                updated, _ = apply_section_value(updated, "milestones", value["milestones"])
+                subject = updated["subject"]
+    elif section == "sources":
+        incoming = value if isinstance(value, list) else [value]
+        updated["sources"] = _merge_draft_sources(
+            updated["sources"], [item for item in incoming if isinstance(item, Mapping)]
+        )
+    elif section in {"topic", "curriculum"}:
+        incoming_topics = value if isinstance(value, list) else [value]
+        if isinstance(value, Mapping) and isinstance(value.get("topics"), list):
+            incoming_topics = value["topics"]
+        if len(incoming_topics) > 1:
+            raise ApiProblem(
+                400,
+                "CURRICULUM_PROPOSAL_TOO_LARGE",
+                "Curriculum proposals must add or update one Topic at a time.",
+            )
+        for raw_topic in incoming_topics:
+            if not isinstance(raw_topic, Mapping):
+                continue
+            raw_copy = dict(raw_topic)
+            raw_copy.pop("topic_id", None)
+            topic_id_value = str(raw_copy.get("id") or target_id or "").strip()
+            existing_idx = next(
+                (
+                    idx
+                    for idx, topic in enumerate(updated["topics"])
+                    if str(topic.get("id")) == topic_id_value and topic_id_value
+                ),
+                None,
+            )
+            if existing_idx is not None:
+                existing = updated["topics"][existing_idx]
+                merged_raw = {**existing, **raw_copy}
+                if "subtopics" in raw_copy:
+                    proposed_subs = list(raw_copy["subtopics"] or [])
+                    proposed_ids = {
+                        str(sub.get("id") or "").strip()
+                        for sub in proposed_subs
+                        if isinstance(sub, Mapping)
+                    }
+                    # Keep archived historical subtopics separate from active proposals.
+                    for archived_sub in existing.get("subtopics") or []:
+                        if (
+                            isinstance(archived_sub, Mapping)
+                            and archived_sub.get("archived")
+                            and str(archived_sub.get("id") or "").strip() not in proposed_ids
+                        ):
+                            proposed_subs.append(dict(archived_sub))
+                    merged_raw["subtopics"] = proposed_subs
+                else:
+                    merged_raw["subtopics"] = existing.get("subtopics") or []
+                if "order_index" not in raw_copy:
+                    merged_raw["order_index"] = existing.get("order_index", existing_idx)
+                updated["topics"][existing_idx] = _normalize_topic(
+                    merged_raw, existing_idx, str(subject.get("id") or "")
+                )
+            else:
+                if "order_index" not in raw_copy:
+                    raw_copy["order_index"] = len(updated["topics"])
+                updated["topics"].append(
+                    _normalize_topic(raw_copy, len(updated["topics"]), str(subject.get("id") or ""))
+                )
+        updated["topics"].sort(key=lambda t: (t.get("order_index", 0), str(t.get("id") or "")))
+    elif section == "subtopic":
+        incoming_subs = value if isinstance(value, list) else [value]
+        if len(incoming_subs) > 1:
+            raise ApiProblem(
+                400,
+                "CURRICULUM_PROPOSAL_TOO_LARGE",
+                "Curriculum proposals must add or update one Subtopic at a time.",
+            )
+        for raw_sub in incoming_subs:
+            if not isinstance(raw_sub, Mapping):
+                continue
+            raw_copy = dict(raw_sub)
+            sid = str(raw_copy.get("id") or target_id or "").strip()
+            tid = str(
+                topic_id
+                or raw_copy.pop("topic_id", None)
+                or ""
+            ).strip()
+            topics = updated["topics"]
+            target_topic_idx: int | None = None
+            if tid:
+                target_topic_idx = next(
+                    (idx for idx, topic in enumerate(topics) if str(topic.get("id")) == tid),
+                    None,
+                )
+            if target_topic_idx is None and sid:
+                target_topic_idx = next(
+                    (
+                        idx
+                        for idx, topic in enumerate(topics)
+                        if any(str(sub.get("id")) == sid for sub in topic.get("subtopics") or [])
+                    ),
+                    None,
+                )
+            if target_topic_idx is None and sid and "." in sid:
+                parent = sid.rsplit(".", 1)[0]
+                tid = tid or parent
+                target_topic_idx = next(
+                    (idx for idx, topic in enumerate(topics) if str(topic.get("id")) == parent),
+                    None,
+                )
+            if target_topic_idx is None:
+                topic_title = str(raw_copy.pop("topic_title", "") or "").strip() or tid.split(".")[-1].replace("-", " ").title() or "Curriculum"
+                new_topic_id = tid or (
+                    f"{subject.get('id')}.{slugify(topic_title, 'curriculum')}"
+                    if subject.get("id")
+                    else slugify(topic_title, "curriculum")
+                )
+                topics.append(
+                    {
+                        "id": new_topic_id,
+                        "title": topic_title,
+                        "description": "",
+                        "order_index": len(topics),
+                        "subtopics": [],
+                    }
+                )
+                target_topic_idx = len(topics) - 1
+                tid = new_topic_id
+            else:
+                tid = str(topics[target_topic_idx].get("id") or tid)
+            topic = topics[target_topic_idx]
+            subs = list(topic.get("subtopics") or [])
+            existing_sub_idx = next(
+                (idx for idx, sub in enumerate(subs) if sid and str(sub.get("id")) == sid),
+                None,
+            )
+            if existing_sub_idx is not None:
+                merged_sub = {**subs[existing_sub_idx], **raw_copy}
+                if "order_index" not in raw_copy:
+                    merged_sub["order_index"] = subs[existing_sub_idx].get(
+                        "order_index", existing_sub_idx
+                    )
+                subs[existing_sub_idx] = _normalize_topic(
+                    {"id": tid, "subtopics": [merged_sub]}, 0, str(subject.get("id") or "")
+                )["subtopics"][0]
+            else:
+                if "order_index" not in raw_copy:
+                    raw_copy["order_index"] = len(subs)
+                subs.append(
+                    _normalize_topic(
+                        {"id": tid, "subtopics": [raw_copy]}, 0, str(subject.get("id") or "")
+                    )["subtopics"][0]
+                )
+            topic["subtopics"] = subs
+    elif section == "title":
+        subject["title"] = str(value or "").strip()
+    elif section == "description":
+        subject["description"] = str(value or "").strip()
+    elif section == "id":
+        subject["id"] = str(value or "").strip()
+
+    canonical = _canonicalize_doc(updated, previous_sources=previous_sources)
+    changed = _diff_draft_keys(doc, canonical)
+    return canonical, changed
+
+
+def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
+    source_ids = load_json(row["source_ids_json"], [])
+    if not isinstance(source_ids, list):
+        source_ids = []
+    return {
+        "id": row["id"],
+        "draft_id": row["draft_id"],
+        "base_revision": row["base_revision"],
+        "section": row["section"],
+        "field_key": row["field_key"],
+        "topic_id": row["topic_id"],
+        "value": load_json(row["value_json"], None),
+        "summary": row["summary"],
+        "rationale": row["rationale"],
+        "source_ids": source_ids,
+        "status": row["status"],
+        "stale_reason": row["stale_reason"],
+        "needs_review": bool(row["needs_review"]),
+        "review_reason": row["review_reason"],
+        "user_value": load_json(row["user_value_json"], None)
+        if row["user_value_json"]
+        else None,
+        "accepted_value": load_json(row["accepted_value_json"], None)
+        if row["accepted_value_json"]
+        else None,
+        "created_at": row["created_at"],
+        "resolved_at": row["resolved_at"],
+    }
+
+
+def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
+    metadata = load_json(row["metadata_json"], {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    return {
+        "id": row["id"],
+        "draft_id": row["draft_id"],
+        "role": row["role"],
+        "content": row["content"],
+        "metadata": metadata,
+        "position": row["position"],
+        "created_at": row["created_at"],
+    }
+
+
+def _fetch_draft_row(con: sqlite3.Connection, draft_id: str) -> sqlite3.Row | None:
+    return con.execute("SELECT * FROM subject_drafts WHERE id = ?", (draft_id,)).fetchone()
+
+
+def _load_draft_document(row: sqlite3.Row) -> dict[str, Any]:
+    doc = load_json(row["draft_json"], None)
+    if not isinstance(doc, dict):
+        return empty_draft_document()
+    if "subject" not in doc or "topics" not in doc or "sources" not in doc:
+        return normalize_draft_document(
+            doc.get("subject") if isinstance(doc.get("subject"), Mapping) else {},
+            doc.get("topics") if isinstance(doc.get("topics"), list) else [],
+            doc.get("sources") if isinstance(doc.get("sources"), list) else [],
+        )
+    return doc
+
+
+def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
+    """Load a complete persisted draft state, or None when absent."""
+    with closing(connect_db(db_path)) as con:
+        row = _fetch_draft_row(con, draft_id)
+        if row is None:
+            return None
+        doc = _load_draft_document(row)
+        research = load_json(row["research_json"], {})
+        if not isinstance(research, dict):
+            research = {}
+        proposals = [
+            _row_to_proposal(r)
+            for r in con.execute(
+                "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+                (draft_id,),
+            ).fetchall()
+        ]
+        messages = [
+            _row_to_message(r)
+            for r in con.execute(
+                "SELECT * FROM subject_draft_messages WHERE draft_id = ? ORDER BY position ASC",
+                (draft_id,),
+            ).fetchall()
+        ]
+        handoff = load_json(row["handoff_json"], None) if row["handoff_json"] else None
+    pending = [p for p in proposals if p["status"] == "pending"]
+    read_sources = list(research.get("read_sources") or [])
+    search_errors = list(research.get("search_errors") or [])
+    grounding_ready = bool(research.get("grounding_ready"))
+    search_primary_ok = bool(research.get("search_primary_ok"))
+    edit_meta = research.get("edit") if isinstance(research.get("edit"), Mapping) else None
+    is_edit = bool(edit_meta) or row["status"] in {"editing", "applied"}
+    state: dict[str, Any] = {
+        "id": row["id"],
+        "draft_id": row["id"],
+        "thread_id": row["thread_id"],
+        "status": row["status"],
+        "revision": int(row["revision"]),
+        "draft": doc,
+        "subject": doc["subject"],
+        "topics": doc["topics"],
+        "sources": doc["sources"],
+        "proposals": proposals,
+        "pending_proposals": pending,
+        "latest_proposal": pending[-1] if pending else None,
+        "messages": messages,
+        "conversation": messages,
+        "research": research,
+        "grounding_ready": grounding_ready,
+        "search_primary_ok": search_primary_ok,
+        "read_sources": read_sources,
+        "search_sources": list(research.get("search_sources") or []),
+        "search_errors": search_errors,
+        "provider_id": row["provider_id"],
+        "model_id": row["model_id"],
+        "created_subject_id": row["created_subject_id"],
+        "handoff": handoff,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "created_subject_at": row["created_subject_at"],
+    }
+    if is_edit:
+        from app.features.subject_authoring.edits import load_edit_state_projection
+
+        state.update(
+            load_edit_state_projection(
+                db_path,
+                draft_id=row["id"],
+                status=row["status"],
+                doc=doc,
+                edit_meta=edit_meta or {},
+                created_subject_id=row["created_subject_id"],
+            )
+        )
+    else:
+        state.update(
+            {
+                "mode": "create",
+                "edit_id": None,
+                "subject_id": None,
+                "base_draft": None,
+                "base_fingerprint": None,
+                "diff": None,
+                "has_changes": False,
+                "can_apply": False,
+            }
+        )
+    return state
+
+
+def list_draft_states(
+    db_path: Path,
+    *,
+    status: str | None = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    with closing(connect_db(db_path)) as con:
+        if status:
+            rows = con.execute(
+                "SELECT id FROM subject_drafts WHERE status = ? ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+                (status, max(1, min(limit, 100))),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT id FROM subject_drafts ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+    states: list[dict[str, Any]] = []
+    for row in rows:
+        state = load_draft_state(db_path, row["id"])
+        if state is not None:
+            states.append(state)
+    return states
+
+
+def create_draft(
+    db_path: Path,
+    *,
+    prompt: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    goal: Any = None,
+    milestones: Any = None,
+    cadence: Any = None,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+    local_paths: Sequence[str] | None = None,
+    use_web_search: bool | None = None,
+) -> dict[str, Any]:
+    """Create and persist a fresh Subject Draft separate from Subject records."""
+    draft_id = f"draft-{uuid.uuid4().hex[:12]}"
+    ts = utc_now_iso()
+    doc = empty_draft_document()
+    if title:
+        doc, _ = apply_section_value(doc, "subject", {"title": title})
+    if description:
+        doc, _ = apply_section_value(doc, "subject", {"description": description})
+    if goal not in (None, ""):
+        doc, _ = apply_section_value(doc, "goal", goal)
+    if milestones not in (None, "", []):
+        doc, _ = apply_section_value(doc, "milestones", milestones)
+    if cadence not in (None, ""):
+        doc, _ = apply_section_value(doc, "cadence", cadence)
+    research: dict[str, Any] = {
+        "grounding_ready": False,
+        "read_sources": [],
+        "search_sources": [],
+        "search_errors": [],
+        "search_primary_ok": False,
+        "local_paths": list(local_paths or []),
+        "use_web_search": True if use_web_search is None else bool(use_web_search),
+        "query": None,
+        "scope_signature": None,
+    }
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO subject_drafts (
+                    id, thread_id, status, revision, draft_json, research_json,
+                    handoff_json, created_subject_id, provider_id, model_id,
+                    created_at, updated_at, created_subject_at
+                ) VALUES (?, ?, 'draft', 1, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    draft_id,
+                    draft_id,
+                    dump_json(doc),
+                    dump_json(research),
+                    provider_id,
+                    model_id,
+                    ts,
+                    ts,
+                ),
+            )
+            if prompt and prompt.strip():
+                _append_message_tx(
+                    con,
+                    draft_id,
+                    "user",
+                    prompt.strip(),
+                    {"source": "initial_prompt"},
+                    ts,
+                )
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    return state
+
+
+def _append_message_tx(
+    con: sqlite3.Connection,
+    draft_id: str,
+    role: str,
+    content: str,
+    metadata: dict[str, Any] | None,
+    ts: str,
+) -> dict[str, Any]:
+    row = con.execute(
+        "SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM subject_draft_messages WHERE draft_id = ?",
+        (draft_id,),
+    ).fetchone()
+    pos = int(row["pos"])
+    msg_id = f"msg-{uuid.uuid4().hex[:12]}"
+    con.execute(
+        """
+        INSERT INTO subject_draft_messages (
+            id, draft_id, role, content, metadata_json, position, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (msg_id, draft_id, role, content, dump_json(metadata or {}), pos, ts),
+    )
+    return {
+        "id": msg_id,
+        "draft_id": draft_id,
+        "role": role,
+        "content": content,
+        "metadata": metadata or {},
+        "position": pos,
+        "created_at": ts,
+    }
+
+
+def append_draft_message(
+    db_path: Path,
+    draft_id: str,
+    role: str,
+    content: str,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            if _fetch_draft_row(con, draft_id) is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            return _append_message_tx(con, draft_id, role, content, metadata, ts)
+
+
+def _mark_overlapping_pending(
+    con: sqlite3.Connection,
+    draft_id: str,
+    changed_keys: set[str],
+    ts: str,
+    *,
+    reason: str,
+    exclude_id: str | None = None,
+) -> None:
+    rows = con.execute(
+        "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending'",
+        (draft_id,),
+    ).fetchall()
+    for row in rows:
+        if exclude_id and row["id"] == exclude_id:
+            continue
+        proposal = _row_to_proposal(row)
+        keys = _proposal_keys(
+            proposal["section"],
+            proposal["value"],
+            field_key=proposal["field_key"],
+            topic_id=proposal["topic_id"],
+        )
+        if _keys_overlap(keys, changed_keys):
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET status = 'stale', stale_reason = ?, resolved_at = ?
+                WHERE id = ?
+                """,
+                (reason, ts, row["id"]),
+            )
+
+
+def _mark_dependents_for_review(
+    con: sqlite3.Connection,
+    draft_id: str,
+    changed_keys: set[str],
+    ts: str,
+) -> None:
+    if not any(key in _SCOPE_KEYS for key in changed_keys):
+        return
+    reason = "Subject goal or scope changed; review this accepted choice again."
+    rows = con.execute(
+        """
+        SELECT * FROM subject_draft_proposals
+        WHERE draft_id = ? AND status IN ('accepted', 'pending')
+        """,
+        (draft_id,),
+    ).fetchall()
+    for row in rows:
+        if row["section"] not in _DEPENDENT_SECTIONS:
+            continue
+        if row["status"] == "pending":
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET status = 'stale', stale_reason = ?, resolved_at = ?,
+                    needs_review = 1, review_reason = ?
+                WHERE id = ?
+                """,
+                (
+                    "Subject goal or scope changed; regenerate this dependent proposal against the latest scope.",
+                    ts,
+                    reason,
+                    row["id"],
+                ),
+            )
+        else:
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET needs_review = 1, review_reason = ?
+                WHERE id = ?
+                """,
+                (reason, row["id"]),
+            )
+
+
+def apply_draft_patch(
+    db_path: Path,
+    draft_id: str,
+    *,
+    expected_revision: int | None = None,
+    draft: Mapping[str, Any] | None = None,
+    subject: Mapping[str, Any] | None = None,
+    topics: list[Mapping[str, Any]] | None = None,
+    sources: list[Mapping[str, Any]] | None = None,
+    section: str | None = None,
+    value: Any = None,
+) -> dict[str, Any]:
+    """Apply learner edits directly to the draft; overlapping proposals become stale."""
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+            current_revision = int(row["revision"])
+            if expected_revision is not None and expected_revision != current_revision:
+                raise ApiProblem(
+                    409,
+                    "DRAFT_REVISION_CONFLICT",
+                    f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before applying edits.",
+                )
+            old_doc = _load_draft_document(row)
+            new_doc = json.loads(json.dumps(old_doc))
+            if draft is not None:
+                new_doc = normalize_draft_document(
+                    draft.get("subject") if isinstance(draft.get("subject"), Mapping) else {},
+                    draft.get("topics") if isinstance(draft.get("topics"), list) else [],
+                    draft.get("sources") if isinstance(draft.get("sources"), list) else [],
+                    previous_sources=old_doc.get("sources") or [],
+                )
+            else:
+                if subject is not None:
+                    new_doc, _ = apply_section_value(new_doc, "subject", subject)
+                if topics is not None:
+                    new_doc["topics"] = [
+                        _normalize_topic(topic, idx, str(new_doc["subject"].get("id") or ""))
+                        for idx, topic in enumerate(topics)
+                        if isinstance(topic, Mapping)
+                    ]
+                if sources is not None:
+                    normalized_sources = [
+                        _normalize_source_dict(src, idx)
+                        for idx, src in enumerate(sources)
+                        if isinstance(src, Mapping)
+                    ]
+                    new_doc["sources"] = _copy_meta(
+                        list(old_doc.get("sources") or []) + list(sources),
+                        normalized_sources,
+                    )
+                if section:
+                    new_doc, _ = apply_section_value(
+                        new_doc,
+                        section,
+                        value,
+                        topic_id=(value.get("topic_id") if isinstance(value, Mapping) else None),
+                    )
+                new_doc = _canonicalize_doc(new_doc, previous_sources=old_doc.get("sources") or [])
+            changed_keys = _diff_draft_keys(old_doc, new_doc)
+            if not changed_keys:
+                state = load_draft_state(db_path, draft_id)
+                assert state is not None
+                return state
+            old_research = load_json(row["research_json"], {})
+            if not isinstance(old_research, dict):
+                old_research = {}
+            updated_research = _research_after_draft_change(old_research, changed_keys)
+            new_revision = current_revision + 1
+            con.execute(
+                """
+                UPDATE subject_drafts
+                SET draft_json = ?, research_json = ?, revision = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (dump_json(new_doc), dump_json(updated_research), new_revision, ts, draft_id),
+            )
+            _mark_overlapping_pending(
+                con,
+                draft_id,
+                changed_keys,
+                ts,
+                reason="Draft was edited while this proposal was pending; review the latest draft or regenerate.",
+            )
+            _mark_dependents_for_review(con, draft_id, changed_keys, ts)
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    return state
+
+
+def apply_research_result(
+    db_path: Path,
+    draft_id: str,
+    result: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Persist grounding research, merge sources, and preserve user edits."""
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            old_doc = _load_draft_document(row)
+            old_research = load_json(row["research_json"], {})
+            if not isinstance(old_research, dict):
+                old_research = {}
+            new_doc = json.loads(json.dumps(old_doc))
+            discovered = list(result.get("search_sources") or [])
+            new_read_sources = list(result.get("read_sources") or [])
+            old_read_sources = list(old_research.get("read_sources") or [])
+            old_sig = old_research.get("scope_signature")
+            result_sig = result.get("scope_signature")
+            same_scope_as_old = old_sig is not None and old_sig == result_sig
+            result_search_ok = bool(result.get("search_primary_ok"))
+            old_search_ok = bool(old_research.get("search_primary_ok"))
+            old_grounding_ready = bool(old_research.get("grounding_ready"))
+            result_grounding_ready = bool(result.get("grounding_ready"))
+
+            # Preserve previously successful keyed-search evidence for the same
+            # scope when a refresh fails (or only finds local/registered reads).
+            preserve_old_keyed = (
+                not result_search_ok
+                and same_scope_as_old
+                and old_search_ok
+                and (old_grounding_ready or bool(old_read_sources))
+            )
+            if result_grounding_ready and not preserve_old_keyed:
+                merged_read_sources = dedupe_read_sources(new_read_sources)
+            elif new_read_sources:
+                # Merge failed/partial refreshes with earlier read provenance.
+                merged_read_sources = dedupe_read_sources(
+                    [*old_read_sources, *new_read_sources]
+                )
+            else:
+                # A failed refresh must not erase earlier read provenance.
+                merged_read_sources = dedupe_read_sources(old_read_sources)
+
+            effective_search_ok = result_search_ok or (
+                preserve_old_keyed and bool(merged_read_sources)
+            )
+            if result_grounding_ready:
+                effective_grounded = True
+            elif new_read_sources and same_scope_as_old and old_grounding_ready:
+                effective_grounded = True
+            elif (
+                not new_read_sources
+                and old_grounding_ready
+                and same_scope_as_old
+                and bool(merged_read_sources)
+            ):
+                effective_grounded = True
+            elif preserve_old_keyed and old_grounding_ready and bool(merged_read_sources):
+                effective_grounded = True
+            else:
+                effective_grounded = False
+
+            new_doc["sources"] = _merge_draft_sources(
+                new_doc.get("sources") or [],
+                discovered,
+                read_sources=merged_read_sources,
+            )
+            new_doc = _canonicalize_doc(
+                new_doc, previous_sources=old_doc.get("sources") or []
+            )
+            new_doc["sources"] = _merge_draft_sources(
+                new_doc.get("sources") or [], [], read_sources=merged_read_sources
+            )
+            changed_keys = _diff_draft_keys(old_doc, new_doc)
+            research_payload = {
+                **old_research,
+                **dict(result),
+                "read_sources": merged_read_sources,
+                "search_sources": new_doc["sources"],
+                "search_errors": list(result.get("search_errors") or []),
+                "search_primary_ok": bool(effective_search_ok),
+                "grounding_ready": bool(effective_grounded),
+                "fetched_at": ts,
+            }
+            new_revision = int(row["revision"]) + (1 if changed_keys else 0)
+            con.execute(
+                """
+                UPDATE subject_drafts
+                SET draft_json = ?, research_json = ?, revision = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (dump_json(new_doc), dump_json(research_payload), new_revision, ts, draft_id),
+            )
+            if changed_keys:
+                _mark_overlapping_pending(
+                    con,
+                    draft_id,
+                    {key for key in changed_keys if key == "sources" or key.startswith("sources.")},
+                    ts,
+                    reason="Draft sources were refreshed while this proposal was pending; review or regenerate.",
+                )
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    return state
+
+
+def update_draft_research_metadata(
+    db_path: Path,
+    draft_id: str,
+    patch: Mapping[str, Any],
+) -> None:
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                return
+            research = load_json(row["research_json"], {})
+            if not isinstance(research, dict):
+                research = {}
+            research.update(dict(patch))
+            con.execute(
+                "UPDATE subject_drafts SET research_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(research), ts, draft_id),
+            )
+
+
+def save_assistant_proposal(
+    db_path: Path,
+    draft_id: str,
+    *,
+    message: str,
+    proposal_raw: Mapping[str, Any] | None,
+    base_revision: int,
+    base_doc: dict[str, Any],
+    provider_id: str | None,
+    model_id: str | None,
+    model_metadata: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Persist one assistant turn and its single structured proposal atomically."""
+    ts = utc_now_iso()
+    created_proposal_id: str | None = None
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            current_doc = _load_draft_document(row)
+            current_revision = int(row["revision"])
+            proposal_entry: dict[str, Any] | None = None
+            if proposal_raw:
+                section = str(proposal_raw.get("section") or "subject").lower()
+                value = proposal_raw.get("value")
+                field_key = str(proposal_raw.get("field_key") or "").strip()
+                topic_id = proposal_raw.get("topic_id")
+                target_id = proposal_raw.get("target_id")
+                keys = _proposal_keys(
+                    section,
+                    value,
+                    field_key=field_key,
+                    topic_id=str(topic_id) if topic_id else None,
+                    target_id=str(target_id) if target_id else None,
+                )
+                base_snapshot = _snapshot_for_keys(base_doc, keys)
+                current_snapshot = _snapshot_for_keys(current_doc, keys)
+                if field_key:
+                    pass
+                elif len(keys) == 1:
+                    field_key = next(iter(keys))
+                else:
+                    field_key = ",".join(sorted(keys))
+                status = "pending"
+                stale_reason = None
+                stored_base_revision = base_revision
+                if base_revision != current_revision:
+                    if _canonical_json(base_snapshot) != _canonical_json(current_snapshot):
+                        status = "stale"
+                        stale_reason = (
+                            "Draft changed while this proposal was being generated; "
+                            "review the latest draft or regenerate the proposal."
+                        )
+                    else:
+                        stored_base_revision = current_revision
+                        base_snapshot = current_snapshot
+                proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
+                if status == "pending":
+                    previous = con.execute(
+                        """
+                        SELECT * FROM subject_draft_proposals
+                        WHERE draft_id = ? AND status IN ('pending', 'stale')
+                        """,
+                        (draft_id,),
+                    ).fetchall()
+                    for old_row in previous:
+                        old = _row_to_proposal(old_row)
+                        old_keys = _proposal_keys(
+                            old["section"],
+                            old["value"],
+                            field_key=old["field_key"],
+                            topic_id=old["topic_id"],
+                        )
+                        if _keys_overlap(old_keys, keys):
+                            con.execute(
+                                """
+                                UPDATE subject_draft_proposals
+                                SET status = 'superseded', stale_reason = ?, resolved_at = ?
+                                WHERE id = ?
+                                """,
+                                ("Superseded by a newer proposal.", ts, old["id"]),
+                            )
+                    _mark_overlapping_pending(
+                        con,
+                        draft_id,
+                        keys,
+                        ts,
+                        reason="Superseded by a newer proposal.",
+                        exclude_id=proposal_id,
+                    )
+                source_ids = proposal_raw.get("source_ids") or []
+                con.execute(
+                    """
+                    INSERT INTO subject_draft_proposals (
+                        id, draft_id, base_revision, section, field_key, topic_id,
+                        value_json, base_value_json, summary, rationale, source_ids_json,
+                        status, stale_reason, needs_review, review_reason,
+                        user_value_json, accepted_value_json, created_at, resolved_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, NULL)
+                    """,
+                    (
+                        proposal_id,
+                        draft_id,
+                        stored_base_revision,
+                        section,
+                        field_key,
+                        str(topic_id) if topic_id else None,
+                        dump_json(value),
+                        dump_json(base_snapshot),
+                        str(proposal_raw.get("summary") or ""),
+                        str(proposal_raw.get("rationale") or ""),
+                        dump_json(list(source_ids) if isinstance(source_ids, list) else []),
+                        status,
+                        stale_reason,
+                        ts,
+                    ),
+                )
+                proposal_entry = {
+                    "id": proposal_id,
+                    "draft_id": draft_id,
+                    "base_revision": stored_base_revision,
+                    "section": section,
+                    "field_key": field_key,
+                    "topic_id": str(topic_id) if topic_id else None,
+                    "value": value,
+                    "summary": str(proposal_raw.get("summary") or ""),
+                    "rationale": str(proposal_raw.get("rationale") or ""),
+                    "source_ids": list(source_ids) if isinstance(source_ids, list) else [],
+                    "status": status,
+                    "stale_reason": stale_reason,
+                    "needs_review": False,
+                    "review_reason": None,
+                    "user_value": None,
+                    "accepted_value": None,
+                    "created_at": ts,
+                    "resolved_at": None,
+                }
+                created_proposal_id = proposal_id
+            metadata = {
+                "proposal_id": created_proposal_id,
+                "base_revision": base_revision,
+                "revision": current_revision,
+                **(dict(model_metadata or {})),
+            }
+            _append_message_tx(con, draft_id, "assistant", message, metadata, ts)
+            provider = provider_id or row["provider_id"]
+            model = model_id or row["model_id"]
+            con.execute(
+                """
+                UPDATE subject_drafts
+                SET provider_id = ?, model_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (provider, model, ts, draft_id),
+            )
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    proposal = None
+    if created_proposal_id:
+        proposal = next((p for p in state["proposals"] if p["id"] == created_proposal_id), None)
+    return state, proposal
+
+
+def _get_proposal_row(
+    con: sqlite3.Connection,
+    draft_id: str,
+    proposal_id: str,
+) -> sqlite3.Row:
+    row = con.execute(
+        "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND id = ?",
+        (draft_id, proposal_id),
+    ).fetchone()
+    if row is None:
+        raise ApiProblem(404, "PROPOSAL_NOT_FOUND", f"Proposal '{proposal_id}' not found.")
+    return row
+
+
+def resolve_proposal(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    *,
+    decision: str,
+    expected_revision: int | None = None,
+    value: Any = None,
+    has_value: bool = False,
+) -> dict[str, Any]:
+    """Accept, edit, or decline one proposal against the latest draft revision."""
+    decision_clean = decision.strip().lower()
+    if decision_clean in {"approve", "approved"}:
+        decision_clean = "accept"
+    elif decision_clean in {"reject", "rejected"}:
+        decision_clean = "decline"
+    if decision_clean not in {"accept", "decline", "edit"}:
+        raise ApiProblem(400, "INVALID_DECISION", f"Unsupported proposal decision '{decision}'.")
+    ts = utc_now_iso()
+    stale_accept = False
+    with closing(connect_db(db_path)) as con:
+        with con:
+            draft_row = _fetch_draft_row(con, draft_id)
+            if draft_row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if draft_row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+            proposal_row = _get_proposal_row(con, draft_id, proposal_id)
+            proposal = _row_to_proposal(proposal_row)
+            if decision_clean == "edit":
+                if proposal["status"] != "pending":
+                    raise ApiProblem(409, "PROPOSAL_NOT_PENDING", "Only pending proposals can be edited.")
+                con.execute(
+                    """
+                    UPDATE subject_draft_proposals
+                    SET user_value_json = ?
+                    WHERE id = ?
+                    """,
+                    (dump_json(value), proposal_id),
+                )
+                produced_state = True
+            else:
+                produced_state = False
+                current_revision = int(draft_row["revision"])
+                if expected_revision is not None and expected_revision != current_revision:
+                    raise ApiProblem(
+                        409,
+                        "DRAFT_REVISION_CONFLICT",
+                        f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before resolving proposals.",
+                    )
+                if proposal["status"] == "stale" and decision_clean == "accept":
+                    raise ApiProblem(
+                        409,
+                        "PROPOSAL_STALE",
+                        "This proposal is stale because the draft changed. Review the latest draft or regenerate it.",
+                    )
+                if proposal["status"] == "accepted" and decision_clean == "accept":
+                    produced_state = True
+                elif proposal["status"] == "declined" and decision_clean == "decline":
+                    produced_state = True
+                elif proposal["status"] != "pending":
+                    raise ApiProblem(
+                        409,
+                        "PROPOSAL_NOT_PENDING",
+                        f"Proposal '{proposal_id}' is {proposal['status']} and cannot be {decision_clean}ed.",
+                    )
+                elif decision_clean == "decline":
+                    con.execute(
+                        """
+                        UPDATE subject_draft_proposals
+                        SET status = 'declined', resolved_at = ?
+                        WHERE id = ?
+                        """,
+                        (ts, proposal_id),
+                    )
+                    produced_state = True
+                else:
+                    old_doc = _load_draft_document(draft_row)
+                    stored_user_value = proposal.get("user_value")
+                    if has_value and value is not None:
+                        accepted_value = value
+                        user_edited = True
+                    elif stored_user_value is not None:
+                        accepted_value = stored_user_value
+                        user_edited = True
+                    else:
+                        accepted_value = proposal["value"]
+                        user_edited = False
+                    keys = _proposal_keys(
+                        proposal["section"],
+                        accepted_value,
+                        field_key=proposal["field_key"],
+                        topic_id=proposal["topic_id"],
+                    )
+                    original_keys = _proposal_keys(
+                        proposal["section"],
+                        proposal["value"],
+                        field_key=proposal["field_key"],
+                        topic_id=proposal["topic_id"],
+                    )
+                    check_keys = keys | original_keys
+                    raw_base_snapshot = load_json(proposal_row["base_value_json"], {})
+                    base_snapshot = (
+                        dict(raw_base_snapshot)
+                        if isinstance(raw_base_snapshot, Mapping)
+                        else {}
+                    )
+                    for key in check_keys:
+                        base_snapshot.setdefault(key, None)
+                    current_snapshot = _snapshot_for_keys(old_doc, check_keys)
+                    stale_accept = proposal["base_revision"] < current_revision and _canonical_json(
+                        base_snapshot
+                    ) != _canonical_json(current_snapshot)
+                    if stale_accept:
+                        con.execute(
+                            """
+                            UPDATE subject_draft_proposals
+                            SET status = 'stale', stale_reason = ?, resolved_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                "Draft changed after this proposal was generated; review the latest draft or regenerate.",
+                                ts,
+                                proposal_id,
+                            ),
+                        )
+                    else:
+                        target_id = None
+                        if proposal["section"] in {"topic", "subtopic"} and proposal["field_key"]:
+                            prefix = "topics." if proposal["section"] == "topic" else "subtopics."
+                            if proposal["field_key"].startswith(prefix):
+                                target_id = proposal["field_key"][len(prefix):]
+                        new_doc, changed_keys = apply_section_value(
+                            old_doc,
+                            proposal["section"],
+                            accepted_value,
+                            topic_id=proposal["topic_id"],
+                            target_id=target_id,
+                        )
+                        old_research = load_json(draft_row["research_json"], {})
+                        if not isinstance(old_research, dict):
+                            old_research = {}
+                        updated_research = _research_after_draft_change(
+                            old_research, changed_keys
+                        )
+                        new_revision = current_revision + 1
+                        con.execute(
+                            """
+                            UPDATE subject_drafts
+                            SET draft_json = ?, research_json = ?, revision = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                dump_json(new_doc),
+                                dump_json(updated_research),
+                                new_revision,
+                                ts,
+                                draft_id,
+                            ),
+                        )
+                        con.execute(
+                            """
+                            UPDATE subject_draft_proposals
+                            SET status = 'accepted', accepted_value_json = ?, needs_review = 0,
+                                review_reason = NULL, resolved_at = ?, stale_reason = NULL,
+                                user_value_json = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                dump_json(accepted_value),
+                                ts,
+                                dump_json(accepted_value) if user_edited else None,
+                                proposal_id,
+                            ),
+                        )
+                        _mark_overlapping_pending(
+                            con,
+                            draft_id,
+                            check_keys,
+                            ts,
+                            reason="A related proposal was accepted; review the latest draft or regenerate.",
+                            exclude_id=proposal_id,
+                        )
+                        _mark_dependents_for_review(con, draft_id, changed_keys, ts)
+                        produced_state = True
+    if stale_accept:
+        raise ApiProblem(
+            409,
+            "PROPOSAL_STALE",
+            "This proposal is stale because the draft changed. Review the latest draft or regenerate it.",
+        )
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    return state
+
+
+def build_creation_handoff(
+    state: Mapping[str, Any],
+    *,
+    created_subject_id: str,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Build a concise handoff for the edit Builder without inventing rationale."""
+    ts = now_iso or utc_now_iso()
+    draft = state.get("draft") or {}
+    subject = draft.get("subject") or {}
+    read_by_id, read_by_url = _read_provenance_maps(state.get("read_sources") or [])
+    draft_sources = {
+        str(item.get("id") or "").strip(): item
+        for item in (draft.get("sources") or [])
+        if isinstance(item, Mapping) and item.get("id")
+    }
+    accepted: list[dict[str, Any]] = []
+    for proposal in state.get("proposals") or []:
+        if not isinstance(proposal, Mapping) or proposal.get("status") != "accepted":
+            continue
+        value = proposal.get("accepted_value")
+        if value is None:
+            value = proposal.get("value")
+        provenance: list[dict[str, Any]] = []
+        for sid in proposal.get("source_ids") or []:
+            sid_str = str(sid).strip()
+            if not sid_str:
+                continue
+            src = draft_sources.get(sid_str) or read_by_id.get(sid_str)
+            if not src:
+                continue
+            read_info = _read_record_for_source(src, read_by_id, read_by_url)
+            if read_info is None:
+                read_info = read_by_id.get(sid_str)
+            entry: dict[str, Any] = {
+                "id": sid_str,
+                "title": src.get("title") or (read_info or {}).get("title") or sid_str,
+                "url": src.get("url") or (read_info or {}).get("url"),
+                "read": bool(read_info),
+            }
+            excerpt = (read_info or {}).get("excerpt")
+            if isinstance(excerpt, str) and excerpt.strip():
+                entry["excerpt"] = excerpt.strip()[:500]
+            provenance.append(entry)
+        item: dict[str, Any] = {
+            "section": proposal.get("section"),
+            "field_key": proposal.get("field_key") or None,
+            "summary": proposal.get("summary") or "",
+            "accepted_value": value,
+            "source_ids": list(proposal.get("source_ids") or []),
+            "source_provenance": provenance,
+        }
+        rationale = str(proposal.get("rationale") or "").strip()
+        if rationale:
+            item["rationale"] = rationale
+        if proposal.get("needs_review"):
+            item["needs_review"] = True
+        accepted.append(item)
+
+    handoff_sources: list[dict[str, Any]] = []
+    for src in draft.get("sources") or []:
+        if not isinstance(src, Mapping):
+            continue
+        read_info = _read_record_for_source(src, read_by_id, read_by_url)
+        handoff_sources.append(
+            {
+                "id": src.get("id"),
+                "title": src.get("title"),
+                "url": src.get("url"),
+                "read": bool(read_info),
+                "authority_type": src.get("authority_type"),
+                "evidence_quality": src.get("evidence_quality"),
+            }
+        )
+    return {
+        "draft_id": state.get("draft_id") or state.get("id"),
+        "subject_id": created_subject_id,
+        "created_at": ts,
+        "goal": subject.get("goal"),
+        "cadence": subject.get("cadence"),
+        "milestones": [
+            {
+                "id": m.get("id"),
+                "label": m.get("label"),
+                "default_level": m.get("default_level"),
+            }
+            for m in (subject.get("milestones") or [])
+            if isinstance(m, Mapping)
+        ],
+        "topics": [
+            {
+                "id": topic.get("id"),
+                "title": topic.get("title"),
+                "subtopic_ids": [
+                    sub.get("id")
+                    for sub in (topic.get("subtopics") or [])
+                    if isinstance(sub, Mapping)
+                ],
+            }
+            for topic in (draft.get("topics") or [])
+            if isinstance(topic, Mapping)
+        ],
+        "accepted_recommendations": accepted,
+        "sources": handoff_sources,
+    }
+
+
+def _subject_response_for_id(con: sqlite3.Connection, subject_id: str, now_iso: str) -> Any:
+    row = con.execute("SELECT * FROM subjects WHERE id = ?", (subject_id,)).fetchone()
+    if row is None:
+        raise ApiProblem(404, "SUBJECT_NOT_FOUND", f"Subject '{subject_id}' not found.")
+    stats = _compute_stats_map(con, now_iso, subject_id=subject_id).get(subject_id)
+    from app.schemas import SubjectStats
+
+    return _build_subject_response(row, stats or SubjectStats())
+
+
+def _creation_grounding_errors(
+    con: sqlite3.Connection,
+    draft_id: str,
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+) -> list[str]:
+    errors: list[str] = []
+    stored_sig = research.get("scope_signature")
+    current_sig = scope_signature(doc)
+    if not isinstance(stored_sig, str) or stored_sig != current_sig:
+        errors.append("Source grounding is stale for the current Subject scope; rerun research.")
+    if not bool(research.get("grounding_ready")):
+        errors.append(
+            "Source grounding is not ready; rerun research with a working keyed search "
+            "provider and successfully read source material."
+        )
+    if not bool(research.get("search_primary_ok")):
+        errors.append(
+            "AI creation requires a successful keyed web search for the current Subject scope; "
+            "configure a search provider in Settings and rerun research."
+        )
+    read_sources = research.get("read_sources")
+    if not isinstance(read_sources, list) or not read_sources:
+        errors.append("No successfully read source material is stored.")
+        return errors
+    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    sources = [src for src in (doc.get("sources") or []) if isinstance(src, Mapping)]
+    actual_by_id: dict[str, bool] = {}
+    for src in sources:
+        sid = str(src.get("id") or "").strip()
+        record = _read_record_for_source(src, read_by_id, read_by_url)
+        actual = record is not None
+        if sid:
+            actual_by_id[sid] = actual
+        if bool(src.get("read")) and not actual:
+            errors.append(
+                f"Source '{sid or src.get('url') or '?'}' is marked read without matching read provenance."
+            )
+    if not any(actual_by_id.values()):
+        errors.append("Stored read provenance does not match any source in the current draft.")
+
+    cited: set[str] = set()
+    for topic in doc.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if not isinstance(sub, Mapping):
+                continue
+            for sid in sub.get("source_ids") or []:
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+    for row in con.execute(
+        "SELECT source_ids_json FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted'",
+        (draft_id,),
+    ).fetchall():
+        raw_ids = load_json(row["source_ids_json"], [])
+        if isinstance(raw_ids, list):
+            for sid in raw_ids:
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+    for sid in sorted(cited):
+        if sid not in actual_by_id:
+            errors.append(f"Cited source '{sid}' is not present in the draft sources.")
+        elif not actual_by_id[sid]:
+            errors.append(f"Cited source '{sid}' has not been successfully read.")
+    return errors
+
+
+def save_handoff(
+    db_path: Path,
+    draft_id: str,
+    handoff: Mapping[str, Any],
+    now_iso: str | None = None,
+) -> None:
+    """Persist a generated handoff without affecting an already committed creation."""
+    ts = now_iso or utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                "UPDATE subject_drafts SET handoff_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(dict(handoff)), ts, draft_id),
+            )
+
+
+def create_subject_from_draft(
+    db_path: Path,
+    draft_id: str,
+    *,
+    expected_revision: int | None = None,
+) -> dict[str, Any]:
+    """Atomically promote a grounded draft to a Subject; retries are idempotent."""
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] == "created" and row["created_subject_id"]:
+                subject = _subject_response_for_id(con, row["created_subject_id"], ts)
+                state = load_draft_state(db_path, draft_id)
+                assert state is not None
+                subject_dict = subject.model_dump()
+                return {
+                    **subject_dict,
+                    "created_subject_id": row["created_subject_id"],
+                    "subject": subject_dict,
+                    "subject_id": row["created_subject_id"],
+                    "idempotent": True,
+                    "draft": state,
+                    "handoff": state.get("handoff"),
+                    "handoff_error": None,
+                }
+            if row["status"] == "cancelled":
+                raise ApiProblem(409, "DRAFT_CANCELLED", "This Subject Draft was cancelled.")
+            current_revision = int(row["revision"])
+            if expected_revision is not None and expected_revision != current_revision:
+                raise ApiProblem(
+                    409,
+                    "DRAFT_REVISION_CONFLICT",
+                    f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before creating the Subject.",
+                )
+            doc = _load_draft_document(row)
+            research = load_json(row["research_json"], {})
+            if not isinstance(research, dict):
+                research = {}
+            subject_raw = dict(doc.get("subject") or {})
+            if not subject_raw.get("title") or not subject_raw.get("id"):
+                raise ApiProblem(
+                    400,
+                    "DRAFT_VALIDATION_ERROR",
+                    "Subject title and Subject ID are required before creating the Subject.",
+                )
+            import_req, errors = validate_onboarding_draft(
+                db_path,
+                subject_raw,
+                doc.get("topics") or [],
+                doc.get("sources") or [],
+            )
+            if errors or import_req is None:
+                raise ApiProblem(
+                    400,
+                    "DRAFT_VALIDATION_ERROR",
+                    "; ".join(errors or ["Invalid Subject Draft."]),
+                )
+            grounding_errors = _creation_grounding_errors(con, draft_id, doc, research)
+            if grounding_errors:
+                raise ApiProblem(
+                    409,
+                    "GROUNDING_REQUIRED",
+                    "Create Subject requires grounded source material for the current draft: "
+                    + "; ".join(grounding_errors),
+                )
+            try:
+                created_id = import_subject_tx(con, import_req, now_iso=ts)
+            except SubjectImportError as exc:
+                raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
+            con.execute(
+                """
+                UPDATE subject_drafts
+                SET status = 'created', created_subject_id = ?, created_subject_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (created_id, ts, ts, draft_id),
+            )
+            con.execute(
+                """
+                UPDATE subject_draft_proposals
+                SET status = 'superseded', stale_reason = ?, resolved_at = ?
+                WHERE draft_id = ? AND status = 'pending'
+                """,
+                ("Subject was created; proposal is no longer pending.", ts, draft_id),
+            )
+            subject = _subject_response_for_id(con, created_id, ts)
+    # Handoff generation is best-effort and must never undo a successful creation.
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    handoff: dict[str, Any] | None = None
+    handoff_error: str | None = None
+    try:
+        handoff = build_creation_handoff(state, created_subject_id=created_id, now_iso=ts)
+    except Exception as exc:  # pragma: no cover - defensive failure path
+        handoff_error = str(exc) or "Handoff generation failed."
+    else:
+        try:
+            save_handoff(db_path, draft_id, handoff, ts)
+        except Exception as exc:  # pragma: no cover - defensive failure path
+            handoff = None
+            handoff_error = str(exc) or "Handoff could not be saved."
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    subject_dict = subject.model_dump()
+    return {
+        **subject_dict,
+        "created_subject_id": created_id,
+        "subject": subject_dict,
+        "subject_id": created_id,
+        "idempotent": False,
+        "draft": state,
+        "handoff": handoff,
+        "handoff_error": handoff_error,
+    }

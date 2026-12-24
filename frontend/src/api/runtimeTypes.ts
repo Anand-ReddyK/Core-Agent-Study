@@ -1,3 +1,5 @@
+import type { SubjectResponse } from './types'
+
 export interface ApiErrorDetail {
   code: string
   message: string
@@ -184,10 +186,23 @@ export interface CandidateSource {
   id: string
   title?: string
   url?: string | null
+  local_path?: string | null
   snippet?: string
   authority_type?: string
   evidence_quality?: string
   status?: string
+  read?: boolean
+  [key: string]: unknown
+}
+
+export interface ReadSourcePayload {
+  id?: string
+  source_id?: string
+  title?: string
+  url?: string | null
+  local_path?: string | null
+  kind?: string
+  excerpt: string
   [key: string]: unknown
 }
 
@@ -199,25 +214,10 @@ export interface ResearchPackReviewPayload {
   target_subtopic_ids: string[]
   packs: KnowledgePackDraft[]
   sources: CandidateSource[]
+  read_sources?: ReadSourcePayload[]
+  grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
-}
-
-export interface OnboardingQuestion {
-  field: string
-  question: string
-}
-
-export interface OnboardingQuestionsPayload {
-  kind: 'curriculum_onboarding_questions'
-  missing_fields: string[]
-  questions: OnboardingQuestion[]
-  prompt: string
-  collected: {
-    goal?: unknown
-    milestones?: unknown
-    cadence?: unknown
-  }
 }
 
 export interface OnboardingSubtopicDraft {
@@ -254,6 +254,7 @@ export interface OnboardingSubjectDraft {
     frequency?: string
     target_session_minutes?: number
     days_between_nudges?: number
+    sessions_per_week?: number | null
     preferred_days?: string[]
   }
   milestones?: Array<{
@@ -265,75 +266,273 @@ export interface OnboardingSubjectDraft {
   [key: string]: unknown
 }
 
-export interface CurriculumOnboardingReviewPayload {
-  kind: 'curriculum_onboarding_review'
+// --- Conversational Subject Drafts (#45) ---
+
+export type SubjectDraftProposalStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'stale'
+  | 'superseded'
+
+export interface SubjectDraftProposal {
+  id: string
+  draft_id: string
+  base_revision: number
+  section: string
+  field_key: string
+  topic_id?: string | null
+  value: unknown
+  summary: string
+  rationale: string
+  source_ids: string[]
+  status: SubjectDraftProposalStatus
+  stale_reason: string | null
+  needs_review: boolean
+  review_reason: string | null
+  user_value?: unknown
+  accepted_value?: unknown
+  created_at: string
+  resolved_at: string | null
+}
+
+export interface SubjectDraftMessage {
+  id: string
+  draft_id?: string
+  role: 'user' | 'assistant' | string
+  content: string
+  metadata?: Record<string, unknown>
+  position?: number
+  created_at?: string
+}
+
+export interface SubjectDraftDocument {
   subject: OnboardingSubjectDraft
   topics: OnboardingTopicDraft[]
   sources: CandidateSource[]
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
 }
 
-export interface OnboardingStreamRequest {
-  thread_id?: string
-  prompt: string
-  goal?: string | Record<string, unknown> | null
-  milestones?: string | Array<Record<string, unknown>> | string[] | null
-  cadence?: string | Record<string, unknown> | null
+export interface SubjectDraftResearchState {
+  grounding_ready?: boolean
+  read_sources?: ReadSourcePayload[]
+  search_sources?: CandidateSource[]
+  search_errors?: SearchErrorPayload[]
+  search_primary_ok?: boolean
+  local_paths?: string[]
   use_web_search?: boolean
-  provider_id?: string | null
-  model_id?: string | null
+  query?: string | null
+  scope_signature?: string | null
+  [key: string]: unknown
 }
 
-export interface OnboardingResumeRequest {
+export interface SubjectDraftState {
+  id: string
+  draft_id: string
   thread_id: string
-  interrupt_id?: string | null
-  value: unknown
-  provider_id?: string | null
-  model_id?: string | null
-}
-
-export interface OnboardingStateResponse {
-  thread_id: string
-  has_pending_interrupt: boolean
-  pending_interrupt: PendingInterrupt | null
-  created_subject_id: string | null
-  cancelled: boolean
-  summary: string | null
+  status: string
+  revision: number
+  mode?: 'create' | 'edit'
+  edit_id?: string | null
+  subject_id?: string | null
+  base_draft?: SubjectDraftDocument | null
+  base_fingerprint?: string | null
+  diff?: SubjectEditDiff | null
+  has_changes?: boolean
+  can_apply?: boolean
+  draft: SubjectDraftDocument
+  subject: OnboardingSubjectDraft
+  topics: OnboardingTopicDraft[]
+  sources: CandidateSource[]
+  proposals: SubjectDraftProposal[]
+  pending_proposals: SubjectDraftProposal[]
+  latest_proposal: SubjectDraftProposal | null
+  messages: SubjectDraftMessage[]
+  conversation: SubjectDraftMessage[]
+  research?: SubjectDraftResearchState
+  grounding_ready: boolean
+  search_primary_ok?: boolean
+  read_sources: ReadSourcePayload[]
+  search_sources?: CandidateSource[]
   search_errors: SearchErrorPayload[]
-  validation_errors: string[]
+  provider_id?: string | null
+  model_id?: string | null
+  created_subject_id?: string | null
+  handoff?: Record<string, unknown> | null
+  created_at?: string
+  updated_at?: string
 }
 
-export interface OnboardingFinalEventData {
-  thread_id: string
-  created_subject_id: string | null
-  cancelled: boolean
-  summary: string | null
-  subject: OnboardingSubjectDraft | null
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
+export interface SubjectDraftCreateRequest {
+  prompt?: string | null
+  message?: string | null
+  title?: string | null
+  description?: string | null
+  goal?: unknown
+  milestones?: unknown
+  cadence?: unknown
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
   provider_id?: string | null
   model_id?: string | null
 }
 
-export interface OnboardingDoneEventData {
-  thread_id: string
-  interrupted: boolean
-  aborted: boolean
-  created_subject_id: string | null
-  duration_ms?: number
+export interface SubjectDraftUpdateRequest {
+  revision?: number
+  expected_revision?: number
+  draft?: SubjectDraftDocument
+  subject?: Record<string, unknown>
+  topics?: OnboardingTopicDraft[]
+  sources?: CandidateSource[]
+  section?: string
+  value?: unknown
 }
 
-export type OnboardingStreamEvent =
+export interface SubjectDraftMessageRequest {
+  draft_id?: string | null
+  message?: string | null
+  content?: string | null
+  prompt?: string | null
+  revision?: number | null
+  action?: string | null
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SubjectEditStreamRequest extends SubjectDraftMessageRequest {
+  subject_id?: string | null
+  edit_id?: string | null
+}
+
+export interface SubjectDraftProposalResolveRequest {
+  revision?: number
+  expected_revision?: number
+  value?: unknown
+  edited_value?: unknown
+  proposed_value?: unknown
+  decision?: string
+}
+
+export interface SubjectDraftResearchRequest {
+  revision?: number
+  expected_revision?: number
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+}
+
+export interface SubjectDraftCreateSubjectRequest {
+  revision?: number
+  expected_revision?: number
+}
+
+export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
+  thread_id: string
+  draft_id: string
+  draft: SubjectDraftDocument
+  assistant_message?: string | null
+  proposal?: SubjectDraftProposal | null
+  created_subject_id?: string | null
+  cancelled?: boolean
+  summary?: string | null
+  validation_errors?: string[]
+}
+
+export type SubjectDraftStreamEvent =
   | { type: 'stage'; data: StageEvent }
-  | { type: 'token'; data: { text: string; thread_id: string } }
-  | { type: 'thinking'; data: { text: string; thread_id: string } }
-  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }
-  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id: string } }
-  | { type: 'interrupt'; data: { interrupt_id: string | null; payload: unknown; thread_id: string } }
-  | { type: 'final'; data: OnboardingFinalEventData }
-  | { type: 'done'; data: OnboardingDoneEventData }
+  | { type: 'token'; data: { text: string; thread_id?: string; draft_id?: string } }
+  | { type: 'thinking'; data: { text: string; thread_id?: string; draft_id?: string } }
+  | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id?: string } }
+  | { type: 'tool:end'; data: { call_id: string; name: string; output: unknown; status: 'ok' | 'error'; thread_id?: string } }
+  | {
+      type: 'interrupt'
+      data: {
+        interrupt_id?: string | null
+        payload: unknown
+        thread_id?: string
+        draft_id?: string
+      }
+    }
+  | { type: 'final'; data: SubjectDraftFinalEventData }
+  | {
+      type: 'done'
+      data: {
+        thread_id?: string
+        draft_id?: string
+        interrupted?: boolean
+        aborted?: boolean
+        created_subject_id?: string | null
+        duration_ms?: number
+      }
+    }
   | { type: 'error'; data: ChatErrorEventData }
+
+export interface SubjectDraftCreateSubjectResponse extends Partial<SubjectResponse> {
+  created_subject_id: string
+  subject: SubjectResponse
+  subject_id?: string
+  idempotent: boolean
+  draft: SubjectDraftState
+  handoff: Record<string, unknown> | null
+  handoff_error?: string | null
+}
+
+// --- AI-assisted Subject editing (#46) ---
+
+export interface SubjectEditDiffChange {
+  kind: 'subject' | 'topic' | 'subtopic' | 'source' | string
+  action: 'added' | 'updated' | 'removed' | string
+  path?: string
+  label?: string
+  id?: string
+  topic_id?: string | null
+  title?: string
+  before?: unknown
+  after?: unknown
+  archived_on_apply?: boolean | null
+}
+
+export interface SubjectEditDiff {
+  changes: SubjectEditDiffChange[]
+  has_changes: boolean
+  counts?: Record<string, number>
+}
+
+export interface SubjectEditState extends SubjectDraftState {
+  mode: 'edit'
+  edit_id: string
+  subject_id: string
+  diff: SubjectEditDiff
+  has_changes: boolean
+  can_apply: boolean
+}
+
+export interface SubjectEditCreateRequest {
+  message?: string | null
+  prompt?: string | null
+  use_web_search?: boolean | null
+  local_paths?: string[] | null
+  provider_id?: string | null
+  model_id?: string | null
+}
+
+export interface SubjectEditApplyRequest {
+  revision?: number
+  expected_revision?: number
+}
+
+export interface SubjectEditApplyResponse extends Partial<SubjectResponse> {
+  subject_id: string
+  subject: SubjectResponse
+  edit_id: string
+  idempotent: boolean
+  applied: boolean
+  diff: SubjectEditDiff | null
+  draft: SubjectEditState
+  edit: SubjectEditState
+  handoff: Record<string, unknown> | null
+  handoff_error?: string | null
+}
 
 export interface ResearchBatchContext {
   topicId?: string
@@ -502,6 +701,40 @@ export interface SessionTurnOut {
   created_at: string
 }
 
+export interface SideQuestionQuoteOut {
+  text: string
+  turn_id: string | null
+}
+
+export interface SideQuestionGroupOut {
+  id: string
+  title: string
+  status?: 'open' | 'frozen' | string
+  frozen?: boolean
+  frozen_at?: string | null
+  frozen_by_turn_id?: string | null
+  title_source?: 'derived' | 'model' | string
+  quote?: SideQuestionQuoteOut | null
+  anchor_turn_id?: string | null
+  created_at?: string
+}
+
+export interface SideQuestionInput {
+  group_id?: string | null
+  quote?: SideQuestionQuoteOut | string | null
+}
+
+export interface SideQuestionTitleSettings {
+  provider_id: string | null
+  model_id: string | null
+  configured: boolean
+}
+
+export interface SideQuestionTitleSettingsUpdate {
+  provider_id?: string | null
+  model_id?: string | null
+}
+
 export interface SessionTurnsResponse {
   session_id: string
   thread_id: string | null
@@ -511,11 +744,12 @@ export interface SessionTurnsResponse {
   session_status?: 'active' | 'paused' | 'closed' | string
   active_run?: ActiveRunInfo | null
   stalled_at?: string[]
+  side_question_groups?: SideQuestionGroupOut[]
 }
 
 export interface ChatStreamRequest {
   session_id: string
-  message: string
+  message?: string
   provider_id?: string | null
   model_id?: string | null
   topic_id?: string | null
@@ -523,6 +757,9 @@ export interface ChatStreamRequest {
   local_paths?: string[] | null
   artifact_id?: string | null
   resume_checkpoint?: boolean
+  opener?: boolean
+  side_question?: SideQuestionInput | null
+  quote?: SideQuestionQuoteOut | string | null
 }
 
 export interface ChatResumeRequest {
@@ -557,7 +794,12 @@ export interface ChatToolEndEventData {
   turn_id: string
 }
 
-export type VerificationStatus = 'verified' | 'caution' | 'correction_needed'
+export type VerificationStatus =
+  | 'running'
+  | 'verified'
+  | 'caution'
+  | 'correction_needed'
+  | 'unavailable'
 
 export interface VerificationItem {
   status: VerificationStatus
@@ -566,6 +808,7 @@ export interface VerificationItem {
   claim_id?: string | null
   source_ids?: string[]
   locator?: unknown
+  error_code?: string | null
 }
 
 export interface ChatArtifactEventData extends VisualArtifactPayloadFields {
@@ -587,11 +830,154 @@ export interface ChatInterruptEventData {
   turn_id: string
 }
 
+export interface TurnUsageCallOut {
+  provider_id?: string | null
+  model_id?: string | null
+  role?: string
+  kind?: string
+  input_tokens?: number | null
+  output_tokens?: number | null
+  cached_input_tokens?: number | null
+  total_tokens?: number | null
+  cache_read_percent?: number | null
+}
+
+export interface TurnUsageOut {
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens?: number | null
+  cache_read_percent: number | null
+  input_complete?: boolean
+  output_complete?: boolean
+  cached_input_complete?: boolean
+  total_complete?: boolean
+  call_count?: number
+  calls?: TurnUsageCallOut[]
+}
+
+export interface UsageAggregate {
+  call_count: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cached_input_tokens: number | null
+  total_tokens: number | null
+  input_complete: boolean
+  output_complete: boolean
+  cached_input_complete: boolean
+  total_complete: boolean
+  cache_read_percent: number | null
+}
+
+export interface UsageCallOut extends UsageAggregate {
+  id: number | null
+  session_id: string | null
+  turn_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+  created_at: string | null
+}
+
+export interface UsageGroupOut extends UsageAggregate {
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+}
+
+export interface SessionUsageResponse {
+  session_id: string
+  calls: UsageCallOut[]
+  groups: UsageGroupOut[]
+  totals: UsageAggregate
+  by_kind: {
+    foreground: UsageAggregate
+    background: UsageAggregate
+    [kind: string]: UsageAggregate
+  }
+}
+
+export interface DiagnosticsSettings {
+  debug_mode: boolean
+  prompt_capture_enabled: boolean
+  updated_at: string | null
+}
+
+export interface DiagnosticsSettingsUpdate {
+  debug_mode?: boolean
+  prompt_capture_enabled?: boolean
+}
+
+export interface OrdinaryAnswerPolicy {
+  min_words: number
+  max_words: number
+}
+
+export interface WorkedExamplePolicy {
+  max_words: number
+}
+
+export interface ResponsePolicy {
+  ordinary_answer: OrdinaryAnswerPolicy
+  worked_example: WorkedExamplePolicy
+}
+
+export interface StudyTimePolicy {
+  max_credited_interval_seconds: number
+}
+
+export interface CompactionPolicy {
+  trigger_input_tokens: number
+  reserved_output_tokens: number
+  keep_recent_turns: number
+}
+
+export interface ApplicationPolicy {
+  response: ResponsePolicy
+  study_time: StudyTimePolicy
+  compaction: CompactionPolicy
+}
+
+export interface ApplicationPolicyUpdate {
+  response?: {
+    ordinary_answer?: Partial<OrdinaryAnswerPolicy>
+    worked_example?: Partial<WorkedExamplePolicy>
+  }
+  study_time?: Partial<StudyTimePolicy>
+  compaction?: Partial<CompactionPolicy>
+}
+
+export interface OpeningPromptMessage {
+  role: string
+  content: unknown
+  name?: string
+}
+
+export interface OpeningPromptSection {
+  id: string
+  title: string
+  content: string
+}
+
+export interface OpeningPromptResponse {
+  session_id: string
+  captured: boolean
+  captured_at: string | null
+  provider_id: string | null
+  model_id: string | null
+  messages: OpeningPromptMessage[]
+  raw_text: string
+  sections: OpeningPromptSection[]
+}
+
 export interface ChatFinalEventData {
   turn: SessionTurnOut
   provider_id: string
   model_id: string
   thread_id: string
+  usage?: TurnUsageOut | null
 }
 
 export interface ChatDoneEventData {
@@ -782,6 +1168,33 @@ export interface SessionSummaryOut {
   created_at: string
 }
 
+export type StudyTimelineEventKind = 'assessment' | 'visual_artifact' | 'lesson_page'
+
+export interface StudyTimelineEvent {
+  id: string
+  session_id: string
+  subject_id: string
+  position: number
+  kind: StudyTimelineEventKind | string
+  status: string
+  subtopic_id: string | null
+  subtopic_title: string
+  artifact_id: string | null
+  title: string
+  proposed_score: number | null
+  recorded_score: number | null
+  mastery: number | null
+  rationale: string
+  payload: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+export interface StudyTimelineResponse {
+  session_id: string
+  events: StudyTimelineEvent[]
+}
+
 export interface CoachStreamRequest {
   message: string
   provider_id?: string | null
@@ -820,6 +1233,15 @@ export type CoachStreamEvent =
       }
     }
   | { type: 'error'; data: ChatErrorEventData }
+
+export interface TeachingAnchorCreate {
+  subtopic_id: string
+  session_id?: string | null
+  title: string
+  scenario?: string
+  explanation_hook?: string
+  mental_model?: string
+}
 
 export interface TeachingAnchorOut {
   id: string

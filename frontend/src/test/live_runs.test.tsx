@@ -5,7 +5,6 @@ import type { SessionResponse, SubjectResponse } from '../api/types'
 import { SearchErrorBanner } from '../components/SearchErrorBanner'
 import { SessionChatView } from '../components/SessionChatView'
 import { SessionsTab } from '../components/SessionsTab'
-import { SubjectCreatorModal } from '../components/SubjectCreatorModal'
 import {
   createControlledSseResponse,
   installRuntimeMockFetch,
@@ -108,7 +107,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     // Pre-first-token state: spinner + playful working keyword + Stop button immediately visible
     const progressCard = await screen.findByTestId('live-progress-card')
     expect(progressCard).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
-    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /stop reply/i })).toBeInTheDocument()
 
     // Stage and tool events arrive
     pushRef!(
@@ -203,7 +202,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     expect(archived).toHaveTextContent(/1 step/i)
   })
 
-  it('calls POST /api/sessions/{id}/stop when Stop is clicked and persists paused/stopped state', async () => {
+  it('calls POST /api/sessions/{id}/stop when Stop reply is clicked without ending the session', async () => {
     const server = installRuntimeMockFetch()
     const session = makeSession({ mode: 'research' })
     server.baseState.subjects = [SUBJECT]
@@ -269,7 +268,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
       expect(card).toHaveTextContent('Drafting Knowledge Packs')
     })
 
-    await user.click(screen.getByRole('button', { name: /stop/i }))
+    await user.click(screen.getByRole('button', { name: /stop reply/i }))
 
     await waitFor(() => {
       expect(
@@ -282,7 +281,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
 
     await screen.findByText('Stopped during draft_packs.')
     expect(onSessionUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ id: session.id, status: 'paused', is_running: false }),
+      expect.objectContaining({ id: session.id, status: 'active', is_running: false }),
     )
     expect(onRefreshSessions).toHaveBeenCalled()
   })
@@ -351,7 +350,7 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     // Immediately seeded from active_run
     const card = await screen.findByTestId('live-progress-card')
     expect(card).toHaveTextContent('Drafting Knowledge Packs')
-    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /stop reply/i })).toBeInTheDocument()
 
     await waitFor(() => {
       expect(tailCalls).toBe(1)
@@ -545,59 +544,71 @@ describe('Live progress, persistent stop, reconnect & recovery', () => {
     expect(screen.getByRole('button', { name: /open search settings/i })).toBeInTheDocument()
   })
 
-  it('renders LiveProgressCard immediately in SubjectCreatorModal AI Builder during streaming', async () => {
-    let pushRef: ((text: string) => void) | null = null
-    let closeRef: (() => void) | null = null
+})
 
+
+describe('Spec 6 #44 stale pack status in Revise', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows stale Knowledge Pack status explicitly for a revise session', async () => {
+    const controller = installRuntimeMockFetch()
+    const reviseSession = makeSession({
+      id: 'sess-revise-stale',
+      mode: 'revise',
+      targets: ['ds.consensus.raft'],
+      turn_count: 1,
+    })
+    controller.baseState.subjects = [SUBJECT]
+    controller.baseState.sessions = [reviseSession]
+    const baseFetch = controller.fetchMock
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const parsed = new URL(url, 'http://localhost')
-      if (parsed.pathname === '/api/onboarding/stream') {
-        const controlled = createControlledSseResponse(init?.signal ?? undefined)
-        pushRef = controlled.push
-        closeRef = controlled.close
-        return controlled.response
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subjects/ds/knowledge-packs' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            subject_id: 'ds',
+            total_subtopics: 1,
+            packed_count: 0,
+            missing_count: 1,
+            items: [
+              {
+                subtopic_id: 'ds.consensus.raft',
+                topic_id: 'ds.consensus',
+                topic_title: 'Consensus',
+                subtopic_title: 'Raft',
+                has_active_pack: false,
+                status: 'stale',
+                pack_id: 'pack-raft',
+                active_revision: 1,
+                latest_revision: 1,
+                updated_at: null,
+                claim_count: 2,
+                valid_until: '2020-01-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
       }
-      return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 })
+      return baseFetch(input, init)
     })
 
-    const user = userEvent.setup()
-    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
-
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Operating Systems')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
-
-    const card = await screen.findByTestId('live-progress-card')
-    expect(card).toHaveTextContent(/Tinkering|Reasoning|Planning|Working/)
-
-    pushRef!(
-      sseEvent('stage', {
-        stage: 'research_syllabus',
-        label: 'Researching syllabus',
-        status: 'running',
-        detail: 'Checking canonical textbooks',
-        timestamp: '2026-12-22T12:00:01Z',
-      }),
+    render(
+      <SessionsTab
+        subject={SUBJECT}
+        sessions={[reviseSession]}
+        onRefresh={vi.fn(async () => {})}
+      />,
     )
 
-    await waitFor(() => {
-      expect(card).toHaveTextContent('Researching syllabus')
-      expect(card).toHaveTextContent('Checking canonical textbooks')
-    })
-
-    pushRef!(
-      sseEvent('done', {
-        thread_id: 'onb-1',
-        interrupted: false,
-        aborted: false,
-        created_subject_id: null,
-      }),
-    )
-    closeRef!()
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument()
-    })
+    const banner = await screen.findByTestId('stale-pack-revise-banner')
+    expect(banner).toHaveTextContent(/stale knowledge pack/i)
+    expect(banner).toHaveTextContent('Raft')
+    expect(banner).toHaveTextContent('2020-01-01')
   })
 })

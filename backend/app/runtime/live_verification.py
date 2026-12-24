@@ -10,12 +10,15 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+import uuid
 
+import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.db import connect_db, load_json, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness, get_pack_detail, is_pack_expired
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import dedupe_strs, extract_json_payload, extract_text_content
 from app.runtime.chat_graph import ModelResolver
 
@@ -37,6 +40,14 @@ DEFAULT_CORRECTION_NOTE = (
 DEFAULT_CORRECTION_POINTER = (
     "Correct the flagged claim in your next turn using the Active Knowledge Pack claims and sources."
 )
+VERIFICATION_FAILURE_NOTES = {
+    "RATE_LIMITED": "Live verification was rate limited by the provider; this reply was not checked.",
+    "TIMEOUT": "Live verification timed out before checking this reply; this reply was not checked.",
+    "INVALID_API_KEY": "Live verification could not authenticate with the provider; this reply was not checked.",
+    "ENDPOINT_UNREACHABLE": "Live verification could not reach the provider endpoint; this reply was not checked.",
+    "INVALID_OUTPUT": "Live verification returned an unusable response; this reply was not checked.",
+    "VERIFIER_ERROR": "Live verification failed before checking this reply; this reply was not checked.",
+}
 
 
 @dataclass(frozen=True)
@@ -65,6 +76,61 @@ _VERIFIER_SYSTEM_PROMPT = (
     '- "pointer": concise corrective instruction for the teaching agent\'s next turn '
     '(only when caution or correction_needed; null when verified)\n'
 )
+
+
+def _unavailable_result(error_code: str) -> dict[str, Any]:
+    return {
+        "status": "unavailable",
+        "note": VERIFICATION_FAILURE_NOTES.get(
+            error_code, VERIFICATION_FAILURE_NOTES["VERIFIER_ERROR"]
+        ),
+        "pointer": None,
+        "claim_id": None,
+        "source_ids": [],
+        "locator": None,
+        "error_code": error_code,
+    }
+
+
+def _classify_verification_failure(exc: BaseException) -> str:
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None:
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+    lowered = str(exc).lower()
+
+    if (
+        isinstance(exc, TimeoutError)
+        or exc.__class__.__name__ in {"APITimeoutError", "ReadTimeout", "ConnectTimeout"}
+        or "timed out" in lowered
+        or "timeout" in lowered
+    ):
+        return "TIMEOUT"
+    if status_code == 429 or any(
+        hint in lowered for hint in ("rate limit", "rate_limit", "too many requests")
+    ):
+        return "RATE_LIMITED"
+    if status_code in {401, 403} or any(
+        hint in lowered
+        for hint in ("invalid api key", "invalid_api_key", "unauthorized", "authentication failed")
+    ):
+        return "INVALID_API_KEY"
+    if (
+        isinstance(exc, (httpx.RequestError, ConnectionError))
+        or exc.__class__.__name__ in {"APIConnectionError"}
+        or any(
+            hint in lowered
+            for hint in (
+                "connection error",
+                "connection refused",
+                "unreachable",
+                "connecterror",
+                "name or service not known",
+            )
+        )
+    ):
+        return "ENDPOINT_UNREACHABLE"
+    return "VERIFIER_ERROR"
 
 
 def _normalize_string_list(value: Any) -> list[str]:
@@ -289,37 +355,20 @@ def _mutate_session_data(
     db_path: Path,
     session_id: str,
     mutator: Callable[[dict[str, Any]], Any],
-) -> tuple[bool, Any]:
+) -> None:
     """Run an atomic JSON data_json read-modify-write on a session row."""
-    with closing(connect_db(db_path)) as con:
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute(
-                "SELECT data_json FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                con.rollback()
-                return False, None
-            data = load_json(row["data_json"], {})
-            if not isinstance(data, dict):
-                data = {}
-            result = mutator(data)
-            con.execute(
-                "UPDATE sessions SET data_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(data), utc_now_iso(), session_id),
-            )
-            con.commit()
-            return True, result
-        except Exception:
-            if con.in_transaction:
-                con.rollback()
-            logger.warning(
-                "Failed to update session data for session %s",
-                session_id,
-                exc_info=True,
-            )
-            return False, None
+
+    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation:
+        return SessionMutation(result=mutator(data))
+
+    try:
+        mutate_session_row(db_path, session_id, mutate, raise_if_missing=False)
+    except Exception:
+        logger.warning(
+            "Failed to update session data for session %s",
+            session_id,
+            exc_info=True,
+        )
 
 
 def _persist_verification_pointer(
@@ -327,10 +376,12 @@ def _persist_verification_pointer(
     session_id: str,
     pointer: dict[str, Any],
 ) -> None:
+    pointer_id = uuid.uuid4().hex
+
     def append_pointer(data: dict[str, Any]) -> None:
         existing = data.get(VERIFICATION_POINTERS_KEY)
         pointers = list(existing) if isinstance(existing, list) else []
-        pointers.append(pointer)
+        pointers.append({**pointer, "id": pointer_id})
         data[VERIFICATION_POINTERS_KEY] = pointers[-10:]
 
     _mutate_session_data(db_path, session_id, append_pointer)
@@ -359,16 +410,31 @@ def peek_verification_pointers(
     return [item for item in raw if isinstance(item, dict)]
 
 
-def clear_verification_pointers(
+def consume_verification_pointers(
     db_path: Path,
     session_id: str,
+    pointer_ids: Sequence[str],
 ) -> None:
-    """Clear corrective pointers after a learn turn has been persisted successfully."""
+    """Consume only corrective pointers that were supplied to the tutor."""
     if not session_id:
+        return
+    consumed = {str(pointer_id) for pointer_id in pointer_ids if str(pointer_id).strip()}
+    if not consumed:
         return
 
     def pop_pointers(data: dict[str, Any]) -> None:
-        data.pop(VERIFICATION_POINTERS_KEY, None)
+        raw = data.get(VERIFICATION_POINTERS_KEY)
+        if not isinstance(raw, list):
+            return
+        remaining = [
+            item
+            for item in raw
+            if not (isinstance(item, dict) and str(item.get("id") or "") in consumed)
+        ]
+        if remaining:
+            data[VERIFICATION_POINTERS_KEY] = remaining
+        else:
+            data.pop(VERIFICATION_POINTERS_KEY, None)
 
     _mutate_session_data(db_path, session_id, pop_pointers)
 
@@ -387,8 +453,8 @@ async def verify_learn_turn(
 ) -> dict[str, Any] | None:
     """Verify one completed learn turn against the active Knowledge Pack and sources.
 
-    Returns a normalized verification payload, or None when verification is not applicable,
-    the verifier output is invalid, or the verifier call fails/times out.
+    Returns a normalized verification payload, an unavailable payload with safe
+    diagnostics when the verifier fails, or None when verification is not applicable.
     """
     text = (assistant_text or "").strip()
     if not text or not session_id:
@@ -445,30 +511,30 @@ async def verify_learn_turn(
             model.ainvoke(messages),
             timeout=timeout if timeout is not None else VERIFICATION_TIMEOUT_SECONDS,
         )
-    except Exception:
+    except Exception as exc:
+        error_code = _classify_verification_failure(exc)
         logger.warning(
-            "Live verification model call failed for session %s; skipping verification",
+            "Live verification failed for session %s with %s",
             session_id,
-            exc_info=True,
+            error_code,
         )
-        return None
+        return _unavailable_result(error_code)
 
     parsed = extract_json_payload(extract_text_content(response), expect_dict=True)
     if not isinstance(parsed, dict):
         logger.warning(
-            "Live verification output was not valid JSON for session %s; skipping verification",
+            "Live verification output was not valid JSON for session %s",
             session_id,
         )
-        return None
+        return _unavailable_result("INVALID_OUTPUT")
 
     status = str(parsed.get("status") or "").strip().lower()
     if status not in VALID_VERIFICATION_STATUSES:
         logger.warning(
-            "Live verification returned invalid status %r for session %s; skipping verification",
-            status,
+            "Live verification returned invalid status for session %s",
             session_id,
         )
-        return None
+        return _unavailable_result("INVALID_OUTPUT")
 
     note = str(parsed.get("note") or parsed.get("message") or "").strip()
     raw_pointer = str(parsed.get("pointer") or "").strip()

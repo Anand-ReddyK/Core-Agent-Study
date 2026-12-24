@@ -42,16 +42,16 @@ export function SearchErrorBanner({
     <div
       role="alert"
       data-testid="search-error-banner"
-      className={`space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950 ${className}`}
+      className={`space-y-2 rounded-xl border border-warning-line-strong bg-warning-soft p-3.5 text-sm text-warning-text-darkest ${className}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex items-start gap-2">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
           <div className="space-y-1">
-            <p className="text-xs font-semibold tracking-wide text-amber-900 uppercase">
+            <p className="text-xs font-semibold tracking-wide text-warning-text-darker uppercase">
               {heading}
             </p>
-            <ul className="space-y-1.5 text-xs text-amber-900">
+            <ul className="space-y-1.5 text-xs text-warning-text-darker">
               {errors.map((err, idx) => {
                 const fetchErr = isFetchError(err)
                 const label = fetchErr
@@ -65,31 +65,31 @@ export function SearchErrorBanner({
                       <span
                         className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                           fetchErr
-                            ? 'bg-slate-200/80 text-slate-800'
-                            : 'bg-amber-200/70 text-amber-950'
+                            ? 'bg-surface-strong/80 text-ink-soft'
+                            : 'bg-warning-line/70 text-warning-text-darkest'
                         }`}
                       >
                         {err.code}
                       </span>
                       {err.provider && (
                         <span
-                          className={`rounded bg-white px-1.5 py-0.5 text-[10px] font-medium ring-1 ${
+                          className={`rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium ring-1 ${
                             fetchErr
-                              ? 'text-slate-700 ring-slate-200'
-                              : 'text-amber-900 ring-amber-200'
+                              ? 'text-ink-secondary ring-line'
+                              : 'text-warning-text-darker ring-warning-line'
                           }`}
                         >
                           {err.provider}
                         </span>
                       )}
                       {err.status_code !== null && err.status_code !== undefined && (
-                        <span className="font-mono text-[10px] text-amber-800">
+                        <span className="font-mono text-[10px] text-warning-text-deep">
                           HTTP {err.status_code}
                         </span>
                       )}
                       <span className="font-medium">{label}</span>
                     </div>
-                    <p className="text-amber-800">{err.message}</p>
+                    <p className="text-warning-text-deep">{err.message}</p>
                   </li>
                 )
               })}
@@ -101,7 +101,7 @@ export function SearchErrorBanner({
           <button
             type="button"
             onClick={onOpenSearchSettings}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 shadow-xs hover:bg-amber-100"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-warning-line-emphasis bg-surface px-2.5 py-1.5 text-xs font-medium text-warning-text-darker shadow-xs hover:bg-warning-soft-hover"
           >
             <Settings className="h-3.5 w-3.5" />
             Open Search Settings

@@ -1,3 +1,4 @@
+
 """REST endpoints for deterministic study session lifecycle management."""
 
 from contextlib import closing
@@ -13,15 +14,22 @@ from pydantic import BaseModel, Field
 
 from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import (
-    ACTIVE_SEGMENT_KEY,
     connect_db,
     parse_iso_utc,
     session_is_non_empty_sql,
     utc_now_iso,
 )
+from app.features.live_study.session_policy import (
+    compute_active_seconds,
+    find_resumable_learn_session,
+    interval_view,
+    transition_session_status,
+)
+from app.features.side_questions import list_side_question_groups
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
+from app.features.study_history.timeline import record_lesson_page_event
 from app.routers.common import (
     build_request_graph,
     dump_json,
@@ -30,6 +38,7 @@ from app.routers.common import (
     load_json,
     make_model_resolver,
 )
+from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
@@ -44,6 +53,7 @@ from app.schemas import (
     SessionUpdate,
     LessonPageResponse,
 )
+
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -103,16 +113,12 @@ def _compute_active_seconds(
     stored = float(row["active_seconds"] or 0.0)
     if not _is_row_non_empty(row, turn_count):
         return 0.0
-    if str(row["status"]) != "active":
-        return round(stored, 1)
-    data = _row_data(row)
-    seg_raw = data.get(ACTIVE_SEGMENT_KEY) or first_turn_at or row["started_at"]
-    seg_dt = parse_iso_utc(seg_raw)
-    now_dt = parse_iso_utc(now_iso)
-    if seg_dt is None or now_dt is None:
-        return round(stored, 1)
-    delta = max(0.0, (now_dt - seg_dt).total_seconds())
-    return round(stored + delta, 1)
+    return compute_active_seconds(
+        stored,
+        status=str(row["status"]),
+        data=_row_data(row),
+        now_iso=now_iso,
+    )
 
 
 def _fetch_session_row(con: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
@@ -142,6 +148,11 @@ def _row_to_session(
         first_turn_at=first_turn_at,
         now_iso=resolved_now,
     )
+    interval_started, interval_remaining = interval_view(
+        _row_data(row),
+        status=str(row["status"]),
+        now_iso=resolved_now,
+    )
     return SessionResponse(
         id=row["id"],
         subject_id=row["subject_id"],
@@ -156,6 +167,8 @@ def _row_to_session(
         closed_at=row["closed_at"],
         active_seconds=active_seconds,
         wall_seconds=float(row["wall_seconds"]),
+        active_interval_started_at=interval_started,
+        active_interval_remaining_seconds=interval_remaining,
         summary=row["summary"],
         turn_count=turn_count,
         is_running=active_info is not None,
@@ -174,79 +187,28 @@ def _transition(
     close: bool = False,
 ) -> SessionResponse:
     now_iso = utc_now_iso()
+    transition = transition_session_status(
+        db_path,
+        session_id,
+        target_status=target_status,
+        allowed_from=allowed_from,
+        close=close,
+        now_iso=now_iso,
+    )
+    if transition.outcome == "not_found":
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+    if transition.outcome == "conflict":
+        current = transition.current_status or "unknown"
+        raise ApiProblem(
+            status.HTTP_409_CONFLICT,
+            "INVALID_SESSION_TRANSITION",
+            f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
+        )
     with closing(connect_db(db_path)) as con:
-        with con:
-            row = _fetch_session_row(con, session_id)
-            if row is None:
-                raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
-            current = str(row["status"])
-            if current not in allowed_from:
-                raise ApiProblem(
-                    status.HTTP_409_CONFLICT,
-                    "INVALID_SESSION_TRANSITION",
-                    f"Cannot transition session '{session_id}' from '{current}' to '{target_status}'",
-                )
-            turn_count = int(row["turn_count"])
-            first_turn_at = row["first_turn_at"]
-            non_empty = _is_row_non_empty(row, turn_count)
-            data = _row_data(row)
-            next_active_seconds = float(row["active_seconds"] or 0.0)
-            next_wall_seconds = float(row["wall_seconds"] or 0.0)
-            started_dt = parse_iso_utc(row["started_at"])
-            now_dt = parse_iso_utc(now_iso)
-            if non_empty and started_dt is not None and now_dt is not None:
-                next_wall_seconds = max(next_wall_seconds, (now_dt - started_dt).total_seconds())
-
-            if target_status == "paused" or close:
-                if current == "active" and non_empty:
-                    next_active_seconds = _compute_active_seconds(
-                        row,
-                        turn_count=turn_count,
-                        first_turn_at=first_turn_at,
-                        now_iso=now_iso,
-                    )
-                data.pop(ACTIVE_SEGMENT_KEY, None)
-            elif target_status == "active" and non_empty:
-                data[ACTIVE_SEGMENT_KEY] = now_iso
-
-            if close:
-                con.execute(
-                    """
-                    UPDATE sessions
-                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?,
-                        active_seconds = ?, wall_seconds = ?, data_json = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        target_status,
-                        now_iso,
-                        now_iso,
-                        round(next_active_seconds, 1),
-                        round(next_wall_seconds, 1),
-                        dump_json(data),
-                        now_iso,
-                        session_id,
-                    ),
-                )
-            else:
-                con.execute(
-                    """
-                    UPDATE sessions
-                    SET status = ?, active_seconds = ?, wall_seconds = ?, data_json = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        target_status,
-                        round(next_active_seconds, 1),
-                        round(next_wall_seconds, 1),
-                        dump_json(data),
-                        now_iso,
-                        session_id,
-                    ),
-                )
-            updated = _fetch_session_row(con, session_id)
-            assert updated is not None
-            return _row_to_session(updated, now_iso=now_iso)
+        row = _fetch_session_row(con, session_id)
+    if row is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+    return _row_to_session(row, now_iso=now_iso)
 
 
 @router.get("", response_model=list[SessionResponse])
@@ -289,6 +251,20 @@ def create_session(
         with closing(connect_db(db_path)) as con:
             with con:
                 ensure_subject_exists(con, payload.subject_id)
+                if payload.mode == "learn" and payload.targets and payload.id is None:
+                    existing = find_resumable_learn_session(
+                        con,
+                        payload.subject_id,
+                        payload.targets,
+                    )
+                    if existing is not None:
+                        existing_row = _fetch_session_row(con, str(existing["id"]))
+                        assert existing_row is not None
+                        existing_response = _row_to_session(existing_row, now_iso=now_iso)
+                        return JSONResponse(
+                            content=existing_response.model_dump(mode="json"),
+                            status_code=status.HTTP_200_OK,
+                        )
                 if payload.mode == "learn" and payload.targets:
                     readiness = check_learn_readiness(con, payload.subject_id, payload.targets)
                     if not readiness["ready"]:
@@ -400,6 +376,17 @@ def update_session(
             return _row_to_session(updated, now_iso=now_iso)
 
 
+@router.get("/{session_id}/usage")
+def get_session_usage(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    report = build_session_usage_report(db_path, session_id)
+    if report is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found.")
+    return report
+
+
 @router.get("/{session_id}/turns", response_model=SessionTurnsResponse)
 async def list_session_turns(
     session_id: str,
@@ -408,7 +395,7 @@ async def list_session_turns(
 ) -> SessionTurnsResponse:
     with closing(connect_db(db_path)) as con:
         session = con.execute(
-            "SELECT id, mode, status, thread_id FROM sessions WHERE id = ?",
+            "SELECT id, mode, status, thread_id, data_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -417,6 +404,10 @@ async def list_session_turns(
             "SELECT * FROM session_turns WHERE session_id = ? ORDER BY position ASC",
             (session_id,),
         ).fetchall()
+    side_question_groups = list_side_question_groups(
+        session["data_json"],
+        session_status=str(session["status"]),
+    )
 
     turns = [
         SessionTurnOut(
@@ -467,6 +458,7 @@ async def list_session_turns(
         pending_interrupt=pending_interrupt,
         active_run=active_run,
         stalled_at=stalled_at,
+        side_question_groups=side_question_groups,
     )
 
 
@@ -533,7 +525,7 @@ async def stream_active_session_run(
     if session is None:
         raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
     registry = _get_run_registry(request)
-    run = registry.get_active_run(session_id) if registry is not None else None
+    run = registry.get_live_run(session_id) if registry is not None else None
     if run is None or registry is None:
         raise ApiProblem(
             404,
@@ -590,6 +582,12 @@ async def close_session(
     request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> SessionCloseResponse:
+    registry = _get_run_registry(request)
+    if registry is not None:
+        if registry.get_active_run(session_id) is not None:
+            await registry.stop_run(db_path, session_id)
+        else:
+            await registry.wait_for_pending_runs(session_id)
     closed = _transition(
         db_path,
         session_id,
@@ -624,6 +622,20 @@ async def close_session(
         except Exception:
             logger.warning(
                 "Lesson Page auto-generation failed on close for session %s",
+                session_id,
+                exc_info=True,
+            )
+    for page in lesson_pages:
+        try:
+            record_lesson_page_event(
+                db_path,
+                session_id=session_id,
+                subject_id=str(page.get("subject_id") or closed.subject_id),
+                page=page,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to record Lesson Page timeline event for session %s",
                 session_id,
                 exc_info=True,
             )

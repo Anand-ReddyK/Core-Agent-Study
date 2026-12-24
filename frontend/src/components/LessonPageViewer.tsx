@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { FileCode2 } from 'lucide-react'
+import { Anchor, FileCode2 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
   LessonPageResponse,
   VisualArtifactResponse,
 } from '../api/types'
 import { formatDateTime } from '../lib/format'
+import { navigate } from '../lib/router'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { LessonPageActions } from './LessonPageActions'
 import { VisualArtifactFrame } from './VisualArtifactFrame'
@@ -117,23 +118,23 @@ export function LessonPageViewer({
   return (
     <div
       data-testid="lesson-page-viewer"
-      className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+      className="flex flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line bg-surface-subtle/70 px-4 py-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-base font-semibold tracking-tight text-slate-900">
+            <h1 className="truncate text-base font-semibold tracking-tight text-ink">
               {page.subtopic_title || page.subtopic_id}
             </h1>
             <span
               data-testid="lesson-generated-reason"
               title={reasonLabel(page.generated_reason)}
-              className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200"
+              className="rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary-strong ring-1 ring-inset ring-primary-line"
             >
               {page.generated_reason || 'lesson_page'}
             </span>
           </div>
-          <p className="text-[11px] text-slate-500">
+          <p className="text-[11px] text-ink-subtle">
             Updated {formatDateTime(page.updated_at)} ·{' '}
             <span className="font-mono">{page.subtopic_id}</span>
           </p>
@@ -161,62 +162,46 @@ export function LessonPageViewer({
         {page.summary_markdown.trim() && (
           <section
             data-testid="lesson-summary"
-            className="markdown-body rounded-lg bg-slate-50/50 p-4 text-sm ring-1 ring-slate-100"
+            className="markdown-body rounded-lg bg-surface-subtle/50 p-4 text-sm ring-1 ring-line-subtle"
           >
             <ReactMarkdown>{page.summary_markdown}</ReactMarkdown>
           </section>
         )}
 
         {(page.anchors ?? []).length > 0 && (
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-900">
-              Teaching Anchors
+          <section data-testid="lesson-anchor-links" className="space-y-2">
+            <h2 className="text-sm font-semibold tracking-tight text-ink">
+              Related Anchors
             </h2>
-            <div className="grid gap-2.5">
+            <ul className="flex flex-wrap gap-2">
               {page.anchors.map((anchor) => (
-                <article
-                  key={anchor.id}
-                  data-testid={`lesson-anchor-${anchor.id}`}
-                  className="rounded-lg border border-slate-200 bg-white p-3.5"
-                >
-                  <h3 className="text-sm font-semibold text-slate-900">
+                <li key={anchor.id}>
+                  <a
+                    href={`#/subjects/${encodeURIComponent(page.subject_id)}/anchors?subtopic=${encodeURIComponent(page.subtopic_id)}`}
+                    data-testid={`lesson-anchor-link-${anchor.id}`}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      navigate({
+                        view: 'subject',
+                        subjectId: page.subject_id,
+                        tab: 'anchors',
+                        subtopicId: page.subtopic_id,
+                      })
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-primary-strong shadow-xs transition hover:border-primary-line-strong hover:bg-primary-soft"
+                  >
+                    <Anchor className="h-3.5 w-3.5" />
                     {anchor.title}
-                  </h3>
-                  <div className="mt-1.5 space-y-1 text-xs text-slate-600">
-                    {anchor.scenario && (
-                      <p>
-                        <span className="font-medium text-slate-700">
-                          Scenario:
-                        </span>{' '}
-                        {anchor.scenario}
-                      </p>
-                    )}
-                    {anchor.explanation_hook && (
-                      <p>
-                        <span className="font-medium text-slate-700">
-                          Hook:
-                        </span>{' '}
-                        {anchor.explanation_hook}
-                      </p>
-                    )}
-                    {anchor.mental_model && (
-                      <p>
-                        <span className="font-medium text-slate-700">
-                          Mental model:
-                        </span>{' '}
-                        {anchor.mental_model}
-                      </p>
-                    )}
-                  </div>
-                </article>
+                  </a>
+                </li>
               ))}
-            </div>
+            </ul>
           </section>
         )}
 
         {artifacts.length > 0 && (
           <section className="space-y-2.5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-900">
+            <h2 className="text-sm font-semibold tracking-tight text-ink">
               Visual Artifacts
             </h2>
             <div className="grid gap-3">
@@ -224,19 +209,19 @@ export function LessonPageViewer({
                 <article
                   key={artifact.artifact_id}
                   data-testid={`lesson-artifact-${artifact.artifact_id}`}
-                  className="rounded-lg border border-slate-200 bg-white p-3.5"
+                  className="rounded-lg border border-line bg-surface p-3.5"
                 >
                   <div className="mb-2 flex flex-wrap items-center gap-2">
-                    <FileCode2 className="h-4 w-4 shrink-0 text-indigo-600" />
-                    <h3 className="text-sm font-semibold text-slate-900">
+                    <FileCode2 className="h-4 w-4 shrink-0 text-primary" />
+                    <h3 className="text-sm font-semibold text-ink">
                       {artifact.title}
                     </h3>
-                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-700 ring-1 ring-indigo-200">
+                    <span className="rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] text-primary-strong ring-1 ring-primary-line">
                       {artifact.artifact_id}
                     </span>
                   </div>
                   {artifact.description && (
-                    <p className="mb-2 text-xs text-slate-600">
+                    <p className="mb-2 text-xs text-ink-muted">
                       {artifact.description}
                     </p>
                   )}

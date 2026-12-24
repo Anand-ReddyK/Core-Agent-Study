@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
+import asyncio
 import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
@@ -18,8 +19,9 @@ from app.db import connect_db
 from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
+from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.live_verification import peek_verification_pointers
+from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
@@ -84,6 +86,7 @@ def _build_learn_system_prompt(
     goal: dict[str, Any],
     milestones: list[dict[str, Any]],
     verification_pointers: list[dict[str, Any]] | None = None,
+    db_path: Path | None = None,
 ) -> str:
     purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
     urgency = str(goal.get("urgency") or "medium").strip()
@@ -103,6 +106,7 @@ def _build_learn_system_prompt(
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
+        f"{teaching_pacing_prompt(db_path)}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
         f"{_format_verification_pointer_lines(verification_pointers)}"
@@ -228,11 +232,24 @@ def build_learn_graph(
             goal=first.subject.get("goal") if isinstance(first.subject.get("goal"), dict) else {},
             milestones=first.subject.get("milestones") if isinstance(first.subject.get("milestones"), list) else [],
             verification_pointers=list(state.get("verification_pointers") or []),
+            db_path=db_path,
         )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
         messages = [SystemMessage(content=sys_prompt), *list(state.get("messages") or [])]
         response = await runnable.ainvoke(messages)
+        pointer_ids = [
+            str(pointer.get("id") or "")
+            for pointer in list(state.get("verification_pointers") or [])
+            if isinstance(pointer, dict) and str(pointer.get("id") or "").strip()
+        ]
+        if pointer_ids and session_id:
+            await asyncio.to_thread(
+                consume_verification_pointers,
+                db_path,
+                session_id,
+                pointer_ids,
+            )
         return {"messages": [response]}
 
     builder = StateGraph(LearnState)

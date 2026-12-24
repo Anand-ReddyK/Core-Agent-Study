@@ -1,7 +1,9 @@
 # Spec 1: Workbench Foundation, Multi-Subject Store & Legacy Migration
 
 - **GitHub Issue**: `#12`
-- **Status Label**: `ready-for-agent`
+- **Status**: Implemented; legacy harness retired to `archive/legacy/`
+
+> Retirement note: the requirements below are the original migration contract. Core-data parity was verified, but full event/audit/trust/artifact parity was not; ADR-0005 therefore keeps the complete harness in cold storage. The archived migrator must not run against an evolving workbench database because it can overwrite newer edits.
 
 ## Problem Statement
 

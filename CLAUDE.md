@@ -1,5 +1,5 @@
 # Claude Code adapter
 
-Read and follow `AGENTS.md` first, including its mandatory source-registry/capability provenance rules and scenario-based skill routing.
+Read and follow `AGENTS.md` and relevant entries in `GLOSSARY.md` and `docs/adr/`.
 
-Canonical workflows are in `.agents/skills/<name>/SKILL.md`. Project adapters exist under `.claude/skills`; keep their behaviour aligned by changing only the canonical files.
+Canonical project skills live under `.agents/skills/<name>/SKILL.md`; `.claude/skills/` contains adapters. Keep adapters aligned by changing canonical skills only. The active product is the FastAPI/React workbench; `archive/legacy/` is read-only recovery material.

@@ -7,7 +7,6 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 from typing import Annotated, Any, TypedDict
-import uuid
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -30,12 +29,7 @@ from app.runtime._llm_json import (
     extract_text_content as _extract_text_content,
     slugify as _slugify,
 )
-from app.runtime.acquisition import (
-    AcquisitionError,
-    fetch_url_markdown,
-    read_local_document,
-    web_search,
-)
+from app.runtime.acquisition import acquire_sources, apply_read_provenance as _apply_read_provenance
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
@@ -73,6 +67,8 @@ class ResearchState(TypedDict, total=False):
     local_paths: list[str]
     instructions: str
     sources: list[dict[str, Any]]
+    read_sources: list[dict[str, Any]]
+    grounding_ready: bool
     packs: list[dict[str, Any]]
     search_errors: list[dict[str, Any]]
     validation_errors: list[str]
@@ -101,6 +97,65 @@ def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                     merged[key] = val
             by_id[sid] = merged
     return [by_id[sid] for sid in order]
+
+
+def _grounding_errors(
+    packs: Any,
+    read_sources: Iterable[dict[str, Any]],
+) -> list[str]:
+    read_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_sources
+        if isinstance(item, dict) and str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    if not read_ids:
+        return [
+            "Knowledge Pack drafts require at least one successfully read source. "
+            "Configure a working search provider, fetch a registered source, or read an approved local document before approving."
+        ]
+    errors: list[str] = []
+    if not isinstance(packs, list):
+        return errors
+    for pack in packs:
+        if not isinstance(pack, dict):
+            continue
+        cited: set[str] = set()
+        for src in pack.get("sources") or []:
+            if isinstance(src, str) and src.strip():
+                cited.add(src.strip())
+            elif isinstance(src, dict):
+                sid = src.get("source_id") or src.get("id")
+                if isinstance(sid, str) and sid.strip():
+                    cited.add(sid.strip())
+        claims = [claim for claim in (pack.get("claims") or []) if isinstance(claim, dict)]
+        claim_unread: list[str] = []
+        for claim in claims:
+            claim_cited = {
+                str(sid).strip()
+                for sid in (claim.get("source_ids") or [])
+                if isinstance(sid, str) and sid.strip()
+            }
+            cited.update(claim_cited)
+            if not (claim_cited & read_ids):
+                claim_unread.append(str(claim.get("claim_id") or "<unknown>"))
+        subtopic_id = str(pack.get("subtopic_id") or "<unknown>")
+        unread = sorted(cited - read_ids)
+        if unread:
+            available = ", ".join(sorted(read_ids))
+            errors.append(
+                f"[{subtopic_id}] Pack cites offered source(s) that were not actually read: "
+                f"{', '.join(unread)}. Successfully read sources: {available}."
+            )
+        if claim_unread:
+            errors.append(
+                f"[{subtopic_id}] Claims must cite at least one successfully read source; "
+                f"unread claims: {', '.join(claim_unread)}."
+            )
+        if not cited:
+            errors.append(
+                f"[{subtopic_id}] Pack must cite at least one successfully read source."
+            )
+    return errors
 
 
 def _select_topic_subtopics(
@@ -344,9 +399,20 @@ def _validate_batch_drafts(
         if isinstance(s, dict) and str(s.get("id") or "").strip()
     }
     valid_source_ids = registered_ids | candidate_ids
+    read_source_ids = {
+        str(s.get("id")).strip()
+        for s in sources
+        if isinstance(s, dict) and str(s.get("id") or "").strip() and s.get("read") is True
+    }
     errors: list[str] = []
     for pack in packs:
-        errors.extend(validate_pack_draft(pack, valid_source_ids=valid_source_ids))
+        errors.extend(
+            validate_pack_draft(
+                pack,
+                valid_source_ids=valid_source_ids,
+                read_source_ids=read_source_ids,
+            )
+        )
     return errors
 
 
@@ -385,7 +451,8 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         for t in targets
     ]
     source_lines = [
-        f"- {s['id']}: {s.get('title') or s['id']} ({s.get('url') or s.get('local_path') or 'no-url'})"
+        f"- {s['id']}: {s.get('title') or s['id']} ({s.get('url') or s.get('local_path') or 'no-url'}) "
+        + ("[read]" if s.get("read") else "[offered link only]")
         for s in sources
     ]
     system_prompt = (
@@ -399,7 +466,8 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         '"locators": [{"source_id": "SOURCE_ID", "section": "...", "url": "..."}]}], '
         '"misconceptions": [{"misconception_id": "M-1", "misconception": "...", "correction": "...", '
         '"claim_ids": ["C-1"], "source_ids": ["SOURCE_ID"]}]}]}.\n'
-        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id."
+        "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id. "
+        "Prefer sources marked [read] and cite them for grounded packs; offered links alone are not sufficient research material."
     )
     user_parts = [
         f"Subject: {state.get('subject_title') or state.get('subject_id')}",
@@ -415,30 +483,6 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         SystemMessage(content=system_prompt),
         HumanMessage(content="\n\n".join(user_parts)),
     ]
-
-
-def _select_fetch_urls(
-    registered_urls: list[str],
-    discovered_urls: list[str],
-    limit: int = _MAX_FETCH_URLS,
-) -> list[str]:
-    """Reserve fetch slots for newly discovered search URLs so registered sources don't starve them."""
-    chosen: list[str] = []
-    reg_quota = 1 if discovered_urls else limit
-    for url in _dedupe_strs(registered_urls)[:reg_quota]:
-        if url not in chosen:
-            chosen.append(url)
-    for url in _dedupe_strs(discovered_urls):
-        if len(chosen) >= limit:
-            break
-        if url not in chosen:
-            chosen.append(url)
-    for url in _dedupe_strs(registered_urls):
-        if len(chosen) >= limit:
-            break
-        if url not in chosen:
-            chosen.append(url)
-    return chosen
 
 
 def build_research_graph(
@@ -478,183 +522,51 @@ def build_research_graph(
             "Loading registered sources...",
         )
         sources = _load_registered_sources(db_path, subject_id)
-        search_errors: list[dict[str, Any]] = []
-        context_sections: list[str] = []
-        registered_urls: list[str] = []
-        discovered_urls: list[str] = []
-        fetched_count = 0
-
-        for src in sources:
-            url = src.get("url")
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                registered_urls.append(url)
-
-        for raw_path in state.get("local_paths") or []:
-            call_id = f"local-{uuid.uuid4().hex[:8]}"
-            await emit_tool_activity(
-                phase="start",
-                call_id=call_id,
-                name="read_local_doc",
-                input_data={"path": raw_path},
-            )
-            try:
-                doc = read_local_document(raw_path, allowed_roots=allowed_roots)
-                local_src_id = f"local-{_slugify(Path(doc['path']).stem, 'doc')}"
-                sources.append(
-                    {
-                        "id": local_src_id,
-                        "title": doc["title"],
-                        "url": None,
-                        "local_path": doc["path"],
-                        "authority_type": "reference",
-                        "evidence_quality": "reference",
-                        "status": "active",
-                    }
-                )
-                context_sections.append(
-                    f"### Local Document: {doc['title']} ({local_src_id})\n{doc['text'][:_EXCERPT_CHAR_LIMIT]}"
-                )
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="read_local_doc",
-                    output_data={
-                        "source_id": local_src_id,
-                        "title": doc["title"],
-                        "chars": len(doc["text"]),
-                    },
-                    status="ok",
-                )
-            except AcquisitionError as exc:
-                err_dict = exc.to_dict()
-                search_errors.append(err_dict)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="read_local_doc",
-                    output_data=err_dict,
-                    status="error",
-                )
-
         topic_label = state.get("topic_title") or ""
         subtopic_labels = [s["title"] for s in (state.get("target_subtopics") or [])]
-        query_terms = " ".join(p for p in [subject_label, topic_label, *subtopic_labels[:2]] if p).strip()
-        if query_terms:
-            call_id = f"search-{uuid.uuid4().hex[:8]}"
-            await emit_tool_activity(
-                phase="start",
-                call_id=call_id,
-                name="search_web",
-                input_data={"query": query_terms, "max_results": 5},
-            )
-            try:
-                search_data = await web_search(
-                    query_terms,
-                    db_path=db_path,
-                    max_results=5,
-                    http_transport=http_transport,
-                )
-                if search_data.get("primary_error"):
-                    search_errors.append(search_data["primary_error"])
-                raw_results = search_data.get("results") or []
-                for idx, item in enumerate(raw_results):
-                    url = str(item.get("url") or "").strip()
-                    title = str(item.get("title") or url).strip()
-                    snippet = str(item.get("snippet") or "").strip()
-                    if not url:
-                        continue
-                    src_id = f"web-{_slugify(title, f'result-{idx + 1}')}"
-                    sources.append(
-                        {
-                            "id": src_id,
-                            "title": title,
-                            "url": url,
-                            "snippet": snippet,
-                            "authority_type": "reference",
-                            "evidence_quality": "reference",
-                            "status": "draft",
-                        }
-                    )
-                    if url not in registered_urls and url not in discovered_urls:
-                        discovered_urls.append(url)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="search_web",
-                    output_data={
-                        "provider": search_data.get("provider"),
-                        "used_fallback": bool(search_data.get("used_fallback")),
-                        "result_count": len(raw_results),
-                        "primary_error": search_data.get("primary_error"),
-                    },
-                    status="ok",
-                )
-            except AcquisitionError as exc:
-                err_dict = exc.to_dict()
-                search_errors.append(err_dict)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="search_web",
-                    output_data=err_dict,
-                    status="error",
-                )
-
-        urls_to_fetch = _select_fetch_urls(registered_urls, discovered_urls)
-        for url in urls_to_fetch:
-            call_id = f"fetch-{uuid.uuid4().hex[:8]}"
-            await emit_tool_activity(
-                phase="start",
-                call_id=call_id,
-                name="fetch_url",
-                input_data={"url": url},
-            )
-            try:
-                page = await fetch_url_markdown(
-                    url,
-                    http_transport=http_transport,
-                    max_chars=_EXCERPT_CHAR_LIMIT,
-                )
-                heading = page.get("title") or url
-                context_sections.append(f"### Web Page: {heading} ({url})\n{page['markdown']}")
-                fetched_count += 1
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="fetch_url",
-                    output_data={
-                        "url": page.get("url") or url,
-                        "title": page.get("title") or "",
-                        "chars": len(page.get("markdown") or ""),
-                        "truncated": bool(page.get("truncated")),
-                    },
-                    status="ok",
-                )
-            except AcquisitionError as exc:
-                err_dict = exc.to_dict()
-                err_dict["provider"] = err_dict.get("provider") or "fetch"
-                err_dict["settings_url"] = None
-                if exc.code in {"auth_error", "quota_exceeded", "network_error"}:
-                    search_errors.append(err_dict)
-                await emit_tool_activity(
-                    phase="end",
-                    call_id=call_id,
-                    name="fetch_url",
-                    output_data=err_dict,
-                    status="error",
-                )
-
-        deduped_sources = _dedupe_sources(sources)
+        query_terms = " ".join(
+            p for p in [subject_label, topic_label, *subtopic_labels[:2]] if p
+        ).strip()
+        acquired = await acquire_sources(
+            db_path=db_path,
+            query=query_terms,
+            use_web_search=True,
+            local_paths=state.get("local_paths") or [],
+            seed_sources=sources,
+            source_id_prefix="web-",
+            max_search_results=5,
+            max_fetch_urls=_MAX_FETCH_URLS,
+            excerpt_chars=_EXCERPT_CHAR_LIMIT,
+            http_transport=http_transport,
+            allowed_roots=allowed_roots,
+            include_context_sections=True,
+            local_source_status="active",
+            on_tool_activity=emit_tool_activity,
+        )
+        deduped_sources = _dedupe_sources(acquired["sources"])
+        merged_sources, read_sources = _apply_read_provenance(
+            deduped_sources, acquired["read_sources"]
+        )
+        fetched_count = sum(
+            1
+            for item in read_sources
+            if isinstance(item, dict) and item.get("kind") == "web_page"
+        )
         await emit_stage(
             "gather_sources",
             "Gathering Sources",
             "done",
-            f"Loaded {len(deduped_sources)} source(s); fetched {fetched_count} page(s).",
+            (
+                f"Loaded {len(merged_sources)} source(s); fetched {fetched_count} page(s); "
+                f"{len(read_sources)} source(s) actually read."
+            ),
         )
         return {
-            "sources": deduped_sources,
-            "search_errors": search_errors,
-            "gathered_context": "\n\n".join(context_sections),
+            "sources": merged_sources,
+            "read_sources": read_sources,
+            "grounding_ready": bool(read_sources),
+            "search_errors": acquired["search_errors"],
+            "gathered_context": acquired.get("gathered_context", ""),
         }
 
     async def draft_packs_node(state: ResearchState) -> dict[str, Any]:
@@ -682,11 +594,16 @@ def build_research_graph(
             state.get("target_subtopic_ids") or [],
         )
         merged_sources = _dedupe_sources([*(state.get("sources") or []), *extra_sources])
+        merged_sources, read_sources = _apply_read_provenance(
+            merged_sources,
+            state.get("read_sources") or [],
+        )
         validation_errors = list(parse_errors)
         if packs:
             validation_errors.extend(
                 _validate_batch_drafts(db_path, state.get("subject_id") or "", packs, merged_sources)
             )
+            validation_errors.extend(_grounding_errors(packs, read_sources))
         elif not validation_errors:
             validation_errors.append("No Knowledge Pack drafts were generated.")
         summary_detail = (
@@ -702,6 +619,8 @@ def build_research_graph(
         )
         return {
             "sources": merged_sources,
+            "read_sources": read_sources,
+            "grounding_ready": bool(read_sources),
             "packs": packs,
             "validation_errors": validation_errors,
         }
@@ -715,6 +634,8 @@ def build_research_graph(
             "target_subtopic_ids": state.get("target_subtopic_ids") or [],
             "packs": state.get("packs") or [],
             "sources": state.get("sources") or [],
+            "read_sources": state.get("read_sources") or [],
+            "grounding_ready": bool(state.get("grounding_ready")),
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
@@ -805,6 +726,10 @@ def build_research_graph(
                 },
             )
         merged_sources = _dedupe_sources(submitted_sources)
+        merged_sources, read_sources = _apply_read_provenance(
+            merged_sources,
+            state.get("read_sources") or [],
+        )
 
         errors = _validate_batch_drafts(
             db_path,
@@ -812,6 +737,7 @@ def build_research_graph(
             submitted_packs,
             merged_sources,
         )
+        errors.extend(_grounding_errors(submitted_packs, read_sources))
         if errors:
             await emit_stage(
                 "review_and_commit",
@@ -824,6 +750,8 @@ def build_research_graph(
                 update={
                     "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
                     "sources": merged_sources,
+                    "read_sources": read_sources,
+                    "grounding_ready": bool(read_sources),
                     "validation_errors": errors,
                 },
             )
@@ -881,6 +809,8 @@ def build_research_graph(
                 "decision": "approve",
                 "packs": submitted_packs,
                 "sources": merged_sources,
+                "read_sources": read_sources,
+                "grounding_ready": bool(read_sources),
                 "validation_errors": [],
                 "messages": [AIMessage(content=summary)],
             },

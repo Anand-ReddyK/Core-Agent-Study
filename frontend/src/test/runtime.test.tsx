@@ -13,6 +13,12 @@ import {
   sseEvent,
 } from './mockRuntimeApi'
 
+function installStudyRuntimeMockFetch() {
+  const server = installRuntimeMockFetch()
+  server.baseState.sessions[0].mode = 'study'
+  return server
+}
+
 describe('Spec 2 runtime API client & SSE parser', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -421,6 +427,56 @@ describe('ModelPickerPopover', () => {
     })
   })
 
+  it('loads and saves response, study-time, and compaction policy from #/settings/policy', async () => {
+    const server = installRuntimeMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/settings/policy'
+
+    render(<App />)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('tab', { name: /policy/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    const minWords = await within(dialog).findByLabelText(/ordinary answer min words/i)
+    await waitFor(() => expect(minWords).toHaveValue(150))
+    const maxWords = within(dialog).getByLabelText(/ordinary answer max words/i)
+    const studyCap = within(dialog).getByLabelText(/max credited interval/i)
+    const keepTurns = within(dialog).getByLabelText(/keep recent turns/i)
+    expect(maxWords).toHaveValue(250)
+    expect(studyCap).toHaveValue(300)
+    expect(keepTurns).toHaveValue(3)
+
+    await user.clear(minWords)
+    await user.type(minWords, '180')
+    await user.clear(studyCap)
+    await user.type(studyCap, '240')
+    await user.clear(keepTurns)
+    await user.type(keepTurns, '4')
+    await user.click(within(dialog).getByRole('button', { name: /save policy/i }))
+
+    await waitFor(() => {
+      const call = server.calls.find(
+        (c) => c.method === 'PUT' && c.url === '/api/settings/policy',
+      )
+      expect(call?.body).toMatchObject({
+        response: {
+          ordinary_answer: { min_words: 180, max_words: 250 },
+          worked_example: { max_words: 350 },
+        },
+        study_time: { max_credited_interval_seconds: 240 },
+        compaction: {
+          trigger_input_tokens: 150_000,
+          reserved_output_tokens: 2_048,
+          keep_recent_turns: 4,
+        },
+      })
+    })
+    expect(await within(dialog).findByText(/application policy saved/i)).toBeInTheDocument()
+    expect(server.runtime.policy.study_time.max_credited_interval_seconds).toBe(240)
+  })
+
   it('shows Open Settings CTA when no enabled providers are configured', async () => {
     const onOpenSettings = vi.fn()
     const user = userEvent.setup()
@@ -444,7 +500,7 @@ describe('ModelPickerPopover', () => {
 
 describe('SessionChatView & SessionsTab streaming integration', () => {
   beforeEach(() => {
-    window.location.hash = '#/subjects/algorithms-lab/sessions'
+    window.location.hash = '#/subjects/algorithms-lab/live/sess-algo-1'
   })
 
   afterEach(() => {
@@ -452,7 +508,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('streams thinking, tool:start/end, token, artifact, final, done over chunked SSE and reloads persisted turns on remount', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.onChatStream = (body, _signal, ctrl) => {
@@ -570,7 +626,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('aborts an active SSE stream cleanly when Stop is clicked', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     let streamAborted = false
@@ -608,7 +664,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('renders interrupt resume card and posts to /api/chat/resume', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
 
@@ -664,7 +720,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('switches models mid-session via ModelPickerPopover, persisting PATCH and passing selection on stream', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.onChatStream = (body) =>
@@ -706,7 +762,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('displays actionable error banner on SSE error frame with Open Settings shortcut', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.onChatStream = () =>
@@ -732,7 +788,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('invalidates ModelPickerPopover cache on providersVersion bump and deduplicates manual override of a discovered model', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
     const user = userEvent.setup()
 
@@ -796,7 +852,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('rolls back phantom user turn and restores draft on pre-stream error', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.onChatStream = () =>
@@ -821,7 +877,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('disables composer when pendingInterrupt exists and restores interrupt card on failed resume', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.turnsBySession['sess-algo-1'] = []
@@ -858,7 +914,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('marks partial live turn aborted on mid-stream error and renders aborted tool call status neutrally', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.turnsBySession['sess-algo-1'] = [
@@ -918,7 +974,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('reverts optimistic model selection when PATCH /api/sessions/{id} fails', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     const baseFetch = server.fetchMock
@@ -954,12 +1010,12 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('clears stale provider test result on edit and delete in SettingsModal', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
     const user = userEvent.setup()
 
     render(<App />)
-    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await screen.findByRole('button', { name: 'Settings' })
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog')
     const card = await within(dialog).findByTestId('provider-card-openai')
@@ -991,12 +1047,12 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('tests web search settings and clears stale result when edited', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
     const user = userEvent.setup()
 
     render(<App />)
-    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await screen.findByRole('button', { name: 'Settings' })
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('tab', { name: /web search/i }))
@@ -1026,7 +1082,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
   })
 
   it('fetches models into a dropdown on edit and on add after entering an API key', async () => {
-    const server = installRuntimeMockFetch()
+    const server = installStudyRuntimeMockFetch()
     // Add 10 models to openai so filter input renders too
     server.runtime.models.openai = Array.from({ length: 10 }, (_, idx) => ({
       model_id: `gpt-model-${idx}`,
@@ -1039,7 +1095,7 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
     const user = userEvent.setup()
 
     render(<App />)
-    await screen.findByRole('heading', { name: 'Algorithms Lab' })
+    await screen.findByRole('button', { name: 'Settings' })
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog')
 

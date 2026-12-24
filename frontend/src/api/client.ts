@@ -1,13 +1,17 @@
 import type {
+  ApplicationPolicy,
+  ApplicationPolicyUpdate,
   AssessmentEvidenceRecord,
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
   KnowledgePackDetailResponse,
   KnowledgePackDraft,
   KnowledgePackListResponse,
   ManualModelCreate,
-  OnboardingStateResponse,
+  OpeningPromptResponse,
   ProviderCreate,
   ProviderModelOut,
   ProviderModelsPreviewRequest,
@@ -20,10 +24,26 @@ import type {
   SearchSettingsUpdate,
   SearchTestRequest,
   SearchTestResult,
+  SideQuestionTitleSettings,
+  SideQuestionTitleSettingsUpdate,
   SessionStopResponse,
   SessionSummaryOut,
   SessionTurnsResponse,
+  SessionUsageResponse,
+  StudyTimelineResponse,
+  SubjectDraftCreateRequest,
+  SubjectDraftCreateSubjectRequest,
+  SubjectDraftCreateSubjectResponse,
+  SubjectDraftProposalResolveRequest,
+  SubjectDraftResearchRequest,
+  SubjectDraftState,
+  SubjectDraftUpdateRequest,
+  SubjectEditApplyRequest,
+  SubjectEditApplyResponse,
+  SubjectEditCreateRequest,
+  SubjectEditState,
   SubjectMilestoneProgress,
+  TeachingAnchorCreate,
   TeachingAnchorOut,
   TeachingAnchorUpdate,
 } from './runtimeTypes'
@@ -38,6 +58,7 @@ import type {
   GlossaryTermResponse,
   GlossaryTermUpdate,
   HealthResponse,
+  LessonPageListItem,
   LessonPageResponse,
   NoteResponse,
   NoteUpsert,
@@ -379,6 +400,26 @@ export const api = {
   },
 
   teachingAnchors: {
+    list(
+      subjectId: string,
+      subtopicId?: string,
+      signal?: AbortSignal,
+    ): Promise<TeachingAnchorOut[]> {
+      const qs = subtopicId ? `?subtopic_id=${enc(subtopicId)}` : ''
+      return request<TeachingAnchorOut[]>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors${qs}`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: TeachingAnchorCreate): Promise<TeachingAnchorOut> {
+      return request<TeachingAnchorOut>(
+        `/api/subjects/${enc(subjectId)}/teaching-anchors`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
     update(
       subjectId: string,
       anchorId: string,
@@ -459,6 +500,12 @@ export const api = {
   },
 
   lessons: {
+    list(subjectId: string, signal?: AbortSignal): Promise<LessonPageListItem[]> {
+      return request<LessonPageListItem[]>(
+        `/api/subjects/${enc(subjectId)}/lessons`,
+        { signal },
+      )
+    },
     get(subtopicId: string, signal?: AbortSignal): Promise<LessonPageResponse> {
       return request<LessonPageResponse>(
         `/api/lessons/${enc(subtopicId)}`,
@@ -580,6 +627,32 @@ export const api = {
         signal,
       })
     },
+    timeline(sessionId: string, signal?: AbortSignal): Promise<StudyTimelineResponse> {
+      return request<StudyTimelineResponse>(
+        `/api/sessions/${enc(sessionId)}/timeline`,
+        { signal },
+      )
+    },
+    summary(sessionId: string, signal?: AbortSignal): Promise<SessionSummaryOut> {
+      return request<SessionSummaryOut>(
+        `/api/sessions/${enc(sessionId)}/summary`,
+        { signal },
+      )
+    },
+    usage(sessionId: string, signal?: AbortSignal): Promise<SessionUsageResponse> {
+      return request<SessionUsageResponse>(`/api/sessions/${enc(sessionId)}/usage`, {
+        signal,
+      })
+    },
+    openingPrompt(
+      sessionId: string,
+      signal?: AbortSignal,
+    ): Promise<OpeningPromptResponse> {
+      return request<OpeningPromptResponse>(
+        `/api/sessions/${enc(sessionId)}/opening-prompt`,
+        { signal },
+      )
+    },
     updateToolCall(
       sessionId: string,
       turnId: string,
@@ -593,6 +666,30 @@ export const api = {
           body: JSON.stringify(payload),
         },
       )
+    },
+  },
+
+  policySettings: {
+    get(signal?: AbortSignal): Promise<ApplicationPolicy> {
+      return request<ApplicationPolicy>('/api/settings/policy', { signal })
+    },
+    update(payload: ApplicationPolicyUpdate): Promise<ApplicationPolicy> {
+      return request<ApplicationPolicy>('/api/settings/policy', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+  },
+
+  diagnostics: {
+    get(signal?: AbortSignal): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', { signal })
+    },
+    update(payload: DiagnosticsSettingsUpdate): Promise<DiagnosticsSettings> {
+      return request<DiagnosticsSettings>('/api/settings/diagnostics', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 
@@ -656,6 +753,18 @@ export const api = {
         `/api/providers/${enc(providerId)}/models/${enc(modelId)}`,
         { method: 'DELETE' },
       )
+    },
+  },
+
+  sideQuestionSettings: {
+    get(signal?: AbortSignal): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', { signal })
+    },
+    update(payload: SideQuestionTitleSettingsUpdate): Promise<SideQuestionTitleSettings> {
+      return request<SideQuestionTitleSettings>('/api/settings/side-question-title', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
     },
   },
 
@@ -729,9 +838,169 @@ export const api = {
     },
   },
 
-  onboarding: {
-    getState(threadId: string, signal?: AbortSignal): Promise<OnboardingStateResponse> {
-      return request<OnboardingStateResponse>(`/api/onboarding/${enc(threadId)}`, { signal })
+  subjectDrafts: {
+    list(status?: string, signal?: AbortSignal): Promise<SubjectDraftState[]> {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+      return request<SubjectDraftState[]>(`/api/subject-drafts${qs}`, { signal })
+    },
+    get(draftId: string, signal?: AbortSignal): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}`, { signal })
+    },
+    create(
+      payload: SubjectDraftCreateRequest = {},
+      signal?: AbortSignal,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>('/api/subject-drafts', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    update(
+      draftId: string,
+      payload: SubjectDraftUpdateRequest,
+      signal?: AbortSignal,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    acceptProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/accept`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    declineProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/decline`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    editProposal(
+      draftId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest,
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(
+        `/api/subject-drafts/${enc(draftId)}/proposals/${enc(proposalId)}/edit`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    research(
+      draftId: string,
+      payload: SubjectDraftResearchRequest = {},
+    ): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}/research`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    createSubject(
+      draftId: string,
+      payload: SubjectDraftCreateSubjectRequest = {},
+    ): Promise<SubjectDraftCreateSubjectResponse> {
+      return request<SubjectDraftCreateSubjectResponse>(
+        `/api/subject-drafts/${enc(draftId)}/create`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+  },
+
+  subjectEdits: {
+    list(
+      subjectId?: string,
+      status?: string,
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState[]> {
+      const params = new URLSearchParams()
+      if (subjectId) params.set('subject_id', subjectId)
+      if (status) params.set('status', status)
+      const qs = params.toString()
+      return request<SubjectEditState[]>(`/api/subject-edits${qs ? `?${qs}` : ''}`, { signal })
+    },
+    get(editId: string, signal?: AbortSignal): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, { signal })
+    },
+    create(
+      subjectId: string,
+      payload: SubjectEditCreateRequest = {},
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>('/api/subject-edits', {
+        method: 'POST',
+        body: JSON.stringify({ subject_id: subjectId, ...payload }),
+        signal,
+      })
+    },
+    update(
+      editId: string,
+      payload: SubjectDraftUpdateRequest,
+      signal?: AbortSignal,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        signal,
+      })
+    },
+    acceptProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/accept`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    declineProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/decline`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    editProposal(
+      editId: string,
+      proposalId: string,
+      payload: SubjectDraftProposalResolveRequest,
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(
+        `/api/subject-edits/${enc(editId)}/proposals/${enc(proposalId)}/edit`,
+        { method: 'POST', body: JSON.stringify(payload) },
+      )
+    },
+    research(
+      editId: string,
+      payload: SubjectDraftResearchRequest = {},
+    ): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}/research`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    apply(
+      editId: string,
+      payload: SubjectEditApplyRequest = {},
+    ): Promise<SubjectEditApplyResponse> {
+      return request<SubjectEditApplyResponse>(`/api/subject-edits/${enc(editId)}/apply`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
     },
   },
 

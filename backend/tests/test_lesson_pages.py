@@ -101,24 +101,69 @@ def _seed_subject_context(client: TestClient, db_path: Path) -> None:
     assert artifact.status_code == 201, artifact.text
 
 
-def test_get_lesson_page_generates_rich_compact_page_and_resolves_ids(
+def test_get_missing_lesson_page_is_read_only(
     temp_db_paths: dict[str, Path],
 ) -> None:
     db_path = temp_db_paths["workbench_db"]
     with TestClient(create_app()) as client:
         _seed_subject_context(client, db_path)
 
-        resp = client.get("/api/lessons/sub-a.t1.s1")
+        missing = client.get("/api/lessons/sub-a.t1.s1")
+        assert missing.status_code == 404, missing.text
+        assert missing.json()["error"]["code"] == "LESSON_PAGE_NOT_FOUND"
+        with closing(connect_db(db_path)) as con:
+            assert con.execute("SELECT COUNT(*) FROM lesson_pages").fetchone()[0] == 0
+
+
+def test_subject_lesson_list_returns_only_persisted_pages(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject_context(client, db_path)
+
+        assert client.get("/api/subjects/sub-a/lessons").json() == []
+        created = client.post("/api/lessons/sub-a.t1.s1/refresh")
+        assert created.status_code == 200, created.text
+        other_subject = client.post("/api/lessons/sub-b.t1.s1/refresh")
+        assert other_subject.status_code == 200, other_subject.text
+
+        listed = client.get("/api/subjects/sub-a/lessons")
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == [
+            {
+                "subtopic_id": "sub-a.t1.s1",
+                "subject_id": "sub-a",
+                "subtopic_title": "TCP Reliability",
+                "generated_reason": "manual_refresh",
+                "updated_at": created.json()["updated_at"],
+            }
+        ]
+        assert client.get("/api/subjects/sub-a/lessons").json() == listed.json()
+        assert client.get("/api/subjects/unknown/lessons").status_code == 404
+        with closing(connect_db(db_path)) as con:
+            assert con.execute("SELECT COUNT(*) FROM lesson_pages").fetchone()[0] == 2
+
+
+def test_manual_refresh_creates_rich_compact_page_and_resolves_ids(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(create_app()) as client:
+        _seed_subject_context(client, db_path)
+
+        resp = client.post("/api/lessons/sub-a.t1.s1/refresh")
         assert resp.status_code == 200, resp.text
         page = resp.json()
         assert page["subtopic_id"] == "sub-a.t1.s1"
         assert page["subject_id"] == "sub-a"
-        assert page["generated_reason"] == "on_demand"
+        assert page["generated_reason"] == "manual_refresh"
         assert page["updated_at"]
         assert page["summary_markdown"].startswith("# TCP Reliability")
         assert "ACK means next expected byte." in page["summary_markdown"]
-        assert "Covered cumulative ACKs and delayed ACK timers." in page["summary_markdown"]
-        assert "delayed ACK timers" in page["summary_markdown"]
+        assert "Recent Session Takeaways" not in page["summary_markdown"]
+        assert "Covered cumulative ACKs and delayed ACK timers." not in page["summary_markdown"]
+        assert "delayed ACK timers" not in page["summary_markdown"]
         assert "ACK is the last received byte" in page["summary_markdown"]
         assert "Use next-expected-byte rule" in page["summary_markdown"]
 
@@ -143,7 +188,7 @@ def test_get_lesson_page_generates_rich_compact_page_and_resolves_ids(
             ).fetchone()
             assert row is not None
             assert row["subject_id"] == "sub-a"
-            assert row["generated_reason"] == "on_demand"
+            assert row["generated_reason"] == "manual_refresh"
             assert row["summary_markdown"] == page["summary_markdown"]
             assert artifact_id in row["embedded_artifact_ids_json"]
             assert anchor_id in row["anchor_ids_json"]
@@ -159,8 +204,8 @@ def test_manual_refresh_regenerates_lesson_page_and_updates_embedded_ids(
     db_path = temp_db_paths["workbench_db"]
     with TestClient(create_app()) as client:
         _seed_subject_context(client, db_path)
-        first = client.get("/api/lessons/sub-a.t1.s1").json()
-        assert first["generated_reason"] == "on_demand"
+        first = client.post("/api/lessons/sub-a.t1.s1/refresh").json()
+        assert first["generated_reason"] == "manual_refresh"
 
         # Update note and add a second artifact; refresh must build a new snapshot.
         client.put(
@@ -221,12 +266,12 @@ def test_lesson_page_errors_and_subject_isolation(
             "/api/subjects/sub-b/visual-artifacts",
             json={"title": "Subject B Artifact", "html_content": "<div>b</div>"},
         )
-        page = client.get("/api/lessons/sub-a.t1.s1").json()
+        page = client.post("/api/lessons/sub-a.t1.s1/refresh").json()
         assert {a["title"] for a in page["embedded_artifacts"]} == {"ACK State Trace"}
         assert all(a["subject_id"] == "sub-a" for a in page["embedded_artifacts"])
 
         # Subtopic with no artifacts/anchors/notes/pack still builds a valid page.
-        sparse = client.get("/api/lessons/sub-a.t1.s2")
+        sparse = client.post("/api/lessons/sub-a.t1.s2/refresh")
         assert sparse.status_code == 200, sparse.text
         sparse_page = sparse.json()
         assert sparse_page["summary_markdown"].startswith("# UDP Datagrams")
@@ -243,6 +288,19 @@ def test_lesson_page_export_is_self_contained_static_html(
     with TestClient(create_app()) as client:
         _seed_subject_context(client, db_path)
 
+        # Exporting a missing Lesson Page returns 404 and does not generate one.
+        absent = client.get("/api/lessons/sub-a.t1.s1/export")
+        assert absent.status_code == 404, absent.text
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s1'"
+                ).fetchone()
+                is None
+            )
+        refreshed = client.post("/api/lessons/sub-a.t1.s1/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+
         exported = client.get("/api/lessons/sub-a.t1.s1/export")
         assert exported.status_code == 200, exported.text
         assert exported.headers["content-type"].startswith("text/html")
@@ -253,7 +311,10 @@ def test_lesson_page_export_is_self_contained_static_html(
         assert "TCP Reliability" in html
         assert "ACK means next expected byte." in html
         assert "Receipt Tape Analogy" in html
-        assert "Cumulative ACK watermark" in html
+        assert "data-anchor-id=" in html
+        assert "Related Anchors" in html
+        assert "Cumulative ACK watermark" not in html
+        assert "Shipping warehouse" not in html
         assert "ACK State Trace" in html
         assert "sandbox=\"allow-scripts\"" in html
         assert "srcdoc=" in html
@@ -357,7 +418,9 @@ def test_close_low_score_session_auto_generates_lesson_page(
         assert page["subtopic_id"] == "sub-a.t1.s1"
         assert page["generated_reason"] == "low_score_auto"
         assert "ACK means next expected byte." in page["summary_markdown"]
-        assert "Delayed ACKs reduce overhead" in page["summary_markdown"] or "delayed ACKs" in page["summary_markdown"].lower()
+        assert "Recent Session Takeaways" not in page["summary_markdown"]
+        assert "Delayed ACKs reduce overhead" not in page["summary_markdown"]
+        assert "delayed ACKs" not in page["summary_markdown"].lower()
         assert page["embedded_artifact_ids"]
         assert [a["title"] for a in page["embedded_artifacts"]] == ["ACK State Trace"]
         assert page["anchors"][0]["title"] == "Receipt Tape Analogy"
@@ -506,7 +569,7 @@ def test_close_with_multiple_targets_generates_only_below_threshold_and_no_empty
 
 
 
-def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content(
+def test_export_get_requires_stored_page_and_escapes_artifact_content(
     temp_db_paths: dict[str, Path],
 ) -> None:
     db_path = temp_db_paths["workbench_db"]
@@ -525,6 +588,18 @@ def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content
         )
         assert artifact.status_code == 201, artifact.text
 
+        absent = client.get("/api/lessons/sub-a.t1.s2/export")
+        assert absent.status_code == 404, absent.text
+        with closing(connect_db(db_path)) as con:
+            assert (
+                con.execute(
+                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
+                ).fetchone()
+                is None
+            )
+
+        refreshed = client.post("/api/lessons/sub-a.t1.s2/refresh")
+        assert refreshed.status_code == 200, refreshed.text
         exported = client.get("/api/lessons/sub-a.t1.s2/export")
         assert exported.status_code == 200, exported.text
         html = exported.text
@@ -533,24 +608,9 @@ def test_export_get_is_ephemeral_and_case_insensitively_escapes_artifact_content
         assert "</STYLE" not in html
         assert "</SCRIPT" not in html
 
-        with closing(connect_db(db_path)) as con:
-            assert (
-                con.execute(
-                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
-                ).fetchone()
-                is None
-            )
-        generated = client.get("/api/lessons/sub-a.t1.s2")
-        assert generated.status_code == 200, generated.text
-        with closing(connect_db(db_path)) as con:
-            assert (
-                con.execute(
-                    "SELECT 1 FROM lesson_pages WHERE subtopic_id = 'sub-a.t1.s2'"
-                ).fetchone()
-                is not None
-            )
+        stored = client.get("/api/lessons/sub-a.t1.s2")
+        assert stored.status_code == 200, stored.text
         assert client.post("/api/lessons/sub-a.t1.s2/generate").status_code == 404
-
 
 def test_deleted_embedded_artifact_is_pruned_from_lesson_page(
     temp_db_paths: dict[str, Path],
@@ -558,7 +618,7 @@ def test_deleted_embedded_artifact_is_pruned_from_lesson_page(
     db_path = temp_db_paths["workbench_db"]
     with TestClient(create_app()) as client:
         _seed_subject_context(client, db_path)
-        generated = client.get("/api/lessons/sub-a.t1.s1").json()
+        generated = client.post("/api/lessons/sub-a.t1.s1/refresh").json()
         artifact_id = generated["embedded_artifact_ids"][0]
         assert generated["embedded_artifacts"][0]["artifact_id"] == artifact_id
 

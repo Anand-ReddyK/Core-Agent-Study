@@ -51,6 +51,8 @@ EXPECTED_TABLES = {
     "provider_profiles",
     "provider_models",
     "search_settings",
+    "model_usage",
+    "session_events",
 }
 
 
@@ -66,7 +68,7 @@ def test_health_initializes_db_and_checkpointer(temp_db_paths: dict[str, Path]) 
         "ready": True,
         "foreign_keys": True,
         "journal_mode": "wal",
-        "schema_version": 3,
+        "schema_version": 6,
     }
     assert body["checkpointer"] == {"ready": True}
     assert temp_db_paths["workbench_db"].exists()
@@ -110,6 +112,8 @@ def test_schema_creates_all_tables_and_indexes(temp_db_paths: dict[str, Path]) -
     assert "idx_session_turns_session" in indexes
     assert "idx_visual_artifacts_subject_subtopic" in indexes
     assert "idx_provider_models_provider" in indexes
+    assert "idx_model_usage_session" in indexes
+    assert "idx_session_events_session" in indexes
 
 
 def test_foreign_keys_and_constraints_enforced(temp_db_paths: dict[str, Path]) -> None:
@@ -266,8 +270,8 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
     first = init_db(db_path)
     second = init_db(db_path)
 
-    assert first["schema_version"] == 3
-    assert second["schema_version"] == 3
+    assert first["schema_version"] == 6
+    assert second["schema_version"] == 6
 
     with connect_db(db_path) as con:
         versions = [
@@ -276,7 +280,7 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == [1, 2, 3]
+        assert versions == [1, 2, 3, 4, 5, 6]
         assert con.execute("SELECT title FROM subjects WHERE id = 'algos'").fetchone()[0] == "Algorithms"
         assert con.execute("SELECT mode FROM sessions WHERE id = 'sess-1'").fetchone()[0] == "learn"
 
@@ -292,8 +296,10 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
                 "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
-        assert {"provider_profiles", "provider_models", "search_settings"}.issubset(tables)
+        assert {"provider_profiles", "provider_models", "search_settings", "model_usage", "session_events"}.issubset(tables)
         assert "idx_provider_models_provider" in indexes
+        assert "idx_model_usage_session" in indexes
+        assert "idx_session_events_session" in indexes
 
         # Verify v2 constraints: invalid kind rejected, search_settings singleton enforced.
         with pytest.raises(sqlite3.IntegrityError):

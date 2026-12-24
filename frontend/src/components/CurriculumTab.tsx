@@ -396,10 +396,10 @@ export function CurriculumTab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">
+          <h2 className="text-base font-semibold text-ink">
             Curriculum Prerequisite Tree
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-ink-subtle">
             {topics.length} topics · {allSubtopics.length} subtopics. Structural edits run directly via REST.
           </p>
         </div>
@@ -409,7 +409,7 @@ export function CurriculumTab({
             setShowAddTopic((prev) => !prev)
             setError(null)
           }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white shadow-xs hover:bg-indigo-700"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover"
         >
           <Plus className="h-4 w-4" />
           Add Topic
@@ -433,12 +433,12 @@ export function CurriculumTab({
       {showAddTopic && (
         <form
           onSubmit={(e) => void handleCreateTopic(e)}
-          className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3"
+          className="rounded-xl border border-primary-line bg-primary-soft/40 p-4 space-y-3"
         >
-          <h3 className="text-sm font-semibold text-slate-900">New Topic</h3>
+          <h3 className="text-sm font-semibold text-ink">New Topic</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs">
-              <span className="font-medium text-slate-700">Topic Title *</span>
+              <span className="font-medium text-ink-secondary">Topic Title *</span>
               <input
                 required
                 type="text"
@@ -450,11 +450,11 @@ export function CurriculumTab({
                   }
                 }}
                 placeholder="e.g., Dynamic Programming"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
               />
             </label>
             <label className="block text-xs">
-              <span className="font-medium text-slate-700">Topic ID *</span>
+              <span className="font-medium text-ink-secondary">Topic ID *</span>
               <input
                 required
                 type="text"
@@ -464,16 +464,16 @@ export function CurriculumTab({
                   setNewTopicId(e.target.value)
                 }}
                 placeholder="e.g., algo-dp"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 font-mono text-sm focus:border-primary-focus focus:outline-none"
               />
             </label>
             <label className="block text-xs sm:col-span-2">
-              <span className="font-medium text-slate-700">Description</span>
+              <span className="font-medium text-ink-secondary">Description</span>
               <input
                 type="text"
                 value={newTopicDesc}
                 onChange={(e) => setNewTopicDesc(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
               />
             </label>
           </div>
@@ -481,14 +481,14 @@ export function CurriculumTab({
             <button
               type="button"
               onClick={() => setShowAddTopic(false)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               Save Topic
             </button>
@@ -497,11 +497,11 @@ export function CurriculumTab({
       )}
 
       {loading && !curriculum ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
           Loading curriculum…
         </div>
       ) : topics.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
           No topics in this Subject yet. Click <strong>Add Topic</strong> to build your curriculum tree.
         </div>
       ) : (
@@ -512,10 +512,10 @@ export function CurriculumTab({
             return (
               <section
                 key={topic.id}
-                className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+                className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs"
               >
                 {/* Topic Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-surface-subtle/80 px-4 py-3">
                   {isEditingTopic ? (
                     <form
                       onSubmit={(e) => void handleUpdateTopic(e, topic.id)}
@@ -527,7 +527,7 @@ export function CurriculumTab({
                         aria-label="Edit topic title"
                         value={editTopicTitle}
                         onChange={(e) => setEditTopicTitle(e.target.value)}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-sm font-medium focus:border-indigo-500 focus:outline-none"
+                        className="rounded border border-line-strong bg-surface px-2.5 py-1 text-sm font-medium focus:border-primary-focus focus:outline-none"
                       />
                       <input
                         type="text"
@@ -535,19 +535,19 @@ export function CurriculumTab({
                         value={editTopicDesc}
                         onChange={(e) => setEditTopicDesc(e.target.value)}
                         placeholder="Description"
-                        className="flex-1 min-w-[160px] rounded border border-slate-300 bg-white px-2.5 py-1 text-sm focus:border-indigo-500 focus:outline-none"
+                        className="flex-1 min-w-[160px] rounded border border-line-strong bg-surface px-2.5 py-1 text-sm focus:border-primary-focus focus:outline-none"
                       />
                       <button
                         type="submit"
                         disabled={busy}
-                        className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700"
+                        className="rounded bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover"
                       >
                         Save
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingTopicId(null)}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                        className="rounded border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink-muted hover:bg-surface-subtle"
                       >
                         Cancel
                       </button>
@@ -560,21 +560,21 @@ export function CurriculumTab({
                         className="flex min-w-0 items-center gap-2 text-left"
                       >
                         {isCollapsed ? (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                          <ChevronRight className="h-4 w-4 shrink-0 text-ink-faint" />
                         ) : (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                          <ChevronDown className="h-4 w-4 shrink-0 text-ink-faint" />
                         )}
                         <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold text-slate-900">
+                          <h3 className="truncate text-sm font-semibold text-ink">
                             {topic.title}
                           </h3>
                           {topic.description && (
-                            <p className="truncate text-xs text-slate-500">
+                            <p className="truncate text-xs text-ink-subtle">
                               {topic.description}
                             </p>
                           )}
                         </div>
-                        <span className="ml-1 rounded-full bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                        <span className="ml-1 rounded-full bg-surface-strong/70 px-2 py-0.5 text-[11px] font-medium text-ink-muted">
                           {topic.subtopics.length}
                         </span>
                       </button>
@@ -584,7 +584,7 @@ export function CurriculumTab({
                           <button
                             type="button"
                             onClick={() => void handleLaunchTopicResearch(topic)}
-                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                            className="inline-flex items-center gap-1 rounded-md border border-primary-line bg-primary-soft px-2 py-1 text-xs font-medium text-primary-strong hover:bg-primary-soft-hover"
                           >
                             <Sparkles className="h-3 w-3" />
                             Research Topic
@@ -601,7 +601,7 @@ export function CurriculumTab({
                             setNewSubTier('core')
                             if (isCollapsed) toggleTopic(topic.id)
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                          className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary hover:border-primary-line-strong hover:text-primary-strong"
                         >
                           <Plus className="h-3 w-3" />
                           Subtopic
@@ -610,7 +610,7 @@ export function CurriculumTab({
                           type="button"
                           onClick={() => startEditTopic(topic)}
                           aria-label={`Edit topic ${topic.title}`}
-                          className="rounded p-1.5 text-slate-400 hover:bg-white hover:text-slate-700"
+                          className="rounded p-1.5 text-ink-faint hover:bg-surface hover:text-ink-secondary"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -619,7 +619,7 @@ export function CurriculumTab({
                           disabled={busy}
                           onClick={() => void handleDeleteTopic(topic.id)}
                           aria-label={`Delete topic ${topic.title}`}
-                          className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -630,7 +630,7 @@ export function CurriculumTab({
 
                 {/* Subtopics List */}
                 {!isCollapsed && (
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-line-subtle">
                     {topic.subtopics.map((sub) => {
                       const pct = formatMasteryPercent(sub.mastery)
                       const isEditingSub = editingSubId === sub.id
@@ -646,27 +646,27 @@ export function CurriculumTab({
                           {isEditingSub ? (
                             <form
                               onSubmit={(e) => void handleUpdateSubtopic(e, sub.id)}
-                              className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/30 p-3"
+                              className="space-y-2.5 rounded-lg border border-primary-line bg-primary-soft/30 p-3"
                             >
                               <div className="grid gap-2.5 sm:grid-cols-3">
                                 <label className="block text-xs sm:col-span-2">
-                                  <span className="font-medium text-slate-700">Subtopic Title</span>
+                                  <span className="font-medium text-ink-secondary">Subtopic Title</span>
                                   <input
                                     required
                                     type="text"
                                     value={editSubTitle}
                                     onChange={(e) => setEditSubTitle(e.target.value)}
-                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                                    className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                                   />
                                 </label>
                                 <label className="block text-xs">
-                                  <span className="font-medium text-slate-700">Tier</span>
+                                  <span className="font-medium text-ink-secondary">Tier</span>
                                   <select
                                     value={editSubTier}
                                     onChange={(e) =>
                                       setEditSubTier(e.target.value as SubtopicTier)
                                     }
-                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                                    className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                                   >
                                     <option value="core">core</option>
                                     <option value="prepared">prepared</option>
@@ -674,52 +674,52 @@ export function CurriculumTab({
                                   </select>
                                 </label>
                                 <label className="block text-xs sm:col-span-3">
-                                  <span className="font-medium text-slate-700">Description</span>
+                                  <span className="font-medium text-ink-secondary">Description</span>
                                   <input
                                     type="text"
                                     value={editSubDesc}
                                     onChange={(e) => setEditSubDesc(e.target.value)}
-                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                                    className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                                   />
                                 </label>
                                 <label className="block text-xs">
-                                  <span className="font-medium text-slate-700">Order Index</span>
+                                  <span className="font-medium text-ink-secondary">Order Index</span>
                                   <input
                                     type="number"
                                     value={editSubOrderIndex}
                                     onChange={(e) => setEditSubOrderIndex(Number(e.target.value))}
-                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                                    className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                                   />
                                 </label>
                                 <label className="block text-xs sm:col-span-2">
-                                  <span className="font-medium text-slate-700">
+                                  <span className="font-medium text-ink-secondary">
                                     Source IDs (comma-separated)
                                   </span>
                                   <input
                                     type="text"
                                     value={editSubSourceIds}
                                     onChange={(e) => setEditSubSourceIds(e.target.value)}
-                                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                                    className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs focus:border-primary-focus focus:outline-none"
                                   />
                                 </label>
-                                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 sm:col-span-3">
+                                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary sm:col-span-3">
                                   <input
                                     type="checkbox"
                                     checked={editSubArchived}
                                     onChange={(e) => setEditSubArchived(e.target.checked)}
-                                    className="rounded border-slate-300 text-indigo-600"
+                                    className="rounded border-line-strong text-primary"
                                   />
                                   Archived
                                 </label>
                                 {subject.milestones.length > 0 && (
-                                  <div className="sm:col-span-3 space-y-1.5 border-t border-indigo-100 pt-2">
-                                    <span className="block text-[11px] font-medium text-slate-600">
+                                  <div className="sm:col-span-3 space-y-1.5 border-t border-primary-line-subtle pt-2">
+                                    <span className="block text-[11px] font-medium text-ink-muted">
                                       Milestone Target Overrides (1–4, blank = use tier/default)
                                     </span>
                                     <div className="grid gap-2 sm:grid-cols-3">
                                       {subject.milestones.map((m) => (
                                         <label key={m.id} className="block text-[11px]">
-                                          <span className="text-slate-600">{m.label}</span>
+                                          <span className="text-ink-muted">{m.label}</span>
                                           <input
                                             type="number"
                                             min={1}
@@ -733,7 +733,7 @@ export function CurriculumTab({
                                                 [m.id]: e.target.value,
                                               }))
                                             }
-                                            className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                            className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2 py-1 text-xs"
                                           />
                                         </label>
                                       ))}
@@ -745,14 +745,14 @@ export function CurriculumTab({
                                 <button
                                   type="button"
                                   onClick={() => setEditingSubId(null)}
-                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600"
+                                  className="rounded border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink-muted"
                                 >
                                   Cancel
                                 </button>
                                 <button
                                   type="submit"
                                   disabled={busy}
-                                  className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700"
+                                  className="rounded bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover"
                                 >
                                   Save Subtopic
                                 </button>
@@ -765,7 +765,7 @@ export function CurriculumTab({
                                   <button
                                     type="button"
                                     onClick={() => onOpenNote(sub.id)}
-                                    className="text-left text-sm font-medium text-slate-900 hover:text-indigo-700"
+                                    className="text-left text-sm font-medium text-ink hover:text-primary-strong"
                                   >
                                     {sub.title}
                                   </button>
@@ -776,56 +776,49 @@ export function CurriculumTab({
                                   >
                                     {sub.tier}
                                   </span>
-                                  {packStatuses.get(sub.id)?.has_active_pack ? (
-                                    <span
-                                      data-testid={`pack-badge-${sub.id}`}
-                                      className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"
-                                    >
-                                      Packed
-                                    </span>
-                                  ) : (
-                                    <span
-                                      data-testid={`pack-badge-${sub.id}`}
-                                      className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200"
-                                    >
-                                      Needs Pack
-                                    </span>
-                                  )}
-                                  <span className="font-mono text-[11px] text-slate-400">
+                                  <span className="font-mono text-[11px] text-ink-faint">
                                     {sub.id}
                                   </span>
                                 </div>
 
                                 {sub.description && (
-                                  <p className="text-xs text-slate-500">{sub.description}</p>
+                                  <p className="text-xs text-ink-subtle">{sub.description}</p>
                                 )}
 
-                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                                <div className="space-y-1.5 text-xs">
                                   {/* Milestones */}
-                                  {thresholdEntries.map(([mid, target]) => (
-                                    <span
-                                      key={mid}
-                                      className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600"
-                                    >
-                                      {milestoneLabels.get(mid) ?? mid}:{' '}
-                                      <strong className="font-mono">{target.toFixed(1)}</strong>
-                                    </span>
-                                  ))}
+                                  <div
+                                    data-testid={`milestone-thresholds-${sub.id}`}
+                                    className="flex flex-wrap items-center gap-x-3 gap-y-1.5"
+                                  >
+                                    {thresholdEntries.map(([mid, target]) => (
+                                      <span
+                                        key={mid}
+                                        className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-ink-muted"
+                                      >
+                                        {milestoneLabels.get(mid) ?? mid}:{' '}
+                                        <strong className="font-mono">{target.toFixed(1)}</strong>
+                                      </span>
+                                    ))}
+                                  </div>
 
                                   {/* Prerequisite chips */}
                                   {sub.prerequisites.length > 0 && (
-                                    <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                                    <div
+                                      data-testid={`prerequisite-chips-${sub.id}`}
+                                      className="flex flex-wrap items-center gap-1 text-[11px] text-ink-subtle"
+                                    >
                                       <GitBranch className="h-3 w-3" />
                                       Prereqs:
                                       {sub.prerequisites.map((pid) => (
                                         <span
                                           key={pid}
-                                          className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800 ring-1 ring-inset ring-amber-200"
+                                          className="rounded bg-warning-soft px-1.5 py-0.5 text-warning-text-deep ring-1 ring-inset ring-warning-line"
                                         >
                                           {subtopicById.get(pid)?.title ?? pid}
                                         </span>
                                       ))}
-                                    </span>
+                                    </div>
                                   )}
                                 </div>
                               </div>
@@ -834,14 +827,14 @@ export function CurriculumTab({
                               <div className="flex flex-wrap items-center gap-3">
                                 <div className="w-32">
                                   <div className="flex items-center justify-between text-[11px]">
-                                    <span className="font-medium text-slate-700">
+                                    <span className="font-medium text-ink-secondary">
                                       M {sub.mastery.toFixed(1)}
                                     </span>
-                                    <span className="text-slate-400">
+                                    <span className="text-ink-faint">
                                       Conf {Math.round(sub.confidence * 100)}%
                                     </span>
                                   </div>
-                                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                                     <div
                                       className={`h-full rounded-full ${masteryBarClass(
                                         sub.mastery,
@@ -851,12 +844,12 @@ export function CurriculumTab({
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                   <button
                                     type="button"
                                     disabled={busy}
                                     onClick={() => void handleLearnClick(sub, topic)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-primary-line bg-primary-soft px-2 py-1 text-xs font-medium text-primary-strong hover:bg-primary-soft-hover disabled:opacity-50"
                                   >
                                     <Play className="h-3 w-3" />
                                     Learn
@@ -864,6 +857,14 @@ export function CurriculumTab({
 
                                   <button
                                     type="button"
+                                    data-testid={`pack-action-${sub.id}`}
+                                    title={
+                                      packStatuses.get(sub.id)?.has_active_pack
+                                        ? 'Open Knowledge Pack'
+                                        : packStatuses.get(sub.id)?.status === 'stale'
+                                          ? 'Open stale Knowledge Pack'
+                                          : 'Set up Knowledge Pack'
+                                    }
                                     onClick={() =>
                                       setDrawerSubtopic({
                                         subtopicId: sub.id,
@@ -872,31 +873,39 @@ export function CurriculumTab({
                                         topicTitle: topic.title,
                                       })
                                     }
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-xs ${
+                                      packStatuses.get(sub.id)?.has_active_pack
+                                        ? 'border-primary-line bg-primary-soft text-primary-strong'
+                                        : 'border-danger-line bg-surface text-danger-text-strong hover:bg-danger-soft'
+                                    }`}
                                   >
                                     <FileText className="h-3.5 w-3.5" />
-                                    Pack
+                                    {packStatuses.get(sub.id)?.has_active_pack
+                                      ? 'Knowledge Pack'
+                                      : packStatuses.get(sub.id)?.status === 'stale'
+                                        ? 'Stale Knowledge Pack'
+                                        : '+ Knowledge Pack'}
                                   </button>
 
                                   <button
                                     type="button"
                                     onClick={() => onOpenNote(sub.id)}
-                                    title={sub.has_note ? 'Open note' : 'Create note'}
+                                    title={sub.has_note ? 'Open Agent Note' : 'Create Agent Note'}
                                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs ${
                                       sub.has_note
-                                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                                        : 'border-slate-200 bg-white text-slate-500 hover:text-slate-800'
+                                        ? 'border-primary-line bg-primary-soft text-primary-strong'
+                                        : 'border-line bg-surface text-ink-subtle hover:text-ink-soft'
                                     }`}
                                   >
                                     <FileText className="h-3.5 w-3.5" />
-                                    {sub.has_note ? 'Note' : '+ Note'}
+                                    {sub.has_note ? 'Agent Note' : '+ Agent Note'}
                                   </button>
 
                                   <button
                                     type="button"
                                     onClick={() => onOpenCards(sub.id)}
                                     title="View subtopic flashcards"
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                                    className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink-muted hover:border-line-strong hover:text-ink"
                                   >
                                     <Layers className="h-3.5 w-3.5" />
                                     {sub.flashcard_count}
@@ -905,7 +914,7 @@ export function CurriculumTab({
                                   <button
                                     type="button"
                                     onClick={() => startEditPrereqs(sub)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:border-amber-300 hover:text-amber-800"
+                                    className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink-muted hover:border-warning-line-strong hover:text-warning-text-deep"
                                   >
                                     <GitBranch className="h-3.5 w-3.5" />
                                     Prerequisites
@@ -915,7 +924,7 @@ export function CurriculumTab({
                                     type="button"
                                     onClick={() => startEditSubtopic(sub)}
                                     aria-label={`Edit subtopic ${sub.title}`}
-                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                    className="rounded p-1.5 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary"
                                   >
                                     <Edit3 className="h-3.5 w-3.5" />
                                   </button>
@@ -925,7 +934,7 @@ export function CurriculumTab({
                                     disabled={busy}
                                     onClick={() => void handleDeleteSubtopic(sub.id)}
                                     aria-label={`Delete subtopic ${sub.title}`}
-                                    className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                    className="rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -936,8 +945,8 @@ export function CurriculumTab({
 
                           {/* Prerequisite Editor Drawer */}
                           {isEditingPrereqs && (
-                            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2.5">
-                              <p className="text-xs font-medium text-slate-800">
+                            <div className="mt-3 rounded-lg border border-warning-line bg-warning-soft/40 p-3 space-y-2.5">
+                              <p className="text-xs font-medium text-ink-soft">
                                 Select prerequisites for <strong>{sub.title}</strong> (same Subject only):
                               </p>
                               <div className="flex flex-wrap gap-2">
@@ -946,19 +955,19 @@ export function CurriculumTab({
                                   .map((cand) => (
                                     <label
                                       key={cand.id}
-                                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 hover:border-indigo-300"
+                                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-ink-secondary hover:border-primary-line-strong"
                                     >
                                       <input
                                         type="checkbox"
                                         checked={selectedPrereqs.includes(cand.id)}
                                         onChange={() => togglePrereqChoice(cand.id)}
-                                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                        className="rounded border-line-strong text-primary focus:ring-primary-focus"
                                       />
                                       {cand.title}
                                     </label>
                                   ))}
                                 {allSubtopics.length <= 1 && (
-                                  <span className="text-xs text-slate-500">
+                                  <span className="text-xs text-ink-subtle">
                                     Add more subtopics to link prerequisites.
                                   </span>
                                 )}
@@ -967,7 +976,7 @@ export function CurriculumTab({
                                 <button
                                   type="button"
                                   onClick={() => setEditingPrereqsSubId(null)}
-                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600"
+                                  className="rounded border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink-muted"
                                 >
                                   Cancel
                                 </button>
@@ -975,7 +984,7 @@ export function CurriculumTab({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleSavePrereqs(sub.id)}
-                                  className="rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                                  className="rounded bg-warning-strong px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-warning-hover disabled:opacity-50"
                                 >
                                   Save Prerequisites
                                 </button>
@@ -990,11 +999,11 @@ export function CurriculumTab({
                     {addingSubToTopic === topic.id && (
                       <form
                         onSubmit={(e) => void handleCreateSubtopic(e, topic)}
-                        className="bg-indigo-50/30 p-4 space-y-2.5"
+                        className="bg-primary-soft/30 p-4 space-y-2.5"
                       >
                         <div className="grid gap-2.5 sm:grid-cols-3">
                           <label className="block text-xs">
-                            <span className="font-medium text-slate-700">Subtopic Title *</span>
+                            <span className="font-medium text-ink-secondary">Subtopic Title *</span>
                             <input
                               required
                               type="text"
@@ -1005,11 +1014,11 @@ export function CurriculumTab({
                                   setNewSubId(`${slugify(topic.id)}-${slugify(e.target.value)}`)
                                 }
                               }}
-                              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                              className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                             />
                           </label>
                           <label className="block text-xs">
-                            <span className="font-medium text-slate-700">Subtopic ID *</span>
+                            <span className="font-medium text-ink-secondary">Subtopic ID *</span>
                             <input
                               required
                               type="text"
@@ -1018,17 +1027,17 @@ export function CurriculumTab({
                                 setNewSubIdTouched(true)
                                 setNewSubId(e.target.value)
                               }}
-                              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none"
+                              className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-sm focus:border-primary-focus focus:outline-none"
                             />
                           </label>
                           <label className="block text-xs">
-                            <span className="font-medium text-slate-700">Tier</span>
+                            <span className="font-medium text-ink-secondary">Tier</span>
                             <select
                               value={newSubTier}
                               onChange={(e) =>
                                 setNewSubTier(e.target.value as SubtopicTier)
                               }
-                              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                              className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                             >
                               <option value="core">core</option>
                               <option value="prepared">prepared</option>
@@ -1036,12 +1045,12 @@ export function CurriculumTab({
                             </select>
                           </label>
                           <label className="block text-xs sm:col-span-3">
-                            <span className="font-medium text-slate-700">Description</span>
+                            <span className="font-medium text-ink-secondary">Description</span>
                             <input
                               type="text"
                               value={newSubDesc}
                               onChange={(e) => setNewSubDesc(e.target.value)}
-                              className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                              className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                             />
                           </label>
                         </div>
@@ -1049,14 +1058,14 @@ export function CurriculumTab({
                           <button
                             type="button"
                             onClick={() => setAddingSubToTopic(null)}
-                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600"
+                            className="rounded border border-line-strong bg-surface px-2.5 py-1 text-xs text-ink-muted"
                           >
                             Cancel
                           </button>
                           <button
                             type="submit"
                             disabled={busy}
-                            className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700"
+                            className="rounded bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover"
                           >
                             Save Subtopic
                           </button>
@@ -1065,7 +1074,7 @@ export function CurriculumTab({
                     )}
 
                     {topic.subtopics.length === 0 && addingSubToTopic !== topic.id && (
-                      <div className="px-4 py-4 text-xs text-slate-400">
+                      <div className="px-4 py-4 text-xs text-ink-faint">
                         No subtopics in this topic yet.
                       </div>
                     )}

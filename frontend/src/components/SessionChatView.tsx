@@ -1,54 +1,88 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Collapsible } from '@base-ui/react/collapsible'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
-  ChevronRight,
-  FileCode2,
+  Bug,
+  MessageSquare,
   Send,
   Settings,
   Square,
-  Wrench,
+  X,
 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import {
   SEARCH_ERROR_CODES,
   type ArtifactItem,
   type CandidateSource,
   type ChatStreamEvent,
+  type DiagnosticsSettings,
+  type DiagnosticsSettingsUpdate,
   type KnowledgePackDraft,
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
   type ResearchPackReviewPayload,
   type SessionTurnOut,
+  type SideQuestionGroupOut,
   type StageEvent,
   type ToolCallSummary,
+  type TurnUsageCallOut,
+  type TurnUsageOut,
   type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
+import {
+  AssistantMessageBody,
+  VERIFICATION_RUNNING_NOTE,
+  formatValue,
+  latestArtifactIdFromTurns,
+  optionalString,
+  readArtifacts,
+  readDurationMs,
+  readStages,
+  readToolCalls,
+  readVerification,
+} from '../features/live_study/LiveTranscript'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
-import { AgentWorkTrace } from './AgentWorkTrace'
 import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
-import { StudyToolCard, parseStudyToolResult } from './StudyToolCard'
-import { VisualArtifactFrame } from './VisualArtifactFrame'
 import { FeedbackBanner } from './ui/FeedbackBanner'
-import { VerificationNotice } from './VerificationNotice'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
+import { QuoteableMessage } from '../features/side_questions/QuoteableMessage'
+import { SideQuestionsSidebar } from '../features/side_questions/SideQuestionsSidebar'
+import {
+  buildSideQuestionGroups,
+  deriveSideQuestionTitle,
+  quoteForTurn,
+  sideGroupIdForTurn,
+  turnsForSideGroup,
+  type SideQuestionGroup,
+  type SideQuestionQuote,
+} from '../features/side_questions/sideQuestions'
+import { SessionInspector } from '../features/live_study/SessionInspector'
+import { ContinuePrompt } from '../features/live_study/ContinuePrompt'
+import { GrowingTextarea } from '../features/live_study/GrowingTextarea'
+import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
 
 interface SessionChatViewProps {
   session: SessionResponse
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   initialResearchContext?: ResearchBatchContext | null
   visualLabArtifactId?: string | null
   fullHeight?: boolean
+  autoStartLearn?: boolean
+  readOnly?: boolean
+  headerTitle?: string
   headerLeading?: ReactNode
+  headerActions?: ReactNode
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
@@ -93,377 +127,128 @@ function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPa
   )
 }
 
-function formatValue(val: unknown): string {
-  if (val === undefined || val === null) return ''
-  if (typeof val === 'string') return val
-  try {
-    return JSON.stringify(val, null, 2)
-  } catch {
-    return String(val)
+function markVerificationStage(
+  stages: StageEvent[],
+  verification: VerificationItem,
+): StageEvent[] {
+  const status =
+    verification.status === 'running'
+      ? 'running'
+      : verification.status === 'unavailable'
+        ? 'error'
+        : 'done'
+  const detail = verification.note || verification.error_code || undefined
+  return stages.map((stage) =>
+    stage.stage === 'verification'
+      ? { ...stage, status, detail: detail ?? stage.detail }
+      : stage,
+  )
+}
+
+function runningVerificationFromStages(stages: StageEvent[]): VerificationItem | null {
+  const running = [...stages]
+    .reverse()
+    .find((stage) => stage.stage === 'verification' && stage.status === 'running')
+  if (!running) return null
+  return {
+    status: 'running',
+    note: running.detail || VERIFICATION_RUNNING_NOTE,
+    error_code: null,
   }
 }
 
-function readToolCalls(raw: Array<Record<string, unknown>>): ToolCallSummary[] {
-  return raw.map((item, idx) => ({
-    call_id: typeof item.call_id === 'string' ? item.call_id : `tool-${idx}`,
-    name: typeof item.name === 'string' ? item.name : 'tool',
-    input: item.input,
-    output: item.output,
-    status:
-      item.status === 'error'
-        ? 'error'
-        : item.status === 'running'
-          ? 'running'
-          : item.status === 'aborted'
-            ? 'aborted'
-            : 'ok',
-    undone: typeof item.undone === 'boolean' ? item.undone : undefined,
-    undone_message: typeof item.undone_message === 'string' ? item.undone_message : undefined,
-  }))
+function readNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined
+function readUsage(metadata: Record<string, unknown>): TurnUsageOut | null {
+  const raw = metadata.usage
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const calls: TurnUsageCallOut[] | undefined = Array.isArray(item.calls)
+    ? item.calls
+        .filter((call): call is Record<string, unknown> => Boolean(call && typeof call === 'object'))
+        .map((call) => ({
+          provider_id: optionalString(call.provider_id) ?? null,
+          model_id: optionalString(call.model_id) ?? null,
+          role: optionalString(call.role),
+          kind: optionalString(call.kind),
+          input_tokens: readNullableNumber(call.input_tokens),
+          output_tokens: readNullableNumber(call.output_tokens),
+          cached_input_tokens: readNullableNumber(call.cached_input_tokens),
+          total_tokens: readNullableNumber(call.total_tokens),
+          cache_read_percent: readNullableNumber(call.cache_read_percent),
+        }))
+    : undefined
+  const inputTokens = readNullableNumber(item.input_tokens)
+  const outputTokens = readNullableNumber(item.output_tokens)
+  const cachedInputTokens = readNullableNumber(item.cached_input_tokens)
+  return {
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cached_input_tokens: cachedInputTokens,
+    total_tokens: readNullableNumber(item.total_tokens),
+    cache_read_percent: readNullableNumber(item.cache_read_percent),
+    input_complete:
+      typeof item.input_complete === 'boolean' ? item.input_complete : inputTokens !== null,
+    output_complete:
+      typeof item.output_complete === 'boolean'
+        ? item.output_complete
+        : outputTokens !== null,
+    cached_input_complete:
+      typeof item.cached_input_complete === 'boolean'
+        ? item.cached_input_complete
+        : cachedInputTokens !== null,
+    total_complete:
+      typeof item.total_complete === 'boolean'
+        ? item.total_complete
+        : readNullableNumber(item.total_tokens) !== null,
+    call_count:
+      typeof item.call_count === 'number' && Number.isFinite(item.call_count)
+        ? item.call_count
+        : calls?.length,
+    calls,
+  }
 }
 
-function readArtifacts(metadata: Record<string, unknown>): ArtifactItem[] {
-  const raw = metadata.artifacts
-  if (!Array.isArray(raw)) return []
-  const byId = new Map<string, ArtifactItem>()
-  raw
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .forEach((item, idx) => {
-      const artifactId = typeof item.artifact_id === 'string' ? item.artifact_id : `art-${idx}`
-      byId.delete(artifactId)
-      byId.set(artifactId, {
-        artifact_id: artifactId,
-        title: typeof item.title === 'string' ? item.title : null,
-        kind: typeof item.kind === 'string' ? item.kind : 'markdown',
-        content: typeof item.content === 'string' ? item.content : '',
-        description: optionalString(item.description),
-        html_content: optionalString(item.html_content),
-        css_content: optionalString(item.css_content),
-        js_content: optionalString(item.js_content),
-        shared_css_tokens_enabled:
-          typeof item.shared_css_tokens_enabled === 'boolean'
-            ? item.shared_css_tokens_enabled
-            : undefined,
-        subject_id: optionalString(item.subject_id),
-        subtopic_id:
-          typeof item.subtopic_id === 'string' || item.subtopic_id === null
-            ? item.subtopic_id
-            : undefined,
-      })
-    })
-  return Array.from(byId.values())
-}
-
-function latestArtifactIdFromTurns(turns: SessionTurnOut[]): string | null {
-  for (let turnIdx = turns.length - 1; turnIdx >= 0; turnIdx -= 1) {
-    const artifacts = readArtifacts(turns[turnIdx].metadata)
-    for (let artIdx = artifacts.length - 1; artIdx >= 0; artIdx -= 1) {
-      if (artifacts[artIdx].artifact_id) return artifacts[artIdx].artifact_id
-    }
+function latestTutorUsage(turns: SessionTurnOut[]): TurnUsageOut | null {
+  for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+    const turn = turns[idx]
+    if (turn.role !== 'assistant') continue
+    return readUsage(turn.metadata ?? {})
   }
   return null
 }
 
-function readStages(metadata: Record<string, unknown>): StageEvent[] {
-  const raw = metadata.stages
-  if (!Array.isArray(raw)) return []
-  return raw
-    .filter(
-      (item): item is Record<string, unknown> =>
-        Boolean(item && typeof item === 'object' && typeof (item as { stage?: unknown }).stage === 'string'),
-    )
-    .map((item) => ({
-      stage: String(item.stage),
-      label: typeof item.label === 'string' ? item.label : String(item.stage),
-      status:
-        item.status === 'done' ||
-        item.status === 'running' ||
-        item.status === 'validating' ||
-        item.status === 'committing' ||
-        item.status === 'error'
-          ? item.status
-          : 'done',
-      detail: typeof item.detail === 'string' ? item.detail : undefined,
-      timestamp: typeof item.timestamp === 'string' ? item.timestamp : '',
-      turn_id: typeof item.turn_id === 'string' ? item.turn_id : undefined,
-      thread_id: typeof item.thread_id === 'string' ? item.thread_id : undefined,
-    }))
+function formatUsageTokens(value: number | null, complete?: boolean): string {
+  if (value === null || complete === false) return '—'
+  return value.toLocaleString('en-US')
 }
 
-function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
-  const raw = metadata.verification
-  if (!raw || typeof raw !== 'object') return null
-  const item = raw as Record<string, unknown>
-  const status = item.status
-  if (status !== 'verified' && status !== 'caution' && status !== 'correction_needed') {
-    return null
-  }
-  const sourceIds = Array.isArray(item.source_ids)
-    ? item.source_ids
-        .filter((value): value is string => typeof value === 'string')
-        .map((value) => value)
-    : undefined
-  return {
-    status,
-    note:
-      typeof item.note === 'string'
-        ? item.note
-        : typeof item.message === 'string'
-          ? item.message
-          : '',
-    pointer: typeof item.pointer === 'string' && item.pointer ? item.pointer : null,
-    claim_id: typeof item.claim_id === 'string' ? item.claim_id : null,
-    source_ids: sourceIds,
-    locator: item.locator ?? null,
-  }
+function formatUsageCache(percent: number | null, complete?: boolean): string {
+  if (percent === null || complete === false) return '—'
+  const text = Number.isInteger(percent) ? percent.toFixed(0) : percent.toFixed(1)
+  return `${text}%`
 }
-
-function ToolCallCard({
-  tool,
-  subjectId,
-  sessionId,
-  turnId,
-}: {
-  tool: ToolCallSummary
-  subjectId?: string
-  sessionId?: string
-  turnId?: string
-}) {
-  const studyResult = parseStudyToolResult(tool)
-  if (studyResult) {
-    return (
-      <StudyToolCard
-        tool={tool}
-        result={studyResult}
-        fallbackSubjectId={subjectId}
-        sessionId={sessionId}
-        turnId={turnId}
-      />
-    )
-  }
-
-  const statusClass =
-    tool.status === 'error'
-      ? 'bg-rose-100 text-rose-800'
-      : tool.status === 'running'
-        ? 'bg-amber-100 text-amber-800'
-        : tool.status === 'aborted'
-          ? 'bg-slate-200 text-slate-700'
-          : 'bg-emerald-100 text-emerald-800'
-
-  return (
-    <Collapsible.Root className="rounded-lg border border-slate-200 bg-slate-50/60">
-      <Collapsible.Trigger className="group flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs">
-        <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-700">
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90" />
-          <Wrench className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-          <span className="truncate font-mono">{tool.name}</span>
-        </span>
-        <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${statusClass}`}>
-          {tool.status}
-        </span>
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="space-y-2 border-t border-slate-200 px-3 py-2 text-[11px]">
-        {tool.input !== undefined && (
-          <div>
-            <p className="font-semibold text-slate-500">Input</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-white p-2 font-mono text-slate-700 ring-1 ring-slate-200">
-              {formatValue(tool.input)}
-            </pre>
-          </div>
-        )}
-        {tool.output !== undefined && (
-          <div>
-            <p className="font-semibold text-slate-500">Output</p>
-            <pre className="mt-0.5 overflow-x-auto rounded bg-white p-2 font-mono text-slate-700 ring-1 ring-slate-200">
-              {formatValue(tool.output)}
-            </pre>
-          </div>
-        )}
-      </Collapsible.Panel>
-    </Collapsible.Root>
-  )
-}
-
-function ArtifactCard({ artifact }: { artifact: ArtifactItem }) {
-  const isVisual =
-    artifact.kind === 'visual_artifact' || typeof artifact.html_content === 'string'
-  return (
-    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
-          <FileCode2 className="h-3.5 w-3.5 text-indigo-600" />
-          {artifact.title || 'Artifact'}
-        </span>
-        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 ring-1 ring-indigo-200">
-          {artifact.kind}
-        </span>
-      </div>
-      {artifact.description && (
-        <p className="mb-2 text-[11px] text-indigo-900/70">{artifact.description}</p>
-      )}
-      {isVisual ? (
-        <VisualArtifactFrame
-          artifact={{
-            artifact_id: artifact.artifact_id,
-            title: artifact.title,
-            description: artifact.description,
-            html_content: artifact.html_content ?? artifact.content ?? '',
-            css_content: artifact.css_content,
-            js_content: artifact.js_content,
-            shared_css_tokens_enabled: artifact.shared_css_tokens_enabled,
-          }}
-        />
-      ) : (
-        <div className="markdown-body rounded bg-white p-2.5 text-xs ring-1 ring-indigo-100">
-          {artifact.kind === 'markdown' ? (
-            <ReactMarkdown>{artifact.content}</ReactMarkdown>
-          ) : (
-            <pre className="overflow-x-auto font-mono text-slate-800">{artifact.content}</pre>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function readDurationMs(metadata: Record<string, unknown>): number | null {
-  return typeof metadata.duration_ms === 'number' && Number.isFinite(metadata.duration_ms)
-    ? metadata.duration_ms
-    : null
-}
-
-function AssistantMessageBody({
-  subjectId,
-  sessionId,
-  turnId,
-  content,
-  thinking,
-  toolCalls,
-  artifacts,
-  verification = null,
-  stages = [],
-  durationMs = null,
-  active = false,
-  currentStage = null,
-  startedAt = null,
-  providerId,
-  modelId,
-  aborted,
-  errorCode,
-  stoppedAtStage,
-}: {
-  subjectId?: string
-  sessionId?: string
-  turnId?: string
-  content: string
-  thinking: string | null
-  toolCalls: ToolCallSummary[]
-  artifacts: ArtifactItem[]
-  verification?: VerificationItem | null
-  stages?: StageEvent[]
-  durationMs?: number | null
-  active?: boolean
-  currentStage?: StageEvent | null
-  startedAt?: string | null
-  providerId: string | null
-  modelId: string | null
-  aborted: boolean
-  errorCode?: string | null
-  stoppedAtStage?: string | null
-}) {
-  const modelBadge =
-    providerId && modelId
-      ? `${providerId} · ${modelId}`
-      : modelId || providerId || null
-
-  const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
-  const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
-
-  return (
-    <div className="flex min-w-0 justify-start">
-      <div className="w-full min-w-0 max-w-[92%] space-y-2 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-3.5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-          <span className="font-semibold text-slate-700">Assistant</span>
-          <div className="flex items-center gap-1.5">
-            {aborted && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
-              </span>
-            )}
-            {errorCode && (
-              <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-800">
-                {errorCode}
-              </span>
-            )}
-            {modelBadge && (
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">
-                {modelBadge}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <AgentWorkTrace
-          active={active}
-          thinking={thinking}
-          toolCalls={traceToolCalls}
-          stages={stages}
-          currentStage={currentStage}
-          startedAt={startedAt}
-          durationMs={durationMs}
-        />
-
-        {studyToolCalls.length > 0 && (
-          <div className="space-y-1.5">
-            {studyToolCalls.map((tool) => (
-              <ToolCallCard
-                key={tool.call_id}
-                tool={tool}
-                subjectId={subjectId}
-                sessionId={sessionId}
-                turnId={turnId}
-              />
-            ))}
-          </div>
-        )}
-
-        {content && (
-          <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
-            <ReactMarkdown>{content}</ReactMarkdown>
-          </div>
-        )}
-
-        {verification && <VerificationNotice verification={verification} />}
-
-        {artifacts.length > 0 && (
-          <div className="space-y-2">
-            {artifacts.map((art) => (
-              <ArtifactCard key={art.artifact_id} artifact={art} />
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 export function SessionChatView({
   session,
   providersVersion = 0,
+  diagnostics,
+  onDiagnosticsUpdate,
   initialResearchContext = null,
   visualLabArtifactId = null,
   fullHeight = false,
+  autoStartLearn = false,
+  readOnly = false,
+  headerTitle,
   headerLeading,
+  headerActions,
   onOpenSettings,
   onSessionUpdated,
   onRefreshSessions,
   onResearchApproved,
 }: SessionChatViewProps) {
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
   const [loadingTurns, setLoadingTurns] = useState(false)
@@ -471,6 +256,7 @@ export function SessionChatView({
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
   const [interruptReply, setInterruptReply] = useState('')
   const [draft, setDraft] = useState('')
+  const [mainPendingQuote, setMainPendingQuote] = useState<SideQuestionQuote | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [runStartedAt, setRunStartedAt] = useState<string | null>(null)
@@ -482,6 +268,13 @@ export function SessionChatView({
     session.provider_id,
   )
   const [selectedModelId, setSelectedModelId] = useState<string | null>(session.model_id)
+  const [serverSideGroups, setServerSideGroups] = useState<SideQuestionGroupOut[]>([])
+  const [locallyFrozenGroupIds, setLocallyFrozenGroupIds] = useState<Set<string>>(new Set())
+  const [sidePanelOpen, setSidePanelOpen] = useState(false)
+  const [activeSideGroupId, setActiveSideGroupId] = useState<string | null>(null)
+  const [sideDraft, setSideDraft] = useState('')
+  const [sidePendingQuote, setSidePendingQuote] = useState<SideQuestionQuote | null>(null)
+  const [sideStreamGroupId, setSideStreamGroupId] = useState<string | null>(null)
   const [visualArtifactTarget, setVisualArtifactTarget] = useState<string>(
     visualLabArtifactId ?? '',
   )
@@ -492,9 +285,43 @@ export function SessionChatView({
   const stopRequestedRef = useRef(false)
   const hasActiveRunRef = useRef(false)
   const autoResearchTriggeredRef = useRef<string | null>(null)
+  const autoOpenerTriggeredRef = useRef<string | null>(null)
   const visualTargetTouchedRef = useRef(false)
+  const activeSideMetaRef = useRef<{ group_id: string; quote?: SideQuestionQuote | null } | null>(null)
+  const activeSideGroupIdRef = useRef<string | null>(null)
+  const sideGroupsRef = useRef<SideQuestionGroup[]>([])
 
   const effectiveStatus = sessionStatus ?? session.status
+  const effectiveReadOnly = readOnly || effectiveStatus === 'closed'
+  const debugMode = diagnostics?.debug_mode ?? false
+
+  const sideGroups = useMemo(
+    () => buildSideQuestionGroups(turns, serverSideGroups, locallyFrozenGroupIds),
+    [turns, serverSideGroups, locallyFrozenGroupIds],
+  )
+  sideGroupsRef.current = sideGroups
+  activeSideGroupIdRef.current = activeSideGroupId
+  const activeSideGroup = activeSideGroupId
+    ? sideGroups.find((group) => group.id === activeSideGroupId) ?? null
+    : null
+  const activeSideTurns = turnsForSideGroup(turns, activeSideGroupId)
+  const sidebarGroup: SideQuestionGroup | null =
+    activeSideGroup ??
+    (activeSideGroupId && sidePanelOpen
+      ? {
+          id: activeSideGroupId,
+          title: sideDraft.trim()
+            ? deriveSideQuestionTitle(sideDraft, sidePendingQuote?.text)
+            : 'New side question',
+          status: 'open',
+          frozen: false,
+          quote: sidePendingQuote
+            ? { text: sidePendingQuote.text, turn_id: sidePendingQuote.turn_id ?? null }
+            : null,
+          firstPosition: Number.POSITIVE_INFINITY,
+          turnIds: [],
+        }
+      : null)
 
   const updateLive = useCallback(
     (updater: (prev: LiveAssistantState | null) => LiveAssistantState | null) => {
@@ -509,6 +336,10 @@ export function SessionChatView({
     setSelectedProviderId(session.provider_id)
     setSelectedModelId(session.model_id)
   }, [session.id, session.provider_id, session.model_id])
+
+  useEffect(() => {
+    if (!debugMode) setInspectorOpen(false)
+  }, [debugMode])
 
   useEffect(() => {
     setSessionStatus(session.status)
@@ -547,6 +378,34 @@ export function SessionChatView({
     selectedModelId ??
     providers.find((p) => p.id === effectiveProviderId)?.default_model ??
     null
+
+  const appendTempUserTurn = useCallback(
+    (
+      content: string,
+      metadata: Record<string, unknown>,
+      suffix: string,
+    ): string => {
+      const tempId = `user-${Date.now()}-${suffix}`
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          session_id: session.id,
+          role: 'user',
+          content,
+          thinking: null,
+          tool_calls: [],
+          provider_id: effectiveProviderId,
+          model_id: effectiveModelId,
+          metadata,
+          position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
+          created_at: new Date().toISOString(),
+        },
+      ])
+      return tempId
+    },
+    [effectiveModelId, effectiveProviderId, session.id],
+  )
 
   const handleModelSelect = async (providerId: string, modelId: string) => {
     const prevProviderId = selectedProviderId
@@ -593,6 +452,15 @@ export function SessionChatView({
             turnId: base.turnId || event.data.turn_id || '',
             stages: upsertStageEvent(base.stages, event.data),
             currentStage: event.data,
+            verification:
+              event.data.stage === 'verification' &&
+              event.data.status === 'running' &&
+              !base.verification
+                ? {
+                    status: 'running',
+                    note: event.data.detail || VERIFICATION_RUNNING_NOTE,
+                  }
+                : base.verification,
           }
         })
         return
@@ -762,6 +630,7 @@ export function SessionChatView({
           claim_id: event.data.claim_id ?? null,
           source_ids: event.data.source_ids,
           locator: event.data.locator,
+          error_code: event.data.error_code ?? null,
         }
         const targetTurnId = event.data.turn_id
         updateLive((prev) => {
@@ -771,6 +640,7 @@ export function SessionChatView({
             ...prev,
             turnId: prev.turnId || targetTurnId || '',
             verification: verificationPayload,
+            stages: markVerificationStage(prev.stages, verificationPayload),
           }
         })
         if (targetTurnId) {
@@ -782,6 +652,14 @@ export function SessionChatView({
                     metadata: {
                       ...turn.metadata,
                       verification: verificationPayload,
+                      ...(readStages(turn.metadata).length > 0
+                        ? {
+                            stages: markVerificationStage(
+                              readStages(turn.metadata),
+                              verificationPayload,
+                            ),
+                          }
+                        : {}),
                     },
                   }
                 : turn,
@@ -801,13 +679,35 @@ export function SessionChatView({
       }
       if (event.type === 'final') {
         const finalTurn = event.data.turn
-        const liveVerification = liveRef.current?.verification
+        const liveState = liveRef.current
+        const liveVerification = liveState?.verification
+        const liveStages = liveState?.stages ?? []
+        const finalUsage = finalTurn.metadata?.usage ?? event.data.usage
+        let mergedMetadata = finalTurn.metadata
+        if (finalUsage && !mergedMetadata?.usage) {
+          mergedMetadata = { ...mergedMetadata, usage: finalUsage }
+        }
+        if (liveStages.length > 0 && !Array.isArray(mergedMetadata?.stages)) {
+          mergedMetadata = { ...mergedMetadata, stages: liveStages }
+        }
+        if (liveVerification && !mergedMetadata?.verification) {
+          mergedMetadata = { ...mergedMetadata, verification: liveVerification }
+        }
+        const currentSideMeta = activeSideMetaRef.current
+        if (currentSideMeta) {
+          if (!mergedMetadata?.side_question_group_id) {
+            mergedMetadata = {
+              ...mergedMetadata,
+              side_question_group_id: currentSideMeta.group_id,
+            }
+          }
+          if (currentSideMeta.quote && !mergedMetadata?.quote) {
+            mergedMetadata = { ...mergedMetadata, quote: currentSideMeta.quote }
+          }
+        }
         const mergedTurn =
-          liveVerification && !finalTurn.metadata?.verification
-            ? {
-                ...finalTurn,
-                metadata: { ...finalTurn.metadata, verification: liveVerification },
-              }
+          mergedMetadata !== finalTurn.metadata
+            ? { ...finalTurn, metadata: mergedMetadata }
             : finalTurn
         setTurns((prev) => [
           ...prev.filter((t) => t.id !== mergedTurn.id),
@@ -867,6 +767,14 @@ export function SessionChatView({
           provider_id: curr.providerId,
           model_id: curr.modelId,
           metadata: {
+            ...(activeSideMetaRef.current
+              ? {
+                  side_question_group_id: activeSideMetaRef.current.group_id,
+                  ...(activeSideMetaRef.current.quote
+                    ? { quote: activeSideMetaRef.current.quote }
+                    : {}),
+                }
+              : {}),
             ...(aborted ? { aborted: true } : {}),
             ...(errorCode ? { error_code: errorCode } : {}),
             ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
@@ -892,6 +800,9 @@ export function SessionChatView({
           setSessionStatus(refreshed.session_status)
         } else if (options.fallbackStatus) {
           setSessionStatus(options.fallbackStatus)
+        }
+        if (Array.isArray(refreshed.side_question_groups)) {
+          setServerSideGroups(refreshed.side_question_groups)
         }
         setStalledAt(refreshed.stalled_at ?? [])
         if (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0) {
@@ -939,6 +850,7 @@ export function SessionChatView({
         startedAt?: string
         preserveInitialLive?: boolean
         ignoreNotFoundActiveRun?: boolean
+        sideMeta?: { group_id: string; quote?: SideQuestionQuote | null } | null
         onPreStreamError?: () => void
         onIncomplete?: (sawNewInterrupt: boolean) => void
         onCompleted?: (
@@ -951,6 +863,8 @@ export function SessionChatView({
       abortRef.current = controller
       stopRequestedRef.current = false
       hasActiveRunRef.current = true
+      activeSideMetaRef.current = options.sideMeta ?? null
+      setSideStreamGroupId(options.sideMeta?.group_id ?? null)
       setStreaming(true)
       setStalledAt([])
       setRunStartedAt(options.startedAt ?? new Date().toISOString())
@@ -1042,6 +956,8 @@ export function SessionChatView({
         if (abortRef.current === controller) {
           abortRef.current = null
           hasActiveRunRef.current = false
+          activeSideMetaRef.current = null
+          setSideStreamGroupId(null)
           if (!stopRequestedRef.current) {
             setStreaming(false)
             setRunStartedAt(null)
@@ -1074,10 +990,20 @@ export function SessionChatView({
     updateLive(() => null)
     setError(null)
     setDraft('')
+    setMainPendingQuote(null)
     setInterruptReply('')
     setTurns([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
+    setServerSideGroups([])
+    setLocallyFrozenGroupIds(new Set())
+    setSidePanelOpen(false)
+    setActiveSideGroupId(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+    setSideStreamGroupId(null)
+    activeSideMetaRef.current = null
+    setInspectorOpen(false)
 
     const controller = new AbortController()
     setLoadingTurns(true)
@@ -1086,6 +1012,9 @@ export function SessionChatView({
       .then((res) => {
         if (controller.signal.aborted) return
         setTurns(res.turns)
+        if (Array.isArray(res.side_question_groups)) {
+          setServerSideGroups(res.side_question_groups)
+        }
         setPendingInterrupt(res.has_pending_interrupt ? res.pending_interrupt : null)
         setStalledAt(res.stalled_at ?? [])
         if (res.session_status) {
@@ -1098,14 +1027,28 @@ export function SessionChatView({
           const activeRun = res.active_run
           const seededProvider = activeRun.provider_id ?? session.provider_id
           const seededModel = activeRun.model_id ?? session.model_id
+          const activeStages = activeRun.stages ?? []
+          const sortedTurns = [...res.turns].sort((a, b) => a.position - b.position)
+          const latestTurn = sortedTurns[sortedTurns.length - 1]
+          const activeSideGroupId =
+            latestTurn?.role === 'user' ? sideGroupIdForTurn(latestTurn) : null
+          let activeSideMeta: { group_id: string; quote?: SideQuestionQuote | null } | null = null
+          if (activeSideGroupId && latestTurn) {
+            activeSideMeta = {
+              group_id: activeSideGroupId,
+              quote: quoteForTurn(latestTurn),
+            }
+            setActiveSideGroupId(activeSideGroupId)
+            setSidePanelOpen(true)
+          }
           updateLive(() => ({
             turnId: '',
             content: '',
             thinking: '',
             toolCalls: [],
             artifacts: [],
-            verification: null,
-            stages: activeRun.stages ?? [],
+            verification: runningVerificationFromStages(activeStages),
+            stages: activeStages,
             currentStage: activeRun.current_stage ?? null,
             providerId: seededProvider,
             modelId: seededModel,
@@ -1119,6 +1062,7 @@ export function SessionChatView({
               startedAt: activeRun.started_at,
               preserveInitialLive: true,
               ignoreNotFoundActiveRun: true,
+              sideMeta: activeSideMeta,
             },
           )
         }
@@ -1139,30 +1083,25 @@ export function SessionChatView({
   }, [session.id])
 
   const runSend = useCallback(
-    async (text: string) => {
+    async (text: string, options: { preserveDraft?: boolean } = {}) => {
       const trimmed = text.trim()
-      if (!trimmed || streaming || effectiveStatus === 'closed' || pendingInterrupt) return
+      if (!trimmed || streaming || effectiveReadOnly || pendingInterrupt) return
 
+      const quote = options.preserveDraft ? null : mainPendingQuote
+      const quotePayload = quote
+        ? { text: quote.text, turn_id: quote.turn_id ?? null }
+        : null
       setError(null)
-      setDraft('')
+      if (!options.preserveDraft) {
+        setDraft('')
+        if (quote) setMainPendingQuote(null)
+      }
 
-      const tempId = `user-${Date.now()}`
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: tempId,
-          session_id: session.id,
-          role: 'user',
-          content: trimmed,
-          thinking: null,
-          tool_calls: [],
-          provider_id: effectiveProviderId,
-          model_id: effectiveModelId,
-          metadata: {},
-          position: prev.reduce((max, t) => Math.max(max, t.position), -1) + 1,
-          created_at: new Date().toISOString(),
-        },
-      ])
+      const tempId = appendTempUserTurn(
+        trimmed,
+        quotePayload ? { quote: quotePayload } : {},
+        'main',
+      )
 
       await runStream(
         (handlers, signal) =>
@@ -1172,6 +1111,7 @@ export function SessionChatView({
               message: trimmed,
               provider_id: effectiveProviderId,
               model_id: effectiveModelId,
+              ...(quotePayload ? { quote: quotePayload } : {}),
               ...(session.mode === 'research' && initialResearchContext
                 ? {
                     topic_id: initialResearchContext.topicId ?? null,
@@ -1191,7 +1131,10 @@ export function SessionChatView({
           turnModel: effectiveModelId,
           onPreStreamError: () => {
             setTurns((prev) => prev.filter((t) => t.id !== tempId))
-            setDraft(trimmed)
+            if (!options.preserveDraft) {
+              setDraft(trimmed)
+              if (quote) setMainPendingQuote(quote)
+            }
           },
           onCompleted: ({ providerId, modelId }) => {
             if (providerId !== session.provider_id || modelId !== session.model_id) {
@@ -1201,16 +1144,36 @@ export function SessionChatView({
                 model_id: modelId,
               })
             }
+            const currentGroups = sideGroupsRef.current
+            const currentIds = new Set(currentGroups.map((group) => group.id))
+            if (currentGroups.length > 0) {
+              setLocallyFrozenGroupIds((prev) => {
+                const next = new Set(prev)
+                for (const group of currentGroups) {
+                  if (group.status !== 'frozen') next.add(group.id)
+                }
+                return next
+              })
+            }
+            setSideDraft('')
+            setSidePendingQuote(null)
+            const activeId = activeSideGroupIdRef.current
+            if (activeId && !currentIds.has(activeId)) {
+              setSidePanelOpen(false)
+              setActiveSideGroupId(null)
+            }
           },
         },
       )
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      effectiveStatus,
+      effectiveReadOnly,
       streaming,
       session,
       pendingInterrupt,
+      mainPendingQuote,
+      appendTempUserTurn,
       effectiveProviderId,
       effectiveModelId,
       initialResearchContext,
@@ -1220,7 +1183,7 @@ export function SessionChatView({
   )
 
   const handleResumeCheckpoint = useCallback(async () => {
-    if (streaming || effectiveStatus === 'closed' || pendingInterrupt || stalledAt.length === 0) {
+    if (streaming || effectiveReadOnly || pendingInterrupt || stalledAt.length === 0) {
       return
     }
     const prevStalled = stalledAt
@@ -1250,7 +1213,7 @@ export function SessionChatView({
   }, [
     effectiveModelId,
     effectiveProviderId,
-    effectiveStatus,
+    effectiveReadOnly,
     pendingInterrupt,
     runStream,
     session.id,
@@ -1262,11 +1225,18 @@ export function SessionChatView({
     value: unknown,
     options: { fallbackReply?: string; isResearchApprove?: boolean } = {},
   ) => {
-    if (!pendingInterrupt || streaming) return
+    if (!pendingInterrupt || streaming || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
+    const pendingTurn = pendingInterrupt.turn_id
+      ? turns.find((turn) => turn.id === pendingInterrupt.turn_id) ?? null
+      : null
+    const pendingSideGroupId = sideGroupIdForTurn(pendingTurn)
+    const resumeSideMeta = pendingSideGroupId
+      ? { group_id: pendingSideGroupId, quote: quoteForTurn(pendingTurn) }
+      : null
 
     await runStream(
       (handlers, signal) =>
@@ -1283,6 +1253,7 @@ export function SessionChatView({
       {
         turnProvider: effectiveProviderId,
         turnModel: effectiveModelId,
+        sideMeta: resumeSideMeta,
         onIncomplete: (sawNewInterrupt) => {
           if (!sawNewInterrupt) {
             setPendingInterrupt(prevInterrupt)
@@ -1364,6 +1335,61 @@ export function SessionChatView({
     runSend,
   ])
 
+  useEffect(() => {
+    if (
+      !autoStartLearn ||
+      session.mode !== 'learn' ||
+      effectiveStatus !== 'active' ||
+      loadingTurns ||
+      turnsLoadedForSessionId !== session.id ||
+      turns.length > 0 ||
+      pendingInterrupt ||
+      streaming ||
+      hasActiveRunRef.current ||
+      stalledAt.length > 0 ||
+      providers.length === 0 ||
+      !effectiveProviderId ||
+      !effectiveModelId
+    ) {
+      return
+    }
+    if (autoOpenerTriggeredRef.current === session.id) return
+    autoOpenerTriggeredRef.current = session.id
+    void runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: '',
+            opener: true,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+      },
+    )
+  }, [
+    autoStartLearn,
+    session.id,
+    session.mode,
+    effectiveStatus,
+    loadingTurns,
+    turnsLoadedForSessionId,
+    turns.length,
+    pendingInterrupt,
+    streaming,
+    stalledAt.length,
+    providers.length,
+    effectiveProviderId,
+    effectiveModelId,
+    runStream,
+  ])
+
   const handleStop = async () => {
     if (stopping) return
     stopRequestedRef.current = true
@@ -1379,6 +1405,8 @@ export function SessionChatView({
     abortRef.current?.abort()
     abortRef.current = null
     hasActiveRunRef.current = false
+    activeSideMetaRef.current = null
+    setSideStreamGroupId(null)
 
     let syncedFromBackend = false
     try {
@@ -1418,6 +1446,124 @@ export function SessionChatView({
     await onRefreshSessions?.()
   }
 
+  const openSideGroup = useCallback((groupId: string) => {
+    setActiveSideGroupId(groupId)
+    setSidePanelOpen(true)
+    setSideDraft('')
+    setSidePendingQuote(null)
+  }, [])
+
+  const quoteMainReply = useCallback(
+    (quote: SideQuestionQuote) => {
+      if (effectiveReadOnly) return
+      setMainPendingQuote(quote)
+    },
+    [effectiveReadOnly],
+  )
+
+  const quoteInSideQuestion = useCallback(
+    (quote: SideQuestionQuote) => {
+      if (effectiveReadOnly) return
+      const groupId = `sq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      setActiveSideGroupId(groupId)
+      setSidePendingQuote(quote)
+      setSideDraft('')
+      setSidePanelOpen(true)
+    },
+    [effectiveReadOnly],
+  )
+
+  const closeSidePanel = useCallback(() => {
+    setSidePanelOpen(false)
+    setActiveSideGroupId(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+  }, [])
+
+  const sendSideQuestion = useCallback(async () => {
+    const trimmed = sideDraft.trim()
+    const groupId = activeSideGroupId
+    if (
+      !trimmed ||
+      !groupId ||
+      streaming ||
+      effectiveReadOnly ||
+      pendingInterrupt
+    ) {
+      return
+    }
+    const currentGroup = sideGroups.find((group) => group.id === groupId)
+    if (currentGroup && (currentGroup.status === 'frozen' || currentGroup.frozen)) return
+    const quote = sidePendingQuote
+    const sideMeta = { group_id: groupId, quote }
+    setError(null)
+    setSideDraft('')
+    setSidePendingQuote(null)
+    const tempId = appendTempUserTurn(
+      trimmed,
+      {
+        side_question_group_id: groupId,
+        ...(quote
+          ? {
+              quote: {
+                text: quote.text,
+                turn_id: quote.turn_id ?? null,
+              },
+            }
+          : {}),
+      },
+      'side',
+    )
+
+    await runStream(
+      (handlers, signal) =>
+        streamChat(
+          {
+            session_id: session.id,
+            message: trimmed,
+            provider_id: effectiveProviderId,
+            model_id: effectiveModelId,
+            side_question: {
+              group_id: groupId,
+              ...(quote
+                ? {
+                    quote: {
+                      text: quote.text,
+                      turn_id: quote.turn_id ?? null,
+                    },
+                  }
+                : {}),
+            },
+          },
+          handlers,
+          signal,
+        ),
+      {
+        turnProvider: effectiveProviderId,
+        turnModel: effectiveModelId,
+        sideMeta,
+        onPreStreamError: () => {
+          setTurns((prev) => prev.filter((turn) => turn.id !== tempId))
+          setSideDraft(trimmed)
+          setSidePendingQuote(quote)
+        },
+      },
+    )
+  }, [
+    activeSideGroupId,
+    appendTempUserTurn,
+    effectiveModelId,
+    effectiveProviderId,
+    effectiveReadOnly,
+    pendingInterrupt,
+    runStream,
+    session.id,
+    sideDraft,
+    sideGroups,
+    sidePendingQuote,
+    streaming,
+  ])
+
   const interruptPromptText =
     pendingInterrupt?.payload &&
     typeof pendingInterrupt.payload === 'object' &&
@@ -1431,6 +1577,100 @@ export function SessionChatView({
     Boolean(onOpenSettings) &&
     Boolean(error?.code && (SETTINGS_ERROR_CODES.has(error.code) || isSearchError))
 
+  const latestUsage = latestTutorUsage(turns)
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null
+  const pendingContinuation =
+    (session.mode === 'learn' || session.mode === 'revise') &&
+    !streaming &&
+    !stopping &&
+    !pendingInterrupt &&
+    effectiveStatus !== 'closed' &&
+    Boolean(
+      lastTurn &&
+        lastTurn.role === 'assistant' &&
+        !lastTurn.metadata?.aborted &&
+        !lastTurn.metadata?.error_code &&
+        hasPendingContinuation(lastTurn.content),
+    )
+
+  const mainTurns = turns.filter((turn) => !sideGroupIdForTurn(turn))
+  const markersByTurnId = new Map<string, SideQuestionGroup[]>()
+  const leadingMarkers: SideQuestionGroup[] = []
+  for (const group of sideGroups) {
+    if (group.turnIds.length === 0 || !Number.isFinite(group.firstPosition)) continue
+    let anchorTurnId: string | null = null
+    for (const turn of mainTurns) {
+      if (turn.position < group.firstPosition) anchorTurnId = turn.id
+      else break
+    }
+    if (anchorTurnId) {
+      markersByTurnId.set(anchorTurnId, [
+        ...(markersByTurnId.get(anchorTurnId) ?? []),
+        group,
+      ])
+    } else {
+      leadingMarkers.push(group)
+    }
+  }
+  const renderSideMarker = (group: SideQuestionGroup) => (
+    <div key={`side-marker-${group.id}`} className="flex justify-start">
+      <button
+        type="button"
+        data-testid={`side-question-marker-${group.id}`}
+        aria-label={`Side question: ${group.title}`}
+        onClick={() => openSideGroup(group.id)}
+        className={`group inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+          activeSideGroupId === group.id && sidePanelOpen
+            ? 'border-primary-line-strong bg-primary-soft text-primary-darker'
+            : 'border-line bg-surface/90 text-ink-muted hover:border-primary-line hover:bg-primary-soft hover:text-primary-strong'
+        }`}
+      >
+        <MessageSquare className="h-3 w-3 shrink-0" />
+        <span className="truncate">Side question · {group.title}</span>
+        {(group.status === 'frozen' || group.frozen) && (
+          <span className="shrink-0 rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] text-ink-subtle">
+            read-only
+          </span>
+        )}
+      </button>
+    </div>
+  )
+
+  const sideLiveVisible = Boolean(
+    sideStreamGroupId &&
+      sideStreamGroupId === activeSideGroupId &&
+      (streaming || live),
+  )
+  const sideLiveElement = sideLiveVisible ? (
+    <AssistantMessageBody
+      subjectId={session.subject_id}
+      content={live?.content ?? ''}
+      thinking={live?.thinking || null}
+      toolCalls={live?.toolCalls ?? []}
+      artifacts={live?.artifacts ?? []}
+      verification={live?.verification ?? null}
+      stages={live?.stages ?? []}
+      currentStage={live?.currentStage ?? null}
+      startedAt={runStartedAt}
+      active={streaming}
+      providerId={live?.providerId ?? selectedProviderId}
+      modelId={live?.modelId ?? selectedModelId}
+      aborted={Boolean(live?.aborted)}
+    />
+  ) : null
+  const mainLiveVisible =
+    !sideStreamGroupId &&
+    (streaming ||
+      Boolean(
+        live &&
+          (live.content ||
+            live.thinking ||
+            live.toolCalls.length > 0 ||
+            live.artifacts.length > 0 ||
+            live.verification ||
+            live.stages.length > 0),
+      ))
+
   const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1439,25 +1679,33 @@ export function SessionChatView({
   }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, streaming])
 
   return (
+    <div
+      className={
+        fullHeight
+          ? 'flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden lg:flex-row'
+          : 'flex min-w-0 max-w-full flex-col gap-2 lg:flex-row'
+      }
+    >
     <section
       aria-label={`Session chat for ${session.id}`}
       className={
         fullHeight
-          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[#eef2f6]'
-          : 'flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#eef2f6] shadow-xs'
+          ? 'flex h-full min-h-0 min-w-0 max-w-full flex-1 flex-col bg-chat-surface'
+          : 'flex min-w-0 max-w-full flex-1 flex-col overflow-hidden rounded-xl border border-line bg-chat-surface shadow-xs'
       }
     >
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           {headerLeading}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold capitalize text-slate-900">
-                {session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`}
+              <h3 className="text-sm font-semibold capitalize text-ink">
+                {headerTitle ??
+                  (session.mode === 'visualize' ? 'Visual Lab' : `${session.mode} Chat`)}
               </h3>
               {streaming ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-600" />
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft-hover px-2 py-0.5 text-[11px] font-medium text-primary-deep">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary-solid" />
                   {live?.currentStage?.label ?? 'Running'}
                 </span>
               ) : (
@@ -1476,18 +1724,18 @@ export function SessionChatView({
                 }}
                 effectiveStatus={effectiveStatus}
                 testId="session-active-duration"
-                className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted"
               />
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
-              <p className="font-mono text-[11px] text-slate-400">{session.id}</p>
+              <p className="font-mono text-[11px] text-ink-faint">{session.id}</p>
               {session.targets.length > 0 && (
-                <span className="text-[11px] text-slate-300">·</span>
+                <span className="text-[11px] text-ink-ghost">·</span>
               )}
               {session.targets.map((t) => (
                 <span
                   key={t}
-                  className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
+                  className="max-w-full truncate rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
                 >
                   {t}
                 </span>
@@ -1501,79 +1749,114 @@ export function SessionChatView({
                     visualTargetTouchedRef.current = true
                     setVisualArtifactTarget(artifactId)
                   }}
-                  className="max-w-full rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-900 ring-1 ring-sky-200 focus:border-sky-500 focus:outline-none"
+                  className="max-w-full rounded bg-info-soft px-1.5 py-0.5 text-[10px] text-info-text-deep ring-1 ring-info-line focus:border-info-focus focus:outline-none"
                 />
               )}
             </div>
           </div>
         </div>
+        {(debugMode || headerActions) && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {debugMode && (
+              <button
+                type="button"
+                onClick={() => setInspectorOpen(true)}
+                aria-label={`Open session inspector for ${session.id}`}
+                title="Open Session Inspector"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink"
+              >
+                <Bug className="h-3.5 w-3.5" />
+                <span>Inspector</span>
+              </button>
+            )}
+            {headerActions}
+          </div>
+        )}
       </div>
 
       {/* Transcript */}
       <div
         ref={transcriptRef}
+        data-testid="session-transcript"
         className={
           fullHeight
             ? 'max-h-[440px] min-h-[240px] min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-4 py-3 md:max-h-none md:min-h-0'
             : 'max-h-[480px] min-h-[220px] min-w-0 space-y-3 overflow-x-hidden overflow-y-auto p-4'
         }
         style={{
-          backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
+          backgroundImage: 'radial-gradient(var(--wb-dot-grid) 1px, transparent 1px)',
           backgroundSize: '18px 18px',
         }}
       >
         {loadingTurns ? (
-          <p className="py-6 text-center text-xs text-slate-500">Loading conversation…</p>
+          <p className="py-6 text-center text-xs text-ink-subtle">Loading conversation…</p>
         ) : turns.length === 0 && !live && !streaming ? (
-          <p className="py-8 text-center text-xs text-slate-400">
+          <p className="py-8 text-center text-xs text-ink-faint">
             No turns yet. Select a model below and send a message to start.
           </p>
         ) : (
-          turns.map((turn) =>
-            turn.role === 'user' ? (
-              <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-xs">
-                  <p className="whitespace-pre-wrap">{turn.content}</p>
-                </div>
-              </div>
-            ) : (
-              <AssistantMessageBody
-                key={turn.id}
-                subjectId={session.subject_id}
-                sessionId={session.id}
-                turnId={turn.id}
-                content={turn.content}
-                thinking={turn.thinking}
-                toolCalls={readToolCalls(turn.tool_calls)}
-                artifacts={readArtifacts(turn.metadata)}
-                verification={readVerification(turn.metadata)}
-                stages={readStages(turn.metadata)}
-                durationMs={readDurationMs(turn.metadata)}
-                providerId={turn.provider_id}
-                modelId={turn.model_id}
-                aborted={Boolean(turn.metadata?.aborted)}
-                stoppedAtStage={
-                  typeof turn.metadata?.stopped_at_stage === 'string'
-                    ? turn.metadata.stopped_at_stage
-                    : null
-                }
-                errorCode={
-                  typeof turn.metadata?.error_code === 'string'
-                    ? turn.metadata.error_code
-                    : null
-                }
-              />
-            ),
-          )
+          <>
+            {leadingMarkers.map((group) => renderSideMarker(group))}
+            {mainTurns.map((turn) => (
+              <Fragment key={turn.id}>
+                {turn.role === 'user' ? (
+                  <div className="flex justify-end">
+                    <div className="max-w-[82%] space-y-1.5 rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm text-on-accent shadow-xs">
+                      {quoteForTurn(turn) && (
+                        <blockquote
+                          data-testid="main-turn-quote"
+                          className="whitespace-pre-wrap border-l-2 border-on-accent/40 pl-2 text-[11px] italic text-on-accent/85"
+                        >
+                          Quoted: {quoteForTurn(turn)!.text}
+                        </blockquote>
+                      )}
+                      <p className="whitespace-pre-wrap">{turn.content}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <QuoteableMessage
+                    content={turn.content}
+                    turnId={turn.id}
+                    onQuote={quoteMainReply}
+                    onSideQuote={quoteInSideQuestion}
+                    disabled={effectiveReadOnly}
+                  >
+                    <AssistantMessageBody
+                      subjectId={session.subject_id}
+                      sessionId={session.id}
+                      turnId={turn.id}
+                      content={turn.content}
+                      thinking={turn.thinking}
+                      toolCalls={readToolCalls(turn.tool_calls)}
+                      artifacts={readArtifacts(turn.metadata)}
+                      verification={readVerification(turn.metadata)}
+                      stages={readStages(turn.metadata)}
+                      durationMs={readDurationMs(turn.metadata)}
+                      providerId={turn.provider_id}
+                      modelId={turn.model_id}
+                      aborted={Boolean(turn.metadata?.aborted)}
+                      stoppedAtStage={
+                        typeof turn.metadata?.stopped_at_stage === 'string'
+                          ? turn.metadata.stopped_at_stage
+                          : null
+                      }
+                      errorCode={
+                        typeof turn.metadata?.error_code === 'string'
+                          ? turn.metadata.error_code
+                          : null
+                      }
+                    />
+                  </QuoteableMessage>
+                )}
+                {(markersByTurnId.get(turn.id) ?? []).map((group) =>
+                  renderSideMarker(group),
+                )}
+              </Fragment>
+            ))}
+          </>
         )}
 
-        {(streaming ||
-          (live &&
-            (live.content ||
-              live.thinking ||
-              live.toolCalls.length > 0 ||
-              live.artifacts.length > 0 ||
-              Boolean(live.verification)))) && (
+        {mainLiveVisible && (
           <AssistantMessageBody
             subjectId={session.subject_id}
             content={live?.content ?? ''}
@@ -1584,7 +1867,7 @@ export function SessionChatView({
             stages={live?.stages ?? []}
             currentStage={live?.currentStage ?? null}
             startedAt={runStartedAt}
-            active={streaming}
+            active={streaming && !sideStreamGroupId}
             providerId={live?.providerId ?? selectedProviderId}
             modelId={live?.modelId ?? selectedModelId}
             aborted={Boolean(live?.aborted)}
@@ -1593,19 +1876,20 @@ export function SessionChatView({
 
         {!streaming &&
           !pendingInterrupt &&
+          !readOnly &&
           stalledAt.length > 0 &&
           effectiveStatus !== 'closed' && (
             <div
               data-testid="stalled-recovery-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-line-strong bg-warning-soft p-3.5 text-xs text-warning-text-darkest"
             >
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                 <div>
                   <p className="font-semibold">
                     Run paused mid-way at {stalledAt.join(', ')}.
                   </p>
-                  <p className="text-amber-800">
+                  <p className="text-warning-text-deep">
                     Resume from the saved checkpoint without restarting completed steps.
                   </p>
                 </div>
@@ -1613,7 +1897,7 @@ export function SessionChatView({
               <button
                 type="button"
                 onClick={() => void handleResumeCheckpoint()}
-                className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                className="shrink-0 rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover"
               >
                 Resume from Checkpoint
               </button>
@@ -1621,6 +1905,7 @@ export function SessionChatView({
           )}
 
         {pendingInterrupt &&
+          !readOnly &&
           (isResearchPackReview(pendingInterrupt.payload) ? (
             <ResearchPackReviewCard
               payload={pendingInterrupt.payload}
@@ -1640,13 +1925,13 @@ export function SessionChatView({
           ) : (
             <form
               onSubmit={(e) => void handleResumeInterrupt(e)}
-              className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4"
+              className="space-y-2.5 rounded-xl border border-warning-line-strong bg-warning-soft p-4"
             >
-              <div className="flex items-start gap-2 text-amber-900">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div className="flex items-start gap-2 text-warning-text-darker">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                 <div className="space-y-1 text-xs">
                   <p className="font-semibold">Action required to continue</p>
-                  <p className="whitespace-pre-wrap text-amber-800">{interruptPromptText}</p>
+                  <p className="whitespace-pre-wrap text-warning-text-deep">{interruptPromptText}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -1656,12 +1941,12 @@ export function SessionChatView({
                   value={interruptReply}
                   onChange={(e) => setInterruptReply(e.target.value)}
                   placeholder="Type response to resume…"
-                  className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm focus:border-amber-500 focus:outline-none"
+                  className="min-w-0 flex-1 rounded-lg border border-warning-line-strong bg-surface px-3 py-1.5 text-sm focus:border-warning focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={streaming || !interruptReply.trim()}
-                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                  className="rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover disabled:opacity-50"
                 >
                   Resume Turn
                 </button>
@@ -1669,6 +1954,13 @@ export function SessionChatView({
             </form>
           ))}
       </div>
+
+      {pendingContinuation && !readOnly && (
+        <ContinuePrompt
+          onContinue={() => void runSend('Continue', { preserveDraft: true })}
+          disabled={streaming || effectiveStatus === 'closed' || Boolean(pendingInterrupt)}
+        />
+      )}
 
       {/* Inline error banner */}
       {error && (
@@ -1682,7 +1974,7 @@ export function SessionChatView({
                 <button
                   type="button"
                   onClick={() => onOpenSettings(isSearchError ? 'search' : 'providers')}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
                 >
                   <Settings className="h-3.5 w-3.5" />
                   {isSearchError ? 'Open Search Settings' : 'Open Settings'}
@@ -1694,14 +1986,41 @@ export function SessionChatView({
       )}
 
       {/* Composer */}
+      {readOnly ? (
+        <div
+          data-testid="session-read-only-history"
+          className="shrink-0 border-t border-line bg-surface-subtle px-4 py-2.5 text-xs text-ink-muted"
+        >
+          This history view is read-only. Open the live workspace to continue this session.
+        </div>
+      ) : (
       <form
         onSubmit={(e) => {
           e.preventDefault()
           void runSend(draft)
         }}
-        className="shrink-0 space-y-2 border-t border-slate-200 bg-white p-3"
+        className="shrink-0 space-y-2 border-t border-line bg-surface p-3"
       >
-        <textarea
+        {mainPendingQuote && (
+          <div
+            data-testid="main-chat-pending-quote"
+            className="flex items-start justify-between gap-2 rounded-lg border border-line-strong bg-surface-subtle px-2.5 py-2 text-[11px] text-ink-secondary"
+          >
+            <div className="min-w-0">
+              <p className="font-semibold text-ink-muted">Quoted</p>
+              <p className="mt-0.5 whitespace-pre-wrap break-words">{mainPendingQuote.text}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Remove main quote"
+              onClick={() => setMainPendingQuote(null)}
+              className="shrink-0 rounded p-1 text-ink-faint transition hover:bg-surface hover:text-ink-secondary"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        <GrowingTextarea
           aria-label="Chat message"
           rows={2}
           disabled={effectiveStatus === 'closed' || streaming || Boolean(pendingInterrupt)}
@@ -1720,7 +2039,7 @@ export function SessionChatView({
                 ? 'Resolve the pending interrupt above before sending a new message.'
                 : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
           }
-          className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
+          className="w-full resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1739,16 +2058,16 @@ export function SessionChatView({
               type="button"
               disabled={stopping}
               onClick={() => void handleStop()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-danger-hover disabled:opacity-60"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              {stopping ? 'Stopping…' : 'Stop'}
+              {stopping ? 'Stopping…' : 'Stop reply'}
             </button>
           ) : (
             <button
               type="submit"
               disabled={effectiveStatus === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               Send
@@ -1756,6 +2075,79 @@ export function SessionChatView({
           )}
         </div>
       </form>
+      )}
+
+      {latestUsage && (
+        <div
+          data-testid="usage-footer"
+          aria-label="Latest tutor reply usage"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-surface-subtle px-3 py-1.5 text-[11px] text-ink-muted"
+        >
+          <span>
+            Input:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.input_tokens, latestUsage.input_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Output:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageTokens(latestUsage.output_tokens, latestUsage.output_complete)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-ink-ghost">
+            ·
+          </span>
+          <span>
+            Cached:{' '}
+            <span className="font-medium tabular-nums text-ink-secondary">
+              {formatUsageCache(
+                latestUsage.cache_read_percent,
+                Boolean(latestUsage.input_complete) && Boolean(latestUsage.cached_input_complete),
+              )}
+            </span>
+          </span>
+        </div>
+      )}
+
+      {debugMode && (
+        <SessionInspector
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          session={session}
+          turns={turns}
+          promptCaptureEnabled={diagnostics?.prompt_capture_enabled ?? false}
+          onPromptCaptureChange={
+            onDiagnosticsUpdate
+              ? (enabled) => onDiagnosticsUpdate({ prompt_capture_enabled: enabled })
+              : undefined
+          }
+        />
+      )}
     </section>
+    {sidePanelOpen && activeSideGroupId && sidebarGroup && (
+      <SideQuestionsSidebar
+        subjectId={session.subject_id}
+        sessionId={session.id}
+        sessionStatus={readOnly ? 'closed' : effectiveStatus}
+        group={sidebarGroup}
+        isDraft={!activeSideGroup}
+        turns={activeSideTurns}
+        liveElement={sideLiveElement}
+        streaming={streaming && sideStreamGroupId === activeSideGroupId}
+        pendingInterrupt={Boolean(pendingInterrupt)}
+        draft={sideDraft}
+        onDraftChange={setSideDraft}
+        pendingQuote={sidePendingQuote}
+        onClearPendingQuote={() => setSidePendingQuote(null)}
+        onSend={() => void sendSideQuestion()}
+        onQuoteSideTurn={(quote) => setSidePendingQuote(quote)}
+        onClose={closeSidePanel}
+      />
+    )}
+    </div>
   )
 }

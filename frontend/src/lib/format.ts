@@ -69,16 +69,16 @@ export function urgencyBadgeClass(urgency: string): string {
     case 'critical':
     case 'urgent':
     case 'high':
-      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+      return 'bg-danger-soft text-danger-text-strong ring-1 ring-inset ring-danger-line'
     case 'medium':
     case 'normal':
-      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+      return 'bg-warning-soft text-warning-text-strong ring-1 ring-inset ring-warning-line'
     case 'low':
     case 'relaxed':
     case 'hobby':
-      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+      return 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line'
     default:
-      return 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-secondary ring-1 ring-inset ring-line'
   }
 }
 
@@ -86,57 +86,57 @@ export function tierBadgeClass(tier: string): string {
   switch (tier) {
     case 'core':
     case 'must-know':
-      return 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200'
+      return 'bg-primary-soft text-primary-strong ring-1 ring-inset ring-primary-line'
     case 'prepared':
     case 'recognise':
-      return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200'
+      return 'bg-info-soft text-info-text ring-1 ring-inset ring-info-line'
     case 'expert':
-      return 'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200'
+      return 'bg-secondary-soft text-secondary-text ring-1 ring-inset ring-secondary-line'
     default:
-      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line'
   }
 }
 
 export function statusBadgeClass(status: string): string {
   switch (status) {
     case 'active':
-      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+      return 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line'
     case 'paused':
     case 'draft':
-      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+      return 'bg-warning-soft text-warning-text-strong ring-1 ring-inset ring-warning-line'
     case 'closed':
     case 'deprecated':
     case 'superseded':
-      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line'
     case 'quarantined':
-      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+      return 'bg-danger-soft text-danger-text-strong ring-1 ring-inset ring-danger-line'
     default:
-      return 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-secondary ring-1 ring-inset ring-line'
   }
 }
 
 export function qualityBadgeClass(quality: string): string {
   switch (quality) {
     case 'primary':
-      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+      return 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line'
     case 'company-guidance':
-      return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200'
+      return 'bg-info-soft text-info-text ring-1 ring-inset ring-info-line'
     case 'reference':
-      return 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200'
+      return 'bg-primary-soft text-primary-strong ring-1 ring-inset ring-primary-line'
     case 'aggregator':
-      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+      return 'bg-warning-soft text-warning-text-strong ring-1 ring-inset ring-warning-line'
     case 'anecdote':
-      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+      return 'bg-danger-soft text-danger-text-strong ring-1 ring-inset ring-danger-line'
     default:
-      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line'
   }
 }
 
 export function masteryBarClass(value: number): string {
-  if (value >= 3.0) return 'bg-emerald-500'
-  if (value >= 2.0) return 'bg-indigo-500'
-  if (value >= 1.0) return 'bg-amber-500'
-  return 'bg-slate-300'
+  if (value >= 3.0) return 'bg-success'
+  if (value >= 2.0) return 'bg-primary-bright'
+  if (value >= 1.0) return 'bg-warning'
+  return 'bg-surface-active'
 }
 
 export function formatMasteryPercent(mastery: number): number {

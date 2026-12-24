@@ -2,9 +2,10 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
+from app.policy import DEFAULT_STUDY_CADENCE
 
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
@@ -50,13 +51,24 @@ class SubjectGoal(BaseModel):
 
 
 class StudyCadence(BaseModel):
-    frequency: str = "weekly"
-    target_session_minutes: int = Field(default=30, ge=5, le=240)
-    days_between_nudges: int = Field(default=7, ge=1, le=90)
-    preferred_days: list[str] = Field(default_factory=list)
+    frequency: str = DEFAULT_STUDY_CADENCE["frequency"]
+    target_session_minutes: int = Field(
+        default=DEFAULT_STUDY_CADENCE["target_session_minutes"], ge=5, le=240
+    )
+    days_between_nudges: int = Field(
+        default=DEFAULT_STUDY_CADENCE["days_between_nudges"], ge=1, le=90
+    )
+    preferred_days: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_STUDY_CADENCE["preferred_days"])
+    )
     sessions_per_week: int | None = Field(default=None, ge=1, le=28)
     short_session_minutes: int | None = Field(default=None, ge=5, le=240)
     long_session_minutes: int | None = Field(default=None, ge=5, le=360)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_optional_nulls(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        return {key: value for key, value in data.items() if value is not None}
 
 
 class MasteryMilestoneDef(BaseModel):
@@ -381,6 +393,14 @@ class VisualArtifactResponse(BaseModel):
 
 # --- Lesson Pages ---
 
+class LessonPageListItemResponse(BaseModel):
+    subtopic_id: str
+    subject_id: str
+    subtopic_title: str
+    generated_reason: LessonPageReason | str
+    updated_at: str
+
+
 class LessonPageResponse(BaseModel):
     subtopic_id: str
     subject_id: str
@@ -671,6 +691,8 @@ class SessionResponse(BaseModel):
     closed_at: str | None
     active_seconds: float
     wall_seconds: float
+    active_interval_started_at: str | None = None
+    active_interval_remaining_seconds: float | None = None
     summary: str | None
     turn_count: int = 0
     is_running: bool = False
@@ -702,11 +724,22 @@ class SessionTurnsResponse(BaseModel):
     pending_interrupt: dict[str, Any] | None = None
     active_run: ActiveRunOut | None = None
     stalled_at: list[str] = Field(default_factory=list)
+    side_question_groups: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SideQuestionQuoteInput(BaseModel):
+    text: str = ""
+    turn_id: str | None = None
+
+
+class SideQuestionInput(BaseModel):
+    group_id: str | None = None
+    quote: SideQuestionQuoteInput | str | None = None
 
 
 class ChatStreamRequest(BaseModel):
     session_id: str = Field(min_length=1)
-    message: str = Field(min_length=1)
+    message: str = ""
     provider_id: str | None = None
     model_id: str | None = None
     topic_id: str | None = None
@@ -714,6 +747,16 @@ class ChatStreamRequest(BaseModel):
     local_paths: list[str] | None = None
     artifact_id: str | None = None
     resume_checkpoint: bool = False
+    opener: bool = False
+    side_question: SideQuestionInput | None = None
+    side_question_group_id: str | None = None
+    quote: SideQuestionQuoteInput | str | None = None
+
+    @model_validator(mode="after")
+    def _require_message_for_learner_turn(self) -> "ChatStreamRequest":
+        if not self.opener and not self.message.strip():
+            raise ValueError("message must not be empty unless starting a Learn opener")
+        return self
 
 
 class ChatResumeRequest(BaseModel):
@@ -732,6 +775,7 @@ class OnboardingStreamRequest(BaseModel):
     milestones: str | list[dict[str, Any]] | list[str] | None = None
     cadence: str | dict[str, Any] | None = None
     use_web_search: bool = False
+    local_paths: list[str] | None = None
     provider_id: str | None = None
     model_id: str | None = None
 
@@ -753,3 +797,118 @@ class OnboardingStateResponse(BaseModel):
     summary: str | None = None
     search_errors: list[dict[str, Any]] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
+    grounding_ready: bool = False
+    search_primary_ok: bool = False
+    read_sources: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# --- Subject Drafts ---
+
+class SubjectDraftCreateRequest(BaseModel):
+    prompt: str | None = None
+    message: str | None = None
+    title: str | None = None
+    description: str | None = None
+    goal: Any = None
+    milestones: Any = None
+    cadence: Any = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+
+class SubjectDraftUpdateRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    draft: dict[str, Any] | None = None
+    subject: dict[str, Any] | None = None
+    topics: list[dict[str, Any]] | None = None
+    sources: list[dict[str, Any]] | None = None
+    section: str | None = None
+    value: Any = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision
+
+
+class SubjectDraftMessageRequest(BaseModel):
+    draft_id: str | None = None
+    message: str | None = None
+    content: str | None = None
+    prompt: str | None = None
+    revision: int | None = None
+    expected_revision: int | None = None
+    action: str | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+    @property
+    def message_text(self) -> str | None:
+        for value in (self.message, self.content, self.prompt):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+
+class SubjectDraftResearchRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+
+
+class SubjectDraftProposalResolveRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+    value: Any = None
+    edited_value: Any = None
+    proposed_value: Any = None
+    decision: str | None = None
+    reason: str | None = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision
+
+    def resolved_value(self) -> tuple[Any, bool]:
+        for attr in ("value", "edited_value", "proposed_value"):
+            if attr in self.model_fields_set:
+                return getattr(self, attr), True
+        return None, False
+
+
+class SubjectDraftCreateSubjectRequest(BaseModel):
+    revision: int | None = None
+    expected_revision: int | None = None
+
+    @property
+    def expected_rev(self) -> int | None:
+        return self.expected_revision if self.expected_revision is not None else self.revision
+
+
+# --- Subject Edits ---
+
+class SubjectEditCreateRequest(BaseModel):
+    subject_id: str | None = None
+    message: str | None = None
+    prompt: str | None = None
+    use_web_search: bool | None = None
+    local_paths: list[str] | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
+
+    @property
+    def initial_prompt(self) -> str | None:
+        for value in (self.message, self.prompt):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+
+class SubjectEditStreamRequest(SubjectDraftMessageRequest):
+    subject_id: str | None = None
+    edit_id: str | None = None

@@ -9,7 +9,7 @@ A curated, source-backed teaching packet for a single subtopic containing verifi
 _Avoid_: RAG index, vector store
 
 **Topic Context**:
-The deterministic bundle of a **Knowledge Pack**, **Session Summaries**, **Teaching Anchors**, notes, and subject glossary terms assembled for a subtopic before an agent teaches or revises.
+The deterministic bundle of a **Knowledge Pack**, **Session Summaries**, **Teaching Anchors**, **Agent Notes**, and subject glossary terms assembled for a subtopic before an agent teaches or revises.
 _Avoid_: RAG, embeddings
 
 **Session Turn**:
@@ -24,16 +24,24 @@ _Avoid_: compressed chat, memory dump
 A concrete example, analogy, or mental-model scenario used to explain a subtopic, preserved so future sessions reuse the same intuitive framing.
 _Avoid_: example snippet, prompt memory
 
+**Agent Notes**:
+Learner-editable Markdown notes for a subtopic that learn and revise agents can also write and update. They are working study notes, separate from read-only **Lesson Pages** and session history.
+_Avoid_: Session Notes, Lesson Pages
+
 **Visual Artifact**:
 A self-contained interactive diagram or simulation with a unique ID and description, embedded directly inside a session and reusable across **Lesson Pages**.
 _Avoid_: static lesson file, HTML dump
 
 **Lesson Page**:
-A rich, compact refresher page for a subtopic combining notes, **Teaching Anchors**, and embedded **Visual Artifacts** so the learner can review by reading without starting a full relearning session.
-_Avoid_: dashboard page, transcript
+A focused revision snapshot for a subtopic combining its **Agent Notes**, a concise subtopic explanation, sandboxed **Visual Artifacts**, and links to relevant **Teaching Anchors** without duplicated session takeaways or embedded anchor details, so the learner can review without starting a full relearning session.
+_Avoid_: dashboard page, transcript, copied takeaways, anchor dump
+
+**Study Timeline**:
+The durable chronological record of a study session's assessment proposals and decisions, generated **Visual Artifacts**, and generated **Lesson Pages**, shown alongside the **Session Summary** when revisiting history.
+_Avoid_: chat log, audit dump
 
 **Subject**:
-An isolated area of study with its own curriculum tree, **Subject Goal**, **Mastery Milestones**, sources, notes, **Knowledge Packs**, **Visual Artifacts**, **Lesson Pages**, and session history.
+An isolated area of study with its own curriculum tree, **Subject Goal**, **Mastery Milestones**, sources, **Agent Notes**, **Knowledge Packs**, **Visual Artifacts**, **Lesson Pages**, and session history.
 _Avoid_: category, CS track
 
 **Subject Goal**:

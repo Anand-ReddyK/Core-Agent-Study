@@ -1,8 +1,8 @@
+
 """SSE chat streaming and interrupt-resume endpoints."""
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -16,16 +16,30 @@ from langgraph.types import Command
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import (
+    record_learner_action,
+    session_has_turns,
+)
+from app.features.side_questions import (
+    build_quoted_main_content,
+    build_side_question_model_content,
+    freeze_after_successful_main_stream,
+    generate_side_question_title,
+    get_side_question_title_settings,
+    normalize_side_question_quote,
+    prepare_side_question_group,
+    requested_side_question,
+    resume_side_question_metadata,
+    side_turn_metadata,
+    update_side_question_group_title,
+)
 from app.routers.common import (
     build_request_graph,
     get_db_path,
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.live_verification import (
-    clear_verification_pointers,
-    verify_learn_turn,
-)
+from app.runtime.live_verification import verify_learn_turn
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -33,6 +47,7 @@ from app.runtime.streaming import (
     stream_graph_events,
 )
 from app.schemas import ChatResumeRequest, ChatStreamRequest
+
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -134,16 +149,6 @@ def _build_verification_runner(
     return _verify
 
 
-def _build_turn_persisted_hook(db_path: Path, *, mode: str, session_id: str):
-    if mode != "learn":
-        return None
-
-    async def _clear_pointers() -> None:
-        await asyncio.to_thread(clear_verification_pointers, db_path, session_id)
-
-    return _clear_pointers
-
-
 @router.post("/stream")
 async def chat_stream(
     body: ChatStreamRequest,
@@ -152,13 +157,6 @@ async def chat_stream(
 ) -> StreamingResponse:
     session = _load_open_session(db_path, body.session_id)
     registry = _get_run_registry(request)
-    if registry.get_active_run(body.session_id) is not None:
-        raise ApiProblem(
-            409,
-            "RUN_ALREADY_ACTIVE",
-            f"Session '{body.session_id}' already has an active run in progress.",
-        )
-
     provider, model_id = resolve_provider_and_model(
         db_path,
         requested_provider_id=body.provider_id,
@@ -167,117 +165,245 @@ async def chat_stream(
         fallback_model_id=session["model_id"],
     )
     thread_id = str(session["thread_id"] or session["id"])
-    config = {"configurable": {"thread_id": thread_id}}
     session_mode = str(session["mode"])
-    graph = _build_graph(request, db_path, mode=session_mode)
-    raw_targets = _session_targets(session)
-    effective_targets = (
-        [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
-        if body.subtopic_ids is not None
-        else raw_targets
-    )
-
-    state_snapshot = await graph.aget_state(config)
-    if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
-        raise ApiProblem(
-            409,
-            "PENDING_INTERRUPT",
-            "Resolve the pending interrupt before sending a new message.",
-        )
-
-    if body.resume_checkpoint:
-        next_nodes = list(getattr(state_snapshot, "next", None) or ())
-        if not next_nodes:
-            raise ApiProblem(
-                409,
-                "NO_CHECKPOINT_TO_RESUME",
-                f"Session '{body.session_id}' has no stalled checkpoint to resume.",
-            )
-        _persist_session_selection(
-            db_path,
-            body.session_id,
-            provider_id=provider.id,
-            model_id=model_id,
-            thread_id=thread_id,
-        )
-        graph_input: Any = None
-    else:
-        _persist_session_selection(
-            db_path,
-            body.session_id,
-            provider_id=provider.id,
-            model_id=model_id,
-            thread_id=thread_id,
-        )
-        append_session_turn(
-            db_path,
-            session_id=body.session_id,
-            role="user",
-            content=body.message,
-            provider_id=provider.id,
-            model_id=model_id,
-        )
-        graph_input = {
-            "messages": [HumanMessage(content=body.message)],
-            "provider_id": provider.id,
-            "model_id": model_id,
-            "session_id": body.session_id,
-        }
-        if session_mode == "research":
-            graph_input["subject_id"] = str(session["subject_id"])
-            graph_input["instructions"] = body.message
-            if body.topic_id is not None:
-                graph_input["topic_id"] = body.topic_id
-            if body.subtopic_ids is not None:
-                graph_input["target_subtopic_ids"] = body.subtopic_ids
-            if body.local_paths is not None:
-                graph_input["local_paths"] = body.local_paths
-        elif session_mode in {"interview", "learn", "revise", "visualize"}:
-            graph_input["subject_id"] = str(session["subject_id"])
-            graph_input["target_subtopic_ids"] = effective_targets
-            if session_mode == "visualize":
-                graph_input["artifact_id"] = body.artifact_id
-
-    secrets = provider_secrets(provider)
-    run = await registry.start_run(
-        db_path=db_path,
+    # Reserve the session run before any await or session mutation so concurrent
+    # main/side sends cannot both append turns and one strand orphaned state.
+    run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
-        stream_factory=lambda: stream_graph_events(
-            graph,
-            graph_input,
-            config,
-            db_path=db_path,
-            session_id=body.session_id,
-            thread_id=thread_id,
-            provider_id=provider.id,
-            model_id=model_id,
-            secrets=secrets,
-            verification_runner=_build_verification_runner(
-                request,
+    )
+    launched = False
+    try:
+        config = {"configurable": {"thread_id": thread_id}}
+        graph = _build_graph(request, db_path, mode=session_mode)
+        raw_targets = _session_targets(session)
+        effective_targets = (
+            [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
+            if body.subtopic_ids is not None
+            else raw_targets
+        )
+
+        state_snapshot = await graph.aget_state(config)
+        if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
+            raise ApiProblem(
+                409,
+                "PENDING_INTERRUPT",
+                "Resolve the pending interrupt before sending a new message.",
+            )
+
+        side_question = requested_side_question(body)
+        turn_metadata: dict[str, Any] = {}
+        is_main_send = False
+        main_user_turn_id: str | None = None
+        if body.resume_checkpoint:
+            next_nodes = list(getattr(state_snapshot, "next", None) or ())
+            if not next_nodes:
+                raise ApiProblem(
+                    409,
+                    "NO_CHECKPOINT_TO_RESUME",
+                    f"Session '{body.session_id}' has no stalled checkpoint to resume.",
+                )
+            record_learner_action(
                 db_path,
-                mode=session_mode,
-                subject_id=str(session["subject_id"]),
-                session_id=body.session_id,
-                targets=effective_targets,
+                body.session_id,
+                now_iso=utc_now_iso(),
+            )
+            _persist_session_selection(
+                db_path,
+                body.session_id,
                 provider_id=provider.id,
                 model_id=model_id,
-            ),
-            on_turn_persisted=_build_turn_persisted_hook(
+                thread_id=thread_id,
+            )
+            graph_input: Any = None
+        elif body.opener:
+            if session_mode != "learn":
+                raise ApiProblem(
+                    409,
+                    "OPENER_NOT_SUPPORTED",
+                    "Only new learn sessions can start with a tutor opener.",
+                )
+            with closing(connect_db(db_path)) as con:
+                if session_has_turns(con, body.session_id):
+                    raise ApiProblem(
+                        409,
+                        "OPENER_ALREADY_STARTED",
+                        f"Session '{body.session_id}' already has an opener or turns.",
+                    )
+            _persist_session_selection(
                 db_path,
-                mode=session_mode,
+                body.session_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                thread_id=thread_id,
+            )
+            graph_input = {
+                "messages": [],
+                "provider_id": provider.id,
+                "model_id": model_id,
+                "session_id": body.session_id,
+                "subject_id": str(session["subject_id"]),
+                "target_subtopic_ids": effective_targets,
+            }
+        else:
+            side_quote: dict[str, Any] | None = None
+            main_quote: dict[str, Any] | None = None
+            side_group: dict[str, Any] | None = None
+            side_group_created = False
+            model_message_content = body.message
+            # Validate and prepare quote/group before changing clock or selection.
+            if side_question is not None:
+                side_quote = normalize_side_question_quote(
+                    db_path,
+                    body.session_id,
+                    side_question.get("quote"),
+                )
+                side_group, side_group_created = prepare_side_question_group(
+                    db_path,
+                    body.session_id,
+                    group_id=side_question.get("group_id"),
+                    quote=side_quote,
+                    question=body.message,
+                )
+            else:
+                is_main_send = True
+                main_quote = normalize_side_question_quote(
+                    db_path,
+                    body.session_id,
+                    getattr(body, "quote", None),
+                )
+                if main_quote is not None:
+                    turn_metadata = {"quote": main_quote}
+                model_message_content = build_quoted_main_content(
+                    body.message,
+                    main_quote,
+                )
+
+            record_learner_action(
+                db_path,
+                body.session_id,
+                now_iso=utc_now_iso(),
+            )
+            _persist_session_selection(
+                db_path,
+                body.session_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                thread_id=thread_id,
+            )
+            if side_group is not None:
+                group = side_group
+                group_id = str(group["id"])
+                if side_group_created:
+                    title_settings = get_side_question_title_settings(db_path)
+                    if title_settings.get("configured"):
+                        generated_title = await generate_side_question_title(
+                            make_model_resolver(request, db_path),
+                            provider_id=str(title_settings["provider_id"]),
+                            model_id=str(title_settings["model_id"]),
+                            session_id=body.session_id,
+                            question=body.message,
+                            quote_text=(side_quote or {}).get("text"),
+                        )
+                        if generated_title:
+                            updated_group = update_side_question_group_title(
+                                db_path,
+                                body.session_id,
+                                group_id,
+                                generated_title,
+                                source="model",
+                            )
+                            if updated_group is not None:
+                                group = updated_group
+                turn_metadata = side_turn_metadata(group_id, side_quote)
+                model_message_content = build_side_question_model_content(
+                    body.message,
+                    side_quote,
+                )
+            user_turn = append_session_turn(
+                db_path,
                 session_id=body.session_id,
-            ),
-        ),
-    )
-    return StreamingResponse(
-        registry.subscribe(run),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
-    )
+                role="user",
+                content=body.message,
+                provider_id=provider.id,
+                model_id=model_id,
+                metadata=dict(turn_metadata),
+            )
+            main_user_turn_id = str(user_turn["id"])
+            graph_input = {
+                "messages": [HumanMessage(content=model_message_content)],
+                "provider_id": provider.id,
+                "model_id": model_id,
+                "session_id": body.session_id,
+            }
+            if session_mode == "research":
+                graph_input["subject_id"] = str(session["subject_id"])
+                graph_input["instructions"] = body.message
+                if body.topic_id is not None:
+                    graph_input["topic_id"] = body.topic_id
+                if body.subtopic_ids is not None:
+                    graph_input["target_subtopic_ids"] = body.subtopic_ids
+                if body.local_paths is not None:
+                    graph_input["local_paths"] = body.local_paths
+            elif session_mode in {"interview", "learn", "revise", "visualize"}:
+                graph_input["subject_id"] = str(session["subject_id"])
+                graph_input["target_subtopic_ids"] = effective_targets
+                if session_mode == "visualize":
+                    graph_input["artifact_id"] = body.artifact_id
+
+        secrets = provider_secrets(provider)
+        verification_runner = _build_verification_runner(
+            request,
+            db_path,
+            mode=session_mode,
+            subject_id=str(session["subject_id"]),
+            session_id=body.session_id,
+            targets=effective_targets,
+            provider_id=provider.id,
+            model_id=model_id,
+        )
+
+        async def _stream_factory():
+            frames = stream_graph_events(
+                graph,
+                graph_input,
+                config,
+                db_path=db_path,
+                session_id=body.session_id,
+                thread_id=thread_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                secrets=secrets,
+                verification_runner=verification_runner,
+                turn_metadata=turn_metadata,
+            )
+            if is_main_send:
+                frames = freeze_after_successful_main_stream(
+                    frames,
+                    db_path=db_path,
+                    session_id=body.session_id,
+                    frozen_by_turn_id=main_user_turn_id,
+                )
+            async for frame in frames:
+                yield frame
+
+        run = await registry.launch_run(
+            run,
+            db_path=db_path,
+            stream_factory=_stream_factory,
+        )
+        launched = True
+        return StreamingResponse(
+            registry.subscribe(run),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+    finally:
+        if not launched:
+            registry.release_run(run)
 
 
 @router.post("/resume")
@@ -288,27 +414,8 @@ async def chat_resume(
 ) -> StreamingResponse:
     session = _load_open_session(db_path, body.session_id)
     registry = _get_run_registry(request)
-    if registry.get_active_run(body.session_id) is not None:
-        raise ApiProblem(
-            409,
-            "RUN_ALREADY_ACTIVE",
-            f"Session '{body.session_id}' already has an active run in progress.",
-        )
-
     thread_id = str(session["thread_id"] or session["id"])
-    config = {"configurable": {"thread_id": thread_id}}
     session_mode = str(session["mode"])
-    graph = _build_graph(request, db_path, mode=session_mode)
-
-    state_snapshot = await graph.aget_state(config)
-    pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
-    if pending is None:
-        raise ApiProblem(
-            409,
-            "NO_PENDING_INTERRUPT",
-            f"Session '{body.session_id}' has no pending interrupt to resume.",
-        )
-
     provider, model_id = resolve_provider_and_model(
         db_path,
         requested_provider_id=body.provider_id,
@@ -316,58 +423,87 @@ async def chat_resume(
         fallback_provider_id=session["provider_id"],
         fallback_model_id=session["model_id"],
     )
-    if body.provider_id is not None or body.model_id is not None:
-        _persist_session_selection(
-            db_path,
-            body.session_id,
-            provider_id=provider.id,
-            model_id=model_id,
-            thread_id=thread_id,
-        )
-        command: Command = Command(
-            resume=body.value,
-            update={"provider_id": provider.id, "model_id": model_id},
-        )
-    else:
-        command = Command(resume=body.value)
-
-    secrets = provider_secrets(provider)
-    run = await registry.start_run(
-        db_path=db_path,
+    run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
-        stream_factory=lambda: stream_graph_events(
-            graph,
-            command,
-            config,
-            db_path=db_path,
-            session_id=body.session_id,
-            thread_id=thread_id,
-            provider_id=provider.id,
-            model_id=model_id,
-            secrets=secrets,
-            verification_runner=_build_verification_runner(
-                request,
+    )
+    launched = False
+    try:
+        config = {"configurable": {"thread_id": thread_id}}
+        graph = _build_graph(request, db_path, mode=session_mode)
+
+        state_snapshot = await graph.aget_state(config)
+        pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        if pending is None:
+            raise ApiProblem(
+                409,
+                "NO_PENDING_INTERRUPT",
+                f"Session '{body.session_id}' has no pending interrupt to resume.",
+            )
+
+        if body.provider_id is not None or body.model_id is not None:
+            _persist_session_selection(
                 db_path,
-                mode=session_mode,
-                subject_id=str(session["subject_id"]),
-                session_id=body.session_id,
-                targets=_session_targets(session),
+                body.session_id,
                 provider_id=provider.id,
                 model_id=model_id,
-            ),
-            on_turn_persisted=_build_turn_persisted_hook(
-                db_path,
-                mode=session_mode,
+                thread_id=thread_id,
+            )
+            command: Command = Command(
+                resume=body.value,
+                update={"provider_id": provider.id, "model_id": model_id},
+            )
+        else:
+            command = Command(resume=body.value)
+
+        record_learner_action(
+            db_path,
+            body.session_id,
+            now_iso=utc_now_iso(),
+        )
+        secrets = provider_secrets(provider)
+        resume_metadata = resume_side_question_metadata(db_path, body.session_id)
+        verification_runner = _build_verification_runner(
+            request,
+            db_path,
+            mode=session_mode,
+            subject_id=str(session["subject_id"]),
+            session_id=body.session_id,
+            targets=_session_targets(session),
+            provider_id=provider.id,
+            model_id=model_id,
+        )
+
+        async def _resume_stream_factory():
+            async for frame in stream_graph_events(
+                graph,
+                command,
+                config,
+                db_path=db_path,
                 session_id=body.session_id,
-            ),
-        ),
-    )
-    return StreamingResponse(
-        registry.subscribe(run),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
-    )
+                thread_id=thread_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                secrets=secrets,
+                verification_runner=verification_runner,
+                turn_metadata=resume_metadata,
+            ):
+                yield frame
+
+        run = await registry.launch_run(
+            run,
+            db_path=db_path,
+            stream_factory=_resume_stream_factory,
+        )
+        launched = True
+        return StreamingResponse(
+            registry.subscribe(run),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+    finally:
+        if not launched:
+            registry.release_run(run)

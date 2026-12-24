@@ -707,6 +707,11 @@ def test_research_local_document_source_persists_without_url_error(
         assert any(s.get("local_path") == str(doc_path) for s in intr["sources"])
         # Match source id dynamically from the gathered local source
         local_src = next(s for s in intr["sources"] if s.get("local_path") == str(doc_path))
+        assert local_src.get("read") is True
+        local_read = next(r for r in intr["read_sources"] if r.get("source_id") == local_src["id"])
+        assert local_read["kind"] == "local_document"
+        assert "Five layers separate concerns" in local_read["excerpt"]
+        assert intr["grounding_ready"] is True
         pack = _sample_pack("cn.foundations.models", source_id=local_src["id"])
 
         res = client.post(
@@ -722,6 +727,101 @@ def test_research_local_document_source_persists_without_url_error(
         sources = client.get("/api/subjects/cn/sources").json()
         saved_local = next(s for s in sources if s["id"] == local_src["id"])
         assert saved_local["url"] is None
+
+
+def test_research_local_document_grounds_and_activates_offline_without_search_key(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "networking-notes.md"
+    doc_path.write_text(
+        "# Local Notes\n\nFive layers separate concerns cleanly.\n",
+        encoding="utf-8",
+    )
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "packs": [
+                    _sample_pack(
+                        "cn.foundations.models",
+                        source_id="local-networking-notes",
+                    )
+                ],
+            }
+        )
+    )
+
+    def no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected network request while offline: {request.url}")
+
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = httpx.MockTransport(no_network)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        assert client.delete("/api/settings/search").status_code == 200
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "Research from my local notes.",
+                "local_paths": [str(doc_path)],
+            },
+        )
+        intr = next(
+            data for name, data in _parse_sse(stream_resp.text) if name == "interrupt"
+        )["payload"]
+        assert intr["grounding_ready"] is True
+        assert intr["search_errors"][0]["code"] == "missing_key"
+        local_read = next(
+            r
+            for r in intr["read_sources"]
+            if r.get("source_id") == "local-networking-notes"
+        )
+        assert local_read["kind"] == "local_document"
+        assert "Five layers separate concerns" in local_read["excerpt"]
+        local_source = next(
+            s for s in intr["sources"] if s["id"] == "local-networking-notes"
+        )
+        assert local_source["read"] is True
+
+        approved = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": sid,
+                "value": {
+                    "decision": "approve",
+                    "packs": [
+                        _sample_pack(
+                            "cn.foundations.models",
+                            source_id="local-networking-notes",
+                        )
+                    ],
+                    "sources": intr["sources"],
+                },
+            },
+        )
+        assert approved.status_code == 200, approved.text
+        assert [name for name, _ in _parse_sse(approved.text)][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
 
 
 def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
@@ -901,3 +1001,234 @@ def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
         assert statuses["cn.foundations.models"]["has_active_pack"] is False
         assert statuses["cn.foundations.models"]["status"] == "stale"
 
+
+
+def test_research_model_only_draft_cannot_activate_without_read_source(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model_pack = _sample_pack("cn.foundations.models", source_id="MODEL-ONLY")
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "MODEL-ONLY",
+                        "title": "Model-invented source",
+                        "url": "https://model-only.example.test/guide",
+                        "authority_type": "reference",
+                        "evidence_quality": "reference",
+                    }
+                ],
+                "packs": [model_pack],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        # Clear the search key so no primary provider is configured and nothing can be fetched.
+        assert client.delete("/api/settings/search").status_code == 200
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["grounding_ready"] is False
+        assert intr["read_sources"] == []
+        assert intr["search_errors"][0]["code"] == "missing_key"
+        assert all(not s.get("read") for s in intr["sources"])
+        assert any("read source" in err.lower() for err in intr["validation_errors"])
+
+        blocked = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        blocked_events = _parse_sse(blocked.text)
+        retry_intr = next(data for name, data in blocked_events if name == "interrupt")["payload"]
+        assert retry_intr["grounding_ready"] is False
+        assert any("read source" in err.lower() for err in retry_intr["validation_errors"])
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+        blocked_learn = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
+        )
+        assert blocked_learn.status_code == 409
+        assert blocked_learn.json()["error"]["code"] == "pack_missing"
+
+
+def test_research_offered_links_without_fetched_material_cannot_activate(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.tavily.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Offered IP Guide",
+                            "url": "https://offered.example.test/ip",
+                            "content": "Offered search snippet only.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(503, text="temporarily unavailable")
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "OFFERED-IP",
+                        "title": "Offered IP Guide",
+                        "url": "https://offered.example.test/ip",
+                        "authority_type": "reference",
+                        "evidence_quality": "reference",
+                    }
+                ],
+                "packs": [_sample_pack("cn.foundations.models", source_id="OFFERED-IP")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = httpx.MockTransport(handler)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["grounding_ready"] is False
+        assert intr["read_sources"] == []
+        offered = next(s for s in intr["sources"] if s["url"] == "https://offered.example.test/ip")
+        assert offered.get("read") is False
+        assert any(err.get("provider") == "fetch" for err in intr["search_errors"])
+        assert any("read source" in err.lower() for err in intr["validation_errors"])
+        blocked = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        assert any(name == "interrupt" for name, _ in _parse_sse(blocked.text))
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+
+
+def test_research_registered_source_can_activate_when_search_provider_fails_and_pack_stays_usable_offline(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.tavily.com" in str(request.url):
+            return httpx.Response(401, json={"error": "bad key"})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=(
+                "<html><head><title>Registered Reference</title></head><body>"
+                "<p>Five-layer reference model notes fetched from the registered source.</p>"
+                "</body></html>"
+            ),
+        )
+
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "CNP3",
+                        "title": "Registered Reference",
+                        "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                        "authority_type": "authoritative_textbook",
+                        "evidence_quality": "primary",
+                    }
+                ],
+                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = httpx.MockTransport(handler)
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        _seed_provider_and_search(client)
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["grounding_ready"] is True
+        assert intr["validation_errors"] == []
+        assert any(err["code"] == "auth_error" for err in intr["search_errors"])
+        registered = next(s for s in intr["sources"] if s["id"] == "CNP3")
+        assert registered["read"] is True
+        read_source = next(r for r in intr["read_sources"] if r["source_id"] == "CNP3")
+        assert "Five-layer reference model" in read_source["excerpt"]
+
+        approved = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        assert [name for name, _ in _parse_sse(approved.text)][-2:] == ["final", "done"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+
+        # Approved Knowledge Pack remains usable offline: no search provider/network calls.
+        assert client.delete("/api/settings/search").status_code == 200
+
+        def fail_network(request: httpx.Request) -> httpx.Response:
+            raise AssertionError(f"Unexpected network request while offline: {request.url}")
+
+        app.state.http_transport = httpx.MockTransport(fail_network)
+        readiness = client.get(
+            "/api/subjects/cn/readiness",
+            params=[("mode", "learn"), ("target", "cn.foundations.models")],
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
+        detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models")
+        assert detail.status_code == 200
+        assert detail.json()["status"] == "active"
+        learn_sess = client.post(
+            "/api/sessions",
+            json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
+        )
+        assert learn_sess.status_code == 201, learn_sess.text

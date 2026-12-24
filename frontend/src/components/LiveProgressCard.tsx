@@ -30,14 +30,14 @@ function formatElapsed(startedAtMs: number | null, nowMs: number): string {
 
 function StageStatusIcon({ status }: { status: StageStatus }) {
   if (status === 'done') {
-    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-label="done" />
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" aria-label="done" />
   }
   if (status === 'error') {
-    return <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-label="error" />
+    return <XCircle className="h-3.5 w-3.5 shrink-0 text-danger-text" aria-label="error" />
   }
   return (
     <Loader2
-      className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600"
+      className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
       aria-label={status}
     />
   )
@@ -66,22 +66,22 @@ export function LiveProgressCard({
     return (
       <details
         data-testid="agent-steps-history"
-        className={`group rounded-lg border border-slate-200 bg-slate-50/70 text-xs ${className}`}
+        className={`group rounded-lg border border-line bg-surface-subtle/70 text-xs ${className}`}
       >
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-1.5 font-medium text-slate-600 hover:text-slate-900">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-1.5 font-medium text-ink-muted hover:text-ink">
           <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
           <span>Agent steps ({stages.length})</span>
         </summary>
-        <ol className="space-y-1.5 border-t border-slate-200 px-3 py-2">
+        <ol className="space-y-1.5 border-t border-line px-3 py-2">
           {stages.map((stage) => (
-            <li key={stage.stage} className="flex items-start gap-2 text-slate-700">
+            <li key={stage.stage} className="flex items-start gap-2 text-ink-secondary">
               <span className="mt-0.5">
                 {stage.status === 'done' ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  <CheckCircle2 className="h-3.5 w-3.5 text-success-text" />
                 ) : stage.status === 'error' ? (
-                  <XCircle className="h-3.5 w-3.5 text-rose-600" />
+                  <XCircle className="h-3.5 w-3.5 text-danger-text" />
                 ) : (
-                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-400" />
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-warning-bright" />
                 )}
               </span>
               <div className="min-w-0 flex-1">
@@ -91,8 +91,8 @@ export function LiveProgressCard({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium capitalize ${
                         stage.status === 'error'
-                          ? 'bg-rose-100 text-rose-700'
-                          : 'bg-amber-100 text-amber-800'
+                          ? 'bg-danger-soft-hover text-danger-text-strong'
+                          : 'bg-warning-soft-hover text-warning-text-deep'
                       }`}
                     >
                       {stage.status}
@@ -100,7 +100,7 @@ export function LiveProgressCard({
                   )}
                 </div>
                 {stage.detail && (
-                  <p className="mt-0.5 text-[11px] text-slate-500">{stage.detail}</p>
+                  <p className="mt-0.5 text-[11px] text-ink-subtle">{stage.detail}</p>
                 )}
               </div>
             </li>
@@ -123,30 +123,30 @@ export function LiveProgressCard({
       role="status"
       aria-live="polite"
       data-testid="live-progress-card"
-      className={`space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-slate-800 ${className}`}
+      className={`space-y-2 rounded-xl border border-primary-line bg-primary-soft/60 p-3 text-xs text-ink-soft ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Loader2
-            className="h-4 w-4 shrink-0 animate-spin text-indigo-600"
+            className="h-4 w-4 shrink-0 animate-spin text-primary"
             aria-hidden="true"
           />
-          <span className="truncate font-semibold text-indigo-950">{headline}</span>
+          <span className="truncate font-semibold text-primary-darkest">{headline}</span>
         </div>
         <span
           data-testid="live-progress-elapsed"
-          className="shrink-0 rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200"
+          className="shrink-0 rounded-full bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-primary-strong ring-1 ring-primary-line"
         >
           {formatElapsed(startedAtMs, nowMs)}
         </span>
       </div>
 
       {activeStage?.detail && stages.length === 0 && (
-        <p className="pl-6 text-[11px] text-indigo-900/80">{activeStage.detail}</p>
+        <p className="pl-6 text-[11px] text-primary-darker/80">{activeStage.detail}</p>
       )}
 
       {stages.length > 0 && (
-        <ol className="space-y-1.5 border-t border-indigo-100 pt-2">
+        <ol className="space-y-1.5 border-t border-primary-line-subtle pt-2">
           {stages.map((stage) => (
             <li key={stage.stage} className="flex items-start gap-2">
               <span className="mt-0.5">
@@ -157,22 +157,22 @@ export function LiveProgressCard({
                   <span
                     className={`font-medium ${
                       stage.status === 'done'
-                        ? 'text-slate-600'
+                        ? 'text-ink-muted'
                         : stage.status === 'error'
-                          ? 'text-rose-800'
-                          : 'text-indigo-950'
+                          ? 'text-danger-text-deep'
+                          : 'text-primary-darkest'
                     }`}
                   >
                     {stage.label}
                   </span>
                   {stage.status !== 'done' && (
-                    <span className="font-mono text-[10px] text-slate-500">
+                    <span className="font-mono text-[10px] text-ink-subtle">
                       {stage.status}
                     </span>
                   )}
                 </div>
                 {stage.detail && (
-                  <p className="mt-0.5 text-[11px] text-slate-600">{stage.detail}</p>
+                  <p className="mt-0.5 text-[11px] text-ink-muted">{stage.detail}</p>
                 )}
               </div>
             </li>

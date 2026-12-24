@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.db import connect_db, session_is_non_empty_sql, utc_now_iso
-from app.domain.subject_import import SubjectImportError, import_subject_tx
+from app.features.subject_authoring.subject_import import SubjectImportError, import_subject_tx
 from app.routers.common import (
     cleanup_orphan_sources,
     dump_json,

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, getErrorMessage } from './api/client'
 import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+} from './api/runtimeTypes'
+import type {
   CurriculumTreeResponse,
   FlashcardResponse,
   GlossaryResponse,
@@ -12,30 +16,44 @@ import type {
 } from './api/types'
 import { AppShell } from './components/AppShell'
 import { FlashcardsTab } from './components/FlashcardsTab'
-import { HomeHub } from './components/HomeHub'
 import { SettingsModal } from './components/SettingsModal'
-import { SubjectCreatorModal } from './components/SubjectCreatorModal'
 import { SubjectWorkspace } from './components/SubjectWorkspace'
 import { VisualArtifactStandaloneView } from './components/VisualArtifactStandaloneView'
 import { FeedbackBanner } from './components/ui/FeedbackBanner'
 import { isEmptySession } from './lib/format'
-import { navigate, parseHash, parseSettingsHash, type AppRoute } from './lib/router'
+import {
+  navigate,
+  parseHash,
+  parseSettingsHash,
+  type AppRoute,
+  type SettingsTab,
+} from './lib/router'
+import { HomePage } from './pages/HomePage'
+import { LiveStudyPage } from './pages/LiveStudyPage'
+import { useThemePreference } from './theme/useThemePreference'
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseHash(window.location.hash))
+  const [theme, setTheme] = useThemePreference()
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthError, setHealthError] = useState<string | null>(null)
   const [subjects, setSubjects] = useState<SubjectResponse[]>([])
   const [subjectsLoading, setSubjectsLoading] = useState(true)
   const [globalError, setGlobalError] = useState<string | null>(null)
-  const [creatorOpen, setCreatorOpen] = useState(false)
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsSettings>({
+    debug_mode: false,
+    prompt_capture_enabled: false,
+    updated_at: null,
+  })
   const [settingsOpen, setSettingsOpen] = useState(() => parseSettingsHash(window.location.hash) !== null)
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'search'>(
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>(
     () => parseSettingsHash(window.location.hash) ?? 'providers',
   )
   const [providersVersion, setProvidersVersion] = useState(0)
 
-  const openSettingsModal = (tab: 'providers' | 'search' = 'providers') => {
+  const openSettingsModal = (
+    tab: 'providers' | 'search' | 'appearance' = 'providers',
+  ) => {
     setSettingsInitialTab(tab)
     setSettingsOpen(true)
   }
@@ -145,14 +163,41 @@ export default function App() {
     [],
   )
 
+  const loadDiagnostics = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await api.diagnostics.get(signal)
+      setDiagnostics(data)
+    } catch (err) {
+      if (signal?.aborted) return
+      // Diagnostics are optional; keep Debug Mode off if settings cannot be read.
+      void err
+    }
+  }, [])
+
+  const updateDiagnostics = useCallback(
+    async (patch: DiagnosticsSettingsUpdate): Promise<DiagnosticsSettings> => {
+      try {
+        const updated = await api.diagnostics.update(patch)
+        setDiagnostics(updated)
+        return updated
+      } catch (err) {
+        setGlobalError(getErrorMessage(err))
+        throw err
+      }
+    },
+    [],
+  )
+
   useEffect(() => {
     const controller = new AbortController()
     void loadHealth(controller.signal)
     void loadSubjects(controller.signal)
+    void loadDiagnostics(controller.signal)
     return () => controller.abort()
-  }, [loadHealth, loadSubjects])
+  }, [loadHealth, loadSubjects, loadDiagnostics])
 
-  const activeSubjectId = route.view === 'subject' ? route.subjectId : null
+  const activeSubjectId =
+    route.view === 'subject' || route.view === 'live' ? route.subjectId : null
 
   useEffect(() => {
     if (!activeSubjectId) {
@@ -240,6 +285,10 @@ export default function App() {
       health={health}
       healthError={healthError}
       sessionBusy={sessionBusy}
+      debugMode={diagnostics.debug_mode}
+      onDebugModeChange={(enabled) => {
+        void updateDiagnostics({ debug_mode: enabled }).catch(() => undefined)
+      }}
       onStartQuickSession={() => void handleStartQuickSession()}
       onPauseSession={(id) => void handleSessionAction(id, 'pause')}
       onResumeSession={(id) => void handleSessionAction(id, 'resume')}
@@ -257,13 +306,13 @@ export default function App() {
       )}
 
       {route.view === 'home' && (
-        <HomeHub
+        <HomePage
           subjects={subjects}
           loading={subjectsLoading}
           totalDueFlashcards={totalDueFlashcards}
           providersVersion={providersVersion}
           onOpenSettings={openSettingsModal}
-          onOpenCreator={() => setCreatorOpen(true)}
+          onSubjectCreated={(created) => setSubjects((prev) => [...prev, created])}
         />
       )}
 
@@ -281,6 +330,33 @@ export default function App() {
         <VisualArtifactStandaloneView artifactId={route.artifactId} />
       )}
 
+      {route.view === 'live' &&
+        (activeSubject ? (
+          <LiveStudyPage
+            key={activeSubject.id}
+            subject={activeSubject}
+            sessionId={route.sessionId}
+            sessions={sessions}
+            loading={workspaceLoading}
+            providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={updateDiagnostics}
+            onOpenSettings={openSettingsModal}
+            onSessionUpdated={(updated) =>
+              setSessions((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
+            onRefreshWorkspace={refreshWorkspaceAndSubjects}
+          />
+        ) : (
+          <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
+            {subjectsLoading
+              ? 'Loading Subject workspace…'
+              : `Subject “${route.subjectId}” was not found.`}
+          </div>
+        ))}
+
       {route.view === 'subject' &&
         (activeSubject ? (
           <SubjectWorkspace
@@ -296,6 +372,8 @@ export default function App() {
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={updateDiagnostics}
             onOpenSettings={openSettingsModal}
             onSessionUpdated={(updated) =>
               setSessions((prev) =>
@@ -314,28 +392,20 @@ export default function App() {
             }}
           />
         ) : (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
             {subjectsLoading
               ? 'Loading Subject workspace…'
               : `Subject “${route.subjectId}” was not found.`}
           </div>
         ))}
 
-      <SubjectCreatorModal
-        open={creatorOpen}
-        onOpenChange={setCreatorOpen}
-        onOpenSettings={openSettingsModal}
-        onCreated={(created) => {
-          setSubjects((prev) => [...prev, created])
-          navigate({ view: 'home' })
-        }}
-      />
-
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         initialTab={settingsInitialTab}
         onProvidersChanged={() => setProvidersVersion((v) => v + 1)}
+        theme={theme}
+        onThemeChange={setTheme}
       />
     </AppShell>
   )

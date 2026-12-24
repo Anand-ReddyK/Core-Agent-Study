@@ -1,0 +1,537 @@
+"""HTTP and SSE endpoints for persisted conversational Subject Drafts."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.memory import MemorySaver
+
+from app.domain.providers import provider_secrets
+from app.errors import ApiProblem
+from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder_graph import build_builder_turn_graph
+from app.features.subject_authoring.drafts import (
+    apply_draft_patch,
+    apply_research_result,
+    create_draft,
+    create_subject_from_draft,
+    list_draft_states,
+    load_draft_state,
+    resolve_proposal,
+)
+from app.routers.common import (
+    get_allowed_doc_roots,
+    get_db_path,
+    make_model_resolver,
+    resolve_provider_and_model,
+)
+from app.runtime.streaming import stream_graph_events
+from app.schemas import (
+    SubjectDraftCreateRequest,
+    SubjectDraftCreateSubjectRequest,
+    SubjectDraftMessageRequest,
+    SubjectDraftProposalResolveRequest,
+    SubjectDraftResearchRequest,
+    SubjectDraftUpdateRequest,
+)
+
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+
+
+def _resolve_model(
+    request: Request,
+    db_path: Path,
+    *,
+    body_provider_id: str | None,
+    body_model_id: str | None,
+    state: dict[str, Any] | None,
+):
+    fallback_provider = state.get("provider_id") if state else None
+    fallback_model = state.get("model_id") if state else None
+    try:
+        return resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body_provider_id,
+            requested_model_id=body_model_id,
+            fallback_provider_id=fallback_provider,
+            fallback_model_id=fallback_model,
+            allow_first_enabled=True,
+        )
+    except ApiProblem:
+        raise
+
+
+def _final_payload(
+    state: dict[str, Any],
+    *,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+    assistant_message: str | None = None,
+    proposal: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    draft = state.get("draft") or {}
+    effective_proposal = proposal
+    if effective_proposal is None and state.get("latest_proposal"):
+        effective_proposal = state["latest_proposal"]
+    return {
+        **state,
+        "thread_id": state.get("thread_id") or state.get("draft_id"),
+        "subject": draft.get("subject") or {},
+        "topics": draft.get("topics") or [],
+        "sources": draft.get("sources") or [],
+        "proposal": effective_proposal,
+        "assistant_message": assistant_message,
+        "created_subject_id": state.get("created_subject_id"),
+        "cancelled": False,
+        "summary": None,
+        "provider_id": provider_id or state.get("provider_id"),
+        "model_id": model_id or state.get("model_id"),
+        "search_errors": state.get("search_errors") or [],
+        "validation_errors": [],
+    }
+
+
+def _interrupt_payload(
+    state: dict[str, Any],
+    proposal: dict[str, Any] | None,
+) -> dict[str, Any]:
+    thread_id = state.get("thread_id") or state.get("draft_id")
+    draft = state.get("draft") or {}
+    return {
+        "interrupt_id": proposal.get("id") if proposal else None,
+        "thread_id": thread_id,
+        "draft_id": state.get("draft_id"),
+        "payload": {
+            "kind": "subject_draft_proposal",
+            "draft_id": state.get("draft_id"),
+            "thread_id": thread_id,
+            "proposal": proposal,
+            "proposals": state.get("proposals") or [],
+            "draft": draft,
+            "subject": draft.get("subject") or {},
+            "topics": draft.get("topics") or [],
+            "sources": draft.get("sources") or [],
+            "revision": state.get("revision"),
+            "messages": state.get("messages") or [],
+            "conversation": state.get("conversation") or [],
+            "grounding_ready": bool(state.get("grounding_ready")),
+            "search_primary_ok": bool(state.get("search_primary_ok")),
+            "read_sources": state.get("read_sources") or [],
+            "search_errors": state.get("search_errors") or [],
+            "validation_errors": [],
+            "status": state.get("status"),
+            "mode": state.get("mode"),
+            "subject_id": state.get("subject_id"),
+            "diff": state.get("diff"),
+            "has_changes": bool(state.get("has_changes")),
+            "can_apply": bool(state.get("can_apply")),
+        },
+    }
+
+
+async def _stream_draft_turn(
+    request: Request,
+    db_path: Path,
+    draft_id: str,
+    body: SubjectDraftMessageRequest,
+    *,
+    provider_id: str,
+    model_id: str,
+    secrets: tuple[str, ...],
+    action: str | None = None,
+) -> AsyncIterator[str]:
+    """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
+    # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
+    # keeps them out of the study-session checkpoint threads entirely.
+    graph = build_builder_turn_graph(
+        MemorySaver(),
+        db_path=db_path,
+        model_resolver=make_model_resolver(request, db_path),
+        http_transport=getattr(request.app.state, "http_transport", None),
+        allowed_roots=get_allowed_doc_roots(request) or None,
+    )
+    turn_thread_id = f"builder-turn-{draft_id}-{uuid.uuid4().hex[:12]}"
+    config = {"configurable": {"thread_id": turn_thread_id}}
+    graph_input = {
+        "draft_id": draft_id,
+        "message": body.message_text,
+        "action": action or body.action,
+        "use_web_search": body.use_web_search,
+        "local_paths": body.local_paths,
+        "provider_id": provider_id,
+        "model_id": model_id,
+    }
+
+    def _result_from_snapshot(state_snapshot: Any) -> dict[str, Any]:
+        values = getattr(state_snapshot, "values", None)
+        if not isinstance(values, dict):
+            return {}
+        result = values.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _final_payload_builder(state_snapshot: Any) -> dict[str, Any]:
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        return _final_payload(
+            state,
+            provider_id=provider_id,
+            model_id=model_id,
+            assistant_message=result.get("assistant_message") or "",
+            proposal=result.get("proposal"),
+        )
+
+    def _pre_final_frames(state_snapshot: Any) -> list[tuple[str, dict[str, Any]]]:
+        result = _result_from_snapshot(state_snapshot)
+        if not result:
+            return []
+        state = result.get("state") or {}
+        assistant_message = result.get("assistant_message") or ""
+        proposal = result.get("proposal")
+        frames: list[tuple[str, dict[str, Any]]] = []
+        chunk_size = 180
+        for idx in range(0, len(assistant_message), chunk_size):
+            frames.append(
+                (
+                    "token",
+                    {
+                        "text": assistant_message[idx : idx + chunk_size],
+                        "thread_id": draft_id,
+                        "draft_id": draft_id,
+                    },
+                )
+            )
+        if proposal is not None:
+            frames.append(("interrupt", _interrupt_payload(state, proposal)))
+        return frames
+
+    def _done_extra(state_snapshot: Any, interrupted: bool) -> dict[str, Any]:
+        if state_snapshot is None:
+            return {
+                "draft_id": draft_id,
+                "interrupted": False,
+                "aborted": True,
+                "created_subject_id": None,
+            }
+        result = _result_from_snapshot(state_snapshot)
+        state = result.get("state") or {}
+        proposal = result.get("proposal")
+        return {
+            "draft_id": draft_id,
+            "interrupted": proposal is not None or bool(interrupted),
+            "aborted": False,
+            "created_subject_id": state.get("created_subject_id"),
+        }
+
+    async for frame in stream_graph_events(
+        graph,
+        graph_input,
+        config,
+        db_path=None,
+        session_id=None,
+        thread_id=draft_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        secrets=secrets,
+        model_text_stream=False,
+        pre_final_frames_builder=_pre_final_frames,
+        final_payload_builder=_final_payload_builder,
+        done_extra_builder=_done_extra,
+    ):
+        yield frame
+
+
+def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["subject-drafts"])
+
+    @router.get("")
+    def list_subject_drafts(
+        status: str | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> list[dict[str, Any]]:
+        return list_draft_states(db_path, status=status)
+
+    @router.post("", status_code=201)
+    def create_subject_draft(
+        request: Request,
+        body: SubjectDraftCreateRequest | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        payload = body or SubjectDraftCreateRequest()
+        prompt = payload.prompt if payload.prompt is not None else payload.message
+        state = create_draft(
+            db_path,
+            prompt=prompt,
+            title=payload.title,
+            description=payload.description,
+            goal=payload.goal,
+            milestones=payload.milestones,
+            cadence=payload.cadence,
+            provider_id=payload.provider_id,
+            model_id=payload.model_id,
+            local_paths=payload.local_paths,
+            use_web_search=payload.use_web_search,
+        )
+        return state
+
+    @router.post("/stream")
+    async def stream_new_subject_draft(
+        body: SubjectDraftMessageRequest,
+        request: Request,
+        db_path: Path = Depends(get_db_path),
+    ) -> StreamingResponse:
+        if body.draft_id:
+            state = load_draft_state(db_path, body.draft_id)
+            if state is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{body.draft_id}' not found.")
+            draft_id = body.draft_id
+        else:
+            if body.message_text is None and not body.action:
+                raise ApiProblem(400, "MESSAGE_REQUIRED", "Enter a prompt to start a Subject Draft.")
+            state = None
+            draft_id = ""
+        if state is None:
+            provider, model_id = resolve_provider_and_model(
+                db_path,
+                requested_provider_id=body.provider_id,
+                requested_model_id=body.model_id,
+                allow_first_enabled=True,
+            )
+            created = create_draft(
+                db_path,
+                prompt=None,
+                provider_id=provider.id,
+                model_id=model_id,
+                local_paths=body.local_paths,
+                use_web_search=body.use_web_search,
+            )
+            draft_id = created["draft_id"]
+            state = created
+        else:
+            provider, model_id = _resolve_model(
+                request,
+                db_path,
+                body_provider_id=body.provider_id,
+                body_model_id=body.model_id,
+                state=state,
+            )
+        return StreamingResponse(
+            _stream_draft_turn(
+                request,
+                db_path,
+                draft_id,
+                body,
+                provider_id=provider.id,
+                model_id=model_id,
+                secrets=provider_secrets(provider),
+            ),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+
+    @router.get("/{draft_id}")
+    def get_subject_draft(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None:
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return state
+
+    @router.patch("/{draft_id}")
+    def patch_subject_draft(
+        draft_id: str,
+        body: SubjectDraftUpdateRequest,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        return apply_draft_patch(
+            db_path,
+            draft_id,
+            expected_revision=body.expected_rev,
+            draft=body.draft,
+            subject=body.subject,
+            topics=body.topics,
+            sources=body.sources,
+            section=body.section,
+            value=body.value,
+        )
+
+    @router.post("/{draft_id}/messages")
+    async def stream_subject_draft_message(
+        draft_id: str,
+        body: SubjectDraftMessageRequest,
+        request: Request,
+        db_path: Path = Depends(get_db_path),
+    ) -> StreamingResponse:
+        state = load_draft_state(db_path, draft_id)
+        if state is None:
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        if state["status"] != "draft":
+            raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+        provider, model_id = _resolve_model(
+            request,
+            db_path,
+            body_provider_id=body.provider_id,
+            body_model_id=body.model_id,
+            state=state,
+        )
+        return StreamingResponse(
+            _stream_draft_turn(
+                request,
+                db_path,
+                draft_id,
+                body,
+                provider_id=provider.id,
+                model_id=model_id,
+                secrets=provider_secrets(provider),
+            ),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+
+    @router.post("/{draft_id}/research")
+    async def research_subject_draft(
+        draft_id: str,
+        request: Request,
+        body: SubjectDraftResearchRequest | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        payload = body or SubjectDraftResearchRequest()
+        state = load_draft_state(db_path, draft_id)
+        if state is None:
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        if state["status"] != "draft":
+            raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+        if payload.expected_revision is not None or payload.revision is not None:
+            expected = payload.expected_revision if payload.expected_revision is not None else payload.revision
+            if expected != state["revision"]:
+                raise ApiProblem(
+                    409,
+                    "DRAFT_REVISION_CONFLICT",
+                    f"Subject Draft '{draft_id}' is at revision {state['revision']}; reload before refreshing research.",
+                )
+        research = state.get("research") or {}
+        use_web = payload.use_web_search
+        if use_web is None:
+            use_web = bool(research.get("use_web_search", True))
+        paths = (
+            payload.local_paths
+            if payload.local_paths is not None
+            else list(research.get("local_paths") or [])
+        )
+        hint = ""
+        for item in reversed(state.get("messages") or []):
+            if item.get("role") == "user" and item.get("content"):
+                hint = str(item["content"])
+                break
+        result = await research_builder_sources(
+            state.get("draft") or {},
+            db_path=db_path,
+            query_hint=hint,
+            use_web_search=bool(use_web),
+            local_paths=paths,
+            http_transport=getattr(request.app.state, "http_transport", None) if request else None,
+            allowed_roots=(get_allowed_doc_roots(request) or None) if request else None,
+        )
+        return apply_research_result(db_path, draft_id, result)
+
+    @router.post("/{draft_id}/proposals/{proposal_id}/accept")
+    def accept_subject_draft_proposal(
+        draft_id: str,
+        proposal_id: str,
+        body: SubjectDraftProposalResolveRequest | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        payload = body or SubjectDraftProposalResolveRequest()
+        value, has_value = payload.resolved_value()
+        return resolve_proposal(
+            db_path,
+            draft_id,
+            proposal_id,
+            decision="accept",
+            expected_revision=payload.expected_rev,
+            value=value,
+            has_value=has_value,
+        )
+
+    @router.post("/{draft_id}/proposals/{proposal_id}/decline")
+    def decline_subject_draft_proposal(
+        draft_id: str,
+        proposal_id: str,
+        body: SubjectDraftProposalResolveRequest | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        payload = body or SubjectDraftProposalResolveRequest()
+        return resolve_proposal(
+            db_path,
+            draft_id,
+            proposal_id,
+            decision="decline",
+            expected_revision=payload.expected_rev,
+        )
+
+    @router.post("/{draft_id}/proposals/{proposal_id}/edit")
+    def edit_subject_draft_proposal(
+        draft_id: str,
+        proposal_id: str,
+        body: SubjectDraftProposalResolveRequest,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        value, _ = body.resolved_value()
+        return resolve_proposal(
+            db_path,
+            draft_id,
+            proposal_id,
+            decision="edit",
+            expected_revision=body.expected_rev,
+            value=value,
+            has_value=True,
+        )
+
+    @router.post("/{draft_id}/create")
+    def create_subject_from_subject_draft(
+        draft_id: str,
+        response: Response,
+        body: SubjectDraftCreateSubjectRequest | None = None,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        payload = body or SubjectDraftCreateSubjectRequest()
+        result = create_subject_from_draft(
+            db_path,
+            draft_id,
+            expected_revision=payload.expected_rev,
+        )
+        response.status_code = 200 if result.get("idempotent") else 201
+        return result
+
+    @router.get("/{draft_id}/handoff")
+    def get_subject_draft_handoff(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None:
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return {
+            "draft_id": draft_id,
+            "created_subject_id": state.get("created_subject_id"),
+            "handoff": state.get("handoff"),
+        }
+
+    return router
+
+
+subject_drafts_router = build_subject_drafts_router("/api/subject-drafts")
+
+__all__ = [
+    "build_subject_drafts_router",
+    "subject_drafts_router",
+]

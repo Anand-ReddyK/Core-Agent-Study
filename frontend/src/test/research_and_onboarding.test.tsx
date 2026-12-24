@@ -8,11 +8,9 @@ import type {
   ResearchPackReviewPayload,
 } from '../api/runtimeTypes'
 import type { SubjectResponse } from '../api/types'
-import { CurriculumOnboardingReviewCard } from '../components/CurriculumOnboardingReviewCard'
 import { KnowledgePackDrawer } from '../components/KnowledgePackDrawer'
 import { ResearchPackReviewCard } from '../components/ResearchPackReviewCard'
 import { SessionChatView } from '../components/SessionChatView'
-import { SubjectCreatorModal } from '../components/SubjectCreatorModal'
 import {
   createChunkedSseResponse,
   installRuntimeMockFetch,
@@ -329,12 +327,22 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
 
     render(<App />)
 
-    // Wait for curriculum & pack status badges
+    // Wait for curriculum & Knowledge Pack status action
     const tcpRow = await screen.findByTestId('subtopic-row-cn.transport.tcp')
     await waitFor(() => {
-      expect(within(tcpRow).getByTestId('pack-badge-cn.transport.tcp')).toHaveTextContent(
-        'Needs Pack',
-      )
+      const packAction = within(tcpRow).getByTestId('pack-action-cn.transport.tcp')
+      expect(packAction).toHaveTextContent('+ Knowledge Pack')
+      expect(packAction.className).toContain('border-danger-line')
+      expect(within(tcpRow).queryByTestId('pack-badge-cn.transport.tcp')).not.toBeInTheDocument()
+      expect(within(tcpRow).queryByText(/needs pack|packed/i)).not.toBeInTheDocument()
+    })
+
+    // Knowledge Pack action opens the existing drawer, including its missing-pack research options
+    await user.click(within(tcpRow).getByRole('button', { name: /knowledge pack/i }))
+    expect(await screen.findByText('No Active Knowledge Pack')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /close knowledge pack drawer/i }))
+    await waitFor(() => {
+      expect(screen.queryByText('No Active Knowledge Pack')).not.toBeInTheDocument()
     })
 
     // Click Learn -> shows pack_missing prompt naming parent Topic and unpacked sibling
@@ -381,6 +389,146 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
 
     // Confirm final assistant message appears
     await screen.findByText('Approved and saved Knowledge Packs.')
+  })
+
+  it('renders an affirmative Knowledge Pack action beside Learn when a pack exists and opens its drawer', async () => {
+    const user = userEvent.setup()
+
+    const controller = installRuntimeMockFetch()
+    controller.baseState.subjects = [DEFAULT_SUBJECT]
+    controller.baseState.curriculum['cn'] = {
+      subject_id: 'cn',
+      topics: [
+        {
+          id: 'cn.transport',
+          subject_id: 'cn',
+          title: 'Transport Layer',
+          description: 'TCP and UDP fundamentals',
+          order_index: 0,
+          subtopics: [
+            {
+              id: 'cn.transport.tcp',
+              subject_id: 'cn',
+              topic_id: 'cn.transport',
+              title: 'TCP Reliability',
+              description: 'Handshake and retransmission',
+              order_index: 0,
+              tier: 'core',
+              outcomes: {},
+              source_ids: [],
+              prerequisites: [],
+              mastery: 0,
+              confidence: 0,
+              assessments: 0,
+              last_assessed_at: null,
+              next_review_at: null,
+              archived: false,
+              milestone_thresholds: {},
+              has_note: false,
+              flashcard_count: 0,
+            },
+          ],
+        },
+      ],
+    }
+    controller.baseState.notes['cn'] = []
+    controller.baseState.sources['cn'] = []
+    controller.baseState.glossaries['cn'] = {
+      subject_id: 'cn',
+      schema_version: 1,
+      updated_at: null,
+      terms: [],
+    }
+    controller.baseState.sessions = []
+
+    const claims = [
+      {
+        claim_id: 'c1',
+        statement: 'TCP uses a three-way handshake.',
+        claim_type: 'fact',
+        source_ids: ['rfc-9293'],
+        locators: [{ source_id: 'rfc-9293', section: '3.5' }],
+      },
+    ]
+    const activePack: KnowledgePackDetailResponse = {
+      pack_id: 'pack-tcp',
+      subject_id: 'cn',
+      subtopic_id: 'cn.transport.tcp',
+      status: 'active',
+      active_revision: 1,
+      latest_revision: 1,
+      revision: 1,
+      revision_id: 'rev-1',
+      content_digest: 'sha256:abc',
+      author: 'agent:research',
+      valid_until: null,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      pack: {
+        subtopic_id: 'cn.transport.tcp',
+        title: 'TCP Reliability',
+        version_scope: 'RFC 9293',
+        claims,
+        misconceptions: [],
+      },
+      claims,
+      dependencies: [],
+      revisions: [],
+    }
+
+    const baseFetch = controller.fetchMock
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subjects/cn/knowledge-packs' && method === 'GET') {
+        return makeJsonResponse({
+          subject_id: 'cn',
+          total_subtopics: 1,
+          packed_count: 1,
+          missing_count: 0,
+          items: [
+            {
+              subtopic_id: 'cn.transport.tcp',
+              topic_id: 'cn.transport',
+              topic_title: 'Transport Layer',
+              subtopic_title: 'TCP Reliability',
+              has_active_pack: true,
+              status: 'active',
+              pack_id: 'pack-tcp',
+              active_revision: 1,
+              latest_revision: 1,
+              updated_at: '2026-01-01T00:00:00Z',
+              claim_count: 1,
+              valid_until: null,
+            },
+          ],
+        })
+      }
+      if (parsed.pathname === '/api/subjects/cn/knowledge-packs/cn.transport.tcp' && method === 'GET') {
+        return makeJsonResponse(activePack)
+      }
+      return baseFetch(input, init)
+    })
+
+    render(<App />)
+
+    const tcpRow = await screen.findByTestId('subtopic-row-cn.transport.tcp')
+    const packAction = await waitFor(() =>
+      within(tcpRow).getByTestId('pack-action-cn.transport.tcp'),
+    )
+    await waitFor(() => {
+      expect(packAction).toHaveTextContent(/^Knowledge Pack$/)
+      expect(packAction).not.toHaveTextContent('+ Knowledge Pack')
+      expect(packAction.className).toContain('border-primary-line')
+      expect(packAction.className).not.toContain('danger')
+    })
+    expect(within(tcpRow).getByRole('button', { name: /learn/i })).toBeInTheDocument()
+    expect(within(tcpRow).queryByText(/needs pack|packed/i)).not.toBeInTheDocument()
+
+    await user.click(packAction)
+    expect(await screen.findByText('Knowledge Pack: TCP Reliability')).toBeInTheDocument()
+    expect(await screen.findByText('TCP uses a three-way handshake.')).toBeInTheDocument()
   })
 
   it('surfaces SearchErrorBanner in research interrupt and opens SettingsModal on Web Search tab with fallback toggle', async () => {
@@ -612,175 +760,54 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     )
   })
 
-  it('runs AI Builder onboarding questions -> review edit -> approve -> calls onCreated', async () => {
-    const user = userEvent.setup()
-    const onCreated = vi.fn()
-    let capturedApproveBody: unknown = null
-
-    const createdSubject: SubjectResponse = {
-      ...DEFAULT_SUBJECT,
-      id: 'dist-sys',
-      title: 'Distributed Systems',
-    }
-
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const parsed = new URL(rawUrl, 'http://localhost')
-      const method = (init?.method ?? 'GET').toUpperCase()
-
-      if (parsed.pathname === '/api/onboarding/stream' && method === 'POST') {
-        return createChunkedSseResponse([
-          sseEvent('interrupt', {
-            interrupt_id: 'onb-q-1',
-            thread_id: 'onb-thread-1',
-            payload: {
-              kind: 'curriculum_onboarding_questions',
-              missing_fields: ['goal'],
-              questions: [
-                {
-                  field: 'goal',
-                  question: 'What is your Subject Goal?',
-                },
-              ],
-              prompt: 'Learn distributed systems',
-              collected: {},
-            },
-          }),
-          sseEvent('done', {
-            thread_id: 'onb-thread-1',
-            interrupted: true,
-            aborted: false,
-            created_subject_id: null,
-          }),
-        ])
-      }
-
-      if (parsed.pathname === '/api/onboarding/resume' && method === 'POST') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { value?: Record<string, unknown> }
-        if (body.value && 'goal' in body.value) {
-          return createChunkedSseResponse([
-            sseEvent('interrupt', {
-              interrupt_id: 'onb-rev-1',
-              thread_id: 'onb-thread-1',
-              payload: {
-                kind: 'curriculum_onboarding_review',
-                subject: {
-                  id: 'dist-sys',
-                  title: 'Distributed Systems',
-                  description: 'Consensus and replication',
-                  goal: { purpose: String(body.value.goal) },
-                  cadence: { frequency: 'weekly', target_session_minutes: 45 },
-                  milestones: [{ id: 'core', label: 'Core', description: 'Foundations' }],
-                },
-                topics: [
-                  {
-                    id: 'dist-sys.consensus',
-                    title: 'Consensus',
-                    description: 'Raft and Paxos',
-                    subtopics: [
-                      {
-                        id: 'dist-sys.consensus.raft',
-                        title: 'Raft',
-                        outcomes: { o1: 'Explain leader election' },
-                        prerequisites: [],
-                        source_ids: ['raft-paper'],
-                      },
-                    ],
-                  },
-                ],
-                sources: [
-                  {
-                    id: 'raft-paper',
-                    title: 'In Search of an Understandable Consensus Algorithm',
-                    url: 'https://raft.github.io/raft.pdf',
-                  },
-                ],
-                search_errors: [],
-                validation_errors: [],
-              },
-            }),
-            sseEvent('done', {
-              thread_id: 'onb-thread-1',
-              interrupted: true,
-              aborted: false,
-              created_subject_id: null,
-            }),
-          ])
-        }
-
-        capturedApproveBody = body
-        return createChunkedSseResponse([
-          sseEvent('final', {
-            thread_id: 'onb-thread-1',
-            created_subject_id: 'dist-sys',
-            cancelled: false,
-            summary: 'Created Distributed Systems',
-            subject: null,
-            search_errors: [],
-            validation_errors: [],
-          }),
-          sseEvent('done', {
-            thread_id: 'onb-thread-1',
-            interrupted: false,
-            aborted: false,
-            created_subject_id: 'dist-sys',
-          }),
-        ])
-      }
-
-      if (parsed.pathname === '/api/subjects/dist-sys' && method === 'GET') {
-        return makeJsonResponse(createdSubject)
-      }
-
-      return makeJsonResponse({ detail: 'Not found' }, 404)
-    })
-
+  it('blocks Research pack approval without read material and distinguishes read vs offered sources', async () => {
     render(
-      <SubjectCreatorModal
-        open
-        onOpenChange={() => {}}
-        onCreated={onCreated}
+      <ResearchPackReviewCard
+        payload={{
+          kind: 'research_pack_review',
+          subject_id: 'cn',
+          target_subtopic_ids: ['cn.transport.tcp'],
+          sources: [
+            {
+              id: 'OFFERED',
+              title: 'Offered search result',
+              url: 'https://offered.example.test/tcp',
+              read: false,
+            },
+            {
+              id: 'READ-ONE',
+              title: 'Fetched RFC',
+              url: 'https://www.rfc-editor.org/rfc/rfc9293',
+              read: true,
+            },
+          ],
+          read_sources: [
+            {
+              source_id: 'READ-ONE',
+              title: 'Fetched RFC',
+              url: 'https://www.rfc-editor.org/rfc/rfc9293',
+              kind: 'web_page',
+              excerpt: 'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
+            },
+          ],
+          grounding_ready: false,
+          packs: [],
+          search_errors: [],
+          validation_errors: [],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
       />,
     )
 
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn distributed systems')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
-
-    // Answer clarifying question
-    const qInput = await screen.findByLabelText('What is your Subject Goal?')
-    await user.type(qInput, 'Staff system design interviews')
-    await user.click(screen.getByRole('button', { name: /continue to draft/i }))
-
-    // Review draft, edit goal & topic title, then approve
-    const reviewCard = await screen.findByTestId('curriculum-onboarding-review-card')
-    const goalField = within(reviewCard).getByLabelText('Draft Subject Goal Purpose')
-    await user.clear(goalField)
-    await user.type(goalField, 'Pass staff interviews with depth')
-
-    const topicField = within(reviewCard).getByLabelText('Topic title for dist-sys.consensus')
-    await user.clear(topicField)
-    await user.type(topicField, 'Consensus Algorithms')
-
-    await user.click(within(reviewCard).getByRole('button', { name: /approve & create subject/i }))
-
-    await waitFor(() => {
-      expect(onCreated).toHaveBeenCalledWith(createdSubject)
-    })
-    expect(capturedApproveBody).toMatchObject({
-      value: {
-        decision: 'approve',
-        subject: expect.objectContaining({
-          goal: expect.objectContaining({ purpose: 'Pass staff interviews with depth' }),
-        }),
-        topics: [
-          expect.objectContaining({
-            id: 'dist-sys.consensus',
-            title: 'Consensus Algorithms',
-          }),
-        ],
-      },
-    })
+    expect(screen.getByTestId('research-grounding-blocked')).toHaveTextContent(
+      /Pack activation blocked/i,
+    )
+    expect(screen.getByTestId('research-read-sources')).toHaveTextContent(
+      'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
+    )
+    expect(screen.getByText('Offered link')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /approve & save packs/i })).toBeDisabled()
   })
 
   it('catches 409 pack_missing when starting a learn session in SessionsTab and offers research batch launch', async () => {
@@ -1102,7 +1129,7 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     )
 
     const statusBadge = await screen.findByText('draft')
-    expect(statusBadge.className).not.toContain('emerald')
+    expect(statusBadge.className).not.toContain('success')
 
     await user.click(screen.getByRole('button', { name: /edit pack/i }))
     await user.selectOptions(screen.getByLabelText('Claim type for c1'), 'invariant')
@@ -1118,45 +1145,4 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     expect((savedBody!.misconceptions as unknown[]).length).toBe(2)
   })
 
-  it('CurriculumOnboardingReviewCard supports editing IDs, adding/removing Topics/Subtopics/Sources, and blocks unsafe href', async () => {
-    const user = userEvent.setup()
-    const onApprove = vi.fn()
-    render(
-      <CurriculumOnboardingReviewCard
-        payload={{
-          kind: 'curriculum_onboarding_review',
-          subject: { id: 'os', title: 'OS', goal: { purpose: 'Learn OS' } },
-          topics: [
-            {
-              id: 'os.procs',
-              title: 'Processes',
-              subtopics: [{ id: 'os.procs.threads', title: 'Threads', tier: 'core' }],
-            },
-          ],
-          sources: [{ id: 'S1', title: 'Unsafe', url: 'javascript:alert(1)' }],
-          search_errors: [],
-          validation_errors: [],
-        }}
-        onApprove={onApprove}
-        onCancel={vi.fn()}
-      />,
-    )
-
-    expect(screen.queryAllByRole('link')).toHaveLength(0)
-
-    const topicIdInput = screen.getByLabelText('Topic ID 1')
-    await user.clear(topicIdInput)
-    await user.type(topicIdInput, 'os.processes')
-    await user.click(screen.getByRole('button', { name: /add subtopic/i }))
-    await user.click(screen.getByRole('button', { name: /add topic/i }))
-    await user.click(screen.getByRole('button', { name: /add source/i }))
-    await user.click(screen.getByRole('button', { name: /approve & create subject/i }))
-
-    expect(onApprove).toHaveBeenCalledTimes(1)
-    const [, savedTopics, savedSources] = onApprove.mock.calls[0]
-    expect(savedTopics).toHaveLength(2)
-    expect(savedTopics[0].id).toBe('os.processes')
-    expect(savedTopics[0].subtopics).toHaveLength(2)
-    expect(savedSources).toHaveLength(2)
-  })
 })

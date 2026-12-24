@@ -6,9 +6,9 @@ import type {
   CoachResumeRequest,
   CoachStreamEvent,
   CoachStreamRequest,
-  OnboardingResumeRequest,
-  OnboardingStreamEvent,
-  OnboardingStreamRequest,
+  SubjectDraftMessageRequest,
+  SubjectDraftStreamEvent,
+  SubjectEditStreamRequest,
 } from './runtimeTypes'
 
 const KNOWN_EVENTS = new Set<string>([
@@ -199,20 +199,48 @@ export function resumeChat(
   return postSse<ChatStreamEvent>('/api/chat/resume', req, handlers, signal)
 }
 
-export function streamOnboarding(
-  req: OnboardingStreamRequest,
-  handlers: SseStreamHandlers<OnboardingStreamEvent>,
+export function streamSubjectDraft(
+  req: SubjectDraftMessageRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse<OnboardingStreamEvent>('/api/onboarding/stream', req, handlers, signal)
+  return postSse<SubjectDraftStreamEvent>('/api/subject-drafts/stream', req, handlers, signal)
 }
 
-export function resumeOnboarding(
-  req: OnboardingResumeRequest,
-  handlers: SseStreamHandlers<OnboardingStreamEvent>,
+export function streamSubjectDraftMessage(
+  draftId: string,
+  req: SubjectDraftMessageRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse<OnboardingStreamEvent>('/api/onboarding/resume', req, handlers, signal)
+  return postSse<SubjectDraftStreamEvent>(
+    `/api/subject-drafts/${encodeURIComponent(draftId)}/messages`,
+    req,
+    handlers,
+    signal,
+  )
+}
+
+export function streamSubjectEdit(
+  req: SubjectEditStreamRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>('/api/subject-edits/stream', req, handlers, signal)
+}
+
+export function streamSubjectEditMessage(
+  editId: string,
+  req: SubjectEditStreamRequest,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>,
+  signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  return postSse<SubjectDraftStreamEvent>(
+    `/api/subject-edits/${encodeURIComponent(editId)}/messages`,
+    req,
+    handlers,
+    signal,
+  )
 }
 
 export function streamCoach(

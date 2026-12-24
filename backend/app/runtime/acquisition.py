@@ -8,7 +8,7 @@ import ipaddress
 from pathlib import Path
 import re
 import socket
-from typing import Any
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
@@ -16,6 +16,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from app.domain.providers import (
+    SEARCH_DEFAULT_BASE_URLS,
     SEARCH_PROVIDERS,
     get_search_settings_record,
     redact_secrets,
@@ -23,12 +24,8 @@ from app.domain.providers import (
     validate_http_url,
 )
 from app.errors import ApiProblem
+from app.runtime._llm_json import slugify
 from app.runtime.model_discovery import extract_upstream_error_detail
-
-DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com"
-DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
-DEFAULT_SERPER_BASE_URL = "https://google.serper.dev"
-DEFAULT_EXA_BASE_URL = "https://api.exa.ai"
 
 SEARCH_ERROR_CODES: frozenset[str] = frozenset(
     {"auth_error", "quota_exceeded", "network_error", "missing_key"}
@@ -624,7 +621,7 @@ def _build_search_request(
     max_results: int,
 ) -> tuple[str, str, dict[str, str], dict[str, str], dict[str, Any] | None]:
     if provider == "tavily":
-        base = (base_url or DEFAULT_TAVILY_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["tavily"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
@@ -634,7 +631,7 @@ def _build_search_request(
             {"query": query, "search_depth": "basic", "max_results": max_results},
         )
     if provider == "brave":
-        base = (base_url or DEFAULT_BRAVE_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["brave"]).rstrip("/")
         url = base if base.endswith("/web/search") else f"{base}/res/v1/web/search"
         return (
             "GET",
@@ -644,7 +641,7 @@ def _build_search_request(
             None,
         )
     if provider == "serper":
-        base = (base_url or DEFAULT_SERPER_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["serper"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
@@ -654,7 +651,7 @@ def _build_search_request(
             {"q": query, "num": max_results},
         )
     if provider == "exa":
-        base = (base_url or DEFAULT_EXA_BASE_URL).rstrip("/")
+        base = (base_url or SEARCH_DEFAULT_BASE_URLS["exa"]).rstrip("/")
         url = base if base.endswith("/search") else f"{base}/search"
         return (
             "POST",
@@ -1001,3 +998,406 @@ async def web_search(
         "used_fallback": True,
         "primary_error": primary_error.to_dict(),
     }
+
+
+def apply_read_provenance(
+    sources: Iterable[dict[str, Any]],
+    read_sources: Iterable[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mark source entries read and mirror read excerpts onto URL-equivalent source IDs."""
+    read_list = [dict(item) for item in read_sources if isinstance(item, dict)]
+    read_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_list
+        if str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    read_urls = {
+        str(item.get("url")).strip()
+        for item in read_list
+        if isinstance(item.get("url"), str) and item.get("url").strip()
+    }
+    marked_sources: list[dict[str, Any]] = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        entry = dict(source)
+        sid = str(entry.get("id") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        entry["read"] = bool((sid and sid in read_ids) or (url and url in read_urls))
+        marked_sources.append(entry)
+
+    by_url = {
+        str(item.get("url")).strip(): item
+        for item in read_list
+        if isinstance(item.get("url"), str) and item.get("url").strip()
+    }
+    seen_ids = {
+        str(item.get("source_id") or item.get("id")).strip()
+        for item in read_list
+        if str(item.get("source_id") or item.get("id") or "").strip()
+    }
+    for entry in marked_sources:
+        if not entry.get("read"):
+            continue
+        sid = str(entry.get("id") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        if not sid or sid in seen_ids:
+            continue
+        read_entry = by_url.get(url)
+        if not read_entry:
+            continue
+        mirrored = dict(read_entry)
+        mirrored["id"] = sid
+        mirrored["source_id"] = sid
+        mirrored["title"] = entry.get("title") or read_entry.get("title") or sid
+        read_list.append(mirrored)
+        seen_ids.add(sid)
+    return marked_sources, read_list
+
+
+def dedupe_read_sources(
+    read_sources: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deduplicate read provenance entries by source id/url while preserving order."""
+    deduped: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for item in read_sources:
+        if not isinstance(item, Mapping):
+            continue
+        key = str(
+            item.get("source_id") or item.get("id") or item.get("url") or ""
+        ).strip()
+        if key and key in seen_keys:
+            continue
+        if key:
+            seen_keys.add(key)
+        deduped.append(dict(item))
+    return deduped
+
+
+async def acquire_sources(
+    *,
+    db_path: Path,
+    query: str | None,
+    use_web_search: bool = True,
+    local_paths: Sequence[str] | None = None,
+    seed_sources: Sequence[Mapping[str, Any]] = (),
+    source_id_prefix: str = "WEB-",
+    max_search_results: int = 5,
+    max_fetch_urls: int = 3,
+    excerpt_chars: int = 4_000,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+    include_context_sections: bool = False,
+    local_source_status: str = "draft",
+    on_tool_activity: Callable[..., Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """Shared search, local read, URL fetch, provenance marking, and grounding gate."""
+    import asyncio
+    import uuid
+
+    async def tool_event(**kwargs: Any) -> None:
+        if on_tool_activity is not None:
+            await on_tool_activity(**kwargs)
+
+    sources: list[dict[str, Any]] = [
+        dict(src)
+        for src in seed_sources
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    ]
+    seed_urls = {
+        str(src.get("url") or "").strip()
+        for src in sources
+        if isinstance(src.get("url"), str)
+        and str(src.get("url") or "").strip().startswith(("http://", "https://"))
+    }
+    known_urls = set(seed_urls)
+    existing_ids = {str(src.get("id") or "").strip() for src in sources}
+    discovered_urls: list[str] = []
+    context_sections: list[str] = []
+    read_sources: list[dict[str, Any]] = []
+    search_errors: list[dict[str, Any]] = []
+    # A keyed primary search only counts as successful when it actually ran and
+    # returned without a primary error. Skipped/fallback/local searches do not.
+    primary_ok = False
+    search_provider: str | None = None
+    used_fallback = False
+
+    cleaned_query = (query or "").strip()
+    search_attempted = bool(use_web_search and cleaned_query)
+    if search_attempted:
+        call_id = f"search-{uuid.uuid4().hex[:8]}"
+        await tool_event(
+            phase="start",
+            call_id=call_id,
+            name="search_web",
+            input_data={"query": cleaned_query, "max_results": max_search_results},
+        )
+        try:
+            outcome = await web_search(
+                cleaned_query,
+                db_path=db_path,
+                max_results=max_search_results,
+                http_transport=http_transport,
+            )
+            primary_error = outcome.get("primary_error")
+            primary_ok = not bool(primary_error)
+            search_provider = str(outcome.get("provider") or "") or None
+            used_fallback = bool(outcome.get("used_fallback"))
+            if primary_error:
+                if isinstance(primary_error, Mapping):
+                    search_errors.append(dict(primary_error))
+            raw_results = outcome.get("results") or []
+            seen_ids = set(existing_ids)
+            for idx, item in enumerate(raw_results):
+                if not isinstance(item, Mapping):
+                    continue
+                url = str(item.get("url") or "").strip()
+                title = str(item.get("title") or url).strip()
+                if not url or not url.startswith(("http://", "https://")):
+                    continue
+                if url in known_urls:
+                    continue
+                slug = slugify(title, str(idx + 1), max_len=32)
+                if source_id_prefix[:-1].isupper():
+                    slug = slug.upper()
+                sid = f"{source_id_prefix}{slug}"
+                if sid in seen_ids:
+                    sid = f"{sid}-{idx + 1}"
+                seen_ids.add(sid)
+                known_urls.add(url)
+                discovered_urls.append(url)
+                entry: dict[str, Any] = {
+                    "id": sid,
+                    "title": title,
+                    "url": url,
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": False,
+                }
+                snippet = str(item.get("snippet") or "").strip()
+                if include_context_sections and snippet:
+                    entry["snippet"] = snippet
+                sources.append(entry)
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="search_web",
+                output_data={
+                    "provider": outcome.get("provider"),
+                    "used_fallback": bool(outcome.get("used_fallback")),
+                    "result_count": len(raw_results),
+                    "primary_error": primary_error,
+                },
+                status="ok",
+            )
+        except AcquisitionError as exc:
+            primary_ok = False
+            err_dict = exc.to_dict()
+            search_errors.append(err_dict)
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="search_web",
+                output_data=err_dict,
+                status="error",
+            )
+
+    for raw_path in local_paths or []:
+        call_id = f"local-{uuid.uuid4().hex[:8]}"
+        await tool_event(
+            phase="start",
+            call_id=call_id,
+            name="read_local_doc",
+            input_data={"path": raw_path},
+        )
+        try:
+            doc = read_local_document(raw_path, allowed_roots=allowed_roots)
+            local_src_id = f"local-{slugify(Path(doc['path']).stem, 'doc')}"
+            existing = next((src for src in sources if src.get("id") == local_src_id), None)
+            if existing is None:
+                sources.append(
+                    {
+                        "id": local_src_id,
+                        "title": doc["title"],
+                        "url": None,
+                        "local_path": doc["path"],
+                        "authority_type": "reference",
+                        "evidence_quality": "reference",
+                        "status": local_source_status,
+                        "read": True,
+                    }
+                )
+            else:
+                existing["title"] = doc["title"] or existing.get("title")
+                existing["local_path"] = doc["path"]
+                existing["read"] = True
+            excerpt = doc["text"][:excerpt_chars]
+            if include_context_sections:
+                context_sections.append(
+                    f"### Local Document: {doc['title']} ({local_src_id})\n{excerpt}"
+                )
+            if doc["text"].strip():
+                read_sources.append(
+                    {
+                        "id": local_src_id,
+                        "source_id": local_src_id,
+                        "title": doc["title"],
+                        "url": None,
+                        "local_path": doc["path"],
+                        "kind": "local_document",
+                        "excerpt": excerpt,
+                    }
+                )
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="read_local_doc",
+                output_data={
+                    "source_id": local_src_id,
+                    "title": doc["title"],
+                    "chars": len(doc["text"]),
+                },
+                status="ok",
+            )
+        except AcquisitionError as exc:
+            err_dict = exc.to_dict()
+            err_dict.setdefault("provider", "local_document")
+            search_errors.append(err_dict)
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="read_local_doc",
+                output_data=err_dict,
+                status="error",
+            )
+
+    def dedupe_urls(urls: Iterable[str]) -> list[str]:
+        chosen: list[str] = []
+        for url in urls:
+            if url and url not in chosen:
+                chosen.append(url)
+        return chosen
+
+    registered_urls = [str(src.get("url") or "").strip() for src in sources if str(src.get("url") or "").strip() in seed_urls]
+    if discovered_urls:
+        seed_quota = 1
+    else:
+        seed_quota = max_fetch_urls
+    urls_to_fetch: list[str] = []
+    for url in dedupe_urls(registered_urls)[:seed_quota]:
+        if url not in urls_to_fetch:
+            urls_to_fetch.append(url)
+    for url in dedupe_urls(discovered_urls):
+        if len(urls_to_fetch) >= max_fetch_urls:
+            break
+        if url not in urls_to_fetch:
+            urls_to_fetch.append(url)
+    for url in dedupe_urls(registered_urls):
+        if len(urls_to_fetch) >= max_fetch_urls:
+            break
+        if url not in urls_to_fetch:
+            urls_to_fetch.append(url)
+
+    source_id_by_url: dict[str, str] = {}
+    for src in sources:
+        src_url = str(src.get("url") or "").strip()
+        src_id = str(src.get("id") or "").strip()
+        if src_url and src_id and src_url not in source_id_by_url:
+            source_id_by_url[src_url] = src_id
+
+    for url in urls_to_fetch:
+        call_id = f"fetch-{uuid.uuid4().hex[:8]}"
+        await tool_event(
+            phase="start",
+            call_id=call_id,
+            name="fetch_url",
+            input_data={"url": url},
+        )
+        try:
+            page = await fetch_url_markdown(
+                url,
+                http_transport=http_transport,
+                max_chars=excerpt_chars,
+            )
+            heading = page.get("title") or url
+            excerpt = str(page.get("markdown") or "")[:excerpt_chars]
+            if include_context_sections:
+                context_sections.append(f"### Web Page: {heading} ({url})\n{excerpt}")
+            source_id = source_id_by_url.get(url)
+            if excerpt.strip():
+                for src in sources:
+                    if src.get("id") == source_id or str(src.get("url") or "").strip() == url:
+                        src["read"] = True
+                if source_id:
+                    read_sources.append(
+                        {
+                            "id": source_id,
+                            "source_id": source_id,
+                            "title": heading,
+                            "url": page.get("url") or url,
+                            "kind": "web_page",
+                            "excerpt": excerpt,
+                        }
+                    )
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="fetch_url",
+                output_data={
+                    "url": page.get("url") or url,
+                    "title": page.get("title") or "",
+                    "chars": len(page.get("markdown") or ""),
+                    "truncated": bool(page.get("truncated")),
+                },
+                status="ok",
+            )
+        except AcquisitionError as exc:
+            err_dict = exc.to_dict()
+            err_dict["provider"] = err_dict.get("provider") or "fetch"
+            err_dict["settings_url"] = None
+            search_errors.append(err_dict)
+            await tool_event(
+                phase="end",
+                call_id=call_id,
+                name="fetch_url",
+                output_data=err_dict,
+                status="error",
+            )
+
+    marked_sources, mirrored_read_sources = apply_read_provenance(sources, read_sources)
+    local_read = any(
+        isinstance(item, Mapping) and item.get("kind") == "local_document"
+        for item in mirrored_read_sources
+    )
+    read_ids = {
+        str(item.get("source_id") or item.get("id") or "").strip()
+        for item in mirrored_read_sources
+        if isinstance(item, Mapping)
+    }
+    read_urls = {
+        str(item.get("url") or "").strip()
+        for item in mirrored_read_sources
+        if isinstance(item, Mapping)
+        and isinstance(item.get("url"), str)
+        and str(item.get("url") or "").strip()
+    }
+    # ``grounding_ready`` tracks whether readable research material exists
+    # (including approved local/registered material for Research and factual
+    # edits). AI creation additionally requires ``search_primary_ok`` for the
+    # latest scope; fallback or local-only reads cannot satisfy that gate.
+    grounding_ready = bool(mirrored_read_sources) and (primary_ok or local_read)
+    result: dict[str, Any] = {
+        "sources": marked_sources,
+        "read_sources": mirrored_read_sources,
+        "search_errors": search_errors,
+        "search_primary_ok": bool(primary_ok),
+        "grounding_ready": bool(grounding_ready),
+        "search_attempted": search_attempted,
+        "provider": search_provider,
+        "used_fallback": used_fallback,
+    }
+    if include_context_sections:
+        result["gathered_context"] = "\n\n".join(context_sections)
+    return result

@@ -11,11 +11,12 @@ import uuid
 from app.db import dump_json, load_json, parse_iso_utc, session_is_non_empty_sql, utc_now_iso
 from app.domain.evidence import DEFAULT_TARGET_THRESHOLD, threshold_for_subtopic
 from app.domain.knowledge_packs import is_pack_expired
+from app.policy import DEFAULT_STUDY_CADENCE
 
 PRIORITY_URGENCIES = frozenset({"critical", "urgent", "high"})
 LOW_URGENCIES = frozenset({"low", "relaxed", "hobby"})
 VALID_ACTIONS = frozenset({"learn", "revise", "interview", "flashcards", "research"})
-DEFAULT_CADENCE_DAYS = 7
+DEFAULT_CADENCE_DAYS = DEFAULT_STUDY_CADENCE["days_between_nudges"]
 UPCOMING_DEADLINE_DAYS = 21
 HOBBY_DEADLINE_OVERRIDE_DAYS = 14
 MAX_PRIORITY_ITEMS = 6
@@ -179,10 +180,15 @@ def compute_coach_signals(
         }
         cadence_days = max(1, int(cadence_raw.get("days_between_nudges") or DEFAULT_CADENCE_DAYS))
         cadence = {
-            "frequency": str(cadence_raw.get("frequency") or "weekly"),
-            "target_session_minutes": int(cadence_raw.get("target_session_minutes") or 30),
+            "frequency": str(cadence_raw.get("frequency") or DEFAULT_STUDY_CADENCE["frequency"]),
+            "target_session_minutes": int(
+                cadence_raw.get("target_session_minutes")
+                or DEFAULT_STUDY_CADENCE["target_session_minutes"]
+            ),
             "days_between_nudges": cadence_days,
-            "preferred_days": list(cadence_raw.get("preferred_days") or []),
+            "preferred_days": list(
+                cadence_raw.get("preferred_days") or DEFAULT_STUDY_CADENCE["preferred_days"]
+            ),
         }
 
         deadline_dt = _parse_iso(goal["target_date"])

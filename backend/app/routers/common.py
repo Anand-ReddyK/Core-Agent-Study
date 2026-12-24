@@ -11,6 +11,7 @@ from app.domain.providers import (
     ProviderRecord,
     get_provider_record,
     list_provider_records,
+    provider_secrets,
     validate_usable_provider,
 )
 from app.errors import ApiProblem
@@ -97,10 +98,33 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
         )
         factory = getattr(request.app.state, "model_factory", None)
         if factory is not None:
-            return factory(provider, model_id, session_id=session_id)
-        from app.runtime.model_factory import build_chat_model
+            model = factory(provider, model_id, session_id=session_id)
+        else:
+            from app.runtime.model_factory import build_chat_model
 
-        return build_chat_model(provider, model_id, session_id=session_id)
+            model = build_chat_model(provider, model_id, session_id=session_id)
+        from app.runtime.context_compaction import wrap_model_with_compaction
+        from app.runtime.model_usage import USAGE_ROLE_SUFFIXES, wrap_model_with_usage
+
+        tracked = wrap_model_with_usage(
+            model,
+            db_path=db_path,
+            provider_id=provider_id,
+            model_id=model_id,
+            session_id=session_id,
+            secrets=provider_secrets(provider),
+        )
+        has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
+        if has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
+            return tracked
+        return wrap_model_with_compaction(
+            tracked,
+            db_path=db_path,
+            session_id=session_id,
+            provider_id=provider_id,
+            model_id=model_id,
+            model_resolver=resolve,
+        )
 
     return resolve
 

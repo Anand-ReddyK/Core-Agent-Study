@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 6
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -526,4 +526,106 @@ CREATE TABLE IF NOT EXISTS search_settings (
 SCHEMA_V3_SQL = """
 ALTER TABLE search_settings
     ADD COLUMN fallback_enabled INTEGER NOT NULL DEFAULT 0 CHECK (fallback_enabled IN (0, 1));
+"""
+
+SCHEMA_V4_SQL = """
+CREATE TABLE IF NOT EXISTS model_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    turn_id TEXT,
+    provider_id TEXT,
+    model_id TEXT,
+    role TEXT NOT NULL DEFAULT 'tutor',
+    kind TEXT NOT NULL DEFAULT 'foreground',
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cached_input_tokens INTEGER,
+    total_tokens INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_session ON model_usage (session_id, id);
+CREATE INDEX IF NOT EXISTS idx_model_usage_turn ON model_usage (turn_id);
+"""
+
+SCHEMA_V5_SQL = """
+CREATE TABLE IF NOT EXISTS subject_drafts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'draft',
+    revision INTEGER NOT NULL DEFAULT 1,
+    draft_json TEXT NOT NULL DEFAULT '{}',
+    research_json TEXT NOT NULL DEFAULT '{}',
+    handoff_json TEXT,
+    created_subject_id TEXT REFERENCES subjects(id) ON DELETE SET NULL,
+    provider_id TEXT,
+    model_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_subject_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS subject_draft_proposals (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    base_revision INTEGER NOT NULL DEFAULT 0,
+    section TEXT NOT NULL,
+    field_key TEXT NOT NULL DEFAULT '',
+    topic_id TEXT,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    base_value_json TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    rationale TEXT NOT NULL DEFAULT '',
+    source_ids_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    stale_reason TEXT,
+    needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0, 1)),
+    review_reason TEXT,
+    user_value_json TEXT,
+    accepted_value_json TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_subject_drafts_status ON subject_drafts (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_subject_draft_proposals_draft ON subject_draft_proposals (draft_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS subject_draft_messages (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    position INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (draft_id, position)
+);
+"""
+
+SCHEMA_V6_SQL = """
+CREATE TABLE IF NOT EXISTS session_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('assessment', 'visual_artifact', 'lesson_page')),
+    status TEXT NOT NULL DEFAULT '',
+    subtopic_id TEXT REFERENCES subtopics(id) ON DELETE SET NULL,
+    subtopic_title TEXT NOT NULL DEFAULT '',
+    artifact_id TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    proposed_score REAL,
+    recorded_score REAL,
+    mastery REAL,
+    rationale TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    dedupe_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (session_id, position),
+    UNIQUE (session_id, dedupe_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events (session_id, position);
+CREATE INDEX IF NOT EXISTS idx_session_events_artifact ON session_events (artifact_id);
 """

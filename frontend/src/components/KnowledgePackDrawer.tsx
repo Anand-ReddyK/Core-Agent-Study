@@ -139,19 +139,19 @@ export function KnowledgePackDrawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px]" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay backdrop-blur-[1px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 flex justify-end">
-          <Dialog.Popup className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200 bg-white shadow-2xl outline-none">
-            <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
+          <Dialog.Popup className="flex h-full w-full max-w-2xl flex-col border-l border-line bg-surface shadow-2xl outline-none">
+            <div className="flex items-start justify-between border-b border-line px-6 py-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 shrink-0 text-indigo-600" />
-                  <Dialog.Title className="truncate text-base font-semibold text-slate-900">
+                  <FileText className="h-4 w-4 shrink-0 text-primary" />
+                  <Dialog.Title className="truncate text-base font-semibold text-ink">
                     Knowledge Pack: {subtopicTitle || subtopicId}
                   </Dialog.Title>
                 </div>
                 {subtopicId && (
-                  <Dialog.Description className="mt-0.5 font-mono text-xs text-slate-500">
+                  <Dialog.Description className="mt-0.5 font-mono text-xs text-ink-subtle">
                     {subtopicId}
                     {topicTitle ? ` · ${topicTitle}` : ''}
                   </Dialog.Description>
@@ -159,7 +159,7 @@ export function KnowledgePackDrawer({
               </div>
               <Dialog.Close
                 aria-label="Close Knowledge Pack drawer"
-                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-md p-1.5 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary"
               >
                 <X className="h-4 w-4" />
               </Dialog.Close>
@@ -176,7 +176,7 @@ export function KnowledgePackDrawer({
               {validationErrors.length > 0 && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
+                  className="rounded-lg border border-danger-line bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text-deep"
                 >
                   <p className="font-semibold">Validation Errors</p>
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
@@ -195,18 +195,18 @@ export function KnowledgePackDrawer({
               )}
 
               {loading ? (
-                <p className="py-10 text-center text-sm text-slate-500">
+                <p className="py-10 text-center text-sm text-ink-subtle">
                   Loading Knowledge Pack…
                 </p>
               ) : notFound ? (
-                <div className="space-y-4 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 p-6 text-center">
+                <div className="space-y-4 rounded-xl border border-dashed border-warning-line-strong bg-warning-soft/50 p-6 text-center">
                   <div className="space-y-1">
-                    <h3 className="text-sm font-semibold text-amber-950">
+                    <h3 className="text-sm font-semibold text-warning-text-darkest">
                       No Active Knowledge Pack
                     </h3>
-                    <p className="text-xs text-amber-800">
+                    <p className="text-xs text-warning-text-deep">
                       <strong>{subtopicTitle || subtopicId}</strong> needs an approved Knowledge Pack before starting a{' '}
-                      <code className="rounded bg-amber-100 px-1 py-0.5">learn</code> session.
+                      <code className="rounded bg-warning-soft-hover px-1 py-0.5">learn</code> session.
                     </p>
                   </div>
                   <div className="flex flex-wrap justify-center gap-2">
@@ -217,7 +217,7 @@ export function KnowledgePackDrawer({
                           onResearchTopicBatch(topicId, topicTitle)
                           onOpenChange(false)
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-2 text-xs font-medium text-on-accent hover:bg-primary-solid-hover"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         Research Topic Batch
@@ -230,7 +230,7 @@ export function KnowledgePackDrawer({
                           onResearchSubtopic(subtopicId, topicId, topicTitle)
                           onOpenChange(false)
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-primary-strong hover:bg-primary-soft"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
                         Research This Subtopic
@@ -241,7 +241,7 @@ export function KnowledgePackDrawer({
               ) : detail && draft ? (
                 <>
                   {/* Revision metadata */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-muted">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${statusBadgeClass(
@@ -269,7 +269,7 @@ export function KnowledgePackDrawer({
                             setEditMode(true)
                             setValidationErrors([])
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-muted"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           Edit Pack
@@ -282,7 +282,7 @@ export function KnowledgePackDrawer({
                             onResearchSubtopic(subtopicId, topicId, topicTitle)
                             onOpenChange(false)
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                          className="inline-flex items-center gap-1 rounded-md border border-primary-line bg-primary-soft px-2.5 py-1 text-xs font-medium text-primary-strong hover:bg-primary-soft-hover"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                           Regenerate with Research
@@ -295,7 +295,7 @@ export function KnowledgePackDrawer({
                     <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
                       <div className="grid gap-3 sm:grid-cols-2">
                         <label className="block text-xs">
-                          <span className="font-medium text-slate-700">Title</span>
+                          <span className="font-medium text-ink-secondary">Title</span>
                           <input
                             type="text"
                             aria-label="Knowledge Pack Title"
@@ -305,11 +305,11 @@ export function KnowledgePackDrawer({
                                 prev ? { ...prev, title: e.target.value } : prev,
                               )
                             }
-                            className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                            className="mt-1 w-full rounded-md border border-line-strong px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                           />
                         </label>
                         <label className="block text-xs">
-                          <span className="font-medium text-slate-700">Version Scope</span>
+                          <span className="font-medium text-ink-secondary">Version Scope</span>
                           <input
                             type="text"
                             aria-label="Knowledge Pack Version Scope"
@@ -319,11 +319,11 @@ export function KnowledgePackDrawer({
                                 prev ? { ...prev, version_scope: e.target.value } : prev,
                               )
                             }
-                            className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+                            className="mt-1 w-full rounded-md border border-line-strong px-2.5 py-1.5 text-sm focus:border-primary-focus focus:outline-none"
                           />
                         </label>
                         <label className="block text-xs sm:col-span-2">
-                          <span className="font-medium text-slate-700">Outcomes (one per line)</span>
+                          <span className="font-medium text-ink-secondary">Outcomes (one per line)</span>
                           <OutcomesTextarea
                             ariaLabel="Knowledge Pack Outcomes"
                             outcomes={draft.outcomes}
@@ -354,7 +354,7 @@ export function KnowledgePackDrawer({
                         }
                       />
 
-                      <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                      <div className="flex justify-end gap-2 border-t border-line pt-3">
                         <button
                           type="button"
                           onClick={() => {
@@ -362,14 +362,14 @@ export function KnowledgePackDrawer({
                             setDraft(buildEditableDraft(detail))
                             setValidationErrors([])
                           }}
-                          className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="rounded-lg border border-line-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
                           disabled={saving}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                         >
                           <Save className="h-3.5 w-3.5" />
                           {saving ? 'Saving…' : 'Save Changes'}
@@ -379,44 +379,44 @@ export function KnowledgePackDrawer({
                   ) : (
                     <div className="space-y-4">
                       <div>
-                        <h3 className="text-sm font-semibold text-slate-900">
+                        <h3 className="text-sm font-semibold text-ink">
                           {detail.pack?.title || detail.subtopic_id}
                         </h3>
                         {detail.pack?.version_scope && (
-                          <p className="mt-0.5 text-xs text-slate-500">
+                          <p className="mt-0.5 text-xs text-ink-subtle">
                             Scope: {detail.pack.version_scope}
                           </p>
                         )}
                       </div>
 
                       <section className="space-y-2">
-                        <h4 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                        <h4 className="text-xs font-semibold tracking-wide text-ink-subtle uppercase">
                           Claims ({detail.claims.length})
                         </h4>
                         {detail.claims.map((claim) => (
                           <div
                             key={claim.claim_id}
-                            className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-3 text-xs"
+                            className="space-y-1.5 rounded-lg border border-line bg-surface p-3 text-xs"
                           >
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono font-semibold text-slate-700">
+                              <span className="font-mono font-semibold text-ink-secondary">
                                 {claim.claim_id}
                               </span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
                                 {claim.claim_type}
                               </span>
                               {claim.source_ids?.map((sid) => (
                                 <span
                                   key={sid}
-                                  className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700"
+                                  className="rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] text-primary-strong"
                                 >
                                   {sid}
                                 </span>
                               ))}
                             </div>
-                            <p className="leading-relaxed text-slate-800">{claim.statement}</p>
+                            <p className="leading-relaxed text-ink-soft">{claim.statement}</p>
                             {claim.locators?.length > 0 && (
-                              <ul className="space-y-0.5 text-[11px] text-slate-500">
+                              <ul className="space-y-0.5 text-[11px] text-ink-subtle">
                                 {claim.locators.map((loc, idx) => (
                                   <li key={idx} className="font-mono">
                                     {formatLocatorDisplay(loc)}
@@ -431,19 +431,19 @@ export function KnowledgePackDrawer({
                       {Array.isArray(detail.pack?.misconceptions) &&
                         detail.pack.misconceptions.length > 0 && (
                           <section className="space-y-2">
-                            <h4 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                            <h4 className="text-xs font-semibold tracking-wide text-ink-subtle uppercase">
                               Misconceptions ({detail.pack.misconceptions.length})
                             </h4>
                             {(detail.pack.misconceptions as KnowledgePackMisconception[]).map(
                               (m, i) => (
                                 <div
                                   key={`${m.misconception_id ?? i}-${i}`}
-                                  className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-xs"
+                                  className="rounded-lg border border-warning-line bg-warning-soft/40 p-3 text-xs"
                                 >
-                                  <p className="font-medium text-amber-950">
+                                  <p className="font-medium text-warning-text-darkest">
                                     Myth: {m.misconception}
                                   </p>
-                                  <p className="mt-1 text-slate-700">
+                                  <p className="mt-1 text-ink-secondary">
                                     Correction: {m.correction}
                                   </p>
                                 </div>

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -673,3 +674,283 @@ def test_learn_to_close_to_revise_preserves_anchor_and_summary_continuity(temp_d
         assert "What prevents write skew in Postgres?" in revise_prompt
         assert "Assumed REPEATABLE READ eliminates write skew." in revise_prompt
 
+
+
+def test_revise_surfaces_stale_pack_status_and_learn_stays_blocked(temp_db_paths) -> None:
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Revision on stale material.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"], valid_until="2020-01-01T00:00:00+00:00")
+
+        readiness = client.get(
+            "/api/subjects/db/readiness",
+            params=[("mode", "learn"), ("target", "db.mvcc")],
+        ).json()
+        assert readiness["ready"] is False
+        assert readiness["code"] == "pack_missing"
+
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc")
+        assert detail.status_code == 200
+        assert detail.json()["status"] == "stale"
+        assert detail.json()["stale"] is True
+
+        revise_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "revise",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert revise_sess.status_code == 201, revise_sess.text
+        stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": revise_sess.json()["id"], "message": "Quick refresher on MVCC"},
+        )
+        assert stream.status_code == 200, stream.text
+        assert fake.recorded_messages
+        revise_prompt = str(fake.recorded_messages[0][0].content)
+        assert "knowledg" in revise_prompt.lower()
+        assert "stale" in revise_prompt.lower()
+        assert "expired" in revise_prompt.lower()
+        assert "db.mvcc" in revise_prompt
+
+
+def test_approved_pack_learn_readiness_and_stream_work_offline_without_network(temp_db_paths) -> None:
+    calls: list[str] = []
+
+    def fail_network(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        raise AssertionError(f"Unexpected network request: {request.url}")
+
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Grounded online-free lesson.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+    app.state.http_transport = httpx.MockTransport(fail_network)
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        # No search credentials configured; approved pack must remain sufficient offline.
+        assert client.delete("/api/settings/search").status_code == 200
+
+        readiness = client.get(
+            "/api/subjects/db/readiness",
+            params=[("mode", "learn"), ("target", "db.mvcc")],
+        )
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
+
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert sess.status_code == 201, sess.text
+        stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": sess.json()["id"], "message": "Teach me MVCC"},
+        )
+        assert stream.status_code == 200, stream.text
+        assert fake.recorded_messages
+        assert "MVCC keeps row versions" in str(fake.recorded_messages[0][0].content)
+        assert calls == []
+
+
+def _tutor_prompt(fake: FakeStudyModel, role: str) -> str:
+    for messages in fake.recorded_messages:
+        first = str(messages[0].content) if messages else ""
+        if f"You are the `{role}`" in first:
+            return first
+    raise AssertionError(f"No recorded {role} prompt found")
+
+
+def test_learn_and_revise_share_teaching_plan_budget_continuation_and_heading_policy(
+    temp_db_paths,
+) -> None:
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Chunk one.\n[[continue]]")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+
+        learn_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert learn_sess.status_code == 201, learn_sess.text
+        learn_stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": learn_sess.json()["id"], "message": "Teach me MVCC"},
+        )
+        assert learn_stream.status_code == 200, learn_stream.text
+        learn_prompt = _tutor_prompt(fake, "learn")
+
+        revise_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "revise",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert revise_sess.status_code == 201, revise_sess.text
+        revise_stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": revise_sess.json()["id"], "message": "Refresher on MVCC"},
+        )
+        assert revise_stream.status_code == 200, revise_stream.text
+        revise_prompt = _tutor_prompt(fake, "revise")
+
+        for prompt in (learn_prompt, revise_prompt):
+            assert "Compact Teaching Plan" in prompt
+            assert "150–250 words" in prompt
+            assert "up to 350 words" in prompt
+            assert "meaningful breakpoint" in prompt.lower()
+            assert "mid-sentence" in prompt.lower()
+            assert "[[continue]]" in prompt
+            assert "**Continue**" in prompt
+            assert "own line" in prompt.lower()
+
+
+def test_teaching_pacing_prompt_reads_shared_response_policy_overrides(
+    temp_db_paths, monkeypatch
+) -> None:
+    from app.policy import DEFAULT_RESPONSE_POLICY
+
+    monkeypatch.setitem(DEFAULT_RESPONSE_POLICY["ordinary_answer"], "min_words", 120)
+    monkeypatch.setitem(DEFAULT_RESPONSE_POLICY["ordinary_answer"], "max_words", 210)
+    monkeypatch.setitem(DEFAULT_RESPONSE_POLICY["worked_example"], "max_words", 420)
+
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Chunk one.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert sess.status_code == 201, sess.text
+        stream = client.post(
+            "/api/chat/stream",
+            json={"session_id": sess.json()["id"], "message": "Teach me MVCC"},
+        )
+        assert stream.status_code == 200, stream.text
+        prompt = _tutor_prompt(fake, "learn")
+        assert "120–210 words" in prompt
+        assert "up to 420 words" in prompt
+
+
+def test_continue_advances_through_normal_turn_path_without_clipping_streamed_reply(
+    temp_db_paths,
+) -> None:
+    long_reply = (
+        " ".join(f"word{i}" for i in range(420))
+        + " This is the complete final sentence at a meaningful breakpoint.\n[[continue]]"
+    )
+    second_reply = "Second chunk continues from the breakpoint without repeating chunk one."
+    app = create_app()
+    fake = FakeStudyModel(reply_text=long_reply)
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert sess.status_code == 201, sess.text
+        sid = sess.json()["id"]
+
+        opener = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "opener": True},
+        )
+        assert opener.status_code == 200, opener.text
+        opener_events = _parse_sse(opener.text)
+        streamed = "".join(
+            d.get("text", "") for name, d in opener_events if name == "token"
+        )
+        assert streamed == long_reply
+        final_turn = next(d for name, d in opener_events if name == "final")["turn"]
+        assert final_turn["content"] == long_reply
+
+        stored = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert len(stored) == 1
+        assert stored[0]["content"] == long_reply
+        assert len(long_reply.split()) > 350
+
+        fake.reply_text = second_reply
+        follow_up = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Continue"},
+        )
+        assert follow_up.status_code == 200, follow_up.text
+        follow_events = _parse_sse(follow_up.text)
+        follow_final = next(d for name, d in follow_events if name == "final")["turn"]
+        assert follow_final["content"] == second_reply
+
+        turns_after = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["role"] for turn in turns_after] == [
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert turns_after[0]["content"] == long_reply
+        assert turns_after[1]["content"] == "Continue"
+        assert turns_after[2]["content"] == second_reply
+
+        # The normal turn path carries the prior assistant chunk and the Continue message.
+        continue_calls = [
+            messages
+            for messages in fake.recorded_messages
+            if messages and "You are the `learn`" in str(messages[0].content)
+            and any(isinstance(m, HumanMessage) and m.content == "Continue" for m in messages)
+        ]
+        assert continue_calls, "Continue should invoke the normal learn turn path"
+        prior_assistant = [
+            m for m in continue_calls[-1] if isinstance(m, AIMessage)
+        ]
+        assert prior_assistant
+        assert prior_assistant[0].content == long_reply

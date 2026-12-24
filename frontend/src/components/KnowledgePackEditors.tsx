@@ -153,7 +153,7 @@ export function OutcomesTextarea({
         setLastEmitted(outcomesToLines(parsed))
         onChange(parsed)
       }}
-      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+      className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
     />
   )
 }
@@ -192,7 +192,7 @@ function LocatorsTextarea({
         setLastEmitted(locatorsToText(parsed))
         onChange(parsed)
       }}
-      className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+      className="mt-0.5 w-full rounded border border-line-strong bg-surface px-2 py-1 font-mono text-[11px] focus:border-primary-focus focus:outline-none"
     />
   )
 }
@@ -230,13 +230,13 @@ export function KnowledgePackClaimsEditor({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-700">
+        <span className="text-xs font-semibold text-ink-secondary">
           Claims ({claims.length})
         </span>
         <button
           type="button"
           onClick={addClaim}
-          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
         >
           <Plus className="h-3 w-3" />
           Add Claim
@@ -249,10 +249,10 @@ export function KnowledgePackClaimsEditor({
         return (
           <div
             key={`${claim.claim_id}-${claimIdx}`}
-            className="space-y-2 rounded-md border border-slate-200 bg-white p-2.5"
+            className="space-y-2 rounded-md border border-line bg-surface p-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[11px] font-semibold text-slate-600">
+              <span className="font-mono text-[11px] font-semibold text-ink-muted">
                 {claim.claim_id}
               </span>
               <div className="flex items-center gap-2">
@@ -260,7 +260,7 @@ export function KnowledgePackClaimsEditor({
                   aria-label={`Claim type for ${claim.claim_id}`}
                   value={currentType}
                   onChange={(e) => updateClaim(claimIdx, { claim_type: e.target.value })}
-                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px]"
+                  className="rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px]"
                 >
                   {!hasKnownType && <option value={currentType}>{currentType}</option>}
                   {CLAIM_TYPE_OPTIONS.map((opt) => (
@@ -273,7 +273,7 @@ export function KnowledgePackClaimsEditor({
                   type="button"
                   aria-label={`Remove claim ${claim.claim_id}`}
                   onClick={() => removeClaim(claimIdx)}
-                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -281,19 +281,19 @@ export function KnowledgePackClaimsEditor({
             </div>
 
             <label className="block text-[11px]">
-              <span className="font-medium text-slate-600">Statement</span>
+              <span className="font-medium text-ink-muted">Statement</span>
               <textarea
                 rows={2}
                 aria-label={`Claim statement for ${claim.claim_id}`}
                 value={claim.statement ?? ''}
                 onChange={(e) => updateClaim(claimIdx, { statement: e.target.value })}
-                className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs focus:border-primary-focus focus:outline-none"
               />
             </label>
 
             <div className="grid gap-2 sm:grid-cols-2">
               <label className="block text-[11px]">
-                <span className="font-medium text-slate-600">
+                <span className="font-medium text-ink-muted">
                   Source IDs (comma-separated)
                 </span>
                 <input
@@ -303,11 +303,11 @@ export function KnowledgePackClaimsEditor({
                   onChange={(e) =>
                     updateClaim(claimIdx, { source_ids: splitCommaList(e.target.value) })
                   }
-                  className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px] focus:border-indigo-500 focus:outline-none"
+                  className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px] focus:border-primary-focus focus:outline-none"
                 />
               </label>
               <label className="block text-[11px]">
-                <span className="font-medium text-slate-600">
+                <span className="font-medium text-ink-muted">
                   Locators (source | section | url | quote)
                 </span>
                 <LocatorsTextarea
@@ -352,13 +352,13 @@ export function KnowledgePackMisconceptionsEditor({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-700">
+        <span className="text-xs font-semibold text-ink-secondary">
           Misconceptions ({misconceptions.length})
         </span>
         <button
           type="button"
           onClick={addMisconception}
-          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          className="inline-flex items-center gap-1 rounded border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
         >
           <Plus className="h-3 w-3" />
           Add Misconception
@@ -367,7 +367,7 @@ export function KnowledgePackMisconceptionsEditor({
       {misconceptions.map((m, mIdx) => (
         <div
           key={`${m.misconception_id ?? mIdx}-${mIdx}`}
-          className="grid gap-2 rounded-md border border-slate-200 bg-white p-2.5 sm:grid-cols-[1fr_1fr_auto]"
+          className="grid gap-2 rounded-md border border-line bg-surface p-2.5 sm:grid-cols-[1fr_1fr_auto]"
         >
           <input
             type="text"
@@ -381,7 +381,7 @@ export function KnowledgePackMisconceptionsEditor({
                 ),
               )
             }
-            className="rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+            className="rounded border border-line-strong px-2 py-1 text-xs focus:border-primary-focus focus:outline-none"
           />
           <input
             type="text"
@@ -395,13 +395,13 @@ export function KnowledgePackMisconceptionsEditor({
                 ),
               )
             }
-            className="rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+            className="rounded border border-line-strong px-2 py-1 text-xs focus:border-primary-focus focus:outline-none"
           />
           <button
             type="button"
             aria-label={`Remove misconception ${mIdx + 1}`}
             onClick={() => onChange(misconceptions.filter((_, i) => i !== mIdx))}
-            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

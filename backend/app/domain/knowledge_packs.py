@@ -140,11 +140,16 @@ def _build_pack_payload(
     pack_json = load_json(rev_row["data_json"], {})
     if not isinstance(pack_json, dict):
         pack_json = {}
+    raw_status = str(pack_row["status"])
+    effective_status = (
+        "stale" if raw_status == "active" and is_pack_expired(rev_row["valid_until"]) else raw_status
+    )
     result: dict[str, Any] = {
         "pack_id": pack_id,
         "subject_id": str(pack_row["subject_id"]),
         "subtopic_id": str(pack_row["subtopic_id"]),
-        "status": str(pack_row["status"]),
+        "status": effective_status,
+        "stale": effective_status == "stale",
         "active_revision": int(pack_row["active_revision"]) if pack_row["active_revision"] is not None else None,
         "latest_revision": int(pack_row["latest_revision"]),
         "revision": int(rev_row["revision"]),
@@ -373,6 +378,7 @@ def validate_pack_draft(
     draft: Any,
     *,
     valid_source_ids: set[str],
+    read_source_ids: set[str] | None = None,
 ) -> list[str]:
     """Validate a Knowledge Pack draft and return human-readable error strings."""
     errors: list[str] = []
@@ -460,6 +466,44 @@ def validate_pack_draft(
                         errors.append(
                             f"[{label}] {cid_label}.locators must cover every cited source_id; missing locator for {missing_loc_srcs}."
                         )
+
+    if read_source_ids is not None:
+        cited: set[str] = set()
+        raw_pack_sources = draft.get("sources")
+        if isinstance(raw_pack_sources, list):
+            for src in raw_pack_sources:
+                if _non_empty_str(src):
+                    cited.add(src.strip())
+                elif isinstance(src, dict):
+                    sid = src.get("source_id") or src.get("id")
+                    if _non_empty_str(sid):
+                        cited.add(str(sid).strip())
+        if isinstance(claims, list):
+            for claim in claims:
+                if not isinstance(claim, dict):
+                    continue
+                for sid in claim.get("source_ids") or []:
+                    if _non_empty_str(sid):
+                        cited.add(sid.strip())
+        raw_misconceptions = draft.get("misconceptions")
+        if isinstance(raw_misconceptions, list):
+            for item in raw_misconceptions:
+                if not isinstance(item, dict):
+                    continue
+                item_sources = item.get("source_ids")
+                if isinstance(item_sources, list):
+                    for sid in item_sources:
+                        if _non_empty_str(sid):
+                            cited.add(sid.strip())
+        unread = sorted(cited - read_source_ids)
+        if unread:
+            errors.append(
+                f"[{label}] Pack cites source(s) that were not actually read: {', '.join(unread)}."
+            )
+        if not (cited & read_source_ids):
+            errors.append(
+                f"[{label}] Pack must cite at least one successfully read source."
+            )
 
     misconceptions = draft.get("misconceptions")
     if misconceptions is not None:

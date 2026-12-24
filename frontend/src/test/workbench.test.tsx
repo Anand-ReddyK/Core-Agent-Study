@@ -28,6 +28,13 @@ describe('Core Study Workbench UI', () => {
     await user.click(screen.getByRole('button', { name: /new subject/i }))
 
     const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('tab', { name: /manual form/i }))
+    expect(within(dialog).getByLabelText(/study frequency/i)).toHaveValue('weekly')
+    expect(within(dialog).getByLabelText(/sessions per week/i)).toHaveValue(3)
+    const sessionMinutes = within(dialog).getByLabelText(/target session/i)
+    expect(sessionMinutes).toHaveValue(30)
+    await user.clear(sessionMinutes)
+    await user.type(sessionMinutes, '45')
     await user.type(within(dialog).getByLabelText(/subject title/i), 'Rust Systems')
     await user.clear(within(dialog).getByLabelText(/subject id/i))
     await user.type(within(dialog).getByLabelText(/subject id/i), 'rust-systems')
@@ -53,6 +60,13 @@ describe('Core Study Workbench UI', () => {
       id: 'rust-systems',
       title: 'Rust Systems',
       goal: { purpose: 'Ship safe systems services' },
+      cadence: {
+        frequency: 'weekly',
+        target_session_minutes: 45,
+        days_between_nudges: 7,
+        sessions_per_week: 3,
+        preferred_days: [],
+      },
       milestones: [expect.objectContaining({ label: 'Production Ready' })],
     })
   })
@@ -123,6 +137,29 @@ describe('Core Study Workbench UI', () => {
     expect(screen.getByRole('button', { name: 'Dijkstra Shortest Path' })).toBeInTheDocument()
   })
 
+  it('renders milestone thresholds and prerequisite chips as separate stacked rows', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+
+    const row = await screen.findByTestId('subtopic-row-algo-dijkstra')
+    const thresholds = within(row).getByTestId('milestone-thresholds-algo-dijkstra')
+    const prereqs = within(row).getByTestId('prerequisite-chips-algo-dijkstra')
+
+    expect(thresholds).toHaveTextContent('Round Ready: 2.5')
+    expect(thresholds).not.toHaveTextContent(/prereq/i)
+    expect(prereqs).toHaveTextContent(/Prereqs:/)
+    expect(prereqs).toHaveTextContent('Breadth-First Search')
+    expect(thresholds.contains(prereqs)).toBe(false)
+    expect(prereqs.contains(thresholds)).toBe(false)
+    expect(thresholds.parentElement).toBe(prereqs.parentElement)
+    expect(thresholds.parentElement?.className).toContain('space-y-1.5')
+    expect(prereqs.className).toContain('flex-wrap')
+    expect(prereqs.className).not.toContain('inline-flex')
+  })
+
   it('views rendered markdown, edits, saves (PUT), and deletes (DELETE) a subtopic note', async () => {
     const server = installMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
@@ -131,6 +168,10 @@ describe('Core Study Workbench UI', () => {
 
     render(<App />)
 
+    expect(
+      await screen.findByRole('tab', { name: 'Agent Notes (1)' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('(1 saved)')).toBeInTheDocument()
     const preview = await screen.findByTestId('note-preview')
     expect(preview).toHaveTextContent('BFS Queue Invariant')
     expect(preview.querySelector('strong')).toHaveTextContent('FIFO')
@@ -140,8 +181,8 @@ describe('Core Study Workbench UI', () => {
     await user.type(editor, '## Updated BFS\n\nUses a queue.')
     expect(screen.getByText('Unsaved')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /save note/i }))
-    expect(await screen.findByText('Note saved.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /save agent note/i }))
+    expect(await screen.findByText('Agent Note saved.')).toBeInTheDocument()
     expect(screen.getByTestId('note-preview')).toHaveTextContent('Updated BFS')
 
     const putCall = server.calls.find(
@@ -151,8 +192,8 @@ describe('Core Study Workbench UI', () => {
       content_markdown: '## Updated BFS\n\nUses a queue.',
     })
 
-    await user.click(screen.getByRole('button', { name: /delete note/i }))
-    expect(await screen.findByText('Note deleted.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /delete agent note/i }))
+    expect(await screen.findByText('Agent Note deleted.')).toBeInTheDocument()
     expect(
       server.calls.some(
         (c) =>
@@ -239,7 +280,7 @@ describe('Core Study Workbench UI', () => {
     ).toBe(true)
   })
 
-  it('invokes /pause, /resume, and /close on session lifecycle controls', async () => {
+  it('keeps active Sessions history read-only and links to the live workspace', async () => {
     const server = installMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
     const user = userEvent.setup()
@@ -250,21 +291,36 @@ describe('Core Study Workbench UI', () => {
     const row = await screen.findByTestId('session-row-sess-algo-1')
     expect(within(row).getByText('active')).toBeInTheDocument()
     expect(within(row).getByTestId('session-duration-sess-algo-1')).toHaveTextContent('2m')
+    expect(within(row).getByRole('button', { name: /open live workspace/i })).toBeInTheDocument()
 
-    await user.click(within(row).getByRole('button', { name: /pause/i }))
-    expect(await within(row).findByText('paused')).toBeInTheDocument()
+    expect(await screen.findByTestId('session-read-only-history')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/chat message/i)).not.toBeInTheDocument()
+    expect(await screen.findByTestId('sessions-live-workspace-link')).toBeInTheDocument()
+
+    await user.click(within(row).getByRole('button', { name: /open live workspace/i }))
+    expect(await screen.findByTestId('live-study-workspace')).toBeInTheDocument()
+    expect(window.location.hash).toBe('#/subjects/algorithms-lab/live/sess-algo-1')
+  })
+
+  it('invokes /pause, /resume, and /close in the live workspace controls', async () => {
+    const server = installMockFetch()
+    server.state.sessions[0].mode = 'study'
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/live/sess-algo-1'
+
+    render(<App />)
+    await screen.findByTestId('live-study-workspace')
+
+    await user.click(await screen.findByRole('button', { name: /^pause$/i }))
     expect(
       server.calls.some((c) => c.method === 'POST' && c.url === '/api/sessions/sess-algo-1/pause'),
     ).toBe(true)
-
-    await user.click(within(row).getByRole('button', { name: /resume/i }))
-    expect(await within(row).findByText('active')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: /^resume$/i }))
     expect(
       server.calls.some((c) => c.method === 'POST' && c.url === '/api/sessions/sess-algo-1/resume'),
     ).toBe(true)
-
-    await user.click(within(row).getByRole('button', { name: /close/i }))
-    expect(await within(row).findByText('closed')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: /end session/i }))
     expect(
       server.calls.some((c) => c.method === 'POST' && c.url === '/api/sessions/sess-algo-1/close'),
     ).toBe(true)

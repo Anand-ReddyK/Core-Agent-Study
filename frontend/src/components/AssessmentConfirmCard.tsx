@@ -109,47 +109,47 @@ export function AssessmentConfirmCard({
   return (
     <div
       data-testid="assessment-confirm-card"
-      className="space-y-3 rounded-xl border border-indigo-300 bg-white p-4 shadow-sm"
+      className="space-y-3 rounded-xl border border-primary-line-strong bg-surface p-4 shadow-sm"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line pb-2.5">
         <div className="flex items-start gap-2">
-          <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+          <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
           <div>
-            <h4 className="text-sm font-semibold text-slate-900">
+            <h4 className="text-sm font-semibold text-ink">
               Confirm Assessment Evidence
             </h4>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-ink-muted">
               <span>{payload.subtopic_title || payload.subtopic_id}</span>{' '}
-              <span className="font-mono text-[11px] text-slate-400">({payload.subtopic_id})</span>
+              <span className="font-mono text-[11px] text-ink-faint">({payload.subtopic_id})</span>
             </p>
           </div>
         </div>
         {isDiagnostic ? (
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 ring-1 ring-slate-300">
+          <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary ring-1 ring-line-strong">
             Non-scoring diagnostic
           </span>
         ) : (
-          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
+          <span className="rounded-full bg-primary-soft px-2.5 py-0.5 text-[11px] font-medium text-primary-strong ring-1 ring-primary-line">
             Review &amp; Override
           </span>
         )}
       </div>
 
       {proposed.rationale && (
-        <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+        <p className="rounded-lg bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
           {proposed.rationale}
         </p>
       )}
 
       {isDiagnostic && (
-        <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+        <p className="rounded-lg border border-line bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
           Non-scoring: diagnostic evidence is logged for baseline tracking and does not affect
           mastery, confidence, or review schedule.
         </p>
       )}
 
       <div className="space-y-1">
-        <span className="block text-xs font-medium text-slate-700">Score (0–4)</span>
+        <span className="block text-xs font-medium text-ink-secondary">Score (0–4)</span>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Assessment score">
           {[0, 1, 2, 3, 4].map((val) => {
             const active = Math.round(score) === val
@@ -163,8 +163,8 @@ export function AssessmentConfirmCard({
                 onClick={() => setScore(val)}
                 className={`min-w-[2.5rem] rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
                   active
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    ? 'border-primary bg-primary-solid text-on-accent'
+                    : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-subtle'
                 }`}
               >
                 {val}
@@ -176,13 +176,13 @@ export function AssessmentConfirmCard({
 
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         <label className="block text-xs">
-          <span className="font-medium text-slate-700">Evidence context</span>
+          <span className="font-medium text-ink-secondary">Evidence context</span>
           <select
             aria-label="Evidence context"
             value={context}
             disabled={busy}
             onChange={(e) => setContext(e.target.value as AssessmentEvidenceContext)}
-            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
           >
             {CONTEXT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -193,13 +193,13 @@ export function AssessmentConfirmCard({
         </label>
 
         <label className="block text-xs">
-          <span className="font-medium text-slate-700">Kind</span>
+          <span className="font-medium text-ink-secondary">Kind</span>
           <select
             aria-label="Kind"
             value={kind}
             disabled={busy}
             onChange={(e) => setKind(e.target.value as AssessmentKind)}
-            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
           >
             {KIND_OPTIONS.map((opt) => (
               <option key={opt} value={opt}>
@@ -210,13 +210,13 @@ export function AssessmentConfirmCard({
         </label>
 
         <label className="block text-xs">
-          <span className="font-medium text-slate-700">Independence</span>
+          <span className="font-medium text-ink-secondary">Independence</span>
           <select
             aria-label="Independence"
             value={independence}
             disabled={busy}
             onChange={(e) => setIndependence(e.target.value as AssessmentIndependence)}
-            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
           >
             {INDEPENDENCE_OPTIONS.map((opt) => (
               <option
@@ -229,14 +229,14 @@ export function AssessmentConfirmCard({
             ))}
           </select>
           {hints > 0 && (
-            <span className="mt-0.5 block text-[10px] text-amber-700">
+            <span className="mt-0.5 block text-[10px] text-warning-text-strong">
               Hints &gt; 0 require hinted or assisted independence.
             </span>
           )}
         </label>
 
         <label className="block text-xs">
-          <span className="font-medium text-slate-700">Hints used</span>
+          <span className="font-medium text-ink-secondary">Hints used</span>
           <input
             type="number"
             min={0}
@@ -244,18 +244,18 @@ export function AssessmentConfirmCard({
             value={hints}
             disabled={busy}
             onChange={(e) => handleHintsChange(e.target.value)}
-            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
           />
         </label>
 
         <label className="block text-xs">
-          <span className="font-medium text-slate-700">Follow-up</span>
+          <span className="font-medium text-ink-secondary">Follow-up</span>
           <select
             aria-label="Follow-up"
             value={followUp}
             disabled={busy}
             onChange={(e) => setFollowUp(e.target.value as AssessmentFollowUp)}
-            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+            className="mt-1 w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
           >
             {FOLLOW_UP_OPTIONS.map((opt) => (
               <option key={opt} value={opt}>
@@ -265,37 +265,37 @@ export function AssessmentConfirmCard({
           </select>
         </label>
 
-        <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-slate-700">
+        <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-ink-secondary">
           <input
             type="checkbox"
             aria-label="Unseen scenario"
             checked={unseenScenario}
             disabled={busy}
             onChange={(e) => setUnseenScenario(e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            className="h-3.5 w-3.5 rounded border-line-strong text-primary focus:ring-primary-focus"
           />
           <span>Unseen scenario</span>
         </label>
       </div>
 
       <label className="block text-xs">
-        <span className="font-medium text-slate-700">Answer summary</span>
+        <span className="font-medium text-ink-secondary">Answer summary</span>
         <textarea
           aria-label="Answer summary"
           rows={2}
           value={answerSummary}
           disabled={busy}
           onChange={(e) => setAnswerSummary(e.target.value)}
-          className="mt-1 w-full resize-none rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+          className="mt-1 w-full resize-none rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs focus:border-primary-focus focus:outline-none"
         />
       </label>
 
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-2.5">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-2.5">
         <button
           type="button"
           disabled={busy}
           onClick={() => onResume({ action: 'skip' })}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
         >
           <SkipForward className="h-3.5 w-3.5" />
           Skip
@@ -304,7 +304,7 @@ export function AssessmentConfirmCard({
           type="button"
           disabled={busy || hasInvalidIndependence}
           onClick={handleConfirm}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
         >
           <CheckCircle2 className="h-3.5 w-3.5" />
           Confirm &amp; Record

@@ -1,17 +1,28 @@
-export type WorkspaceTab = 'curriculum' | 'notes' | 'flashcards' | 'glossary' | 'lessons' | 'sessions'
+export type WorkspaceTab =
+  | 'curriculum'
+  | 'notes'
+  | 'flashcards'
+  | 'glossary'
+  | 'anchors'
+  | 'lessons'
+  | 'artifacts'
+  | 'sessions'
 
 export type AppRoute =
   | { view: 'home' }
   | { view: 'flashcards' }
   | { view: 'artifact'; artifactId: string }
   | { view: 'subject'; subjectId: string; tab: WorkspaceTab; subtopicId?: string }
+  | { view: 'live'; subjectId: string; sessionId?: string }
 
 const VALID_TABS = new Set<WorkspaceTab>([
   'curriculum',
   'notes',
   'flashcards',
   'glossary',
+  'anchors',
   'lessons',
+  'artifacts',
   'sessions',
 ])
 
@@ -39,7 +50,13 @@ export function parseHash(hash: string): AppRoute {
     return { view: 'artifact', artifactId: segments[1] }
   }
   if (segments[0] === 'subjects' && segments[1]) {
-    const tabCandidate = (segments[2] || 'curriculum') as WorkspaceTab
+    if (segments[2] === 'live') {
+      const params = new URLSearchParams(queryPart || '')
+      const sessionId = segments[3] || params.get('session') || undefined
+      return { view: 'live', subjectId: segments[1], sessionId }
+    }
+    const rawTab = segments[2] || 'curriculum'
+    const tabCandidate = (rawTab === 'teaching-anchors' ? 'anchors' : rawTab) as WorkspaceTab
     const tab: WorkspaceTab = VALID_TABS.has(tabCandidate) ? tabCandidate : 'curriculum'
     const params = new URLSearchParams(queryPart || '')
     const subtopicId = params.get('subtopic') || undefined
@@ -48,13 +65,29 @@ export function parseHash(hash: string): AppRoute {
   return { view: 'home' }
 }
 
-export function parseSettingsHash(hash: string): 'providers' | 'search' | null {
+export type SettingsTab =
+  | 'providers'
+  | 'search'
+  | 'side-questions'
+  | 'appearance'
+  | 'policy'
+
+export function parseSettingsHash(hash: string): SettingsTab | null {
   const raw = hash.replace(/^#/, '') || '/'
   const [pathPart] = raw.split('?')
   const clean = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
   const segments = clean.split('/').filter(Boolean).map(safeDecode)
   if (segments[0] === 'settings') {
-    return segments[1] === 'search' ? 'search' : 'providers'
+    const tab = segments[1]
+    if (
+      tab === 'search' ||
+      tab === 'side-questions' ||
+      tab === 'appearance' ||
+      tab === 'policy'
+    ) {
+      return tab
+    }
+    return 'providers'
   }
   return null
 }
@@ -64,6 +97,10 @@ export function buildHash(route: AppRoute): string {
   if (route.view === 'flashcards') return '#/flashcards'
   if (route.view === 'artifact') {
     return `#/artifacts/${encodeURIComponent(route.artifactId)}`
+  }
+  if (route.view === 'live') {
+    const base = `#/subjects/${encodeURIComponent(route.subjectId)}/live`
+    return route.sessionId ? `${base}/${encodeURIComponent(route.sessionId)}` : base
   }
   const base = `#/subjects/${encodeURIComponent(route.subjectId)}/${route.tab}`
   if (route.subtopicId) {

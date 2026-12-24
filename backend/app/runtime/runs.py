@@ -1,3 +1,4 @@
+
 """In-process background SessionRun registry with replayable SSE fan-out."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import uuid
 
 from app.db import connect_db, utc_now_iso
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import transition_session_status
 from app.runtime.streaming import format_sse
 
 
@@ -31,43 +33,6 @@ def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
     except json.JSONDecodeError:
         return event_name, None
     return event_name, parsed if isinstance(parsed, dict) else None
-
-
-def _update_session_status(
-    db_path: Path,
-    session_id: str,
-    target_status: str,
-    *,
-    only_from: set[str] | None = None,
-    close: bool = False,
-) -> str | None:
-    now_iso = utc_now_iso()
-    with closing(connect_db(db_path)) as con:
-        with con:
-            row = con.execute(
-                "SELECT status FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                return None
-            current = str(row["status"])
-            if only_from is not None and current not in only_from:
-                return current
-            if close:
-                con.execute(
-                    """
-                    UPDATE sessions
-                    SET status = ?, ended_at = COALESCE(ended_at, ?), closed_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (target_status, now_iso, now_iso, now_iso, session_id),
-                )
-            else:
-                con.execute(
-                    "UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?",
-                    (target_status, now_iso, session_id),
-                )
-            return target_status
 
 
 def _get_session_status(db_path: Path, session_id: str) -> str:
@@ -99,6 +64,7 @@ class SessionRun:
     subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set)
     task: asyncio.Task[None] | None = None
     turn_done: bool = False
+    stop_requested: bool = False
     _closed: bool = False
 
     def record_stage(self, payload: dict[str, Any]) -> None:
@@ -149,6 +115,8 @@ class SessionRunRegistry:
 
     def __init__(self) -> None:
         self._runs: dict[str, SessionRun] = {}
+        # Runs whose turn finished but whose verification is still settling.
+        self._background_runs: dict[str, list[SessionRun]] = {}
 
     def get_active_run(self, session_id: str) -> SessionRun | None:
         run = self._runs.get(session_id)
@@ -157,8 +125,53 @@ class SessionRunRegistry:
         return run
 
     def get_active_run_info(self, session_id: str) -> dict[str, Any] | None:
-        run = self.get_active_run(session_id)
+        run = self.get_live_run(session_id)
         return run.to_info() if run is not None else None
+
+    def get_live_run(self, session_id: str) -> SessionRun | None:
+        run = self._runs.get(session_id)
+        if run is not None and run.status == "running":
+            return run
+        for background in reversed(self._background_runs.get(session_id, [])):
+            if background.status == "running":
+                return background
+        return None
+
+    def reserve_run(
+        self,
+        *,
+        session_id: str,
+        thread_id: str,
+        mode: str,
+        provider_id: str | None,
+        model_id: str | None,
+    ) -> SessionRun:
+        if self.get_active_run(session_id) is not None:
+            raise ApiProblem(
+                409,
+                "RUN_ALREADY_ACTIVE",
+                f"Session '{session_id}' already has an active run in progress.",
+            )
+        existing = self._runs.get(session_id)
+        if existing is not None and existing.status == "running":
+            # Preserve the prior completed-turn verification run for reconnect/tail
+            # without allowing a new run to overwrite it.
+            self._background_runs.setdefault(session_id, []).append(existing)
+        run = SessionRun(
+            run_id=f"run-{uuid.uuid4().hex[:12]}",
+            session_id=session_id,
+            thread_id=thread_id,
+            mode=mode,
+            provider_id=provider_id,
+            model_id=model_id,
+            started_at=utc_now_iso(),
+        )
+        self._runs[session_id] = run
+        return run
+
+    def release_run(self, run: SessionRun) -> None:
+        if self._runs.get(run.session_id) is run and run.task is None:
+            self._runs.pop(run.session_id, None)
 
     async def start_run(
         self,
@@ -171,32 +184,41 @@ class SessionRunRegistry:
         model_id: str | None,
         stream_factory: Callable[[], AsyncIterator[str]],
     ) -> SessionRun:
-        existing = self.get_active_run(session_id)
-        if existing is not None:
-            raise ApiProblem(
-                409,
-                "RUN_ALREADY_ACTIVE",
-                f"Session '{session_id}' already has an active run in progress.",
-            )
-
-        run = SessionRun(
-            run_id=f"run-{uuid.uuid4().hex[:12]}",
+        run = self.reserve_run(
             session_id=session_id,
             thread_id=thread_id,
             mode=mode,
             provider_id=provider_id,
             model_id=model_id,
-            started_at=utc_now_iso(),
         )
-        self._runs[session_id] = run
+        return await self.launch_run(
+            run,
+            db_path=db_path,
+            stream_factory=stream_factory,
+        )
 
-        await asyncio.to_thread(
-            _update_session_status,
-            db_path,
-            session_id,
-            "active",
-            only_from={"paused"},
-        )
+    async def launch_run(
+        self,
+        run: SessionRun,
+        *,
+        db_path: Path,
+        stream_factory: Callable[[], AsyncIterator[str]],
+    ) -> SessionRun:
+        session_id = run.session_id
+        thread_id = run.thread_id
+        mode = run.mode
+
+        try:
+            await asyncio.to_thread(
+                transition_session_status,
+                db_path,
+                session_id,
+                target_status="active",
+                allowed_from={"paused"},
+            )
+        except Exception:
+            self.release_run(run)
+            raise
 
         async def _execute() -> None:
             saw_error = False
@@ -208,6 +230,17 @@ class SessionRunRegistry:
                     event_name, payload = _parse_sse_frame(frame)
                     if event_name == "stage" and payload is not None:
                         run.record_stage(payload)
+                    elif event_name == "verification" and payload is not None:
+                        for stage in run.stages:
+                            if stage.get("stage") == "verification":
+                                stage["status"] = (
+                                    "error"
+                                    if payload.get("status") == "unavailable"
+                                    else "done"
+                                )
+                                stage["detail"] = str(
+                                    payload.get("note") or payload.get("error_code") or ""
+                                ) or None
                     elif event_name == "error":
                         saw_error = True
                     elif event_name == "interrupt":
@@ -268,30 +301,38 @@ class SessionRunRegistry:
             finally:
                 run.finished_at = utc_now_iso()
                 try:
-                    if self._runs.get(session_id) is not run:
-                        return
-                    if cancelled or run.status in {"cancelled", "failed", "interrupted"}:
-                        await asyncio.shield(
-                            asyncio.to_thread(
-                                _update_session_status,
-                                db_path,
-                                session_id,
-                                "paused",
-                                only_from={"active", "paused"},
+                    current = self._runs.get(session_id) is run
+                    if not run.stop_requested and (current or not run.turn_done):
+                        if cancelled or run.status in {"cancelled", "failed", "interrupted"}:
+                            await asyncio.shield(
+                                asyncio.to_thread(
+                                    transition_session_status,
+                                    db_path,
+                                    session_id,
+                                    target_status="paused",
+                                    allowed_from={"active", "paused"},
+                                )
                             )
-                        )
-                    elif run.status == "completed" and mode == "research":
-                        await asyncio.shield(
-                            asyncio.to_thread(
-                                _update_session_status,
-                                db_path,
-                                session_id,
-                                "closed",
-                                only_from={"active", "paused"},
-                                close=True,
+                        elif run.status == "completed" and mode == "research":
+                            await asyncio.shield(
+                                asyncio.to_thread(
+                                    transition_session_status,
+                                    db_path,
+                                    session_id,
+                                    target_status="closed",
+                                    allowed_from={"active", "paused"},
+                                    close=True,
+                                )
                             )
-                        )
                 finally:
+                    background = self._background_runs.get(session_id, [])
+                    if run in background:
+                        background.remove(run)
+                        if not background:
+                            self._background_runs.pop(session_id, None)
+                    if self._runs.get(session_id) is run and run.status != "running":
+                        # Keep completed newest run visible for tail replay until replaced.
+                        pass
                     run.finish_subscribers()
 
         run.task = asyncio.create_task(_execute(), name=f"session-run-{session_id}")
@@ -325,14 +366,29 @@ class SessionRunRegistry:
         timeout: float = 5.0,
     ) -> dict[str, Any]:
         run = self.get_active_run(session_id)
-        if run is None or run.task is None or run.task.done():
+        if run is not None and (run.task is None or run.task.done()):
+            run = None
+        if run is None:
+            # A turn may be complete while late verification is still settling.
+            pending = self._runs.get(session_id)
+            if pending is not None and pending.status == "running" and pending.turn_done:
+                pending.stop_requested = True
+                return {
+                    "session_id": session_id,
+                    "stopped": True,
+                    "session_status": await asyncio.to_thread(
+                        _get_session_status, db_path, session_id
+                    ),
+                    "run_status": pending.status,
+                }
             return {
                 "session_id": session_id,
                 "stopped": False,
                 "session_status": await asyncio.to_thread(_get_session_status, db_path, session_id),
-                "run_status": run.status if run is not None else None,
+                "run_status": pending.status if pending is not None else None,
             }
 
+        run.stop_requested = True
         run.task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(run.task), timeout=timeout)
@@ -346,10 +402,24 @@ class SessionRunRegistry:
             "run_status": run.status,
         }
 
+    async def wait_for_pending_runs(self, session_id: str, *, timeout: float = 5.0) -> None:
+        runs = [
+            run
+            for run in [*self._background_runs.get(session_id, []), self._runs.get(session_id)]
+            if run is not None and run.task is not None and not run.task.done()
+        ]
+        if not runs:
+            return
+        await asyncio.wait(runs, timeout=timeout)
+
     async def shutdown(self, *, timeout: float = 5.0) -> None:
+        runs = [
+            *self._runs.values(),
+            *(run for background in self._background_runs.values() for run in background),
+        ]
         tasks = [
             run.task
-            for run in self._runs.values()
+            for run in runs
             if run.task is not None and not run.task.done()
         ]
         for task in tasks:

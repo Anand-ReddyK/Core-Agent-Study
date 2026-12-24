@@ -1,6 +1,6 @@
 # Local Web Workbench over Static CLI Harness
 
-We are moving from an external coding-agent CLI harness delivering static HTML/`data.js` files (`PRODUCT.md`, `AGENTS.md`) to a local-first web workbench (`FastAPI` + `LangGraph` backend, `React` + `TypeScript` + `Vite` frontend, `SQLite` persistence). External IDE harnesses dragged large generic system prompts onto every session, forced brittle CLI workarounds (`preflight` gates, `verify_lesson.py` disk checks, double JSON exports), and prevented direct UI controls or in-loop checkpoints.
+We moved from an external coding-agent CLI harness delivering static HTML/`data.js` files (historical `PRODUCT.md` and `AGENTS.md`, now under `archive/legacy/`) to a local-first web workbench (`FastAPI` + `LangGraph` backend, `React` + `TypeScript` + `Vite` frontend, `SQLite` persistence). External IDE harnesses dragged large generic system prompts onto every session, forced brittle CLI workarounds (`preflight` gates, `verify_lesson.py` disk checks, double JSON exports), and prevented direct UI controls or in-loop checkpoints.
 
 ## Considered Options
 
@@ -9,5 +9,5 @@ We are moving from an external coding-agent CLI harness delivering static HTML/`
 
 ## Consequences
 
-- `backend/` and `frontend/` live in the same monorepo while canonical root data (`state/study.db`, `curriculum.json`, `resources.json`, `knowledge_packs/`, `notes/`) and legacy `scripts/` remain intact until web parity is verified.
+- `backend/` and `frontend/` live in the same monorepo. After core web migration, the complete legacy harness moved to cold storage under `archive/legacy/`; ADR-0005 records that boundary and the historical material not migrated into the web store.
 - LLM and Web Search API keys are configured in-app and stored locally in git-ignored SQLite settings rather than relying on an IDE harness subscription.

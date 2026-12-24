@@ -1134,3 +1134,164 @@ def test_preview_provider_models_without_db_mutation_and_saved_key_fallback(
         assert fb.status_code == 200
         assert [m["model_id"] for m in fb.json()["models"]] == ["preview-model-a"]
         assert seen_auth[-1] == "Bearer sk-saved-preview-8888"
+
+
+def test_build_chat_model_scopes_provider_affinity_headers() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    # Command Code requires CommandCode-Session-Id on its /provider/v1 routes for both compat kinds.
+    cc_openai = build_chat_model(
+        _make_provider(
+            id="command-code-oai",
+            kind="openai_compatible",
+            base_url="https://api.commandcode.ai/provider/v1",
+            api_key="sk-cc-openai-1234",
+        ),
+        "gpt-4o",
+        session_id="sess-stable-1",
+    )
+    assert isinstance(cc_openai, ChatOpenAI)
+    assert cc_openai.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
+
+    # Background compaction requests preserve the main conversation's affinity identity.
+    cc_compaction = build_chat_model(
+        _make_provider(
+            id="command-code-oai",
+            kind="openai_compatible",
+            base_url="https://api.commandcode.ai/provider/v1",
+            api_key="sk-cc-openai-1234",
+        ),
+        "gpt-4o",
+        session_id="sess-stable-1:compaction",
+    )
+    assert isinstance(cc_compaction, ChatOpenAI)
+    assert cc_compaction.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
+
+    for suffix in (":verification", ":title", ":summary", ":visualize"):
+        background = build_chat_model(
+            _make_provider(
+                id="command-code-oai",
+                kind="openai_compatible",
+                base_url="https://api.commandcode.ai/provider/v1",
+                api_key="sk-cc-openai-1234",
+            ),
+            "gpt-4o",
+            session_id=f"sess-stable-1{suffix}",
+        )
+        assert isinstance(background, ChatOpenAI)
+        assert background.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
+
+    cc_anthropic = build_chat_model(
+        _make_provider(
+            id="command-code-ant",
+            kind="anthropic_compatible",
+            base_url="https://api.commandcode.ai/provider/v1",
+            api_key="sk-cc-ant-1234",
+        ),
+        "claude-sonnet-4-20250514",
+        session_id="sess-stable-1",
+    )
+    assert isinstance(cc_anthropic, ChatAnthropic)
+    assert cc_anthropic.default_headers["CommandCode-Session-Id"] == "sess-stable-1"
+
+    # Existing case-insensitive user header is replaced with the stable session id, not duplicated.
+    cc_override = build_chat_model(
+        _make_provider(
+            id="command-code-oai",
+            kind="openai_compatible",
+            base_url="https://api.commandcode.ai/provider/v1",
+            api_key="sk-cc-openai-1234",
+            extra_headers={"commandcode-session-id": "stale", "X-Custom": "ok"},
+        ),
+        "gpt-4o",
+        session_id="sess-stable-2",
+    )
+    assert isinstance(cc_override, ChatOpenAI)
+    assert cc_override.default_headers == {
+        "X-Custom": "ok",
+        "CommandCode-Session-Id": "sess-stable-2",
+    }
+
+    # xAI direct Grok routes use documented x-grok-conv-id affinity.
+    xai = build_chat_model(
+        _make_provider(
+            id="xai",
+            kind="openai_compatible",
+            base_url="https://api.x.ai/v1",
+            api_key="xai-key-1234",
+        ),
+        "grok-4",
+        session_id="sess-grok-9",
+    )
+    assert isinstance(xai, ChatOpenAI)
+    assert xai.default_headers == {"x-grok-conv-id": "sess-grok-9"}
+
+    # Those affinity identifiers are never forwarded to unrelated providers.
+    for provider, model_id in (
+        (
+            _make_provider(
+                id="groq",
+                kind="openai_compatible",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="sk-groq-1234",
+            ),
+            "llama-3.3-70b-versatile",
+        ),
+        (
+            _make_provider(
+                id="openrouter",
+                kind="openai_compatible",
+                base_url="https://openrouter.ai/api/v1",
+                api_key="sk-or-1234",
+            ),
+            "x-ai/grok-4",
+        ),
+        (
+            _make_provider(
+                id="generic",
+                kind="openai_compatible",
+                base_url="https://gateway.example.test/v1",
+                api_key="sk-generic-1234",
+            ),
+            "gpt-4o",
+        ),
+        (
+            _make_provider(id="openai", kind="openai", api_key="sk-oai-1234"),
+            "gpt-4o",
+        ),
+        (
+            _make_provider(id="anthropic", kind="anthropic", api_key="sk-ant-1234"),
+            "claude-sonnet-4-20250514",
+        ),
+        (
+            _make_provider(id="google", kind="google", api_key="AIzaKey1234"),
+            "gemini-2.5-flash",
+        ),
+    ):
+        built = build_chat_model(provider, model_id, session_id="sess-should-not-leak")
+        headers = getattr(built, "default_headers", None) or getattr(built, "additional_headers", {}) or {}
+        assert not any(
+            key.lower() in {
+                "commandcode-session-id",
+                "x-grok-conv-id",
+                "x-opencode-session",
+            }
+            for key in headers
+        ), f"unexpected affinity header for provider {provider.id}: {headers}"
+
+
+def test_build_chat_model_preserves_opencode_session_header_behavior() -> None:
+    from app.runtime.model_factory import build_chat_model
+
+    built = build_chat_model(
+        _make_provider(
+            id="opencode-zen",
+            kind="openai_compatible",
+            base_url="https://opencode.ai/zen/v1",
+            api_key="sk-opencode-1234",
+        ),
+        "claude-sonnet-4",
+        session_id="sess-side-1",
+    )
+    assert isinstance(built, ChatOpenAI)
+    assert built.default_headers == {"x-opencode-session": "sess-side-1"}

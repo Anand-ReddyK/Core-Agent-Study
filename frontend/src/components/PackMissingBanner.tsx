@@ -33,13 +33,13 @@ export function PackMissingBanner({
     <div
       role="alert"
       data-testid={testId}
-      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
+      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-xs text-warning-text-darkest"
     >
       <div className="flex items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
         <div className="space-y-1">
-          <p className="font-semibold text-amber-950">{title}</p>
-          <p className="text-amber-900">
+          <p className="font-semibold text-warning-text-darkest">{title}</p>
+          <p className="text-warning-text-darker">
             Topic <strong>{readiness.topic_title || readiness.topic_id}</strong> is missing
             active Knowledge Packs for:{' '}
             {missingNames.join(', ') || readiness.subtopic_id}.
@@ -58,7 +58,7 @@ export function PackMissingBanner({
               })
               onDismiss()
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover"
           >
             <Sparkles className="h-3.5 w-3.5" />
             Research Topic Batch
@@ -67,7 +67,7 @@ export function PackMissingBanner({
         <button
           type="button"
           onClick={onDismiss}
-          className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          className="rounded-md border border-warning-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-warning-text-darker hover:bg-warning-soft-hover"
         >
           Dismiss
         </button>

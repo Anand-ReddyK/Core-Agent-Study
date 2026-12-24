@@ -20,7 +20,6 @@ def _parse_allowed_doc_roots(raw: str | None, data_dir: Path) -> tuple[Path, ...
         return tuple(roots)
     return (
         (REPO_ROOT / "docs").resolve(),
-        (REPO_ROOT / "knowledge_packs").resolve(),
         (data_dir / "uploads").resolve(),
     )
 

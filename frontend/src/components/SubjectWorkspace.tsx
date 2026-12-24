@@ -6,13 +6,19 @@ import {
   BookOpen,
   BookText,
   Clock,
+  FileCode2,
   FileText,
   Layers,
   Settings,
+  Sparkles,
   Target,
 } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
-import type { ResearchBatchContext } from '../api/runtimeTypes'
+import type {
+  DiagnosticsSettings,
+  DiagnosticsSettingsUpdate,
+  ResearchBatchContext,
+} from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -24,13 +30,17 @@ import type {
 } from '../api/types'
 import { isEmptySession, urgencyBadgeClass } from '../lib/format'
 import { navigate, type WorkspaceTab } from '../lib/router'
+import { findResumableLearnSession } from '../features/live_study/sessionSelection'
+import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
-import { SubjectSettingsDrawer } from './SubjectSettingsDrawer'
+import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
+import { SubjectEditModal } from '../features/subjects/SubjectEditModal'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {
@@ -45,6 +55,10 @@ interface SubjectWorkspaceProps {
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
+  diagnostics?: DiagnosticsSettings
+  onDiagnosticsUpdate?: (
+    patch: DiagnosticsSettingsUpdate,
+  ) => Promise<DiagnosticsSettings> | void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshWorkspace: () => Promise<void>
@@ -64,6 +78,8 @@ export function SubjectWorkspace({
   sessions,
   loading,
   providersVersion,
+  diagnostics,
+  onDiagnosticsUpdate,
   onOpenSettings,
   onSessionUpdated,
   onRefreshWorkspace,
@@ -71,6 +87,7 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
   const [researchContextBySession, setResearchContextBySession] = useState<
@@ -101,14 +118,18 @@ export function SubjectWorkspace({
   const handleStartLearn = async (subtopicId: string) => {
     setWorkspaceError(null)
     try {
+      const existing = findResumableLearnSession(sessions, subject.id, [subtopicId])
+      if (existing) {
+        navigate({ view: 'live', subjectId: subject.id, sessionId: existing.id })
+        return
+      }
       const created = await api.sessions.create({
         subject_id: subject.id,
         mode: 'learn',
         targets: [subtopicId],
       })
-      setFocusSessionId(created.id)
       await onRefreshWorkspace()
-      navigate({ view: 'subject', subjectId: subject.id, tab: 'sessions' })
+      navigate({ view: 'live', subjectId: subject.id, sessionId: created.id })
     } catch (err) {
       setWorkspaceError(getErrorMessage(err))
     }
@@ -124,14 +145,14 @@ export function SubjectWorkspace({
         />
       )}
       {/* Subject Header */}
-      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs sm:px-5">
+      <section className="rounded-xl border border-line bg-surface px-4 py-3.5 shadow-xs sm:px-5">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+              <h1 className="text-xl font-semibold tracking-tight text-ink">
                 {subject.title}
               </h1>
-              <span className="font-mono text-xs text-slate-400">{subject.id}</span>
+              <span className="font-mono text-xs text-ink-faint">{subject.id}</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${urgencyBadgeClass(
                   subject.goal.urgency,
@@ -141,17 +162,17 @@ export function SubjectWorkspace({
               </span>
             </div>
             {subject.description && (
-              <p className="text-sm text-slate-600">{subject.description}</p>
+              <p className="text-sm text-ink-muted">{subject.description}</p>
             )}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-ink-subtle">
               {subject.goal.purpose && (
                 <span className="inline-flex items-center gap-1">
-                  <Target className="h-3.5 w-3.5 text-slate-400" />
+                  <Target className="h-3.5 w-3.5 text-ink-faint" />
                   {subject.goal.purpose}
                 </span>
               )}
               <span className="inline-flex items-center gap-1">
-                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                <Clock className="h-3.5 w-3.5 text-ink-faint" />
                 {subject.cadence.frequency} · {subject.cadence.target_session_minutes} min
               </span>
               {subject.milestones.length > 0 && (
@@ -160,7 +181,7 @@ export function SubjectWorkspace({
                   {subject.milestones.map((m) => (
                     <span
                       key={m.id}
-                      className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700"
+                      className="rounded bg-surface-muted px-1.5 py-0.5 text-ink-secondary"
                     >
                       {m.label}
                     </span>
@@ -170,14 +191,24 @@ export function SubjectWorkspace({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Settings className="h-4 w-4 text-slate-500" />
-            Subject Settings
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
+            >
+              <Sparkles className="h-4 w-4 text-primary" />
+              Edit with AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
+            >
+              <Settings className="h-4 w-4 text-ink-subtle" />
+              Subject Settings
+            </button>
+          </div>
         </div>
       </section>
 
@@ -187,13 +218,15 @@ export function SubjectWorkspace({
         onValueChange={(v) => handleTabChange(v as WorkspaceTab)}
         className="min-w-0 space-y-3"
       >
-        <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-slate-200 pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Tabs.List className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto border-b border-line pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
-            { value: 'notes', label: `Notes (${notes.length})`, icon: FileText },
+            { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'anchors', label: 'Teaching Anchors', icon: BookMarked },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
+            { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
             { value: 'sessions', label: `Sessions (${sessions.filter((s) => !isEmptySession(s)).length})`, icon: Activity },
           ].map((item) => {
             const Icon = item.icon
@@ -201,7 +234,7 @@ export function SubjectWorkspace({
               <Tabs.Tab
                 key={item.value}
                 value={item.value}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2 text-xs font-medium text-slate-500 transition hover:text-slate-800 data-[active]:border-indigo-600 data-[active]:text-indigo-700 sm:gap-1.5 sm:px-3 sm:text-sm"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2 text-xs font-medium text-ink-subtle transition hover:text-ink-soft data-[active]:border-primary data-[active]:text-primary-strong sm:gap-1.5 sm:px-3 sm:text-sm"
               >
                 <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 {item.label}
@@ -267,12 +300,23 @@ export function SubjectWorkspace({
           />
         </Tabs.Panel>
 
+        <Tabs.Panel value="anchors">
+          <TeachingAnchorsTab
+            subject={subject}
+            curriculum={curriculum}
+            initialSubtopicId={tab === 'anchors' ? initialSubtopicId : undefined}
+          />
+        </Tabs.Panel>
+
         <Tabs.Panel value="lessons">
           <LessonPageTab
             subject={subject}
-            curriculum={curriculum}
             initialSubtopicId={tab === 'lessons' ? initialSubtopicId : undefined}
           />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="artifacts">
+          <ArtifactsTab subject={subject} />
         </Tabs.Panel>
 
         <Tabs.Panel value="sessions">
@@ -280,6 +324,8 @@ export function SubjectWorkspace({
             subject={subject}
             sessions={sessions}
             providersVersion={providersVersion}
+            diagnostics={diagnostics}
+            onDiagnosticsUpdate={onDiagnosticsUpdate}
             focusSessionId={focusSessionId}
             researchContextBySession={researchContextBySession}
             onOpenSettings={onOpenSettings}
@@ -299,6 +345,18 @@ export function SubjectWorkspace({
         )}
         onUpdated={onSubjectUpdated}
         onDeleted={onSubjectDeleted}
+      />
+
+      <SubjectEditModal
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        subject={subject}
+        onApplied={(updated) => {
+          onSubjectUpdated(updated)
+          setEditOpen(false)
+          void onRefreshWorkspace()
+        }}
+        onOpenSettings={onOpenSettings}
       />
     </div>
   )

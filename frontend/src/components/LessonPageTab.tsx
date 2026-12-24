@@ -1,18 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BookOpen } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { ApiError, api, getErrorMessage } from '../api/client'
 import type {
-  CurriculumTreeResponse,
+  LessonPageListItem,
   LessonPageResponse,
   SubjectResponse,
 } from '../api/types'
-import { LessonPageActions } from './LessonPageActions'
 import { LessonPageViewer } from './LessonPageViewer'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface LessonPageTabProps {
   subject: SubjectResponse
-  curriculum: CurriculumTreeResponse | null
   initialSubtopicId?: string
 }
 
@@ -35,46 +33,66 @@ function triggerHtmlDownload(filename: string, html: string): void {
 
 export function LessonPageTab({
   subject,
-  curriculum,
   initialSubtopicId,
 }: LessonPageTabProps) {
-  const subtopics = useMemo(
-    () => (curriculum?.topics ?? []).flatMap((t) => t.subtopics),
-    [curriculum],
-  )
-  const [selectedSubId, setSelectedSubId] = useState<string | null>(
-    initialSubtopicId ?? subtopics[0]?.id ?? null,
+  const [lessons, setLessons] = useState<LessonPageListItem[]>([])
+  const [selection, setSelection] = useState<string | null>(
+    initialSubtopicId ?? null,
   )
   const [page, setPage] = useState<LessonPageResponse | null>(null)
+  const [listLoading, setListLoading] = useState(true)
+  const [listError, setListError] = useState<string | null>(null)
+  const [listAttempt, setListAttempt] = useState(0)
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
 
+  const selectedSubId = lessons.some(
+    (lesson) => lesson.subtopic_id === selection,
+  )
+    ? selection
+    : lessons[0]?.subtopic_id ?? null
+  const selectedSubIdRef = useRef(selectedSubId)
+  selectedSubIdRef.current = selectedSubId
+
   useEffect(() => {
-    if (initialSubtopicId) {
-      setSelectedSubId(initialSubtopicId)
-    }
+    if (initialSubtopicId) setSelection(initialSubtopicId)
   }, [initialSubtopicId])
 
   useEffect(() => {
-    if (subtopics.length === 0) {
-      setSelectedSubId(null)
-    } else if (!selectedSubId || !subtopics.some((s) => s.id === selectedSubId)) {
-      setSelectedSubId(subtopics[0].id)
-    }
-  }, [subtopics, selectedSubId])
+    const controller = new AbortController()
+    setListLoading(true)
+    setListError(null)
+    api.lessons
+      .list(subject.id, controller.signal)
+      .then((items) => {
+        if (controller.signal.aborted) return
+        setLessons(items)
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        setLessons([])
+        setPage(null)
+        setListError(getErrorMessage(err))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setListLoading(false)
+      })
+    return () => controller.abort()
+  }, [subject.id, listAttempt])
 
   useEffect(() => {
-    if (!selectedSubId) {
-      setPage(null)
+    setPage(null)
+    setError(null)
+    setStatusMsg(null)
+    if (!selectedSubId || listLoading || listError) {
+      setLoading(false)
       return
     }
     const controller = new AbortController()
     setLoading(true)
-    setError(null)
-    setStatusMsg(null)
     api.lessons
       .get(selectedSubId, controller.signal)
       .then((data) => {
@@ -84,22 +102,46 @@ export function LessonPageTab({
       .catch((err) => {
         if (controller.signal.aborted) return
         setPage(null)
-        setError(getErrorMessage(err))
+        if (err instanceof ApiError && err.status === 404) {
+          setLessons((current) =>
+            current.filter(
+              (lesson) => lesson.subtopic_id !== selectedSubId,
+            ),
+          )
+          setError(
+            'That Lesson Page no longer exists. It was removed from the list.',
+          )
+        } else {
+          setError(getErrorMessage(err))
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [selectedSubId])
+  }, [selectedSubId, listLoading, listError])
 
   const handleRefresh = async () => {
-    if (!selectedSubId) return
+    if (!selectedSubId || !page) return
+    const subtopicId = selectedSubId
     setRefreshing(true)
     setError(null)
     setStatusMsg(null)
     try {
-      const updated = await api.lessons.refresh(selectedSubId)
-      setPage(updated)
+      const updated = await api.lessons.refresh(subtopicId)
+      setLessons((current) =>
+        current.map((lesson) =>
+          lesson.subtopic_id === subtopicId
+            ? {
+                ...lesson,
+                subtopic_title: updated.subtopic_title,
+                generated_reason: updated.generated_reason,
+                updated_at: updated.updated_at,
+              }
+            : lesson,
+        ),
+      )
+      if (selectedSubIdRef.current === subtopicId) setPage(updated)
       setStatusMsg('Lesson Page refreshed.')
     } catch (err) {
       setError(getErrorMessage(err))
@@ -109,7 +151,7 @@ export function LessonPageTab({
   }
 
   const handleExport = async () => {
-    if (!selectedSubId) return
+    if (!selectedSubId || !page) return
     setExporting(true)
     setError(null)
     setStatusMsg(null)
@@ -124,53 +166,91 @@ export function LessonPageTab({
     }
   }
 
-  if (subtopics.length === 0) {
-    return (
-      <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-        Add a topic and subtopic in the <strong>Curriculum</strong> tab before building a Lesson Page.
-      </div>
-    )
-  }
-
-  const selectedSubtopic = subtopics.find((s) => s.id === selectedSubId) ?? null
-
   return (
-    <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-      <aside className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="border-b border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          Lesson Pages · {subject.title}
-        </div>
-        <ul className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
-          {subtopics.map((sub) => {
-            const active = selectedSubId === sub.id
-            return (
-              <li key={sub.id}>
-                <button
-                  type="button"
-                  data-testid={`lesson-subtopic-${sub.id}`}
-                  onClick={() => setSelectedSubId(sub.id)}
-                  className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition ${
-                    active
-                      ? 'bg-indigo-50 font-medium text-indigo-900'
-                      : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="truncate">{sub.title}</span>
-                  <BookOpen
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      active ? 'text-indigo-600' : 'text-slate-300'
-                    }`}
-                  />
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-      </aside>
+    <div className="space-y-3">
+      {listError && (
+        <FeedbackBanner
+          tone="error"
+          message={`Could not load saved Lesson Pages: ${listError}`}
+          action={
+            <button
+              type="button"
+              onClick={() => setListAttempt((attempt) => attempt + 1)}
+              className="rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-deep hover:bg-danger-soft-hover"
+            >
+              Try again
+            </button>
+          }
+          onDismiss={() => setListError(null)}
+        />
+      )}
 
-      <section className="min-w-0 space-y-3">
-        {(error || statusMsg) && (
-          <div>
+      {listLoading ? (
+        <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
+          Loading saved Lesson Pages…
+        </div>
+      ) : !listError && lessons.length === 0 ? (
+        <div className="space-y-3">
+          {error && (
+            <FeedbackBanner
+              tone="info"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
+          )}
+          <div className="rounded-xl border border-dashed border-line-strong bg-surface px-6 py-10 text-center">
+            <BookOpen className="mx-auto h-6 w-6 text-ink-faint" />
+            <h2 className="mt-3 text-base font-semibold text-ink">
+              No Lesson Pages yet
+            </h2>
+            <p className="mx-auto mt-1.5 max-w-md text-sm leading-6 text-ink-subtle">
+              Saved revision pages for {subject.title} will appear here after
+              they are generated. Browsing this tab never generates a page.
+            </p>
+          </div>
+        </div>
+      ) : !listError ? (
+        <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+          <aside
+            aria-label="Saved Lesson Pages"
+            className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs"
+          >
+            <div className="border-b border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+              <div className="text-sm font-semibold text-ink-soft">
+                Lesson Pages <span className="text-ink-subtle">({lessons.length})</span>
+              </div>
+              <p className="mt-0.5 text-xs text-ink-subtle">Saved for {subject.title}</p>
+            </div>
+            <ul className="max-h-64 divide-y divide-line-subtle overflow-y-auto lg:max-h-[70vh]">
+              {lessons.map((lesson) => {
+                const active = selectedSubId === lesson.subtopic_id
+                return (
+                  <li key={lesson.subtopic_id}>
+                    <button
+                      type="button"
+                      data-testid={`lesson-subtopic-${lesson.subtopic_id}`}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setSelection(lesson.subtopic_id)}
+                      className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition ${
+                        active
+                          ? 'bg-primary-soft font-medium text-primary-darker'
+                          : 'text-ink-secondary hover:bg-surface-subtle'
+                      }`}
+                    >
+                      <span className="truncate">{lesson.subtopic_title}</span>
+                      <BookOpen
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          active ? 'text-primary' : 'text-ink-faint'
+                        }`}
+                      />
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </aside>
+
+          <section className="min-w-0 space-y-3" aria-live="polite">
             {error && (
               <FeedbackBanner
                 tone="error"
@@ -185,42 +265,27 @@ export function LessonPageTab({
                 onDismiss={() => setStatusMsg(null)}
               />
             )}
-          </div>
-        )}
 
-        {loading && !page ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-            Loading Lesson Page…
-          </div>
-        ) : page ? (
-          <LessonPageViewer
-            page={page}
-            onRefresh={handleRefresh}
-            onExport={handleExport}
-            refreshing={refreshing}
-            exporting={exporting}
-          />
-        ) : (
-          !error && (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-              {selectedSubtopic
-                ? 'No Lesson Page yet. Use Generate / Refresh Lesson Page to build one.'
-                : 'Select a subtopic to view its Lesson Page.'}
-            </div>
-          )
-        )}
-
-        {!page && selectedSubtopic && !loading && (
-          <div className="flex justify-end">
-            <LessonPageActions
-              onRefresh={handleRefresh}
-              onExport={handleExport}
-              refreshing={refreshing}
-              exporting={exporting}
-            />
-          </div>
-        )}
-      </section>
+            {loading ? (
+              <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
+                Loading Lesson Page…
+              </div>
+            ) : page ? (
+              <LessonPageViewer
+                page={page}
+                onRefresh={handleRefresh}
+                onExport={handleExport}
+                refreshing={refreshing}
+                exporting={exporting}
+              />
+            ) : !error ? (
+              <div className="rounded-xl border border-dashed border-line-strong bg-surface p-8 text-center text-sm text-ink-subtle">
+                Select a saved Lesson Page to review it.
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : null}
     </div>
   )
 }

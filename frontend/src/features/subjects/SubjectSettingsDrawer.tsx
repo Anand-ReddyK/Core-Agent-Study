@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Trash2, X } from 'lucide-react'
-import { api, getErrorMessage } from '../api/client'
+import { api, getErrorMessage } from '../../api/client'
 import type {
   MasteryMilestoneDef,
   StudyCadence,
   SubjectGoal,
   SubjectResponse,
-} from '../api/types'
+} from '../../api/types'
 import {
   SubjectConfigFields,
   validateAndCleanMilestones,
 } from './SubjectConfigFields'
-import { FeedbackBanner } from './ui/FeedbackBanner'
+import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
+import { normalizeStudyCadence } from './subjectCadence'
 
 interface SubjectSettingsDrawerProps {
   open: boolean
@@ -77,14 +78,11 @@ export function SubjectSettingsDrawer({
           target_depth: goal.target_depth.trim() || 'practical',
           coaching_profile: goal.coaching_profile.trim(),
         },
-        cadence: {
+        cadence: normalizeStudyCadence({
           ...subject.cadence,
           ...cadence,
-          frequency: cadence.frequency.trim() || 'weekly',
-          target_session_minutes: Number(cadence.target_session_minutes) || 30,
-          days_between_nudges: Number(cadence.days_between_nudges) || 7,
           preferred_days: cadence.preferred_days ?? subject.cadence.preferred_days,
-        },
+        }),
         milestones: cleaned,
       })
       onUpdated(updated)
@@ -112,21 +110,21 @@ export function SubjectSettingsDrawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px]" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-overlay backdrop-blur-[1px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 flex justify-end">
-          <Dialog.Popup className="flex h-full w-full max-w-lg flex-col border-l border-slate-200 bg-white shadow-xl outline-none">
-            <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+          <Dialog.Popup className="flex h-full w-full max-w-lg flex-col border-l border-line bg-surface shadow-xl outline-none">
+            <div className="flex items-start justify-between border-b border-line px-5 py-4">
               <div>
-                <Dialog.Title className="text-lg font-semibold text-slate-900">
+                <Dialog.Title className="text-lg font-semibold text-ink">
                   Subject Settings
                 </Dialog.Title>
-                <Dialog.Description className="mt-0.5 font-mono text-xs text-slate-500">
+                <Dialog.Description className="mt-0.5 font-mono text-xs text-ink-subtle">
                   {subject.id}
                 </Dialog.Description>
               </div>
               <Dialog.Close
                 aria-label="Close settings"
-                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-md p-1.5 text-ink-faint hover:bg-surface-muted hover:text-ink-secondary"
               >
                 <X className="h-4 w-4" />
               </Dialog.Close>
@@ -150,22 +148,22 @@ export function SubjectSettingsDrawer({
 
                 <div className="space-y-3">
                   <label className="block text-sm">
-                    <span className="font-medium text-slate-700">Title</span>
+                    <span className="font-medium text-ink-secondary">Title</span>
                     <input
                       required
                       type="text"
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-line-strong px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
                     />
                   </label>
                   <label className="block text-sm">
-                    <span className="font-medium text-slate-700">Description</span>
+                    <span className="font-medium text-ink-secondary">Description</span>
                     <textarea
                       rows={2}
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-line-strong px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
                     />
                   </label>
                 </div>
@@ -181,18 +179,18 @@ export function SubjectSettingsDrawer({
                   idPrefix={`settings-${subject.id}`}
                 />
 
-                <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-3.5">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-rose-700">
+                <div className="rounded-lg border border-danger-line bg-danger-soft/50 p-3.5">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-danger-text-strong">
                     Delete Subject
                   </p>
-                  <p className="mt-1 text-xs text-rose-700/80">
-                    Permanently deletes this Subject, its curriculum, notes, flashcards, glossary, and sessions.
+                  <p className="mt-1 text-xs text-danger-text-strong/80">
+                    Permanently deletes this Subject, its curriculum, Agent Notes, flashcards, glossary, and sessions.
                   </p>
                   {!confirmDelete ? (
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(true)}
-                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-md border border-danger-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       Delete Subject
@@ -203,14 +201,14 @@ export function SubjectSettingsDrawer({
                         type="button"
                         disabled={saving}
                         onClick={() => void handleDelete()}
-                        className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                        className="rounded-md bg-danger px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-danger-hover disabled:opacity-50"
                       >
                         Confirm Delete “{subject.title}”
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(false)}
-                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="rounded-md border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
                       >
                         Cancel
                       </button>
@@ -219,14 +217,14 @@ export function SubjectSettingsDrawer({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
-                <Dialog.Close className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+              <div className="flex justify-end gap-2 border-t border-line px-5 py-3.5">
+                <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                   Close
                 </Dialog.Close>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                 >
                   {saving ? 'Saving…' : 'Save Changes'}
                 </button>

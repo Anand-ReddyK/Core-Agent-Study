@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app.db import connect_db, dump_json, utc_now_iso
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
+from app.policy import DEFAULT_STUDY_CADENCE
 from app.routers.common import canonical_term_key, dedupe_preserve_order, replace_list_rows
 from app.runtime._llm_json import slugify as _slugify
 from app.schemas import (
@@ -374,7 +375,9 @@ def _normalize_goal(raw: Any) -> dict[str, Any]:
 
 def _normalize_cadence(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
-        return StudyCadence(frequency=raw.strip() or "weekly").model_dump()
+        return StudyCadence(
+            frequency=raw.strip() or DEFAULT_STUDY_CADENCE["frequency"]
+        ).model_dump()
     if isinstance(raw, Mapping):
         return dict(raw)
     return StudyCadence().model_dump()
@@ -493,6 +496,7 @@ def normalize_onboarding_draft(
                     "prerequisites": [
                         str(x).strip() for x in (sub.get("prerequisites") or []) if str(x).strip()
                     ],
+                    **({"archived": bool(sub.get("archived"))} if "archived" in sub else {}),
                 }
             )
         topics.append(
@@ -517,33 +521,61 @@ def _format_validation_error(exc: ValidationError) -> list[str]:
     return errors
 
 
-def validate_onboarding_draft(
-    db_path: Path | None,
+def parse_subject_import_request(
     subject_raw: Mapping[str, Any] | None,
     topics_raw: list[Mapping[str, Any]] | None,
     sources_raw: list[Mapping[str, Any]] | None,
 ) -> tuple[SubjectImportRequest | None, list[str]]:
-    """Validate an onboarding draft against schema, DAG, source links, and uniqueness."""
+    """Normalize and schema-validate a Subject document payload."""
     subject, topics, sources = normalize_onboarding_draft(subject_raw, topics_raw, sources_raw)
-    errors: list[str] = []
-
     try:
         import_req = SubjectImportRequest.model_validate(
-            {
-                "subject": subject,
-                "topics": topics,
-                "sources": sources,
-            }
+            {"subject": subject, "topics": topics, "sources": sources}
         )
     except ValidationError as exc:
         return None, _format_validation_error(exc)
+    return import_req, []
 
+
+def validate_subject_document_references(
+    con: sqlite3.Connection | None,
+    import_req: SubjectImportRequest,
+    *,
+    subject_id: str | None = None,
+    extra_allowed_source_ids: set[str] | None = None,
+) -> list[str]:
+    """Shared duplicate, source-link, DAG, and DB uniqueness validation."""
+    errors: list[str] = []
     source_ids = [s.id for s in import_req.sources]
     seen_sources: set[str] = set()
     for sid in source_ids:
         if sid in seen_sources:
             errors.append(f"Duplicate source ID '{sid}'.")
         seen_sources.add(sid)
+    allowed_sources = seen_sources | set(extra_allowed_source_ids or set())
+
+    if con is not None:
+        if subject_id is None:
+            if con.execute(
+                "SELECT 1 FROM subjects WHERE id = ?", (import_req.subject.id,)
+            ).fetchone():
+                errors.append(f"Subject '{import_req.subject.id}' already exists.")
+        for src in import_req.sources:
+            existing = con.execute("SELECT id FROM sources WHERE id = ?", (src.id,)).fetchone()
+            if existing is None:
+                continue
+            links = {
+                str(row["subject_id"])
+                for row in con.execute(
+                    "SELECT subject_id FROM source_subjects WHERE source_id = ?",
+                    (src.id,),
+                ).fetchall()
+            }
+            if subject_id is None:
+                if links:
+                    errors.append(f"Source ID '{src.id}' already belongs to subject '{next(iter(links))}'.")
+            elif links and subject_id not in links:
+                errors.append(f"Source ID '{src.id}' already belongs to another subject.")
 
     topic_ids: set[str] = set()
     subtopic_ids: set[str] = set()
@@ -552,37 +584,60 @@ def validate_onboarding_draft(
         if topic.id in topic_ids:
             errors.append(f"Duplicate topic ID '{topic.id}'.")
         topic_ids.add(topic.id)
+        if con is not None:
+            existing_topic = con.execute(
+                "SELECT subject_id FROM topics WHERE id = ?", (topic.id,)
+            ).fetchone()
+            if existing_topic is not None and (
+                subject_id is None or existing_topic["subject_id"] != subject_id
+            ):
+                errors.append(f"Topic ID '{topic.id}' already exists in another subject.")
         for subtopic in topic.subtopics:
             if subtopic.id in subtopic_ids:
                 errors.append(f"Duplicate subtopic ID '{subtopic.id}'.")
             subtopic_ids.add(subtopic.id)
+            if con is not None:
+                existing_sub = con.execute(
+                    "SELECT subject_id FROM subtopics WHERE id = ?", (subtopic.id,)
+                ).fetchone()
+                if existing_sub is not None and (
+                    subject_id is None or existing_sub["subject_id"] != subject_id
+                ):
+                    errors.append(
+                        f"Subtopic ID '{subtopic.id}' already exists in another subject."
+                    )
             prereq_edges[subtopic.id] = dedupe_preserve_order(subtopic.prerequisites)
             for src_id in subtopic.source_ids:
-                if src_id not in seen_sources:
-                    errors.append(
-                        f"Source '{src_id}' referenced by '{subtopic.id}' is not in draft sources."
-                    )
+                if src_id not in allowed_sources:
+                    if subject_id is None:
+                        errors.append(
+                            f"Source '{src_id}' referenced by '{subtopic.id}' is not in draft sources."
+                        )
+                    else:
+                        errors.append(
+                            f"Source '{src_id}' referenced by '{subtopic.id}' is not linked to subject '{subject_id}'."
+                        )
 
     try:
         validate_prerequisites_dag(prereq_edges, subtopic_ids)
     except DagValidationError as exc:
         errors.append(str(exc))
+    return errors
 
+
+def validate_onboarding_draft(
+    db_path: Path | None,
+    subject_raw: Mapping[str, Any] | None,
+    topics_raw: list[Mapping[str, Any]] | None,
+    sources_raw: list[Mapping[str, Any]] | None,
+) -> tuple[SubjectImportRequest | None, list[str]]:
+    """Validate an onboarding draft against schema, DAG, source links, and uniqueness."""
+    import_req, errors = parse_subject_import_request(subject_raw, topics_raw, sources_raw)
+    if import_req is None:
+        return None, errors
     if db_path is not None and db_path.exists():
         with closing(connect_db(db_path)) as con:
-            if con.execute(
-                "SELECT 1 FROM subjects WHERE id = ?", (import_req.subject.id,)
-            ).fetchone():
-                errors.append(f"Subject '{import_req.subject.id}' already exists.")
-            for topic_id in sorted(topic_ids):
-                if con.execute("SELECT 1 FROM topics WHERE id = ?", (topic_id,)).fetchone():
-                    errors.append(f"Topic ID '{topic_id}' already exists in another subject.")
-            for subtopic_id in sorted(subtopic_ids):
-                if con.execute("SELECT 1 FROM subtopics WHERE id = ?", (subtopic_id,)).fetchone():
-                    errors.append(
-                        f"Subtopic ID '{subtopic_id}' already exists in another subject."
-                    )
-
+            errors.extend(validate_subject_document_references(con, import_req))
     if errors:
         return None, errors
     return import_req, []

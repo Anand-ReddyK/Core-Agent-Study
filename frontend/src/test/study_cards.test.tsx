@@ -346,7 +346,7 @@ describe('StudyToolCard integration in SessionChatView', () => {
     const noteCard = screen.getByTestId('study-tool-card-upsert_note')
     await user.click(within(noteCard).getByRole('button', { name: /Undo/i }))
     await waitFor(() => {
-      expect(within(noteCard).getByText(/Restored previous note/i)).toBeInTheDocument()
+      expect(within(noteCard).getByText(/Restored previous agent note/i)).toBeInTheDocument()
     })
 
     const glossCard = screen.getByTestId('study-tool-card-add_glossary_term')
@@ -379,7 +379,7 @@ describe('StudyToolCard integration in SessionChatView', () => {
       {
         method: 'PATCH',
         url: '/api/sessions/sess-learn-1/turns/t-1/tool-calls/call-note',
-        body: { undone: true, undone_message: 'Restored previous note.' },
+        body: { undone: true, undone_message: 'Restored previous agent note.' },
       },
       {
         method: 'PATCH',

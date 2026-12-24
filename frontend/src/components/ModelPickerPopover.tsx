@@ -31,13 +31,13 @@ interface ModelPickerPopoverProps {
 function discoveryBadgeClass(status: DiscoveryStatus): string {
   switch (status) {
     case 'ok':
-      return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
+      return 'bg-success-soft text-success-text-strong ring-1 ring-inset ring-success-line'
     case 'cached':
-      return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
+      return 'bg-surface-muted text-ink-muted ring-1 ring-inset ring-line'
     case 'unsupported':
-      return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+      return 'bg-warning-soft text-warning-text-strong ring-1 ring-inset ring-warning-line'
     case 'error':
-      return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
+      return 'bg-danger-soft text-danger-text-strong ring-1 ring-inset ring-danger-line'
   }
 }
 
@@ -216,21 +216,21 @@ export function ModelPickerPopover({
       <Popover.Trigger
         disabled={disabled}
         aria-label={activeLabel ? `Select model: ${activeLabel}` : 'Select model'}
-        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 disabled:opacity-50"
+        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-line bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:bg-surface-muted disabled:opacity-50"
       >
         <span className="truncate">{activeLabel ?? 'Select model'}</span>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
       </Popover.Trigger>
 
       <Popover.Portal>
         <Popover.Positioner side="top" align="start" sideOffset={8} className="z-50">
-          <Popover.Popup className="w-[460px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none">
+          <Popover.Popup className="w-[460px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line bg-surface shadow-2xl outline-none">
             {enabledProviders.length === 0 ? (
               <div className="space-y-3 p-5 text-center">
-                <p className="text-sm font-medium text-slate-800">
+                <p className="text-sm font-medium text-ink-soft">
                   No enabled LLM providers
                 </p>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-ink-subtle">
                   Add and enable a provider in Settings to discover and select models.
                 </p>
                 {onOpenSettings && (
@@ -240,7 +240,7 @@ export function ModelPickerPopover({
                       setOpen(false)
                       onOpenSettings()
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover"
                   >
                     <Settings className="h-3.5 w-3.5" />
                     Open Settings
@@ -252,7 +252,7 @@ export function ModelPickerPopover({
                 {/* Left scrollable provider sidebar */}
                 <div
                   aria-label="Providers"
-                  className="w-36 shrink-0 overflow-y-auto border-r border-slate-200 bg-slate-50 p-1.5"
+                  className="w-36 shrink-0 overflow-y-auto border-r border-line bg-surface-subtle p-1.5"
                 >
                   <ul className="space-y-0.5">
                     {enabledProviders.map((provider) => {
@@ -268,8 +268,8 @@ export function ModelPickerPopover({
                             }}
                             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition ${
                               isActive
-                                ? 'bg-indigo-600 text-white'
-                                : 'text-slate-700 hover:bg-slate-200/70'
+                                ? 'bg-primary-solid text-on-accent'
+                                : 'text-ink-secondary hover:bg-surface-strong/70'
                             }`}
                           >
                             <span className="truncate">{provider.name}</span>
@@ -283,20 +283,20 @@ export function ModelPickerPopover({
                 {/* Right pane: search + models + manual add */}
                 <div className="flex min-w-0 flex-1 flex-col">
                   {/* Top model search input */}
-                  <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-2">
-                    <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
                     <input
                       type="search"
                       aria-label="Search models"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search models…"
-                      className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                      className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink-subtle focus:outline-none"
                     />
                   </div>
 
                   {/* Discovery status & refresh bar */}
-                  <div className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5 text-[11px] text-slate-500">
+                  <div className="flex items-center justify-between border-b border-line-subtle px-3 py-1.5 text-[11px] text-ink-subtle">
                     <div className="flex items-center gap-2">
                       {activeResponse ? (
                         <span
@@ -323,7 +323,7 @@ export function ModelPickerPopover({
                       onClick={() =>
                         activeProviderId && void fetchModels(activeProviderId, true)
                       }
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-ink-muted hover:bg-surface-muted disabled:opacity-50"
                     >
                       <RefreshCw
                         className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
@@ -349,11 +349,11 @@ export function ModelPickerPopover({
                   {/* Scrollable model list */}
                   <div className="flex-1 overflow-y-auto p-1.5">
                     {loadingProviderId === activeProviderId && !activeResponse ? (
-                      <p className="py-6 text-center text-xs text-slate-500">
+                      <p className="py-6 text-center text-xs text-ink-subtle">
                         Loading models…
                       </p>
                     ) : filteredModels.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-slate-400">
+                      <p className="py-6 text-center text-xs text-ink-faint">
                         {activeResponse?.discovery_status === 'unsupported'
                           ? 'Endpoint does not expose /models. Add a custom model ID below.'
                           : 'No matching models.'}
@@ -377,8 +377,8 @@ export function ModelPickerPopover({
                                 }
                                 className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                                   isSelected
-                                    ? 'bg-indigo-50 font-medium text-indigo-800'
-                                    : 'text-slate-700 hover:bg-slate-100'
+                                    ? 'bg-primary-soft font-medium text-primary-deep'
+                                    : 'text-ink-secondary hover:bg-surface-muted'
                                 }`}
                               >
                                 <span className="flex min-w-0 flex-col">
@@ -387,19 +387,19 @@ export function ModelPickerPopover({
                                   </span>
                                   {model.display_name &&
                                     model.display_name !== model.model_id && (
-                                      <span className="truncate font-mono text-[10px] text-slate-400">
+                                      <span className="truncate font-mono text-[10px] text-ink-faint">
                                         {model.model_id}
                                       </span>
                                     )}
                                 </span>
                                 <span className="flex shrink-0 items-center gap-1.5">
                                   {model.source === 'manual' && (
-                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
                                       manual
                                     </span>
                                   )}
                                   {isSelected && (
-                                    <Check className="h-3.5 w-3.5 text-indigo-600" />
+                                    <Check className="h-3.5 w-3.5 text-primary" />
                                   )}
                                 </span>
                               </button>
@@ -408,7 +408,7 @@ export function ModelPickerPopover({
                                   type="button"
                                   aria-label={`Remove ${model.model_id}`}
                                   onClick={() => void handleDeleteManualModel(model.model_id)}
-                                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -423,7 +423,7 @@ export function ModelPickerPopover({
                   {/* Manual model ID entry */}
                   <form
                     onSubmit={(e) => void handleAddManualModel(e)}
-                    className="flex items-center gap-1.5 border-t border-slate-200 bg-slate-50 px-2.5 py-2"
+                    className="flex items-center gap-1.5 border-t border-line bg-surface-subtle px-2.5 py-2"
                   >
                     <input
                       type="text"
@@ -431,12 +431,12 @@ export function ModelPickerPopover({
                       value={manualModelId}
                       onChange={(e) => setManualModelId(e.target.value)}
                       placeholder="Add custom model ID…"
-                      className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-md border border-line-strong bg-surface px-2 py-1 font-mono text-xs focus:border-primary-focus focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={!manualModelId.trim() || addingManual}
-                      className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-900 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md bg-solid-neutral px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-solid-neutral-strong disabled:opacity-40"
                     >
                       <Plus className="h-3 w-3" />
                       Add
