@@ -20,6 +20,10 @@ _Avoid_: raw event, transcript blob
 A compact, end-of-session recap of what was covered, understood, and struggled with, used to brief later revision or relearning sessions.
 _Avoid_: compressed chat, memory dump
 
+**Side Question**:
+A focused detour anchored in a study conversation, kept within the same study session; it becomes read-only when the main conversation moves on.
+_Avoid_: tangent thread, mini-session
+
 **Teaching Anchor**:
 A concrete example, analogy, or mental-model scenario used to explain a subtopic, preserved so future sessions reuse the same intuitive framing.
 _Avoid_: example snippet, prompt memory
@@ -55,6 +59,18 @@ _Avoid_: Safe Target, interview level
 **Study Cadence**:
 The intended study frequency and pace for a **Subject**, used to surface neglected **Subjects** without forcing unrelated goals into one pool.
 _Avoid_: global schedule
+
+**Subject Draft**:
+The working version of a new **Subject**'s **Subject Goal**, **Mastery Milestones**, **Study Cadence**, and curriculum, shaped with the AI Builder and revisable until the learner creates the **Subject**.
+_Avoid_: Subject template, draft subject
+
+**Builder Handoff**:
+The concise creation summary and bounded history of applied edit summaries and lasting learner specifications for a **Subject**, so future Builder work starts from the learner's prior intent and the sources behind accepted recommendations.
+_Avoid_: full decision log, audit history
+
+**Intended Outcome**:
+The concrete, observable performance a learner should be able to demonstrate for a subtopic, required for each new subtopic and distinct from the separately measurable levels of a **Mastery Milestone**.
+_Avoid_: learning objective, learning goal
 
 **Recommendation Board**:
 The single active set of next-step suggestions maintained by the coach—split into urgent goal-driven priorities and gentle neglected-subject nudges—and updated in place when the learner chats with the coach.
