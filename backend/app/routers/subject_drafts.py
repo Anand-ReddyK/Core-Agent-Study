@@ -8,7 +8,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.domain.providers import provider_secrets
@@ -23,6 +23,10 @@ from app.features.subject_authoring.drafts import (
     list_draft_states,
     load_draft_state,
     resolve_proposal,
+)
+from app.features.subject_authoring.validation import (
+    ValidationFailure,
+    validation_error_payload,
 )
 from app.routers.common import (
     get_allowed_doc_roots,
@@ -95,7 +99,7 @@ def _final_payload(
         "provider_id": provider_id or state.get("provider_id"),
         "model_id": model_id or state.get("model_id"),
         "search_errors": state.get("search_errors") or [],
-        "validation_errors": [],
+        "validation_errors": state.get("validation_errors") or [],
     }
 
 
@@ -126,7 +130,7 @@ def _interrupt_payload(
             "search_primary_ok": bool(state.get("search_primary_ok")),
             "read_sources": state.get("read_sources") or [],
             "search_errors": state.get("search_errors") or [],
-            "validation_errors": [],
+            "validation_errors": state.get("validation_errors") or [],
             "status": state.get("status"),
             "mode": state.get("mode"),
             "subject_id": state.get("subject_id"),
@@ -351,18 +355,24 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         draft_id: str,
         body: SubjectDraftUpdateRequest,
         db_path: Path = Depends(get_db_path),
-    ) -> dict[str, Any]:
-        return apply_draft_patch(
-            db_path,
-            draft_id,
-            expected_revision=body.expected_rev,
-            draft=body.draft,
-            subject=body.subject,
-            topics=body.topics,
-            sources=body.sources,
-            section=body.section,
-            value=body.value,
-        )
+    ) -> Any:
+        try:
+            return apply_draft_patch(
+                db_path,
+                draft_id,
+                expected_revision=body.expected_rev,
+                draft=body.draft,
+                subject=body.subject,
+                topics=body.topics,
+                sources=body.sources,
+                section=body.section,
+                value=body.value,
+            )
+        except ValidationFailure as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content=validation_error_payload(exc),
+            )
 
     @router.post("/{draft_id}/messages")
     async def stream_subject_draft_message(
@@ -449,18 +459,24 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         proposal_id: str,
         body: SubjectDraftProposalResolveRequest | None = None,
         db_path: Path = Depends(get_db_path),
-    ) -> dict[str, Any]:
+    ) -> Any:
         payload = body or SubjectDraftProposalResolveRequest()
         value, has_value = payload.resolved_value()
-        return resolve_proposal(
-            db_path,
-            draft_id,
-            proposal_id,
-            decision="accept",
-            expected_revision=payload.expected_rev,
-            value=value,
-            has_value=has_value,
-        )
+        try:
+            return resolve_proposal(
+                db_path,
+                draft_id,
+                proposal_id,
+                decision="accept",
+                expected_revision=payload.expected_rev,
+                value=value,
+                has_value=has_value,
+            )
+        except ValidationFailure as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content=validation_error_payload(exc),
+            )
 
     @router.post("/{draft_id}/proposals/{proposal_id}/decline")
     def decline_subject_draft_proposal(
@@ -484,17 +500,23 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         proposal_id: str,
         body: SubjectDraftProposalResolveRequest,
         db_path: Path = Depends(get_db_path),
-    ) -> dict[str, Any]:
+    ) -> Any:
         value, _ = body.resolved_value()
-        return resolve_proposal(
-            db_path,
-            draft_id,
-            proposal_id,
-            decision="edit",
-            expected_revision=body.expected_rev,
-            value=value,
-            has_value=True,
-        )
+        try:
+            return resolve_proposal(
+                db_path,
+                draft_id,
+                proposal_id,
+                decision="edit",
+                expected_revision=body.expected_rev,
+                value=value,
+                has_value=True,
+            )
+        except ValidationFailure as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content=validation_error_payload(exc),
+            )
 
     @router.post("/{draft_id}/create")
     def create_subject_from_subject_draft(

@@ -3,6 +3,7 @@
 from app.features.subject_authoring.edits import (
     apply_subject_edit,
     create_edit_draft,
+    discard_subject_edit,
     list_edit_states,
 )
 from app.features.subject_authoring.drafts import (
@@ -33,6 +34,7 @@ __all__ = [
     "create_draft",
     "create_edit_draft",
     "create_subject_from_draft",
+    "discard_subject_edit",
     "import_subject_atomic",
     "import_subject_tx",
     "list_edit_states",

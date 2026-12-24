@@ -8,15 +8,16 @@ rules, and source-grounding flow apply.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import re
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from app.db import load_json
+from app.db import connect_db, load_json, utc_now_iso
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
     append_draft_message,
@@ -24,9 +25,14 @@ from app.features.subject_authoring.drafts import (
     apply_section_value,
     load_draft_state,
     save_assistant_proposal,
+    save_edit_repair_state,
     scope_signature,
     update_draft_research_metadata,
     _canonical_json,
+)
+from app.features.subject_authoring.validation import (
+    field_error,
+    validate_proposal_against_draft,
 )
 from app.features.subject_authoring.subject_import import (
     normalize_onboarding_draft,
@@ -64,7 +70,7 @@ Return ONLY one JSON object (no prose outside JSON) matching:
       "subject": {"id": "lowercase-slug", "title": "Human Title", "description": "..."},
       "sources": [{"id": "SRC-ID", "title": "Title", "url": "https://...", "authority_type": "reference", "evidence_quality": "reference"}],
       "topic": {"id": "<subject-id>.<topic-slug>", "title": "Topic Title", "description": "...", "order_index": 0, "subtopics": []},
-      "subtopic": {"id": "<topic-id>.<subtopic-slug>", "title": "Subtopic Title", "description": "...", "tier": "core", "outcomes": {"o1": "..."}, "prerequisites": [], "source_ids": ["SRC-ID"]}
+      "subtopic": {"id": "<topic-id>.<subtopic-slug>", "title": "Subtopic Title", "description": "...", "tier": "core", "outcomes": {"o1": "Learner can explain ... and verify ..."}, "prerequisites": [], "source_ids": ["SRC-ID"]}
     }
   }
 }
@@ -73,6 +79,11 @@ Rules:
 - Keep Topic, Subtopic, and Prerequisite IDs scoped to this Subject; no cycles or external references.
 - Every subtopic source_id must refer to a source in the draft or proposed sources.
 - When proposing Study Cadence, ask about and include sessions_per_week.
+- Topic proposals that only update Topic metadata (id/title/description/order_index) must omit `subtopics` or set it to null so existing children are preserved. Never send `subtopics` as an array of Subtopic ID strings; include complete Subtopic objects only when intentionally adding, updating, or removing children.
+- Use the existing `outcomes` map for Intended Outcomes. Every NEW subtopic must include at least one nonempty, descriptive and verifiable Intended Outcome stating what the learner should be able to do or understand. Do not add a separate "Done When" or completion-criteria field; Mastery Milestones remain the measurable thresholds.
+- When a proposal materially changes Subject-wide scope (for example Subject Goal, description, or target depth), explicitly review the Intended Outcomes of only the affected subtopics and explain that review in the proposal summary/rationale if outcomes should change. Do not add outcomes as blanket backfill for a rename, reorder, move, repair, or unchanged legacy subtopic; existing legacy subtopics with empty outcomes remain usable until materially affected.
+- If a pending proposal is already present, answer the learner's discussion question with proposal: null; never replace, supersede, or apply the pending proposal.
+- If you receive a tool-style `validation_feedback` result, fix every structured error against the current draft and return the complete JSON object again. Validation errors are objective requirements; do not repeat malformed arrays such as string Subtopic IDs.
 """.replace(
     "__TARGET_SESSION_MINUTES__",
     str(DEFAULT_STUDY_CADENCE["target_session_minutes"]),
@@ -88,10 +99,15 @@ _EDIT_BUILDER_INSTRUCTIONS = """
 You are editing an existing Subject. Start from the live configuration and creation handoff supplied in the payload.
 Preserve the Subject ID, learning history, notes, evidence, Knowledge Packs, and source links. Removed studied Subtopics are archived rather than hard-deleted; do not claim they will erase history.
 Archived subtopics are historical records, not active curriculum; preserve them and do not treat them as live proposals.
-Purely organizational edits (renaming, reordering, moving, removing/archiving, Study Cadence, Mastery Milestones, or goal wording) do not require new external research.
+Metadata-only Topic edits must omit `subtopics` (or set it to null) so existing child Subtopics are preserved; never send Subtopic ID strings or a partial Subtopic array. Send full Subtopic objects only for deliberate child changes.
+Purely organizational edits (renaming, reordering, moving, removing/archiving, Study Cadence, Mastery Milestones, or goal wording) do not require new external research and must not trigger blanket outcomes backfill. Existing legacy subtopics with empty outcomes stay usable when unchanged.
+Every NEW Subtopic must include nonempty `outcomes` (Intended Outcomes) describing what the learner should be able to do or understand; do not add a separate Done When or completion field.
+For subject-wide material scope changes (Subject Goal, description, target depth), explicitly review the Intended Outcomes only of affected subtopics and explain in the summary/rationale which affected outcomes should change or why they remain valid. Do not rewrite unrelated legacy subtopics.
 Before proposing material factual additions (new Topic/Subtopic content or new Sources), use the supplied read source excerpts, cite only supplied source_ids, and never invent provenance.
-Use the handoff for the original intent, reasons actually given, and sources behind accepted choices.
+Use the handoff for the original intent, reasons actually given, sources behind accepted choices, and the dated applied-edit summaries/durable decisions; the latest explicit learner instruction wins.
 Use the latest draft values supplied in the payload; if the learner edited the draft while you were responding, treat their edit as authoritative.
+If a proposal is already pending, answer discussion questions without proposing changes (proposal: null) and never replace, supersede, or auto-apply the pending decision.
+If the payload carries `validation_feedback`, fix every structured field error and return the complete JSON object again; never repeat a malformed child array.
 """
 
 
@@ -332,6 +348,7 @@ def build_builder_model_payload(
     existing_subject: Mapping[str, Any] | None = None,
     handoff: Mapping[str, Any] | None = None,
     user_message: str | None = None,
+    validation_feedback: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the exact model-visible context from the latest persisted draft.
 
@@ -383,22 +400,23 @@ def build_builder_model_payload(
         payload["handoff"] = _handoff_without_archived_topics(handoff)
     if existing_subject is not None:
         payload["existing_subject"] = _without_archived_subtopics(existing_subject)
+    if validation_feedback is not None:
+        payload["validation_feedback"] = dict(validation_feedback)
     return payload
 
 
-def parse_builder_response(
+def _extract_builder_response_parts(
     raw_text: str,
-    state: Mapping[str, Any],
-) -> tuple[str, dict[str, Any] | None]:
-    """Parse one model reply into an assistant message and at most one proposal."""
-    draft = state.get("draft") or {}
+) -> tuple[str, Mapping[str, Any] | None, list[dict[str, str]]]:
     parsed = extract_json_payload(raw_text, expect_dict=True)
     if not isinstance(parsed, Mapping):
         cleaned = raw_text.strip()
         return (
             cleaned or "I could not structure the next draft step. Ask again or describe the change you want.",
             None,
+            [],
         )
+    issues: list[dict[str, str]] = []
     message = ""
     for key in ("message", "assistant_message", "reply", "text", "content"):
         value = parsed.get(key)
@@ -406,12 +424,25 @@ def parse_builder_response(
             message = value.strip()
             break
     raw_proposal: Mapping[str, Any] | None = None
+    invalid_proposal_field = False
     for key in ("proposal", "proposed_change", "change", "suggestion"):
+        if key not in parsed:
+            continue
         candidate = parsed.get(key)
         if isinstance(candidate, Mapping):
             raw_proposal = candidate
             break
-    if raw_proposal is None:
+        if candidate is not None:
+            issues.append(
+                field_error(
+                    "INVALID_PROPOSAL",
+                    "proposal",
+                    f"`{key}` must be a JSON object or null; received {type(candidate).__name__}.",
+                )
+            )
+            invalid_proposal_field = True
+            break
+    if raw_proposal is None and not invalid_proposal_field:
         if parsed.get("section") is not None and (
             "value" in parsed or "proposed_value" in parsed or "new_value" in parsed
         ):
@@ -456,9 +487,103 @@ def parse_builder_response(
             message = "Here is the next proposed update to review."
         else:
             message = "I have updated the conversation without changing the draft."
-    proposal = normalize_proposal(raw_proposal, draft) if raw_proposal else None
-    return message, proposal
+    return message, raw_proposal, issues
 
+
+def _proposal_normalize_issue(
+    raw_proposal: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    section_raw = str(
+        raw_proposal.get("section")
+        or raw_proposal.get("field")
+        or raw_proposal.get("kind")
+        or raw_proposal.get("target")
+        or ""
+    ).strip().lower()
+    section_map = {"topics": "topic", "subtopics": "subtopic", "curriculum": "topic"}
+    section = section_map.get(section_raw, section_raw)
+    value: Any = None
+    if "value" in raw_proposal:
+        value = raw_proposal.get("value")
+    else:
+        for key in ("proposed_value", "new_value", "proposed", "after", "draft_value"):
+            if key in raw_proposal:
+                value = raw_proposal.get(key)
+                break
+    if section in {"topic", "subtopic"}:
+        if isinstance(value, list) and len(value) > 1:
+            return [
+                field_error(
+                    "CURRICULUM_PROPOSAL_TOO_LARGE",
+                    "proposal.value",
+                    "Curriculum proposals must add or update one Topic or Subtopic at a time.",
+                )
+            ]
+        if isinstance(value, Mapping) and isinstance(value.get("topics"), list) and len(value["topics"]) > 1:
+            return [
+                field_error(
+                    "CURRICULUM_PROPOSAL_TOO_LARGE",
+                    "proposal.value",
+                    "Curriculum proposals must add or update one Topic or Subtopic at a time.",
+                )
+            ]
+    if not section or section not in {
+        "goal",
+        "milestones",
+        "cadence",
+        "subject",
+        "sources",
+        "topic",
+        "subtopic",
+    }:
+        return [
+            field_error(
+                "INVALID_PROPOSAL_SECTION",
+                "proposal.section",
+                "Proposal `section` must be one of: goal, milestones, cadence, subject, sources, topic, subtopic.",
+            )
+        ]
+    if value is None:
+        return [
+            field_error(
+                "INVALID_PROPOSAL_VALUE",
+                "proposal.value",
+                "A proposal must include a non-null `value`.",
+            )
+        ]
+    return [
+        field_error(
+            "INVALID_PROPOSAL",
+            "proposal",
+            "The model returned a proposal that could not be normalized into one structured draft section.",
+        )
+    ]
+
+
+def _parse_builder_response_for_turn(
+    raw_text: str,
+    state: Mapping[str, Any],
+) -> tuple[str, Mapping[str, Any] | None, dict[str, Any] | None, list[dict[str, str]]]:
+    message, raw_proposal, issues = _extract_builder_response_parts(raw_text)
+    if issues:
+        return message, raw_proposal, None, issues
+    proposal: dict[str, Any] | None = None
+    if raw_proposal is not None:
+        proposal = normalize_proposal(raw_proposal, state.get("draft") or {})
+        if proposal is None:
+            issues = _proposal_normalize_issue(raw_proposal)
+    return message, raw_proposal, proposal, issues
+
+
+def parse_builder_response(
+    raw_text: str,
+    state: Mapping[str, Any],
+) -> tuple[str, dict[str, Any] | None]:
+    """Parse one model reply into an assistant message and at most one proposal."""
+    message, _raw_proposal, proposal, issues = _parse_builder_response_for_turn(raw_text, state)
+    if issues:
+        return message, None
+    return message, proposal
 
 def normalize_proposal(
     raw: Mapping[str, Any],
@@ -644,6 +769,13 @@ async def run_builder_turn(
     action_clean = (action or "").strip().lower()
     force_research = action_clean in {"retry_research", "research"}
     force_model = action_clean in {"regenerate", "regenerate_proposal"}
+    has_pending = bool(state.get("pending_proposals"))
+    if is_edit and has_pending and (force_research or force_model):
+        raise ApiProblem(
+            409,
+            "PENDING_PROPOSAL_DECISION_REQUIRED",
+            "Resolve the pending proposal (accept, edit, or decline) before generating new changes or research.",
+        )
     clean_message = (message or "").strip() or None
     if clean_message:
         state = {
@@ -662,9 +794,13 @@ async def run_builder_turn(
     existing_use_web = research.get("use_web_search")
     effective_use_web = bool(existing_use_web) if use_web_search is None else bool(use_web_search)
     effective_local = list(local_paths) if local_paths is not None else list(research.get("local_paths") or [])
-    pre_research = is_edit and message_requests_material_research(clean_message, action_clean)
+    pre_research = (
+        is_edit
+        and not has_pending
+        and message_requests_material_research(clean_message, action_clean)
+    )
     if is_edit:
-        need_research = force_research or pre_research
+        need_research = (force_research or pre_research) and not has_pending
     else:
         need_research = (
             force_research
@@ -713,7 +849,7 @@ async def run_builder_turn(
                     hint = str(item["content"])
                     break
         state = await perform_research(hint)
-    elif use_web_search is not None or local_paths is not None:
+    elif (use_web_search is not None or local_paths is not None) and not (is_edit and has_pending):
         update_draft_research_metadata(
             db_path,
             draft_id,
@@ -724,22 +860,64 @@ async def run_builder_turn(
         )
         state = load_draft_state(db_path, draft_id) or state
 
-    async def invoke_builder_model() -> tuple[int, dict[str, Any], str, dict[str, Any] | None]:
+    system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
+    max_attempts = 3
+
+    async def invoke_attempt(
+        feedback: Mapping[str, Any] | None,
+        previous_raw_text: str | None,
+    ) -> tuple[
+        int,
+        dict[str, Any],
+        str,
+        Mapping[str, Any] | None,
+        dict[str, Any] | None,
+        list[dict[str, str]],
+        str,
+    ]:
         nonlocal state
         state = load_draft_state(db_path, draft_id) or state
         base_revision = state["revision"]
         base_doc = json.loads(json.dumps(state.get("draft") or {}))
-        payload = build_builder_model_payload(
+        base_payload = build_builder_model_payload(
             state,
             mode=mode,
             existing_subject=existing_subject,
             handoff=handoff,
             user_message=clean_message,
+            validation_feedback=feedback,
         )
-        messages_payload = [
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
-        ]
+        if feedback is not None and previous_raw_text is not None:
+            validation_payload = {
+                "attempt": feedback.get("attempt"),
+                "max_attempts": feedback.get("max_attempts", max_attempts),
+                "errors": feedback.get("errors") or [],
+            }
+            feedback_payload = {
+                "tool_result": {
+                    "tool": "validate_proposal_against_draft",
+                    "ok": False,
+                    **validation_payload,
+                },
+                "validation_feedback": validation_payload,
+                "instruction": (
+                    "Your previous proposal did not validate against the current draft. "
+                    "Fix every structured field error above and return the complete JSON object "
+                    "again. Do not mutate the draft directly, and do not repeat malformed child "
+                    "arrays such as Subtopic ID strings."
+                ),
+            }
+            messages_payload = [
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=json.dumps(base_payload, ensure_ascii=False)),
+                AIMessage(content=previous_raw_text[-8000:]),
+                HumanMessage(content=json.dumps(feedback_payload, ensure_ascii=False)),
+            ]
+        else:
+            messages_payload = [
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=json.dumps(base_payload, ensure_ascii=False)),
+            ]
         await stage(
             "draft_section",
             "Drafting Draft Section",
@@ -749,46 +927,169 @@ async def run_builder_turn(
         model = model_resolver(provider_id, model_id, draft_id)
         response = await model.ainvoke(messages_payload)
         raw_text = extract_text_content(response)
-        message, proposal = parse_builder_response(raw_text, state)
-        return base_revision, base_doc, message, proposal
+        response_message, raw_proposal, proposal, issues = _parse_builder_response_for_turn(
+            raw_text, state
+        )
+        return (
+            base_revision,
+            base_doc,
+            response_message,
+            raw_proposal,
+            proposal,
+            issues,
+            raw_text,
+        )
 
-    system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
-    # Capture base revision immediately before the model call. Concurrent learner
-    # edits are reloaded when the response is saved and overlapping proposals go stale.
-    base_revision, base_doc, assistant_message, proposal_raw = await invoke_builder_model()
+    attempts = 0
+    feedback: dict[str, Any] | None = None
+    previous_raw_text: str | None = None
+    assistant_message = ""
+    proposal_for_save: dict[str, Any] | None = None
+    exhausted = False
+    terminal_errors: list[dict[str, str]] = []
+    new_history: list[dict[str, Any]] = []
+    base_revision = int(state["revision"])
+    base_doc = json.loads(json.dumps(state.get("draft") or {}))
+    research_redrafted = bool(pre_research)
 
-    # Edit turns that were not clearly organizational still research material
-    # factual additions before the proposal is saved, then re-draft from read sources.
-    if (
-        is_edit
-        and not pre_research
-        and not force_research
-        and proposal_requires_material_research(proposal_raw, state.get("draft") or {})
-    ):
-        hint = proposal_research_hint(proposal_raw, clean_message)
-        state = await perform_research(hint)
-        base_revision, base_doc, assistant_message, proposal_raw = await invoke_builder_model()
+    while attempts < max_attempts:
+        attempts += 1
+        (
+            base_revision,
+            base_doc,
+            assistant_message,
+            _raw_proposal,
+            proposal,
+            issues,
+            previous_raw_text,
+        ) = await invoke_attempt(feedback, previous_raw_text)
+        validation_errors: list[dict[str, str]] = []
+        if issues:
+            validation_errors = [dict(err) for err in issues]
+        elif proposal is not None:
+            state = load_draft_state(db_path, draft_id) or state
+            pending_now = list(state.get("pending_proposals") or [])
+            if is_edit and pending_now:
+                validation_errors = [
+                    field_error(
+                        "PENDING_PROPOSAL_DECISION_REQUIRED",
+                        "proposal",
+                        "A proposal is already pending decision. Do not propose new changes or replace it; "
+                        "answer the learner's discussion with proposal: null, or ask them to accept, edit, "
+                        "decline, or discard the pending proposal first.",
+                    )
+                ]
+            else:
+                subject_id = str(state.get("subject_id") or "") or None
+                lock_subject_id = subject_id if is_edit and subject_id else None
+                with closing(connect_db(db_path)) as con:
+                    validation_errors = validate_proposal_against_draft(
+                        proposal,
+                        state.get("draft") or {},
+                        subject_id=subject_id,
+                        lock_subject_id=lock_subject_id,
+                        con=con,
+                    )
+                validation_errors = [dict(err) for err in validation_errors]
+        if validation_errors:
+            terminal_errors = validation_errors
+            new_history.append(
+                {
+                    "attempt": attempts,
+                    "stage": "generation",
+                    "errors": validation_errors,
+                    "timestamp": utc_now_iso(),
+                }
+            )
+            feedback = {
+                "attempt": attempts,
+                "max_attempts": max_attempts,
+                "errors": validation_errors,
+            }
+            if attempts < max_attempts:
+                continue
+            exhausted = True
+            proposal_for_save = None
+            if any(
+                err.get("code") == "PENDING_PROPOSAL_DECISION_REQUIRED"
+                for err in validation_errors
+            ):
+                assistant_message = (
+                    "A proposal is still awaiting your decision. Accept, edit, decline, or discard it "
+                    "before I propose new changes; the draft is unchanged."
+                )
+            else:
+                assistant_message = (
+                    "I couldn't produce a valid proposal after a few attempts, so the draft is "
+                    "unchanged. Please rephrase your request or ask me to try again."
+                )
+            break
 
-    if is_edit and proposal_raw is not None:
-        has_citations = bool(_proposal_cited_source_ids(proposal_raw))
-        if proposal_requires_material_research(proposal_raw, state.get("draft") or {}) or has_citations:
-            if not _proposal_is_grounded(proposal_raw, state):
-                proposal_raw = None
+        # Valid proposal (or discussion reply without proposal). Material factual
+        # additions in edit mode research once before saving and re-draft from reads.
+        if (
+            proposal is not None
+            and is_edit
+            and not research_redrafted
+            and not force_research
+            and proposal_requires_material_research(proposal, state.get("draft") or {})
+        ):
+            if attempts < max_attempts:
+                hint = proposal_research_hint(proposal, clean_message)
+                state = await perform_research(hint)
+                research_redrafted = True
+                feedback = None
+                previous_raw_text = None
+                continue
+            proposal_for_save = None
+            assistant_message = (
+                "I could not finish grounding this factual addition in successfully read source material, "
+                "so I have not saved an applicable proposal. Configure or retry research first."
+            )
+            break
+        proposal_for_save = proposal
+        break
+
+    if is_edit and proposal_for_save is not None:
+        has_citations = bool(_proposal_cited_source_ids(proposal_for_save))
+        if proposal_requires_material_research(proposal_for_save, state.get("draft") or {}) or has_citations:
+            if not _proposal_is_grounded(proposal_for_save, state):
+                proposal_for_save = None
                 assistant_message = (
                     "I could not ground this factual addition in successfully read source material, "
                     "so I have not saved an applicable proposal. Configure or retry research first."
                 )
+
+    model_metadata: dict[str, Any] | None = {"mode": mode} if mode != "create" else None
+    if exhausted:
+        model_metadata = {
+            **(model_metadata or {}),
+            "validation_exhausted": True,
+            "attempts": attempts,
+        }
     state, proposal = save_assistant_proposal(
         db_path,
         draft_id,
         message=assistant_message,
-        proposal_raw=proposal_raw,
+        proposal_raw=proposal_for_save,
         base_revision=base_revision,
         base_doc=base_doc,
         provider_id=provider_id,
         model_id=model_id,
-        model_metadata={"mode": mode} if mode != "create" else None,
+        model_metadata=model_metadata,
     )
+    if is_edit:
+        save_edit_repair_state(
+            db_path,
+            draft_id,
+            attempts=attempts,
+            max_attempts=max_attempts,
+            exhausted=exhausted,
+            errors=terminal_errors if exhausted else [],
+            new_history=new_history,
+            updated_at=utc_now_iso(),
+        )
+        state = load_draft_state(db_path, draft_id) or state
     await stage(
         "draft_section",
         "Drafting Draft Section",

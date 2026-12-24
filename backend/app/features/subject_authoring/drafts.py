@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 import json
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 import uuid
@@ -39,6 +40,12 @@ from app.routers.subjects import (
 from app.schemas import StudyCadence, SubjectGoal
 from app.runtime._llm_json import slugify
 from app.runtime.acquisition import dedupe_read_sources
+from app.features.subject_authoring.validation import (
+    ValidationFailure,
+    field_error,
+    validate_proposal_against_draft,
+    validate_proposal_shape,
+)
 
 _DEFAULT_MILESTONES: list[dict[str, Any]] = [
     {
@@ -601,8 +608,25 @@ def apply_section_value(
             if existing_idx is not None:
                 existing = updated["topics"][existing_idx]
                 merged_raw = {**existing, **raw_copy}
-                if "subtopics" in raw_copy:
-                    proposed_subs = list(raw_copy["subtopics"] or [])
+                if "subtopics" in raw_copy and raw_copy.get("subtopics") is not None:
+                    proposed_subs = raw_copy.get("subtopics")
+                    if not isinstance(proposed_subs, list):
+                        raise ApiProblem(
+                            400,
+                            "INVALID_TOPIC_SUBTOPICS",
+                            "Topic `subtopics` must be an array of Subtopic objects; "
+                            "omit it for a metadata-only Topic edit so existing children are preserved.",
+                        )
+                    for sub_index, sub in enumerate(proposed_subs):
+                        if not isinstance(sub, Mapping):
+                            raise ApiProblem(
+                                400,
+                                "INVALID_TOPIC_SUBTOPICS",
+                                "Topic `subtopics` entries must be Subtopic objects, not "
+                                f"{type(sub).__name__} at index {sub_index}; omit `subtopics` "
+                                "for a metadata-only Topic edit so existing children are preserved.",
+                            )
+                    proposed_subs = [dict(sub) for sub in proposed_subs]
                     proposed_ids = {
                         str(sub.get("id") or "").strip()
                         for sub in proposed_subs
@@ -618,6 +642,7 @@ def apply_section_value(
                             proposed_subs.append(dict(archived_sub))
                     merged_raw["subtopics"] = proposed_subs
                 else:
+                    # Metadata-only Topic edits (or explicit null subtopics) preserve children.
                     merged_raw["subtopics"] = existing.get("subtopics") or []
                 if "order_index" not in raw_copy:
                     merged_raw["order_index"] = existing.get("order_index", existing_idx)
@@ -627,6 +652,15 @@ def apply_section_value(
             else:
                 if "order_index" not in raw_copy:
                     raw_copy["order_index"] = len(updated["topics"])
+                if "subtopics" in raw_copy and raw_copy.get("subtopics") is not None:
+                    if not isinstance(raw_copy.get("subtopics"), list) or any(
+                        not isinstance(sub, Mapping) for sub in raw_copy.get("subtopics") or []
+                    ):
+                        raise ApiProblem(
+                            400,
+                            "INVALID_TOPIC_SUBTOPICS",
+                            "New Topic `subtopics` must be an array of Subtopic objects.",
+                        )
                 updated["topics"].append(
                     _normalize_topic(raw_copy, len(updated["topics"]), str(subject.get("id") or ""))
                 )
@@ -862,8 +896,22 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
                 doc=doc,
                 edit_meta=edit_meta or {},
                 created_subject_id=row["created_subject_id"],
+                pending_proposal_count=len(pending),
             )
         )
+        from app.features.live_study.diagnostics import get_diagnostics_settings
+
+        debug_on = bool(get_diagnostics_settings(db_path).get("debug_mode"))
+        public_research = json.loads(json.dumps(research))
+        public_edit = public_research.get("edit")
+        if isinstance(public_edit, dict):
+            repair = public_edit.get("repair")
+            if isinstance(repair, dict) and not debug_on:
+                public_repair = dict(repair)
+                public_repair.pop("history", None)
+                public_edit["repair"] = public_repair
+                public_research["edit"] = public_edit
+        state["research"] = public_research
     else:
         state.update(
             {
@@ -1106,6 +1154,87 @@ def _mark_dependents_for_review(
             )
 
 
+def _patch_subtopic_shape_errors(
+    topics_raw: Any,
+    *,
+    prefix: str = "topics",
+) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    if not isinstance(topics_raw, list):
+        return [
+            field_error(
+                "INVALID_TYPE",
+                prefix,
+                "`topics` must be an array of Topic objects.",
+            )
+        ]
+    for t_idx, topic in enumerate(topics_raw):
+        topic_field = f"{prefix}[{t_idx}]"
+        if not isinstance(topic, Mapping):
+            errors.append(
+                field_error(
+                    "INVALID_TOPIC",
+                    topic_field,
+                    "Topic entries must be JSON objects.",
+                )
+            )
+            continue
+        if "subtopics" in topic and topic.get("subtopics") is not None:
+            subtopics = topic.get("subtopics")
+            if not isinstance(subtopics, list):
+                errors.append(
+                    field_error(
+                        "INVALID_TOPIC_SUBTOPICS",
+                        f"{topic_field}.subtopics",
+                        "Topic `subtopics` must be an array of Subtopic objects; omit it for a "
+                        "metadata-only Topic edit so existing children are preserved.",
+                    )
+                )
+                continue
+            for s_idx, sub in enumerate(subtopics):
+                if not isinstance(sub, Mapping):
+                    errors.append(
+                        field_error(
+                            "INVALID_TOPIC_SUBTOPICS",
+                            f"{topic_field}.subtopics[{s_idx}]",
+                            "Subtopic entries must be JSON objects; omit `subtopics` for a "
+                            "metadata-only Topic edit so existing children are preserved.",
+                        )
+                    )
+    return errors
+
+
+def _preserve_omitted_topic_subtopics(
+    topics_raw: list[Any],
+    old_doc: Mapping[str, Any],
+) -> list[Any]:
+    old_topics = {
+        str(topic.get("id") or "").strip(): topic
+        for topic in old_doc.get("topics") or []
+        if isinstance(topic, Mapping) and str(topic.get("id") or "").strip()
+    }
+    result: list[Any] = []
+    for topic in topics_raw:
+        if not isinstance(topic, Mapping):
+            result.append(topic)
+            continue
+        copy = dict(topic)
+        tid = str(copy.get("id") or "").strip()
+        if tid in old_topics and ("subtopics" not in copy or copy.get("subtopics") is None):
+            copy["subtopics"] = json.loads(
+                json.dumps(old_topics[tid].get("subtopics") or [])
+            )
+        result.append(copy)
+    return result
+
+
+def _raise_patch_validation(errors: list[dict[str, str]]) -> None:
+    if not errors:
+        return
+    message = "; ".join(str(err.get("message") or "Invalid Subject Draft edit.") for err in errors)
+    raise ValidationFailure("DRAFT_VALIDATION_ERROR", message, errors)
+
+
 def apply_draft_patch(
     db_path: Path,
     draft_id: str,
@@ -1127,6 +1256,24 @@ def apply_draft_patch(
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
             if row["status"] not in {"draft", "editing"}:
                 raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+            old_research = load_json(row["research_json"], {})
+            if not isinstance(old_research, dict):
+                old_research = {}
+            edit_meta = (
+                old_research.get("edit")
+                if isinstance(old_research.get("edit"), Mapping)
+                else None
+            )
+            is_edit_draft = bool(edit_meta) or row["status"] == "editing"
+            if is_edit_draft and con.execute(
+                "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
+                (draft_id,),
+            ).fetchone() is not None:
+                raise ApiProblem(
+                    409,
+                    "PENDING_PROPOSAL_DECISION_REQUIRED",
+                    "Resolve the pending proposal (accept, edit, or decline) before making new changes to this edit draft.",
+                )
             current_revision = int(row["revision"])
             if expected_revision is not None and expected_revision != current_revision:
                 raise ApiProblem(
@@ -1137,13 +1284,51 @@ def apply_draft_patch(
             old_doc = _load_draft_document(row)
             new_doc = json.loads(json.dumps(old_doc))
             if draft is not None:
+                draft_topics_raw = draft.get("topics")
+                if draft_topics_raw is not None:
+                    _raise_patch_validation(
+                        _patch_subtopic_shape_errors(draft_topics_raw, prefix="draft.topics")
+                    )
+                    incoming_topics = _preserve_omitted_topic_subtopics(
+                        list(draft_topics_raw) if isinstance(draft_topics_raw, list) else [],
+                        old_doc,
+                    )
+                else:
+                    incoming_topics = []
                 new_doc = normalize_draft_document(
                     draft.get("subject") if isinstance(draft.get("subject"), Mapping) else {},
-                    draft.get("topics") if isinstance(draft.get("topics"), list) else [],
+                    incoming_topics,
                     draft.get("sources") if isinstance(draft.get("sources"), list) else [],
                     previous_sources=old_doc.get("sources") or [],
                 )
             else:
+                if topics is not None:
+                    _raise_patch_validation(
+                        _patch_subtopic_shape_errors(topics, prefix="topics")
+                    )
+                    topics = _preserve_omitted_topic_subtopics(list(topics), old_doc)
+                section_norm = (section or "").strip().lower()
+                section_alias = {
+                    "topics": "topic",
+                    "subtopics": "subtopic",
+                }.get(section_norm, section_norm)
+                if section_alias in {"topic", "curriculum", "subtopic"}:
+                    section_clean = "subtopic" if section_alias == "subtopic" else "topic"
+                    shape_proposal: dict[str, Any] = {
+                        "section": section_clean,
+                        "value": value,
+                        "topic_id": value.get("topic_id") if isinstance(value, Mapping) else None,
+                    }
+                    lock_id = (
+                        str(edit_meta.get("subject_id") or row["created_subject_id"] or "")
+                        if edit_meta
+                        else None
+                    )
+                    shape_errors = validate_proposal_shape(
+                        shape_proposal,
+                        lock_subject_id=lock_id or None,
+                    )
+                    _raise_patch_validation(shape_errors)
                 if subject is not None:
                     new_doc, _ = apply_section_value(new_doc, "subject", subject)
                 if topics is not None:
@@ -1162,10 +1347,10 @@ def apply_draft_patch(
                         list(old_doc.get("sources") or []) + list(sources),
                         normalized_sources,
                     )
-                if section:
+                if section_alias:
                     new_doc, _ = apply_section_value(
                         new_doc,
-                        section,
+                        section_alias,
                         value,
                         topic_id=(value.get("topic_id") if isinstance(value, Mapping) else None),
                     )
@@ -1175,9 +1360,6 @@ def apply_draft_patch(
                 state = load_draft_state(db_path, draft_id)
                 assert state is not None
                 return state
-            old_research = load_json(row["research_json"], {})
-            if not isinstance(old_research, dict):
-                old_research = {}
             updated_research = _research_after_draft_change(old_research, changed_keys)
             new_revision = current_revision + 1
             con.execute(
@@ -1217,6 +1399,20 @@ def apply_research_result(
             old_research = load_json(row["research_json"], {})
             if not isinstance(old_research, dict):
                 old_research = {}
+            edit_meta = (
+                old_research.get("edit")
+                if isinstance(old_research.get("edit"), Mapping)
+                else None
+            )
+            if (edit_meta or row["status"] == "editing") and con.execute(
+                "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
+                (draft_id,),
+            ).fetchone() is not None:
+                raise ApiProblem(
+                    409,
+                    "PENDING_PROPOSAL_DECISION_REQUIRED",
+                    "Resolve the pending proposal (accept, edit, or decline) before refreshing research for this edit draft.",
+                )
             new_doc = json.loads(json.dumps(old_doc))
             discovered = list(result.get("search_sources") or [])
             new_read_sources = list(result.get("read_sources") or [])
@@ -1332,6 +1528,114 @@ def update_draft_research_metadata(
             )
 
 
+def update_draft_research_edit_meta(
+    db_path: Path,
+    draft_id: str,
+    patch: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Merge edit-session metadata under research_json['edit'] without bumping revision."""
+    ts = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                return None
+            research = load_json(row["research_json"], {})
+            if not isinstance(research, dict):
+                research = {}
+            edit_meta = (
+                dict(research.get("edit"))
+                if isinstance(research.get("edit"), Mapping)
+                else {}
+            )
+            edit_meta.update(dict(patch))
+            research["edit"] = edit_meta
+            con.execute(
+                "UPDATE subject_drafts SET research_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(research), ts, draft_id),
+            )
+            return edit_meta
+
+
+def _sanitize_repair_data(value: Any) -> Any:
+    """Redact secret-shaped strings from persisted repair diagnostics."""
+    if isinstance(value, Mapping):
+        return {str(k): _sanitize_repair_data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_repair_data(item) for item in value]
+    if isinstance(value, str):
+        cleaned = re.sub(r"\b(?:sk|tvly|pk)-[A-Za-z0-9_-]{6,}\b", "[REDACTED]", value)
+        cleaned = re.sub(
+            r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", cleaned
+        )
+        cleaned = re.sub(
+            r"(?i)([?&](?:key|api_key|token)=)[^&\s]+", r"\1[REDACTED]", cleaned
+        )
+        return cleaned
+    return value
+
+
+def save_edit_repair_state(
+    db_path: Path,
+    draft_id: str,
+    *,
+    attempts: int,
+    max_attempts: int,
+    exhausted: bool,
+    errors: list[dict[str, Any]],
+    new_history: list[dict[str, Any]],
+    updated_at: str | None = None,
+) -> dict[str, Any]:
+    """Persist structured repair errors per edit session; never stores prompts/secrets."""
+    ts = updated_at or utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
+                raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            research = load_json(row["research_json"], {})
+            if not isinstance(research, dict):
+                research = {}
+            edit_meta = (
+                dict(research.get("edit"))
+                if isinstance(research.get("edit"), Mapping)
+                else {}
+            )
+            existing_repair = (
+                edit_meta.get("repair")
+                if isinstance(edit_meta.get("repair"), Mapping)
+                else {}
+            )
+            history = list(existing_repair.get("history") or [])
+            history.extend(
+                _sanitize_repair_data(dict(item))
+                for item in new_history
+                if isinstance(item, Mapping)
+            )
+            # Keep a generous bounded safe trace without raw prompts/model output.
+            if len(history) > 100:
+                history = history[-100:]
+            repair_state = {
+                "attempts": int(attempts),
+                "max_attempts": int(max_attempts),
+                "exhausted": bool(exhausted),
+                "errors": [
+                    _sanitize_repair_data(dict(err))
+                    for err in errors
+                    if isinstance(err, Mapping)
+                ],
+                "history": history,
+                "updated_at": ts,
+            }
+            edit_meta["repair"] = repair_state
+            research["edit"] = edit_meta
+            con.execute(
+                "UPDATE subject_drafts SET research_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(research), ts, draft_id),
+            )
+            return repair_state
+
+
 def save_assistant_proposal(
     db_path: Path,
     draft_id: str,
@@ -1355,6 +1659,13 @@ def save_assistant_proposal(
             current_doc = _load_draft_document(row)
             current_revision = int(row["revision"])
             proposal_entry: dict[str, Any] | None = None
+            if proposal_raw and row["status"] == "editing" and con.execute(
+                "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
+                (draft_id,),
+            ).fetchone() is not None:
+                # Defense in depth: an edit session may have only one pending
+                # decision; never replace or supersede it with new model output.
+                proposal_raw = None
             if proposal_raw:
                 section = str(proposal_raw.get("section") or "subject").lower()
                 value = proposal_raw.get("value")
@@ -1510,6 +1821,48 @@ def _get_proposal_row(
     return row
 
 
+def _proposal_target_id(proposal: Mapping[str, Any]) -> str | None:
+    section = str(proposal.get("section") or "").strip().lower()
+    field_key = str(proposal.get("field_key") or "")
+    if section == "topic" and field_key.startswith("topics."):
+        return field_key[len("topics.") :]
+    if section == "subtopic" and field_key.startswith("subtopics."):
+        return field_key[len("subtopics.") :]
+    return None
+
+
+def _validate_proposal_value_for_draft(
+    con: sqlite3.Connection,
+    current_doc: Mapping[str, Any],
+    proposal: Mapping[str, Any],
+    value: Any,
+    *,
+    subject_id: str | None,
+    lock_subject_id: str | None,
+    action_label: str,
+) -> None:
+    synthetic = {
+        "section": proposal.get("section"),
+        "value": value,
+        "field_key": proposal.get("field_key") or "",
+        "topic_id": proposal.get("topic_id"),
+        "target_id": _proposal_target_id(proposal),
+    }
+    errors = validate_proposal_against_draft(
+        synthetic,
+        current_doc,
+        subject_id=subject_id,
+        lock_subject_id=lock_subject_id,
+        con=con,
+    )
+    if errors:
+        message = (
+            f"Proposal {action_label} does not validate against the current draft: "
+            + "; ".join(str(err.get("message") or "Invalid proposal value.") for err in errors)
+        )
+        raise ValidationFailure("PROPOSAL_VALIDATION_ERROR", message, errors)
+
+
 def resolve_proposal(
     db_path: Path,
     draft_id: str,
@@ -1537,18 +1890,44 @@ def resolve_proposal(
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
             if draft_row["status"] not in {"draft", "editing"}:
                 raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+            research = load_json(draft_row["research_json"], {})
+            if not isinstance(research, dict):
+                research = {}
+            edit_meta = (
+                research.get("edit")
+                if isinstance(research.get("edit"), Mapping)
+                else None
+            )
+            is_edit = bool(edit_meta) or draft_row["status"] == "editing"
+            subject_id = (
+                str(edit_meta.get("subject_id") or draft_row["created_subject_id"] or "")
+                if edit_meta
+                else None
+            )
+            lock_subject_id = subject_id if is_edit and subject_id else None
             proposal_row = _get_proposal_row(con, draft_id, proposal_id)
             proposal = _row_to_proposal(proposal_row)
+            old_doc = _load_draft_document(draft_row)
             if decision_clean == "edit":
                 if proposal["status"] != "pending":
                     raise ApiProblem(409, "PROPOSAL_NOT_PENDING", "Only pending proposals can be edited.")
+                proposed_edit_value = value
+                _validate_proposal_value_for_draft(
+                    con,
+                    old_doc,
+                    proposal,
+                    proposed_edit_value,
+                    subject_id=subject_id,
+                    lock_subject_id=lock_subject_id,
+                    action_label="edit",
+                )
                 con.execute(
                     """
                     UPDATE subject_draft_proposals
                     SET user_value_json = ?
                     WHERE id = ?
                     """,
-                    (dump_json(value), proposal_id),
+                    (dump_json(proposed_edit_value), proposal_id),
                 )
                 produced_state = True
             else:
@@ -1587,7 +1966,6 @@ def resolve_proposal(
                     )
                     produced_state = True
                 else:
-                    old_doc = _load_draft_document(draft_row)
                     stored_user_value = proposal.get("user_value")
                     if has_value and value is not None:
                         accepted_value = value
@@ -1637,11 +2015,16 @@ def resolve_proposal(
                             ),
                         )
                     else:
-                        target_id = None
-                        if proposal["section"] in {"topic", "subtopic"} and proposal["field_key"]:
-                            prefix = "topics." if proposal["section"] == "topic" else "subtopics."
-                            if proposal["field_key"].startswith(prefix):
-                                target_id = proposal["field_key"][len(prefix):]
+                        _validate_proposal_value_for_draft(
+                            con,
+                            old_doc,
+                            proposal,
+                            accepted_value,
+                            subject_id=subject_id,
+                            lock_subject_id=lock_subject_id,
+                            action_label="acceptance",
+                        )
+                        target_id = _proposal_target_id(proposal)
                         new_doc, changed_keys = apply_section_value(
                             old_doc,
                             proposal["section"],
@@ -1704,7 +2087,6 @@ def resolve_proposal(
     state = load_draft_state(db_path, draft_id)
     assert state is not None
     return state
-
 
 def build_creation_handoff(
     state: Mapping[str, Any],

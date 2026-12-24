@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
+from app.db import connect_db
+from app.features.subject_authoring.edits import _HANDOFF_MAX_CHARS, _handoff_size
 from app.main import create_app
 
 
@@ -535,3 +538,1193 @@ def test_edit_apply_validates_references_and_does_not_mutate_on_invalid_draft(
         assert "NOT-LINKED" in bad.json()["detail"]
         live = client.get("/api/subjects/algo/curriculum").json()
         assert live["topics"][0]["subtopics"][0]["source_ids"] == ["SRC-GRAPHS"]
+
+
+def _malformed_topic_response(title: str = "Graph Theory") -> str:
+    return json.dumps(
+        {
+            "message": "Here is the Topic metadata update.",
+            "proposal": {
+                "section": "topic",
+                "summary": f"Rename Graphs to {title}.",
+                "value": {
+                    "id": "algo.graphs",
+                    "title": title,
+                    "description": "Graph algorithms topic",
+                    "subtopics": ["algo.graphs.bfs", "algo.graphs.extra"],
+                },
+            },
+        }
+    )
+
+
+def _metadata_topic_response(title: str = "Graph Theory") -> str:
+    return json.dumps(
+        {
+            "message": "Here is the corrected metadata-only Topic update.",
+            "proposal": {
+                "section": "topic",
+                "summary": f"Rename Graphs to {title} without touching children.",
+                "value": {
+                    "id": "algo.graphs",
+                    "title": title,
+                    "description": "Graph algorithms topic",
+                },
+            },
+        }
+    )
+
+
+def _all_message_text(messages: list[BaseMessage]) -> str:
+    return "\n".join(str(message.content) for message in messages)
+
+
+def test_malformed_topic_subtopics_repair_with_feedback_and_preserve_children(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[_malformed_topic_response(), _metadata_topic_response()]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+
+        final = _send_edit_message(client, edit_id, "Rename the Graphs topic to Graph Theory.")
+        assert len(model.recorded_messages) == 2
+        repair_feedback = _all_message_text(model.recorded_messages[1])
+        assert "validation_feedback" in repair_feedback
+        assert "INVALID_TOPIC_SUBTOPICS" in repair_feedback
+        assert "proposal.value.subtopics[0]" in repair_feedback
+        assert "algo.graphs.bfs" in repair_feedback
+
+        proposal = final["proposal"]
+        assert proposal["section"] == "topic"
+        assert "subtopics" not in proposal["value"]
+        assert final["validation_errors"] == []
+
+        state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert state["repair_errors"]
+        assert any(
+            err["code"] == "INVALID_TOPIC_SUBTOPICS"
+            and "subtopics" in err["field"]
+            and err.get("attempt") == 1
+            for err in state["repair_errors"]
+        )
+        assert "repair_trace" not in state
+        assert state["research"]["edit"]["repair"].get("history") is None
+        # Draft untouched by the malformed model output or pending proposal.
+        topic = state["draft"]["topics"][0]
+        assert topic["title"] == "Graphs"
+        assert [sub["id"] for sub in topic["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+
+        # Debug Mode exposes the structured attempt trace; secrets/raw prompts
+        # are never persisted in the trace or handoff.
+        debug = client.put("/api/settings/diagnostics", json={"debug_mode": True})
+        assert debug.status_code == 200, debug.text
+        debug_state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert len(debug_state["repair_trace"]) == 1
+        assert debug_state["repair_trace"][0]["errors"][0]["code"] == "INVALID_TOPIC_SUBTOPICS"
+        assert "sk-test-edit-secret" not in json.dumps(debug_state)
+        assert "Return ONLY one JSON object" not in json.dumps(debug_state)
+
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        staged = accepted.json()
+        staged_topic = staged["draft"]["topics"][0]
+        assert staged_topic["title"] == "Graph Theory"
+        assert [sub["id"] for sub in staged_topic["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+        assert not any(
+            c["kind"] == "subtopic" and c["action"] == "removed"
+            for c in staged["diff"]["changes"]
+        )
+
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        live_tree = client.get("/api/subjects/algo/curriculum").json()
+        live_topic = live_tree["topics"][0]
+        assert live_topic["title"] == "Graph Theory"
+        assert [sub["id"] for sub in live_topic["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+
+
+def test_malformed_proposal_exhausts_three_attempts_without_mutating_and_hides_trace_without_debug(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=[_malformed_topic_response()])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit_id = _start_edit(client)["edit_id"]
+
+        resp = client.post(
+            f"/api/subject-edits/{edit_id}/messages",
+            json={
+                "message": "Rename the Graphs topic to Graph Theory.",
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        events = _parse_sse(resp.text)
+        final = next(data for name, data in events if name == "final")
+        assert len(model.recorded_messages) == 3
+        assert final["proposal"] is None
+        assert final["assistant_message"]
+        assert "unchanged" in final["assistant_message"].lower()
+        assert final["validation_errors"]
+        assert all(
+            err["code"] == "INVALID_TOPIC_SUBTOPICS" for err in final["validation_errors"]
+        )
+        assert len(final["repair_errors"]) == 6  # 2 structured errors × 3 attempts
+        assert "repair_trace" not in final
+
+        state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert state["status"] == "editing"
+        assert state["revision"] == 1
+        assert state["proposals"] == []
+        assert state["pending_proposals"] == []
+        assert state["draft"]["topics"][0]["title"] == "Graphs"
+        assert [sub["id"] for sub in state["draft"]["topics"][0]["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+        assert "repair_trace" not in state
+        assert state["research"]["edit"]["repair"].get("history") is None
+        assert state["messages"][-1]["content"] == final["assistant_message"]
+
+        client.put("/api/settings/diagnostics", json={"debug_mode": True})
+        traced = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert len(traced["repair_trace"]) == 3
+        assert [entry["attempt"] for entry in traced["repair_trace"]] == [1, 2, 3]
+        assert "sk-test-edit-secret" not in json.dumps(traced)
+        assert "Drafting Draft Section" not in json.dumps(traced)
+
+
+def test_legacy_malformed_pending_proposal_cannot_be_edited_or_accepted_and_patch_rejects_child_strings(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO subject_draft_proposals (
+                        id, draft_id, base_revision, section, field_key, topic_id,
+                        value_json, base_value_json, summary, rationale, source_ids_json,
+                        status, stale_reason, needs_review, review_reason,
+                        user_value_json, accepted_value_json, created_at, resolved_at
+                    ) VALUES (?, ?, ?, 'topic', 'topics.algo.graphs', NULL, ?, '{}',
+                              'Legacy malformed proposal', '', '[]', 'pending', NULL, 0,
+                              NULL, NULL, NULL, ?, NULL)
+                    """,
+                    (
+                        "prop-legacy-malformed",
+                        edit_id,
+                        edit["revision"],
+                        json.dumps(
+                            {
+                                "id": "algo.graphs",
+                                "title": "Broken",
+                                "description": "",
+                                "subtopics": ["algo.graphs.bfs", "algo.graphs.extra"],
+                            }
+                        ),
+                        "2026-01-01T00:00:00Z",
+                    ),
+                )
+
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/prop-legacy-malformed/accept"
+        )
+        assert accepted.status_code == 400, accepted.text
+        body = accepted.json()
+        assert body["error"]["code"] == "PROPOSAL_VALIDATION_ERROR"
+        assert body["error"]["field"] == "proposal.value.subtopics[0]"
+        assert body["validation_errors"][0]["code"] == "INVALID_TOPIC_SUBTOPICS"
+        assert any("subtopics" in err["message"] for err in body["validation_errors"])
+
+        after = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert after["draft"]["topics"][0]["title"] == "Graphs"
+        assert [sub["id"] for sub in after["draft"]["topics"][0]["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+        assert after["proposals"][0]["status"] == "pending"
+
+        # Inline proposal edits are validated too and never store actionable bad values.
+        bad_edit = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/prop-legacy-malformed/edit",
+            json={"value": {"id": "algo.graphs", "title": "Bad", "subtopics": ["algo.graphs.bfs"]}},
+        )
+        assert bad_edit.status_code == 400, bad_edit.text
+        assert bad_edit.json()["error"]["code"] == "PROPOSAL_VALIDATION_ERROR"
+        still = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert still["proposals"][0]["user_value"] is None
+        assert still["draft"]["topics"][0]["title"] == "Graphs"
+
+        # Full-draft manual PATCH also rejects malformed child string arrays.
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["topics"][0]["subtopics"] = ["algo.graphs.bfs", "algo.graphs.extra"]
+        bad_patch = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        # Pending decision gate wins for edit sessions.
+        assert bad_patch.status_code == 409, bad_patch.text
+        assert bad_patch.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+
+        declined = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/prop-legacy-malformed/decline"
+        )
+        assert declined.status_code == 200, declined.text
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        patch_after = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patch_after.status_code == 400, patch_after.text
+        assert patch_after.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert patch_after.json()["validation_errors"][0]["code"] == "INVALID_TOPIC_SUBTOPICS"
+        final_state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert [sub["id"] for sub in final_state["draft"]["topics"][0]["subtopics"]] == [
+            "algo.graphs.bfs",
+            "algo.graphs.extra",
+        ]
+
+
+def test_pending_decision_gate_allows_discussion_and_preserves_decided_proposals_messages_on_applied_view(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response("subject", {"title": "Algorithms II"}, summary="Rename."),
+            json.dumps(
+                {
+                    "message": "Yes, Algorithms II fits the expanded scope.",
+                    "proposal": None,
+                }
+            ),
+            _proposal_response(
+                "cadence",
+                {"frequency": "daily", "target_session_minutes": 20, "days_between_nudges": 7},
+                summary="Switch to short daily sessions.",
+            ),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+
+        first = _send_edit_message(client, edit_id, "Rename this subject to Algorithms II.")
+        proposal1 = first["proposal"]
+        assert proposal1["status"] == "pending"
+
+        pending_state = client.get(f"/api/subject-edits/{edit_id}").json()
+        revision = pending_state["revision"]
+
+        # New changes, research, regeneration, and finish are blocked while pending.
+        bad_patch = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={
+                "revision": revision,
+                "section": "subject",
+                "value": {"title": "Manual Override"},
+            },
+        )
+        assert bad_patch.status_code == 409, bad_patch.text
+        assert bad_patch.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        bad_research = client.post(f"/api/subject-edits/{edit_id}/research")
+        assert bad_research.status_code == 409
+        assert bad_research.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        bad_apply = client.post(
+            f"/api/subject-edits/{edit_id}/apply", json={"revision": revision}
+        )
+        assert bad_apply.status_code == 409
+        assert bad_apply.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        bad_regen = client.post(
+            f"/api/subject-edits/{edit_id}/messages",
+            json={"action": "regenerate"},
+        )
+        assert bad_regen.status_code == 409
+        assert bad_regen.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+
+        # Free-form discussion is allowed and leaves the one pending proposal intact.
+        discussion = _send_edit_message(client, edit_id, "Does that title fit the scope?")
+        assert discussion["proposal"]["id"] == proposal1["id"]
+        after_discussion = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert after_discussion["revision"] == revision
+        assert after_discussion["draft"]["subject"]["title"] == "Algorithms"
+        assert [p["id"] for p in after_discussion["pending_proposals"]] == [proposal1["id"]]
+        assert any(
+            m["role"] == "assistant"
+            and "Algorithms II fits the expanded scope." in m["content"]
+            for m in after_discussion["messages"]
+        )
+
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{proposal1['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        assert accepted_state["pending_proposals"] == []
+        assert accepted_state["can_apply"] is True
+
+        # A second proposal can be made and declined after the first decision.
+        second = _send_edit_message(client, edit_id, "Should cadence be short daily sessions?")
+        proposal2 = second["proposal"]
+        declined = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{proposal2['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+        before_apply = declined.json()
+        assert before_apply["draft"]["subject"]["cadence"]["frequency"] == "weekly"
+
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": before_apply["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        body = applied.json()
+        assert body["subject"]["title"] == "Algorithms II"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms II"
+
+        applied_state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert applied_state["status"] == "applied"
+        statuses = {p["id"]: p["status"] for p in applied_state["proposals"]}
+        assert statuses[proposal1["id"]] == "accepted"
+        assert statuses[proposal2["id"]] == "declined"
+        assert applied_state["proposals"][0]["accepted_value"] == proposal1["value"]
+        assert applied_state["proposals"][1]["summary"] == "Switch to short daily sessions."
+        assert any(
+            m["role"] == "user" and "Does that title fit the scope?" in m["content"]
+            for m in applied_state["messages"]
+        )
+        assert any(
+            m["role"] == "assistant" and "Algorithms II fits the expanded scope." in m["content"]
+            for m in applied_state["messages"]
+        )
+        listed = client.get(
+            "/api/subject-edits",
+            params={"subject_id": "algo", "status": "completed"},
+        ).json()
+        assert any(item["edit_id"] == edit_id for item in listed)
+
+
+def test_new_model_proposal_while_pending_is_repaired_without_replacing_pending(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response("subject", {"title": "Algorithms II"}, summary="First rename."),
+            _proposal_response("subject", {"title": "Algorithms III"}, summary="Second rename."),
+            json.dumps(
+                {
+                    "message": "Let's decide on the first rename before proposing another.",
+                    "proposal": None,
+                }
+            ),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit_id = _start_edit(client)["edit_id"]
+        first = _send_edit_message(client, edit_id, "Rename to Algorithms II.")
+        pending_id = first["proposal"]["id"]
+
+        before_calls = len(model.recorded_messages)
+        second = _send_edit_message(client, edit_id, "Actually rename it to Algorithms III.")
+        assert len(model.recorded_messages) >= before_calls + 2
+        feedback = _all_message_text(model.recorded_messages[before_calls + 1])
+        assert "PENDING_PROPOSAL_DECISION_REQUIRED" in feedback
+        assert second["proposal"]["id"] == pending_id
+        state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert [p["id"] for p in state["pending_proposals"]] == [pending_id]
+        assert len([p for p in state["proposals"] if p["section"] == "subject"]) == 1
+        assert state["draft"]["subject"]["title"] == "Algorithms"
+        assert "repair_errors" in state and any(
+            err["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+            for err in state["repair_errors"]
+        )
+
+
+def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_stay_usable(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    legacy_topic_response = json.dumps(
+        {
+            "message": "Updated legacy topic metadata.",
+            "proposal": {
+                "section": "topic",
+                "summary": "Rename the legacy topic.",
+                "value": {"id": "legacy.topic", "title": "Renamed Legacy Topic"},
+            },
+        }
+    )
+    legacy_subtopic_response = json.dumps(
+        {
+            "message": "Updated legacy subtopic metadata.",
+            "proposal": {
+                "section": "subtopic",
+                "topic_id": "legacy.topic",
+                "summary": "Rename the legacy subtopic.",
+                "value": {"id": "legacy.topic.sub", "title": "Renamed Legacy Subtopic"},
+            },
+        }
+    )
+    model = SequenceBuilderModel(
+        responses=[legacy_topic_response, legacy_subtopic_response]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        assert client.post(
+            "/api/subjects",
+            json={
+                "id": "legacy",
+                "title": "Legacy Subject",
+                "description": "Older Subject with empty legacy outcomes",
+                "goal": {"purpose": "Keep old notes", "urgency": "low", "target_depth": "practical"},
+                "cadence": {
+                    "frequency": "weekly",
+                    "target_session_minutes": 20,
+                    "days_between_nudges": 7,
+                },
+                "milestones": [{"id": "base", "label": "Base", "default_level": 1.5}],
+            },
+        ).status_code == 201
+        assert client.post(
+            "/api/curriculum/topics",
+            json={"id": "legacy.topic", "subject_id": "legacy", "title": "Legacy Topic", "order_index": 0},
+        ).status_code == 201
+        assert client.post(
+            "/api/curriculum/subtopics",
+            json={
+                "id": "legacy.topic.sub",
+                "subject_id": "legacy",
+                "topic_id": "legacy.topic",
+                "title": "Legacy Subtopic",
+                "description": "Old",
+                "outcomes": {},
+            },
+        ).status_code == 201
+
+        edit_id = _start_edit(client, "legacy")["edit_id"]
+        final = _send_edit_message(client, edit_id, "Rename the legacy topic.")
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{final['proposal']['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        staged = accepted.json()
+        assert "subtopics" not in final["proposal"]["value"]
+        assert staged["draft"]["topics"][0]["title"] == "Renamed Legacy Topic"
+        assert [s["id"] for s in staged["draft"]["topics"][0]["subtopics"]] == [
+            "legacy.topic.sub"
+        ]
+        assert staged["draft"]["topics"][0]["subtopics"][0]["outcomes"] == {}
+
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        live = client.get("/api/subjects/legacy/curriculum").json()
+        assert live["topics"][0]["title"] == "Renamed Legacy Topic"
+        assert live["topics"][0]["subtopics"][0]["outcomes"] == {}
+        assert live["topics"][0]["subtopics"][0]["description"] == "Old"
+
+        # Renaming an existing legacy subtopic with empty outcomes is a repair,
+        # not a trigger for blanket outcomes backfill; it remains valid and empty.
+        edit2 = _start_edit(client, "legacy")["edit_id"]
+        final2 = _send_edit_message(client, edit2, "Rename the legacy subtopic.")
+        accepted2 = client.post(
+            f"/api/subject-edits/{edit2}/proposals/{final2['proposal']['id']}/accept"
+        )
+        assert accepted2.status_code == 200, accepted2.text
+        staged2 = accepted2.json()
+        assert staged2["draft"]["topics"][0]["subtopics"][0]["title"] == "Renamed Legacy Subtopic"
+        assert staged2["draft"]["topics"][0]["subtopics"][0]["outcomes"] == {}
+        applied2 = client.post(
+            f"/api/subject-edits/{edit2}/apply",
+            json={"revision": staged2["revision"]},
+        )
+        assert applied2.status_code == 200, applied2.text
+
+    # New subtopic with missing outcomes is rejected with structured feedback and repaired.
+    bad_new_subtopic = json.dumps(
+        {
+            "message": "Add DFS.",
+            "proposal": {
+                "section": "subtopic",
+                "topic_id": "algo.graphs",
+                "summary": "Add DFS after BFS.",
+                "value": {
+                    "id": "algo.graphs.dfs",
+                    "title": "DFS",
+                    "description": "Depth-first traversal",
+                    "tier": "core",
+                    "prerequisites": ["algo.graphs.bfs"],
+                },
+            },
+        }
+    )
+    good_new_subtopic = json.dumps(
+        {
+            "message": "Add DFS with Intended Outcomes.",
+            "proposal": {
+                "section": "subtopic",
+                "topic_id": "algo.graphs",
+                "summary": "Add DFS after BFS.",
+                "value": {
+                    "id": "algo.graphs.dfs",
+                    "title": "DFS",
+                    "description": "Depth-first traversal",
+                    "tier": "core",
+                    "outcomes": {
+                        "o1": "Explain how DFS explores a branch before backtracking.",
+                        "o2": "Contrast DFS and BFS traversal order on a sample graph.",
+                    },
+                    "prerequisites": ["algo.graphs.bfs"],
+                },
+            },
+        }
+    )
+    good_new_subtopic_sourced = json.dumps(
+        {
+            "message": "Add DFS with Intended Outcomes and a read source.",
+            "proposal": {
+                "section": "subtopic",
+                "topic_id": "algo.graphs",
+                "summary": "Add DFS after BFS.",
+                "source_ids": ["WEB-GRAPH-SEARCH-NOTES"],
+                "value": {
+                    "id": "algo.graphs.dfs",
+                    "title": "DFS",
+                    "description": "Depth-first traversal",
+                    "tier": "core",
+                    "outcomes": {
+                        "o1": "Explain how DFS explores a branch before backtracking.",
+                        "o2": "Contrast DFS and BFS traversal order on a sample graph.",
+                    },
+                    "prerequisites": ["algo.graphs.bfs"],
+                    "source_ids": ["WEB-GRAPH-SEARCH-NOTES"],
+                },
+            },
+        }
+    )
+    model2 = SequenceBuilderModel(
+        responses=[bad_new_subtopic, good_new_subtopic, good_new_subtopic_sourced]
+    )
+    app2 = _app_with_model(model2)
+    with TestClient(app2) as client:
+        _seed_search(client)
+        _seed_subject_with_curriculum(client)
+        edit_id = _start_edit(client)["edit_id"]
+        resp = client.post(
+            f"/api/subject-edits/{edit_id}/messages",
+            json={
+                "message": "Reorganize the Graphs topic to add a depth-first search subtopic.",
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        final = next(
+            data for name, data in _parse_sse(resp.text) if name == "final"
+        )
+        assert len(model2.recorded_messages) == 3
+        feedback = _all_message_text(model2.recorded_messages[1])
+        assert "OUTCOMES_REQUIRED" in feedback
+        assert "outcomes" in feedback
+        prompt = model2.recorded_messages[0][0].content
+        assert "Intended Outcomes" in str(prompt)
+        assert "affected subtopics" in str(prompt)
+        assert "blanket" in str(prompt)
+        proposal = final["proposal"]
+        assert proposal["section"] == "subtopic"
+        assert proposal["value"]["id"] == "algo.graphs.dfs"
+        assert proposal["value"]["outcomes"]["o1"]
+        state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert any(
+            err["code"] == "OUTCOMES_REQUIRED" for err in state["repair_errors"]
+        )
+        assert state["validation_errors"] == []
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        staged = accepted.json()
+        new_sub = next(
+            sub
+            for sub in staged["draft"]["topics"][0]["subtopics"]
+            if sub["id"] == "algo.graphs.dfs"
+        )
+        assert new_sub["outcomes"]["o1"].startswith("Explain how DFS")
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        live_tree = client.get("/api/subjects/algo/curriculum").json()
+        live_sub = next(
+            sub for sub in live_tree["topics"][0]["subtopics"] if sub["id"] == "algo.graphs.dfs"
+        )
+        assert live_sub["outcomes"]["o2"]
+
+
+def test_discard_has_no_subject_mutation_or_handoff_entry_and_applied_handoff_is_bounded_dated_and_idempotent(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+
+        # Explicit discard ends without mutating the Subject or appending handoff history.
+        discard_edit = _start_edit(client)
+        discard_id = discard_edit["edit_id"]
+        page = client.get(f"/api/subject-edits/{discard_id}").json()
+        staged = client.patch(
+            f"/api/subject-edits/{discard_id}",
+            json={
+                "revision": page["revision"],
+                "section": "subject",
+                "value": {"title": "Discard Me"},
+            },
+        )
+        assert staged.status_code == 200, staged.text
+        discarded = client.post(f"/api/subject-edits/{discard_id}/discard")
+        assert discarded.status_code == 200, discarded.text
+        assert discarded.json()["status"] == "discarded"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+        assert client.get(f"/api/subject-edits/{discard_id}").json()["status"] == "discarded"
+        assert any(
+            item["edit_id"] == discard_id
+            for item in client.get(
+                "/api/subject-edits",
+                params={"subject_id": "algo", "status": "completed"},
+            ).json()
+        )
+        refused_apply = client.post(
+            f"/api/subject-edits/{discard_id}/apply", json={"revision": 10}
+        )
+        assert refused_apply.status_code == 409, refused_apply.text
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            row = con.execute(
+                "SELECT status, handoff_json FROM subject_drafts WHERE id = ?",
+                (discard_id,),
+            ).fetchone()
+            assert row["status"] == "discarded"
+            handoff = json.loads(row["handoff_json"] or "{}")
+            assert not handoff.get("applied_edits")
+
+        # Apply a manual form diff plus an explicit lasting learner specification.
+        edit1 = _start_edit(client)
+        original_handoff = edit1["handoff"]
+        original_created_at = original_handoff["created_at"]
+        original_goal = original_handoff["goal"]
+        edit1_id = edit1["edit_id"]
+        _send_edit_message(
+            client,
+            edit1_id,
+            "Always keep the subject title aligned with the main focus.",
+        )
+        page = client.get(f"/api/subject-edits/{edit1_id}").json()
+        patched = client.patch(
+            f"/api/subject-edits/{edit1_id}",
+            json={
+                "revision": page["revision"],
+                "section": "subject",
+                "value": {
+                    "title": "Algorithms Focused",
+                    "description": "Focused " + ("x" * 350),
+                },
+            },
+        )
+        assert patched.status_code == 200, patched.text
+        applied1 = client.post(
+            f"/api/subject-edits/{edit1_id}/apply",
+            json={"revision": patched.json()["revision"]},
+        )
+        assert applied1.status_code == 200, applied1.text
+        handoff1 = applied1.json()["handoff"]
+        assert handoff1["created_at"] == original_created_at
+        assert handoff1["goal"] == original_goal
+        assert len(handoff1["applied_edits"]) == 1
+        summary1 = handoff1["applied_edits"][0]
+        assert summary1["edit_id"] == edit1_id
+        assert summary1["date"] and summary1["applied_at"].startswith("20")
+        assert summary1["manual_form_change_count"] >= 2
+        assert any(
+            change["path"] == "subject.title"
+            and change["after"] == "Algorithms Focused"
+            and change["origin"] == "manual_form"
+            for change in summary1["changes"]
+        )
+        assert any(
+            "Always keep the subject title aligned" in spec
+            for spec in summary1["learner_specifications"]
+        )
+        assert len(
+            json.dumps(handoff1, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        ) <= 8000
+
+        retry = client.post(
+            f"/api/subject-edits/{edit1_id}/apply",
+            json={"revision": patched.json()["revision"]},
+        )
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["idempotent"] is True
+        assert len(retry.json()["handoff"]["applied_edits"]) == 1
+
+        # Seven more edits: keep up to the latest five raw summaries where they
+        # fit, compact older into durable decisions, enforce latest spec wins,
+        # preserve creation summary, and keep the whole handoff bounded ≤8000.
+        latest_handoff = handoff1
+        edit_ids = [edit1_id]
+        for index in range(2, 9):
+            edit = _start_edit(client)
+            edit_id = edit["edit_id"]
+            edit_ids.append(edit_id)
+            message = (
+                f"Always keep the subject title short and memorable (v{index})."
+                if index == 8
+                else f"Always keep the subject title aligned with the main focus (v{index})."
+            )
+            _send_edit_message(client, edit_id, message)
+            page = client.get(f"/api/subject-edits/{edit_id}").json()
+            patched = client.patch(
+                f"/api/subject-edits/{edit_id}",
+                json={
+                    "revision": page["revision"],
+                    "section": "subject",
+                    "value": {
+                        "title": f"Algorithms Focused {index}",
+                        "description": f"Description {index} " + ("y" * 500),
+                    },
+                },
+            )
+            assert patched.status_code == 200, patched.text
+            applied = client.post(
+                f"/api/subject-edits/{edit_id}/apply",
+                json={"revision": patched.json()["revision"]},
+            )
+            assert applied.status_code == 200, applied.text
+            latest_handoff = applied.json()["handoff"]
+            assert latest_handoff["created_at"] == original_created_at
+            assert latest_handoff["goal"] == original_goal
+            assert len(latest_handoff["applied_edits"]) <= 5
+            serialized = json.dumps(
+                latest_handoff,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            assert len(serialized) <= 8000
+            assert latest_handoff["applied_edits"][-1]["edit_id"] == edit_id
+
+        recent_ids = [s["edit_id"] for s in latest_handoff["applied_edits"]]
+        assert edit_ids[-1] in recent_ids
+        assert edit_ids[0] not in recent_ids
+        assert latest_handoff["applied_edit_count"] == 8
+        assert latest_handoff["durable_decisions"]
+        serialized = json.dumps(
+            latest_handoff, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        assert "v8" in serialized
+        assert "v2" not in serialized
+        assert "Algorithms Focused 8" in serialized
+        assert latest_handoff["created_at"] == original_created_at
+        assert latest_handoff["goal"] == original_goal
+        persisted = client.get(f"/api/subject-edits/{edit_ids[-1]}/handoff").json()
+        assert persisted["handoff"]["applied_edits"][-1]["edit_id"] == edit_ids[-1]
+
+
+def test_new_subtopic_handoff_durable_decision_latest_wins_across_specs(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    # Covered by the bounded handoff test above for latest explicit instruction;
+    # this focused check ensures the prompt does not request a separate Done When field.
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit_id = _start_edit(client)["edit_id"]
+        _send_edit_message(client, edit_id, "What outcomes should a subtopic have?")
+        system_prompt = str(model.recorded_messages[-1][0].content)
+        assert "Intended Outcomes" in system_prompt
+        assert "outcomes" in system_prompt
+        assert "affected subtopics" in system_prompt
+        assert "blanket" in system_prompt
+        assert "do not add a separate" in system_prompt.lower()
+
+
+
+def test_apply_rejects_new_subtopic_without_outcomes_and_section_alias_rejects_malformed_children(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit_id = _start_edit(client)["edit_id"]
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+
+        missing_outcomes = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={
+                "revision": page["revision"],
+                "section": "subtopic",
+                "value": {
+                    "id": "algo.graphs.dfs",
+                    "title": "DFS",
+                    "description": "Depth-first traversal",
+                    "tier": "core",
+                    "prerequisites": ["algo.graphs.bfs"],
+                },
+            },
+        )
+        assert missing_outcomes.status_code == 200, missing_outcomes.text
+        staged = missing_outcomes.json()
+        bad_apply = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert bad_apply.status_code == 400, bad_apply.text
+        body = bad_apply.json()
+        assert body["error"]["code"] == "EDIT_VALIDATION_ERROR"
+        errors = body["validation_errors"]
+        assert any(
+            err["code"] == "OUTCOMES_REQUIRED"
+            and "outcomes" in err["field"]
+            and "o1" in err["message"]
+            for err in errors
+        )
+        assert client.get("/api/subjects/algo/curriculum").json()["topics"][0]["subtopics"][-1]["id"] == "algo.graphs.extra"
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            row = con.execute(
+                "SELECT status, handoff_json FROM subject_drafts WHERE id = ?",
+                (edit_id,),
+            ).fetchone()
+            assert row["status"] == "editing"
+            assert not json.loads(row["handoff_json"] or "{}").get("applied_edits")
+
+        # Section aliases are normalized before shape validation so malformed
+        # child arrays cannot silently bypass checks and mutate the draft.
+        before_bad_patch = client.get(f"/api/subject-edits/{edit_id}").json()
+        malformed = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={
+                "revision": before_bad_patch["revision"],
+                "section": "TOPIC",
+                "value": {
+                    "id": "algo.graphs",
+                    "title": "Graph Theory",
+                    "subtopics": ["algo.graphs.bfs", "algo.graphs.extra"],
+                },
+            },
+        )
+        assert malformed.status_code == 400, malformed.text
+        payload = malformed.json()
+        assert payload["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert payload["error"]["field"] == "proposal.value.subtopics[0]"
+        assert payload["validation_errors"][0]["code"] == "INVALID_TOPIC_SUBTOPICS"
+        after_bad_patch = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert after_bad_patch["revision"] == before_bad_patch["revision"]
+        assert after_bad_patch["draft"] == before_bad_patch["draft"]
+        assert after_bad_patch["draft"]["topics"][0]["title"] == "Graphs"
+
+
+
+def test_handoff_hard_cap_compacts_huge_legacy_base_preserves_origin_and_latest_decisions(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+
+        origin_id = "draft-origin-huge"
+        origin_created_at = "2024-05-06T07:08:09Z"
+        origin_handoff = {
+            "draft_id": origin_id,
+            "subject_id": "algo",
+            "created_at": origin_created_at,
+            "goal": {
+                "purpose": "Original purpose " + ("G" * 12000),
+                "urgency": "high",
+                "target_depth": "deep",
+            },
+            "cadence": {
+                "frequency": "weekly",
+                "target_session_minutes": 30,
+                "days_between_nudges": 7,
+                "legacy_note": "N" * 9000,
+            },
+            "milestones": [
+                {
+                    "id": f"legacy-milestone-{index}",
+                    "label": "Milestone " + ("M" * 2000),
+                    "default_level": 1.5,
+                }
+                for index in range(20)
+            ],
+            "topics": [
+                {
+                    "id": f"legacy.topic.{index}",
+                    "title": "Legacy Topic " + ("T" * 1500),
+                    "subtopic_ids": [f"legacy.topic.{index}.sub"],
+                }
+                for index in range(40)
+            ],
+            "sources": [
+                {
+                    "id": "SRC-GRAPHS" if index == 0 else f"LEGACY-SRC-{index}",
+                    "title": "Legacy Source " + ("S" * 1500),
+                    "url": f"https://example.com/legacy/{index}/" + ("u" * 1500),
+                    "read": index == 0,
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                }
+                for index in range(40)
+            ],
+            "accepted_recommendations": [
+                {
+                    "section": "subject",
+                    "field_key": "subject.goal",
+                    "summary": "Creation recommendation " + ("Q" * 2500),
+                    "accepted_value": {"purpose": "Recommended " + ("A" * 4000)},
+                    "source_ids": ["SRC-GRAPHS"],
+                    "source_provenance": [
+                        {
+                            "id": "SRC-GRAPHS",
+                            "title": "Legacy Source",
+                            "url": "https://example.com/graphs",
+                            "excerpt": "Evidence " + ("E" * 4000),
+                        }
+                    ],
+                }
+                for _ in range(6)
+            ],
+            "legacy_unbounded": {
+                "blob": "Z" * 12000,
+                "rows": [{"key": f"row-{i}", "value": "V" * 1200} for i in range(60)],
+            },
+            "durable_decisions": [
+                {
+                    "key": f"legacy.bulk.{index}",
+                    "decision": f"Old bulk decision {index} " + ("B" * 400),
+                    "applied_at": "2024-05-06T07:08:09Z",
+                    "edit_id": f"legacy-edit-{index}",
+                }
+                for index in range(60)
+            ]
+            + [
+                {
+                    "key": "spec:subject.title",
+                    "decision": "Old title preference that the newest explicit instruction supersedes.",
+                    "applied_at": "2024-05-06T07:08:09Z",
+                    "edit_id": "legacy-edit-title",
+                }
+            ],
+            "applied_edits": [
+                {
+                    "edit_id": "legacy-applied-edit",
+                    "applied_at": "2024-05-06T07:08:09Z",
+                    "date": "2024-05-06",
+                    "summary": "Legacy applied edit summary.",
+                    "change_count": 1,
+                    "manual_form_change_count": 1,
+                    "changes": [
+                        {
+                            "kind": "subject",
+                            "action": "updated",
+                            "origin": "manual_form",
+                            "path": "subject.description",
+                            "before": "Old",
+                            "after": "Legacy",
+                        }
+                    ],
+                    "learner_specifications": [],
+                }
+            ],
+            "applied_edit_count": 7,
+            "handoff_capped": False,
+        }
+        origin_raw_json = json.dumps(origin_handoff, ensure_ascii=False)
+        assert len(origin_raw_json) > _HANDOFF_MAX_CHARS * 10
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO subject_drafts (
+                        id, thread_id, status, revision, draft_json, research_json,
+                        handoff_json, created_subject_id, provider_id, model_id,
+                        created_at, updated_at, created_subject_at
+                    ) VALUES (?, ?, 'created', 1, '{}', '{}', ?, 'algo', NULL, NULL, ?, ?, ?)
+                    """,
+                    (
+                        origin_id,
+                        origin_id,
+                        origin_raw_json,
+                        origin_created_at,
+                        "2030-01-01T00:00:00Z",
+                        origin_created_at,
+                    ),
+                )
+
+        edit_id = _start_edit(client)["edit_id"]
+        latest_rule_text = ""
+        for index in range(45):
+            latest_rule_text = (
+                f"Always preserve rule {index:03d} while keeping this study preference stable: "
+                + ("focused practice " * 12)
+            )
+            _send_edit_message(client, edit_id, latest_rule_text)
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert (
+            sum(
+                len(str(message.get("content") or ""))
+                for message in page["messages"]
+                if message.get("role") == "user"
+            )
+            > 8000
+        )
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={
+                "revision": page["revision"],
+                "section": "subject",
+                "value": {
+                    "title": "Algorithms Handoff Cap",
+                    "description": "Long latest applied edit entry " + ("D" * 800),
+                },
+            },
+        )
+        assert patched.status_code == 200, patched.text
+        staged = patched.json()
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        handoff = applied.json()["handoff"]
+        assert handoff is not None
+
+        # Production sorted/ensure_ascii size function and common canonical
+        # serializations all include final metadata/counters and stay <= 8000.
+        assert _HANDOFF_MAX_CHARS == 8000
+        assert handoff["handoff_capped"] is True
+        assert handoff["applied_edit_count"] == 8
+        assert _handoff_size(handoff) <= 8000
+        assert (
+            len(
+                json.dumps(
+                    handoff,
+                    ensure_ascii=True,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
+            <= 8000
+        )
+        assert (
+            len(json.dumps(handoff, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+            <= 8000
+        )
+
+        # Creation identity stays exact, while the huge base is structurally
+        # compacted and points back to the untouched originating draft.
+        assert handoff["subject_id"] == "algo"
+        assert handoff["draft_id"] == origin_id
+        assert handoff["origin_draft_id"] == origin_id
+        assert handoff["created_at"] == origin_created_at
+        assert handoff["creation_summary_compacted"] is True
+        assert "goal" in handoff and handoff["goal"]
+        assert "sources" in handoff and "topics" in handoff
+
+        # Latest applied edit remains as a dated compact line, even though the
+        # latest entry itself started much longer than the cap.
+        latest = handoff["applied_edits"][-1]
+        assert latest["edit_id"] == edit_id
+        assert latest["date"] == latest["applied_at"][:10]
+        assert latest["summary"]
+        assert latest["change_count"] >= 2
+        assert latest["manual_form_change_count"] >= 2
+
+        # Newest explicit learner decision survives ahead of old bulk.
+        serialized = json.dumps(handoff, ensure_ascii=True, sort_keys=True)
+        assert "Always preserve rule 044" in serialized
+        assert any(
+            entry.get("edit_id") == edit_id
+            and str(entry.get("key") or "").startswith("spec:")
+            and "Always preserve rule 044" in str(entry.get("decision") or "")
+            for entry in handoff["durable_decisions"]
+        )
+        assert not any(
+            str(entry.get("key") or "").startswith("legacy.bulk.")
+            for entry in handoff["durable_decisions"]
+        )
+
+        # Raw original creation handoff stays byte-for-byte intact in the
+        # originating draft row; only the edit session stores the bounded copy.
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            origin_row = con.execute(
+                "SELECT handoff_json FROM subject_drafts WHERE id = ?", (origin_id,)
+            ).fetchone()
+            edit_row = con.execute(
+                "SELECT handoff_json FROM subject_drafts WHERE id = ?", (edit_id,)
+            ).fetchone()
+            assert origin_row["handoff_json"] == origin_raw_json
+            assert json.loads(origin_row["handoff_json"]) == origin_handoff
+            assert len(edit_row["handoff_json"]) <= 8000
+            assert json.loads(edit_row["handoff_json"]) == handoff
+        persisted = client.get(f"/api/subject-edits/{edit_id}/handoff").json()
+        assert persisted["handoff"] == handoff
+        assert _handoff_size(persisted["handoff"]) <= 8000
+
+        # The full learner-facing audit remains in the stored edit session even
+        # though the compact handoff representation is bounded.
+        audit_state = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert (
+            sum(1 for m in audit_state["messages"] if m.get("role") == "user")
+            >= 45
+        )
+        assert any(
+            "Always preserve rule 044" in str(m.get("content") or "")
+            for m in audit_state["messages"]
+        )
