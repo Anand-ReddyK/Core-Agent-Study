@@ -1131,6 +1131,9 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
                 "can_apply": False,
             }
         )
+        state["unmet_requirements"] = _creation_unmet_requirements(
+            doc, proposals, research
+        )
     return state
 
 
@@ -2931,34 +2934,45 @@ def _subject_response_for_id(con: sqlite3.Connection, subject_id: str, now_iso: 
     return _build_subject_response(row, stats or SubjectStats())
 
 
-def _creation_grounding_errors(
-    con: sqlite3.Connection,
-    draft_id: str,
+def _creation_unmet_requirements(
     doc: Mapping[str, Any],
+    proposals: Sequence[Mapping[str, Any]] | None,
     research: Mapping[str, Any],
-) -> list[str]:
-    errors: list[str] = []
+) -> list[dict[str, Any]]:
+    requirements: list[dict[str, Any]] = []
     stored_sig = research.get("scope_signature")
     current_sig = scope_signature(doc)
+    keyed_reasons: list[str] = []
+    keyed_messages: list[str] = []
     if not isinstance(stored_sig, str) or stored_sig != current_sig:
-        errors.append("Source grounding is stale for the current Subject scope; rerun research.")
-    if not bool(research.get("grounding_ready")):
-        errors.append(
-            "Source grounding is not ready; rerun research with a working keyed search "
-            "provider and successfully read source material."
+        keyed_reasons.append("stale_scope")
+        keyed_messages.append(
+            "Source grounding is stale for the current Subject scope; rerun research "
+            "with keyed web search."
         )
     if not bool(research.get("search_primary_ok")):
-        errors.append(
+        keyed_reasons.append("keyed_search_not_succeeded")
+        keyed_messages.append(
             "AI creation requires a successful keyed web search for the current Subject scope; "
             "configure a search provider in Settings and rerun research."
         )
-    read_sources = research.get("read_sources")
-    if not isinstance(read_sources, list) or not read_sources:
-        errors.append("No successfully read source material is stored.")
-        return errors
+    if keyed_messages:
+        requirements.append(
+            {
+                "code": "KEYED_SEARCH_REQUIRED",
+                "requirement": "keyed_search",
+                "reasons": keyed_reasons,
+                "message": " ".join(keyed_messages),
+            }
+        )
+
+    raw_read_sources = research.get("read_sources")
+    read_sources = raw_read_sources if isinstance(raw_read_sources, list) else []
     read_by_id, read_by_url = _read_provenance_maps(read_sources)
     sources = [src for src in (doc.get("sources") or []) if isinstance(src, Mapping)]
     actual_by_id: dict[str, bool] = {}
+    read_reasons: list[str] = []
+    read_messages: list[str] = []
     for src in sources:
         sid = str(src.get("id") or "").strip()
         record = _read_record_for_source(src, read_by_id, read_by_url)
@@ -2966,25 +2980,69 @@ def _creation_grounding_errors(
         if sid:
             actual_by_id[sid] = actual
         if bool(src.get("read")) and not actual:
-            errors.append(
+            read_reasons.append("unverified_read_flag")
+            read_messages.append(
                 f"Source '{sid or src.get('url') or '?'}' is marked read without matching read provenance."
             )
-    if not any(actual_by_id.values()):
-        errors.append("Stored read provenance does not match any source in the current draft.")
+    if not read_sources:
+        read_reasons.append("no_read_sources")
+        read_messages.append("No successfully read source material is stored.")
+    if not bool(research.get("grounding_ready")):
+        read_reasons.append("grounding_not_ready")
+        read_messages.append(
+            "Source grounding is not ready; rerun research and successfully read source material."
+        )
+    if read_sources and not any(actual_by_id.values()):
+        read_reasons.append("no_matching_read_source")
+        read_messages.append(
+            "Stored read provenance does not match any source in the current draft."
+        )
+    if read_messages:
+        requirements.append(
+            {
+                "code": "READ_SOURCE_REQUIRED",
+                "requirement": "read_source",
+                "reasons": read_reasons,
+                "message": " ".join(read_messages),
+            }
+        )
 
-    proposals = [
-        _row_to_proposal(row)
-        for row in con.execute(
-            "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
-            (draft_id,),
-        ).fetchall()
+    for error in _unread_citation_errors(doc, proposals, read_sources):
+        requirement = dict(error)
+        requirement["requirement"] = "active_citation"
+        requirements.append(requirement)
+    return requirements
+
+
+def _published_subject_parts(
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Exclude unread legacy links from the published Subject without changing the draft."""
+    read_by_id, read_by_url = _read_provenance_maps(research.get("read_sources") or [])
+    published_sources = [
+        dict(src)
+        for src in (doc.get("sources") or [])
+        if isinstance(src, Mapping)
+        and _read_record_for_source(src, read_by_id, read_by_url) is not None
     ]
-    for sid in sorted(active_citation_origins(doc, proposals)):
-        if sid not in actual_by_id:
-            errors.append(f"Cited source '{sid}' is not present in the draft sources.")
-        elif not actual_by_id[sid]:
-            errors.append(f"Cited source '{sid}' has not been successfully read.")
-    return errors
+    allowed_ids = {
+        str(src.get("id") or "").strip()
+        for src in published_sources
+        if str(src.get("id") or "").strip()
+    }
+    published_topics = json.loads(json.dumps(doc.get("topics") or []))
+    for topic in published_topics:
+        if not isinstance(topic, dict):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if isinstance(sub, dict) and sub.get("archived"):
+                sub["source_ids"] = [
+                    sid
+                    for sid in (sub.get("source_ids") or [])
+                    if str(sid).strip() in allowed_ids
+                ]
+    return published_topics, published_sources
 
 
 def save_handoff(
@@ -3063,13 +3121,37 @@ def create_subject_from_draft(
                     "DRAFT_VALIDATION_ERROR",
                     "; ".join(errors or ["Invalid Subject Draft."]),
                 )
-            grounding_errors = _creation_grounding_errors(con, draft_id, doc, research)
-            if grounding_errors:
+            proposals = [
+                _row_to_proposal(row)
+                for row in con.execute(
+                    "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+                    (draft_id,),
+                ).fetchall()
+            ]
+            unmet_requirements = _creation_unmet_requirements(doc, proposals, research)
+            if unmet_requirements:
                 raise ApiProblem(
                     409,
                     "GROUNDING_REQUIRED",
                     "Create Subject requires grounded source material for the current draft: "
-                    + "; ".join(grounding_errors),
+                    + "; ".join(
+                        str(requirement.get("message") or "Unmet requirement.")
+                        for requirement in unmet_requirements
+                    ),
+                    extra={"unmet_requirements": unmet_requirements},
+                )
+            published_topics, published_sources = _published_subject_parts(doc, research)
+            import_req, errors = validate_onboarding_draft(
+                db_path,
+                subject_raw,
+                published_topics,
+                published_sources,
+            )
+            if errors or import_req is None:
+                raise ApiProblem(
+                    400,
+                    "DRAFT_VALIDATION_ERROR",
+                    "; ".join(errors or ["Invalid Subject Draft."]),
                 )
             try:
                 created_id = import_subject_tx(con, import_req, now_iso=ts)

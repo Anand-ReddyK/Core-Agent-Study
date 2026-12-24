@@ -76,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             exc.message,
             provider_id=exc.provider_id,
             field=exc.field,
+            extra=exc.extra,
         )
 
     @app.get("/api/health")
