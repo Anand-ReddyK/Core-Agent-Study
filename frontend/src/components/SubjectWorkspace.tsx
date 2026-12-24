@@ -8,6 +8,7 @@ import {
   Clock,
   FileCode2,
   FileText,
+  History,
   Layers,
   Settings,
   Sparkles,
@@ -40,7 +41,7 @@ import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
-import { SubjectEditModal } from '../features/subjects/SubjectEditModal'
+import { SubjectEditHistoryDialog } from '../features/subjects/SubjectEditHistoryDialog'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface SubjectWorkspaceProps {
@@ -87,7 +88,7 @@ export function SubjectWorkspace({
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [editOpen, setEditOpen] = useState(false)
+  const [editHistoryOpen, setEditHistoryOpen] = useState(false)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [focusSessionId, setFocusSessionId] = useState<string | null>(null)
   const [researchContextBySession, setResearchContextBySession] = useState<
@@ -194,11 +195,19 @@ export function SubjectWorkspace({
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setEditOpen(true)}
+              onClick={() => navigate({ view: 'edit', subjectId: subject.id })}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
             >
               <Sparkles className="h-4 w-4 text-primary" />
               Edit with AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditHistoryOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-surface-subtle"
+            >
+              <History className="h-4 w-4 text-ink-subtle" />
+              Edit history
             </button>
             <button
               type="button"
@@ -347,16 +356,14 @@ export function SubjectWorkspace({
         onDeleted={onSubjectDeleted}
       />
 
-      <SubjectEditModal
-        open={editOpen}
-        onOpenChange={setEditOpen}
-        subject={subject}
-        onApplied={(updated) => {
-          onSubjectUpdated(updated)
-          setEditOpen(false)
-          void onRefreshWorkspace()
+      <SubjectEditHistoryDialog
+        open={editHistoryOpen}
+        onOpenChange={setEditHistoryOpen}
+        subjectId={subject.id}
+        onSelectEdit={(editId) => {
+          setEditHistoryOpen(false)
+          navigate({ view: 'edit', subjectId: subject.id, editId })
         }}
-        onOpenSettings={onOpenSettings}
       />
     </div>
   )

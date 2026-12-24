@@ -30,6 +30,7 @@ import {
 } from './lib/router'
 import { HomePage } from './pages/HomePage'
 import { LiveStudyPage } from './pages/LiveStudyPage'
+import { SubjectEditPage } from './features/subjects/SubjectEditPage'
 import { useThemePreference } from './theme/useThemePreference'
 
 export default function App() {
@@ -198,6 +199,10 @@ export default function App() {
 
   const activeSubjectId =
     route.view === 'subject' || route.view === 'live' ? route.subjectId : null
+  const routeSubjectId =
+    route.view === 'subject' || route.view === 'live' || route.view === 'edit'
+      ? route.subjectId
+      : null
 
   useEffect(() => {
     if (!activeSubjectId) {
@@ -222,8 +227,8 @@ export default function App() {
     return () => controller.abort()
   }, [route.view, loadAllCards])
 
-  const activeSubject = activeSubjectId
-    ? subjects.find((s) => s.id === activeSubjectId) ?? null
+  const activeSubject = routeSubjectId
+    ? subjects.find((s) => s.id === routeSubjectId) ?? null
     : null
   const activeSession =
     sessions.find((s) => (s.status === 'active' || s.status === 'paused') && !isEmptySession(s)) ??
@@ -353,6 +358,36 @@ export default function App() {
           <div className="rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
             {subjectsLoading
               ? 'Loading Subject workspace…'
+              : `Subject “${route.subjectId}” was not found.`}
+          </div>
+        ))}
+
+      {route.view === 'edit' &&
+        (activeSubject ? (
+          <SubjectEditPage
+            key={`${activeSubject.id}:${route.editId ?? ''}`}
+            subject={activeSubject}
+            editId={route.editId}
+            initialPane={route.pane}
+            debugMode={diagnostics.debug_mode}
+            onLeave={() =>
+              navigate({ view: 'subject', subjectId: activeSubject.id, tab: 'curriculum' })
+            }
+            onSelectEdit={(nextEditId) =>
+              navigate({ view: 'edit', subjectId: activeSubject.id, editId: nextEditId })
+            }
+            onOpenSettings={openSettingsModal}
+            onSubjectUpdated={(updated) =>
+              setSubjects((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
+            onRefreshWorkspace={refreshWorkspaceAndSubjects}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-subtle">
+            {subjectsLoading
+              ? 'Loading Subject editor…'
               : `Subject “${route.subjectId}” was not found.`}
           </div>
         ))}

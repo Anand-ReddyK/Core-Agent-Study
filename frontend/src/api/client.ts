@@ -42,6 +42,7 @@ import type {
   SubjectEditApplyResponse,
   SubjectEditCreateRequest,
   SubjectEditState,
+  SubjectValidationError,
   SubjectMilestoneProgress,
   TeachingAnchorCreate,
   TeachingAnchorOut,
@@ -92,6 +93,7 @@ export class ApiError extends Error {
   readonly field?: string | null
   readonly readiness?: ReadinessResult
   readonly validationErrors?: string[]
+  readonly fieldErrors?: SubjectValidationError[]
 
   constructor(
     status: number,
@@ -102,6 +104,7 @@ export class ApiError extends Error {
       field?: string | null
       readiness?: ReadinessResult
       validationErrors?: string[]
+      fieldErrors?: SubjectValidationError[]
     } = {},
   ) {
     super(detail)
@@ -113,6 +116,39 @@ export class ApiError extends Error {
     this.field = meta.field
     this.readiness = meta.readiness
     this.validationErrors = meta.validationErrors
+    this.fieldErrors = meta.fieldErrors
+  }
+}
+
+function normalizeValidationErrors(raw: unknown): {
+  validationErrors?: string[]
+  fieldErrors?: SubjectValidationError[]
+} {
+  if (!Array.isArray(raw)) return {}
+  const strings: string[] = []
+  const structured: SubjectValidationError[] = []
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      strings.push(item)
+      continue
+    }
+    if (item && typeof item === 'object') {
+      const record = item as Record<string, unknown>
+      const message = typeof record.message === 'string' ? record.message : ''
+      if (!message) continue
+      const field = typeof record.field === 'string' ? record.field : undefined
+      const code = typeof record.code === 'string' ? record.code : 'VALIDATION_ERROR'
+      structured.push({
+        ...record,
+        code,
+        ...(field ? { field } : {}),
+        message,
+      })
+    }
+  }
+  return {
+    validationErrors: strings.length > 0 ? strings : undefined,
+    fieldErrors: structured.length > 0 ? structured : undefined,
   }
 }
 
@@ -122,6 +158,7 @@ function extractErrorMeta(body: unknown): {
   field?: string | null
   readiness?: ReadinessResult
   validationErrors?: string[]
+  fieldErrors?: SubjectValidationError[]
 } {
   if (!body || typeof body !== 'object') return {}
   const top = body as Record<string, unknown>
@@ -130,21 +167,24 @@ function extractErrorMeta(body: unknown): {
     top.readiness && typeof top.readiness === 'object'
       ? (top.readiness as ReadinessResult)
       : undefined
-  const rawValidationErrors = Array.isArray(top.validation_errors)
-    ? top.validation_errors.filter((v): v is string => typeof v === 'string')
-    : undefined
+  const { validationErrors: rawValidationErrors, fieldErrors } = normalizeValidationErrors(
+    top.validation_errors,
+  )
+  const errorField =
+    err && (typeof err.field === 'string' || err.field === null)
+      ? (err.field as string | null)
+      : undefined
+  const structuredField = fieldErrors?.[0]?.field ?? undefined
   return {
     code: err && typeof err.code === 'string' ? err.code : undefined,
     providerId:
       err && (typeof err.provider_id === 'string' || err.provider_id === null)
         ? (err.provider_id as string | null)
         : undefined,
-    field:
-      err && (typeof err.field === 'string' || err.field === null)
-        ? (err.field as string | null)
-        : undefined,
+    field: errorField ?? structuredField,
     readiness,
     validationErrors: rawValidationErrors,
+    fieldErrors,
   }
 }
 
@@ -1000,6 +1040,11 @@ export const api = {
       return request<SubjectEditApplyResponse>(`/api/subject-edits/${enc(editId)}/apply`, {
         method: 'POST',
         body: JSON.stringify(payload),
+      })
+    },
+    discard(editId: string): Promise<SubjectEditState> {
+      return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}/discard`, {
+        method: 'POST',
       })
     },
   },

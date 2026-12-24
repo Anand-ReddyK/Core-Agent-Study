@@ -325,6 +325,35 @@ export interface SubjectDraftResearchState {
   [key: string]: unknown
 }
 
+export interface SubjectValidationError {
+  code: string
+  field?: string
+  message: string
+  attempt?: number
+  timestamp?: string
+  stage?: string
+  severity?: string
+  [key: string]: unknown
+}
+
+export interface SubjectDraftRepairAttempt {
+  attempt?: number
+  stage?: string
+  timestamp?: string
+  errors?: SubjectValidationError[]
+  [key: string]: unknown
+}
+
+export interface SubjectDraftRepairState {
+  attempts?: number
+  max_attempts?: number
+  exhausted?: boolean
+  errors?: SubjectValidationError[]
+  history?: SubjectDraftRepairAttempt[]
+  updated_at?: string
+  [key: string]: unknown
+}
+
 export interface SubjectDraftState {
   id: string
   draft_id: string
@@ -354,6 +383,9 @@ export interface SubjectDraftState {
   read_sources: ReadSourcePayload[]
   search_sources?: CandidateSource[]
   search_errors: SearchErrorPayload[]
+  validation_errors?: SubjectValidationError[]
+  repair_errors?: SubjectValidationError[]
+  repair_trace?: SubjectDraftRepairAttempt[]
   provider_id?: string | null
   model_id?: string | null
   created_subject_id?: string | null
@@ -435,7 +467,7 @@ export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
   created_subject_id?: string | null
   cancelled?: boolean
   summary?: string | null
-  validation_errors?: string[]
+  validation_errors?: SubjectValidationError[]
 }
 
 export type SubjectDraftStreamEvent =
@@ -532,6 +564,14 @@ export interface SubjectEditApplyResponse extends Partial<SubjectResponse> {
   edit: SubjectEditState
   handoff: Record<string, unknown> | null
   handoff_error?: string | null
+}
+
+export interface SubjectEditApplyActionResult {
+  ok: boolean
+  code?: string | null
+  error?: string | null
+  field?: string | null
+  validationErrors?: SubjectValidationError[]
 }
 
 export interface ResearchBatchContext {

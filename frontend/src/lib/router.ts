@@ -8,12 +8,15 @@ export type WorkspaceTab =
   | 'artifacts'
   | 'sessions'
 
+export type EditPane = 'draft' | 'changes' | 'chat'
+
 export type AppRoute =
   | { view: 'home' }
   | { view: 'flashcards' }
   | { view: 'artifact'; artifactId: string }
   | { view: 'subject'; subjectId: string; tab: WorkspaceTab; subtopicId?: string }
   | { view: 'live'; subjectId: string; sessionId?: string }
+  | { view: 'edit'; subjectId: string; editId?: string; pane?: EditPane }
 
 const VALID_TABS = new Set<WorkspaceTab>([
   'curriculum',
@@ -54,6 +57,14 @@ export function parseHash(hash: string): AppRoute {
       const params = new URLSearchParams(queryPart || '')
       const sessionId = segments[3] || params.get('session') || undefined
       return { view: 'live', subjectId: segments[1], sessionId }
+    }
+    if (segments[2] === 'edit') {
+      const params = new URLSearchParams(queryPart || '')
+      const editId = segments[3] || params.get('edit') || undefined
+      const rawPane = params.get('pane')
+      const pane: EditPane | undefined =
+        rawPane === 'draft' || rawPane === 'changes' || rawPane === 'chat' ? rawPane : undefined
+      return { view: 'edit', subjectId: segments[1], editId, pane }
     }
     const rawTab = segments[2] || 'curriculum'
     const tabCandidate = (rawTab === 'teaching-anchors' ? 'anchors' : rawTab) as WorkspaceTab
@@ -101,6 +112,12 @@ export function buildHash(route: AppRoute): string {
   if (route.view === 'live') {
     const base = `#/subjects/${encodeURIComponent(route.subjectId)}/live`
     return route.sessionId ? `${base}/${encodeURIComponent(route.sessionId)}` : base
+  }
+  if (route.view === 'edit') {
+    const base = `#/subjects/${encodeURIComponent(route.subjectId)}/edit${
+      route.editId ? `/${encodeURIComponent(route.editId)}` : ''
+    }`
+    return route.pane ? `${base}?pane=${route.pane}` : base
   }
   const base = `#/subjects/${encodeURIComponent(route.subjectId)}/${route.tab}`
   if (route.subtopicId) {
