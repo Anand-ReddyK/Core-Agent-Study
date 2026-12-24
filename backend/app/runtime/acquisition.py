@@ -440,7 +440,7 @@ async def fetch_url_markdown(
 
                     if response.status_code in {401, 403}:
                         raise AcquisitionError(
-                            "auth_error",
+                            "access_denied",
                             f"Access denied fetching '{current_url}' (HTTP {response.status_code}).",
                             provider="fetch",
                             status_code=response.status_code,
@@ -536,6 +536,7 @@ def _resolve_local_path(
             raise AcquisitionError(
                 "auth_error",
                 f"Path '{raw}' is outside the allowed document directories.",
+                settings_url=None,
             )
     if not resolved.exists() or not resolved.is_file():
         raise AcquisitionError(
@@ -1082,6 +1083,7 @@ async def acquire_sources(
     use_web_search: bool = True,
     local_paths: Sequence[str] | None = None,
     seed_sources: Sequence[Mapping[str, Any]] = (),
+    priority_source_ids: Sequence[str] = (),
     source_id_prefix: str = "WEB-",
     max_search_results: int = 5,
     max_fetch_urls: int = 3,
@@ -1263,7 +1265,8 @@ async def acquire_sources(
             )
         except AcquisitionError as exc:
             err_dict = exc.to_dict()
-            err_dict.setdefault("provider", "local_document")
+            err_dict["provider"] = "local_document"
+            err_dict["settings_url"] = None
             search_errors.append(err_dict)
             await tool_event(
                 phase="end",
@@ -1280,13 +1283,31 @@ async def acquire_sources(
                 chosen.append(url)
         return chosen
 
+    source_url_by_id = {
+        str(src.get("id") or "").strip(): str(src.get("url") or "").strip()
+        for src in sources
+        if str(src.get("id") or "").strip()
+        and str(src.get("url") or "").strip().startswith(("http://", "https://"))
+    }
+    priority_urls: list[str] = []
+    for source_id in priority_source_ids:
+        url = source_url_by_id.get(str(source_id).strip())
+        if url and url not in priority_urls:
+            priority_urls.append(url)
     registered_urls = [str(src.get("url") or "").strip() for src in sources if str(src.get("url") or "").strip() in seed_urls]
     if discovered_urls:
         seed_quota = 1
     else:
         seed_quota = max_fetch_urls
     urls_to_fetch: list[str] = []
+    for url in priority_urls:
+        if len(urls_to_fetch) >= max_fetch_urls:
+            break
+        if url not in urls_to_fetch:
+            urls_to_fetch.append(url)
     for url in dedupe_urls(registered_urls)[:seed_quota]:
+        if len(urls_to_fetch) >= max_fetch_urls:
+            break
         if url not in urls_to_fetch:
             urls_to_fetch.append(url)
     for url in dedupe_urls(discovered_urls):

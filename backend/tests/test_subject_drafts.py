@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -938,3 +939,500 @@ def test_topic_proposal_conflicts_with_learner_subtopic_edit(
         assert stale.json()["error"]["code"] == "PROPOSAL_STALE"
         current = client.get(f"/api/subject-drafts/{draft_id}").json()
         assert current["draft"]["topics"][0]["subtopics"][0]["title"] == "Iterators edited by learner"
+
+
+@pytest.mark.parametrize("denied_status", [401, 403])
+def test_page_access_denial_keeps_keyed_search_and_uses_readable_alternative(
+    temp_db_paths: dict[str, Path],
+    denied_status: int,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Denied Guide",
+                            "url": "https://denied.example.test/guide",
+                            "content": "Restricted page.",
+                        },
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        },
+                    ]
+                },
+            )
+        if request.url.host == "denied.example.test":
+            return httpx.Response(denied_status, text="denied")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=(
+                "<html><head><title>Python Docs</title></head><body>"
+                "<p>Python implements iteration with the iterator protocol.</p>"
+                "</body></html>"
+            ),
+        )
+
+    model = SequenceBuilderModel(responses=["Read the Python docs."])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": True,
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Find official Python documentation."},
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        assert final["search_primary_ok"] is True
+        assert final["grounding_ready"] is True
+        fetch_errors = [
+            err for err in final["search_errors"] if err.get("provider") == "fetch"
+        ]
+        assert fetch_errors and fetch_errors[0]["status_code"] == denied_status
+        assert all(err.get("code") == "access_denied" for err in fetch_errors)
+        assert all(err.get("settings_url") is None for err in final["search_errors"])
+        assert not any(err.get("settings_url") for err in final["search_errors"])
+
+        draft_sources = final["draft"]["sources"]
+        assert len(draft_sources) == 1
+        assert draft_sources[0]["id"] == "WEB-PYTHON-DOCS"
+        assert draft_sources[0]["read"] is True
+        assert not any("denied" in str(src.get("url") or "") for src in draft_sources)
+        assert any(
+            "denied.example.test" in str(src.get("url") or "") and not src.get("read")
+            for src in final["search_sources"]
+        )
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert [src["id"] for src in reloaded["draft"]["sources"]] == ["WEB-PYTHON-DOCS"]
+        assert reloaded["read_sources"][0]["source_id"] == "WEB-PYTHON-DOCS"
+        read_source_id = reloaded["read_sources"][0]["source_id"]
+
+        doc = json.loads(json.dumps(reloaded["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        doc["topics"] = [
+            {
+                "id": "python-prep.core",
+                "title": "Core Language",
+                "description": "Fundamentals",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "python-prep.core.iterators",
+                        "title": "Iterators",
+                        "description": "Lazy iteration",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {"o1": "Explain the iterator protocol"},
+                        "prerequisites": [],
+                        "source_ids": [read_source_id],
+                    }
+                ],
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": reloaded["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_successful_and_failed_refreshes_preserve_valid_read_provenance_and_filter_candidates(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    search_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            search_calls["count"] += 1
+            if search_calls["count"] == 1:
+                results = [
+                    {
+                        "title": "Python Docs",
+                        "url": "https://docs.python.org/3/",
+                        "content": "Official Python documentation.",
+                    },
+                    {
+                        "title": "Denied Guide",
+                        "url": "https://denied.example.test/first",
+                        "content": "Denied first candidate.",
+                    },
+                ]
+            elif search_calls["count"] == 2:
+                results = [
+                    {
+                        "title": "New Guide",
+                        "url": "https://new.example.test/guide",
+                        "content": "New readable source.",
+                    },
+                    {
+                        "title": "Denied Other",
+                        "url": "https://denied.example.test/second",
+                        "content": "Denied second candidate.",
+                    },
+                ]
+            else:
+                results = [
+                    {
+                        "title": "Failed Guide",
+                        "url": "https://failed.example.test/guide",
+                        "content": "Unavailable source.",
+                    }
+                ]
+            return httpx.Response(200, json={"results": results})
+        if request.url.path == "/3/":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host == "new.example.test":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>New Guide</title></head><body>"
+                    "<p>Generators yield values lazily.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host == "denied.example.test":
+            return httpx.Response(403, text="denied")
+        return httpx.Response(503, text="unavailable")
+
+    model = SequenceBuilderModel(responses=["Grounded in the sources."])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": True,
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Find official Python documentation."},
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        original_read = next(
+            item for item in final["read_sources"] if item["source_id"] == "WEB-PYTHON-DOCS"
+        )
+        assert "iterator protocol" in original_read["excerpt"]
+        assert [src["id"] for src in final["draft"]["sources"]] == ["WEB-PYTHON-DOCS"]
+
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+        read_ids = [
+            str(item.get("source_id") or item.get("id"))
+            for item in state["read_sources"]
+        ]
+        assert "WEB-PYTHON-DOCS" in read_ids
+        assert "WEB-NEW-GUIDE" in read_ids
+        draft_source_ids = [src["id"] for src in state["draft"]["sources"]]
+        assert draft_source_ids == ["WEB-PYTHON-DOCS", "WEB-NEW-GUIDE"]
+        assert all(src.get("read") is True for src in state["draft"]["sources"])
+        preserved = next(
+            item
+            for item in state["read_sources"]
+            if item.get("source_id") == "WEB-PYTHON-DOCS"
+        )
+        assert preserved["excerpt"] == original_read["excerpt"]
+        assert not any("denied" in str(src.get("url") or "") for src in state["draft"]["sources"])
+
+        failed_refresh = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert failed_refresh.status_code == 200, failed_refresh.text
+        failed_state = failed_refresh.json()
+        failed_read_ids = {
+            str(item.get("source_id") or item.get("id"))
+            for item in failed_state["read_sources"]
+        }
+        assert {"WEB-PYTHON-DOCS", "WEB-NEW-GUIDE"} <= failed_read_ids
+        assert [src["id"] for src in failed_state["draft"]["sources"]] == [
+            "WEB-PYTHON-DOCS",
+            "WEB-NEW-GUIDE",
+        ]
+        assert all(src.get("read") is True for src in failed_state["draft"]["sources"])
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert [src["id"] for src in reloaded["draft"]["sources"]] == [
+            "WEB-PYTHON-DOCS",
+            "WEB-NEW-GUIDE",
+        ]
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in reloaded["read_sources"]
+        } == {"WEB-PYTHON-DOCS", "WEB-NEW-GUIDE"}
+
+
+def test_research_retry_prioritizes_cited_unread_source_over_unrelated_candidates(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fetched_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Candidate One",
+                            "url": "https://c1.example.test/one",
+                            "content": "First unrelated candidate.",
+                        },
+                        {
+                            "title": "Candidate Two",
+                            "url": "https://c2.example.test/two",
+                            "content": "Second unrelated candidate.",
+                        },
+                        {
+                            "title": "Candidate Three",
+                            "url": "https://c3.example.test/three",
+                            "content": "Third unrelated candidate.",
+                        },
+                    ]
+                },
+            )
+        fetched_urls.append(str(request.url))
+        title = request.url.host.split(".")[0].upper()
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=(
+                f"<html><head><title>{title}</title></head><body>"
+                f"<p>Readable material for {request.url}.</p>"
+                "</body></html>"
+            ),
+        )
+
+    model = SequenceBuilderModel(responses=["Reviewed the researched sources."])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": True,
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        doc["sources"] = [
+            {
+                "id": "WEB-OTHER-GUIDE",
+                "title": "Other Guide",
+                "url": "https://other.example.test/guide",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "status": "draft",
+                "read": False,
+            },
+            {
+                "id": "WEB-CITED-GUIDE",
+                "title": "Cited Guide",
+                "url": "https://cited.example.test/guide",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "status": "draft",
+                "read": False,
+            },
+        ]
+        doc["topics"] = [
+            {
+                "id": "python-prep.core",
+                "title": "Core Language",
+                "description": "Fundamentals",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "python-prep.core.iterators",
+                        "title": "Iterators",
+                        "description": "Lazy iteration",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {"o1": "Explain the iterator protocol"},
+                        "prerequisites": [],
+                        "source_ids": ["WEB-CITED-GUIDE"],
+                    }
+                ],
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+        assert fetched_urls[0] == "https://cited.example.test/guide"
+        assert len(fetched_urls) == 3
+        read_ids = {
+            str(item.get("source_id") or item.get("id"))
+            for item in state["read_sources"]
+        }
+        assert "WEB-CITED-GUIDE" in read_ids
+        assert "WEB-OTHER-GUIDE" in read_ids
+        draft_sources = {src["id"]: src for src in state["draft"]["sources"]}
+        assert draft_sources["WEB-CITED-GUIDE"]["read"] is True
+        assert draft_sources["WEB-OTHER-GUIDE"]["read"] is True
+        assert "WEB-CANDIDATE-ONE" in draft_sources
+        assert "WEB-CANDIDATE-TWO" not in draft_sources
+        assert "WEB-CANDIDATE-THREE" not in draft_sources
+
+
+def test_all_candidates_fail_keeps_draft_editable_and_retry_recovers(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    allow_read = {"enabled": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "First Candidate",
+                            "url": "https://first.example.test/guide",
+                            "content": "First candidate.",
+                        },
+                        {
+                            "title": "Second Candidate",
+                            "url": "https://second.example.test/guide",
+                            "content": "Second candidate.",
+                        },
+                    ]
+                },
+            )
+        if allow_read["enabled"] and request.url.host == "first.example.test":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>First Candidate</title></head><body>"
+                    "<p>Recovered material about iterators.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(403, text="denied")
+
+    model = SequenceBuilderModel(responses=["No readable pages were found."])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Python Prep",
+                "description": "Core Python",
+                "goal": {"purpose": "Backend interviews", "target_depth": "deep"},
+                "use_web_search": True,
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        stream = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Find official Python documentation."},
+        )
+        final = next(data for name, data in _parse_sse(stream.text) if name == "final")
+        assert final["search_primary_ok"] is True
+        assert final["grounding_ready"] is False
+        assert final["read_sources"] == []
+        assert final["draft"]["sources"] == []
+        assert all(
+            err.get("settings_url") is None
+            for err in final["search_errors"]
+            if err.get("provider") == "fetch"
+        )
+
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["description"] = "Core Python and iterators"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+
+        allow_read["enabled"] = True
+        retried = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert retried.status_code == 200, retried.text
+        state = retried.json()
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+        assert [src["id"] for src in state["draft"]["sources"]] == ["WEB-FIRST-CANDIDATE"]
+        assert state["draft"]["sources"][0]["read"] is True
+        assert "WEB-SECOND-CANDIDATE" not in [src["id"] for src in state["draft"]["sources"]]
+        assert any("Recovered material" in item["excerpt"] for item in state["read_sources"])
+
+        current = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(current["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        doc["topics"] = [
+            {
+                "id": "python-prep.core",
+                "title": "Core Language",
+                "description": "Fundamentals",
+                "order_index": 0,
+                "subtopics": [
+                    {
+                        "id": "python-prep.core.iterators",
+                        "title": "Iterators",
+                        "description": "Lazy iteration",
+                        "order_index": 0,
+                        "tier": "core",
+                        "outcomes": {"o1": "Explain the iterator protocol"},
+                        "prerequisites": [],
+                        "source_ids": [state["draft"]["sources"][0]["id"]],
+                    }
+                ],
+            }
+        ]
+        patched_again = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": current["revision"], "draft": doc},
+        )
+        assert patched_again.status_code == 200, patched_again.text
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"

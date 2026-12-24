@@ -1433,16 +1433,12 @@ def apply_research_result(
                 and old_search_ok
                 and (old_grounding_ready or bool(old_read_sources))
             )
-            if result_grounding_ready and not preserve_old_keyed:
-                merged_read_sources = dedupe_read_sources(new_read_sources)
-            elif new_read_sources:
-                # Merge failed/partial refreshes with earlier read provenance.
+            if same_scope_as_old:
                 merged_read_sources = dedupe_read_sources(
                     [*old_read_sources, *new_read_sources]
                 )
             else:
-                # A failed refresh must not erase earlier read provenance.
-                merged_read_sources = dedupe_read_sources(old_read_sources)
+                merged_read_sources = dedupe_read_sources(new_read_sources)
 
             effective_search_ok = result_search_ok or (
                 preserve_old_keyed and bool(merged_read_sources)
@@ -1463,9 +1459,29 @@ def apply_research_result(
             else:
                 effective_grounded = False
 
+            existing_sources = [
+                dict(src)
+                for src in (new_doc.get("sources") or [])
+                if isinstance(src, Mapping)
+            ]
+            read_by_id, read_by_url = _read_provenance_maps(merged_read_sources)
+            incoming_read_sources = [
+                dict(src)
+                for src in discovered
+                if isinstance(src, Mapping)
+                and _read_record_for_source(src, read_by_id, read_by_url) is not None
+            ]
+            old_candidates = [
+                dict(src)
+                for src in (old_research.get("search_sources") or [])
+                if isinstance(src, Mapping)
+            ]
+            candidate_pool = _merge_draft_sources(
+                old_candidates, discovered, read_sources=merged_read_sources
+            )
             new_doc["sources"] = _merge_draft_sources(
-                new_doc.get("sources") or [],
-                discovered,
+                existing_sources,
+                incoming_read_sources,
                 read_sources=merged_read_sources,
             )
             new_doc = _canonicalize_doc(
@@ -1479,7 +1495,7 @@ def apply_research_result(
                 **old_research,
                 **dict(result),
                 "read_sources": merged_read_sources,
-                "search_sources": new_doc["sources"],
+                "search_sources": candidate_pool,
                 "search_errors": list(result.get("search_errors") or []),
                 "search_primary_ok": bool(effective_search_ok),
                 "grounding_ready": bool(effective_grounded),

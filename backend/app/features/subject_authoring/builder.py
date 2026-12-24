@@ -275,6 +275,113 @@ def _source_slug(title: str, idx: int) -> str:
     return f"WEB-{slugify(title, str(idx + 1), max_len=32).upper()}"
 
 
+def _dedupe_research_sources(
+    *groups: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+    for group in groups:
+        for raw in group or []:
+            if not isinstance(raw, Mapping):
+                continue
+            source = dict(raw)
+            sid = str(source.get("id") or "").strip()
+            url = str(source.get("url") or "").strip()
+            if (sid and sid in seen_ids) or (url and url in seen_urls):
+                continue
+            merged.append(source)
+            if sid:
+                seen_ids.add(sid)
+            if url:
+                seen_urls.add(url)
+    return merged
+
+
+def builder_research_seed_sources(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Combine current draft sources with internal research candidates for retries."""
+    draft = state.get("draft") or {}
+    research = state.get("research") or {}
+    return _dedupe_research_sources(
+        draft.get("sources") if isinstance(draft, Mapping) else [],
+        research.get("search_sources") if isinstance(research, Mapping) else [],
+    )
+
+
+def builder_research_priority_ids(state: Mapping[str, Any]) -> list[str]:
+    """Order unresolved active citations first, then other unread retry candidates."""
+    research = state.get("research") or {}
+    seed_sources = builder_research_seed_sources(state)
+    seed_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in seed_sources
+        if str(src.get("id") or "").strip()
+    }
+    read_ids: set[str] = set()
+    read_urls: set[str] = set()
+    for item in research.get("read_sources") or []:
+        if not isinstance(item, Mapping):
+            continue
+        sid = str(item.get("source_id") or item.get("id") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if sid:
+            read_ids.add(sid)
+        if url:
+            read_urls.add(url)
+
+    def is_read(source: Mapping[str, Any]) -> bool:
+        sid = str(source.get("id") or "").strip()
+        url = str(source.get("url") or "").strip()
+        return bool((sid and sid in read_ids) or (url and url in read_urls))
+
+    draft = state.get("draft") or {}
+    cited_ids: list[str] = []
+
+    def add_cited(raw_ids: Any) -> None:
+        if not isinstance(raw_ids, list):
+            return
+        for sid in raw_ids:
+            if isinstance(sid, str) and sid.strip() and sid.strip() not in cited_ids:
+                cited_ids.append(sid.strip())
+
+    for topic in draft.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if isinstance(sub, Mapping) and not sub.get("archived"):
+                add_cited(sub.get("source_ids") or [])
+    for proposal in state.get("proposals") or []:
+        if not isinstance(proposal, Mapping) or proposal.get("status") != "accepted":
+            continue
+        add_cited(list(_proposal_cited_source_ids(proposal)))
+        if proposal.get("accepted_value") is not None:
+            add_cited(
+                list(
+                    _proposal_cited_source_ids(
+                        {"value": proposal.get("accepted_value")}
+                    )
+                )
+            )
+
+    priority: list[str] = []
+    seen: set[str] = set()
+
+    def consider(sid: str) -> None:
+        source = seed_by_id.get(sid)
+        if source is None or sid in seen or is_read(source):
+            return
+        seen.add(sid)
+        priority.append(sid)
+
+    for sid in cited_ids:
+        consider(sid)
+    for source in seed_sources:
+        sid = str(source.get("id") or "").strip()
+        if sid:
+            consider(sid)
+    return priority
+
+
 async def research_builder_sources(
     draft: Mapping[str, Any],
     *,
@@ -282,6 +389,8 @@ async def research_builder_sources(
     query_hint: str = "",
     use_web_search: bool = True,
     local_paths: Sequence[str] | None = None,
+    candidate_sources: Sequence[Mapping[str, Any]] | None = None,
+    priority_source_ids: Sequence[str] | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> dict[str, Any]:
@@ -292,12 +401,14 @@ async def research_builder_sources(
         for src in (draft.get("sources") or [])
         if isinstance(src, Mapping) and str(src.get("id") or "").strip()
     ]
+    seed_sources = _dedupe_research_sources(draft_sources, candidate_sources)
     acquired = await acquire_sources(
         db_path=db_path,
         query=query,
         use_web_search=use_web_search,
         local_paths=local_paths,
-        seed_sources=draft_sources,
+        seed_sources=seed_sources,
+        priority_source_ids=priority_source_ids or (),
         source_id_prefix="WEB-",
         max_search_results=5,
         max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
@@ -822,6 +933,10 @@ async def run_builder_turn(
             query_hint=hint,
             use_web_search=effective_use_web,
             local_paths=effective_local,
+            candidate_sources=list(
+                (state.get("research") or {}).get("search_sources") or []
+            ),
+            priority_source_ids=builder_research_priority_ids(state),
             http_transport=http_transport,
             allowed_roots=allowed_roots,
         )

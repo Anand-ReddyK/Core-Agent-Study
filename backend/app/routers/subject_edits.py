@@ -10,7 +10,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder import (
+    builder_research_priority_ids,
+    research_builder_sources,
+)
 from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
@@ -265,6 +268,8 @@ async def research_subject_edit(
         query_hint=hint,
         use_web_search=bool(use_web),
         local_paths=paths,
+        candidate_sources=list(research.get("search_sources") or []),
+        priority_source_ids=builder_research_priority_ids(state),
         http_transport=getattr(request.app.state, "http_transport", None),
         allowed_roots=get_allowed_doc_roots(request) or None,
     )

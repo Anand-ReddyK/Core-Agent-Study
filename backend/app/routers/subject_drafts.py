@@ -13,7 +13,10 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder import (
+    builder_research_priority_ids,
+    research_builder_sources,
+)
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
@@ -448,6 +451,8 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             query_hint=hint,
             use_web_search=bool(use_web),
             local_paths=paths,
+            candidate_sources=list(research.get("search_sources") or []),
+            priority_source_ids=builder_research_priority_ids(state),
             http_transport=getattr(request.app.state, "http_transport", None) if request else None,
             allowed_roots=(get_allowed_doc_roots(request) or None) if request else None,
         )
