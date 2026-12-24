@@ -867,6 +867,7 @@ class SubjectDraftProposalResolveRequest(BaseModel):
     value: Any = None
     edited_value: Any = None
     proposed_value: Any = None
+    source_ids: list[str] | None = None
     decision: str | None = None
     reason: str | None = None
 
@@ -878,6 +879,11 @@ class SubjectDraftProposalResolveRequest(BaseModel):
         for attr in ("value", "edited_value", "proposed_value"):
             if attr in self.model_fields_set:
                 return getattr(self, attr), True
+        return None, False
+
+    def resolved_source_ids(self) -> tuple[list[str] | None, bool]:
+        if "source_ids" in self.model_fields_set:
+            return self.source_ids, True
         return None, False
 
 

@@ -282,6 +282,36 @@ def _denied_page_transport() -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
+def _blocked_unread_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(403, text="denied")
+
+    return httpx.MockTransport(handler)
+
+
 def _patch_doc(client: TestClient, draft_id: str, mutate) -> dict[str, Any]:
     page = client.get(f"/api/subject-drafts/{draft_id}").json()
     doc = json.loads(json.dumps(page["draft"]))
@@ -1545,7 +1575,7 @@ def test_successful_and_failed_refreshes_preserve_valid_read_provenance_and_filt
                 headers={"content-type": "text/html; charset=utf-8"},
                 text=(
                     "<html><head><title>New Guide</title></head><body>"
-                    "<p>Generators yield values lazily.</p>"
+                    "<p>Python generators yield values lazily.</p>"
                     "</body></html>"
                 ),
             )
@@ -1662,7 +1692,7 @@ def test_research_retry_prioritizes_cited_unread_source_over_unrelated_candidate
             headers={"content-type": "text/html; charset=utf-8"},
             text=(
                 f"<html><head><title>{title}</title></head><body>"
-                f"<p>Readable material for {request.url}.</p>"
+                f"<p>Readable Python material for {request.url}.</p>"
                 "</body></html>"
             ),
         )
@@ -1941,7 +1971,7 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
                     headers={"content-type": "text/html; charset=utf-8"},
                     text=(
                         "<html><head><title>Unread Guide</title></head><body>"
-                        "<p>This guide explains iterator state.</p>"
+                        "<p>This guide explains Python iterator state.</p>"
                         "</body></html>"
                     ),
                 )
@@ -2113,7 +2143,7 @@ def test_accepting_unread_citation_attempts_real_read_and_preserves_same_scope_k
                 headers={"content-type": "text/html; charset=utf-8"},
                 text=(
                     "<html><head><title>Unread Guide</title></head><body>"
-                    "<p>This guide explains iterator state.</p>"
+                    "<p>This guide explains Python iterator state.</p>"
                     "</body></html>"
                 ),
             )
@@ -2874,7 +2904,7 @@ def test_creation_gate_exposes_unread_citation_recovery_and_real_read_resolves_i
                     headers={"content-type": "text/html; charset=utf-8"},
                     text=(
                         "<html><head><title>Read Guide</title></head><body>"
-                        f"<p>Read material from {request.url.host}.</p></body></html>"
+                        f"<p>Python read material from {request.url.host}.</p></body></html>"
                     ),
                 )
             )
@@ -3107,7 +3137,7 @@ def test_legacy_active_accepted_citation_blocks_creation_until_real_read_keeps_a
                     headers={"content-type": "text/html; charset=utf-8"},
                     text=(
                         "<html><head><title>Read Guide</title></head><body>"
-                        f"<p>Read material from {request.url.host}.</p></body></html>"
+                        f"<p>Python read material from {request.url.host}.</p></body></html>"
                     ),
                 )
             )
@@ -3191,3 +3221,836 @@ def test_create_subject_import_failure_rolls_back_atomically_and_retry_succeeds(
         retry = client.post(f"/api/subject-drafts/{draft_id}/create")
         assert retry.status_code == 200, retry.text
         assert retry.json()["idempotent"] is True
+
+
+def test_late_older_async_research_preserves_current_scope_keyed_proof_and_signature(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.features.subject_authoring.drafts import apply_research_result, scope_signature
+
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+        assert final["grounding_ready"] is True
+        before = client.get(f"/api/subject-drafts/{draft_id}").json()
+        current_sig = before["research"]["scope_signature"]
+        current_query = before["research"]["query"]
+        assert scope_signature(before["draft"]) == current_sig
+
+        older_doc = json.loads(json.dumps(before["draft"]))
+        older_doc["subject"]["title"] = "Cooking Basics"
+        older_doc["subject"]["description"] = "Baking at home"
+        older_doc["subject"]["goal"]["purpose"] = "Bake bread"
+        stale_result = {
+            "query": "older scope research",
+            "scope_signature": scope_signature(older_doc),
+            "search_sources": [
+                {
+                    "id": "WEB-COOKING",
+                    "title": "Cooking Guide",
+                    "url": "https://cooking.example.test/",
+                    "authority_type": "reference",
+                    "evidence_quality": "reference",
+                    "status": "draft",
+                    "read": True,
+                }
+            ],
+            "read_sources": [
+                {
+                    "id": "WEB-COOKING",
+                    "source_id": "WEB-COOKING",
+                    "title": "Cooking Guide",
+                    "url": "https://cooking.example.test/",
+                    "kind": "web_page",
+                    "excerpt": "Bake croissants at 200C for 20 minutes.",
+                }
+            ],
+            "search_errors": [{"code": "missing_key", "provider": "tavily"}],
+            "search_primary_ok": False,
+            "grounding_ready": False,
+        }
+        apply_research_result(
+            temp_db_paths["workbench_db"], draft_id, stale_result
+        )
+
+        after = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert after["research"]["scope_signature"] == current_sig
+        assert after["research"]["query"] == current_query
+        assert after["search_primary_ok"] is True
+        assert after["grounding_ready"] is True
+        read_ids = {
+            str(item.get("source_id") or item.get("id"))
+            for item in after["read_sources"]
+        }
+        assert read_ids == {"WEB-PYTHON-DOCS"}
+        assert "WEB-COOKING" not in {
+            src["id"] for src in after["draft"]["sources"]
+        }
+        assert [
+            req["requirement"] for req in after["unmet_requirements"]
+        ] == []
+
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: doc["subject"].__setitem__("id", "python-prep"),
+        )
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_scope_change_carrying_relevant_read_reports_only_keyed_requirement(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["read_sources"]
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["title"] = "Python Async"
+            doc["subject"]["description"] = "Async Python services"
+            doc["subject"]["goal"]["purpose"] = "Build async Python APIs"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is False
+        assert patched["grounding_ready"] is False
+        assert [r["source_id"] for r in patched["read_sources"]] == ["WEB-PYTHON-DOCS"]
+        assert [
+            req["requirement"] for req in patched["unmet_requirements"]
+        ] == ["keyed_search"]
+        assert "stale_scope" in patched["unmet_requirements"][0]["reasons"]
+
+
+def test_subject_words_remain_relevant_and_depth_only_change_keeps_reads(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Backend Interview Handbook",
+                            "url": "https://backend.example.test/guide",
+                            "content": "Backend interview preparation.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=(
+                "<html><head><title>Backend Interview Handbook</title></head><body>"
+                "<p>Backend interview preparation and core backend questions.</p>"
+                "</body></html>"
+            ),
+        )
+
+    model = SequenceBuilderModel(responses=["Grounded in the backend handbook."])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(
+            client,
+            title="Backend Interview Prep",
+            description="Backend interview preparation",
+            purpose="Backend interviews",
+        )
+        assert final["grounding_ready"] is True
+        assert [src["id"] for src in final["draft"]["sources"]] == [
+            "WEB-BACKEND-INTERVIEW-HANDBOOK"
+        ]
+
+        def depth_only(doc: dict[str, Any]) -> None:
+            doc["subject"]["goal"]["target_depth"] = "practical"
+
+        patched = _patch_doc(client, draft_id, depth_only)
+        assert [r["source_id"] for r in patched["read_sources"]] == [
+            "WEB-BACKEND-INTERVIEW-HANDBOOK"
+        ]
+        assert [
+            req["requirement"] for req in patched["unmet_requirements"]
+        ] == ["keyed_search"]
+
+        def unrelated_scope(doc: dict[str, Any]) -> None:
+            doc["subject"]["title"] = "French Cooking"
+            doc["subject"]["description"] = "Bake pastries at home"
+            doc["subject"]["goal"]["purpose"] = "Cook dinner"
+
+        patched = _patch_doc(client, draft_id, unrelated_scope)
+        assert patched["read_sources"] == []
+        assert all(
+            not src.get("read")
+            for src in patched["draft"]["sources"]
+            if src.get("id") == "WEB-BACKEND-INTERVIEW-HANDBOOK"
+        )
+        assert "read_source" in {
+            req["requirement"] for req in patched["unmet_requirements"]
+        }
+
+
+def test_url_and_local_path_mutation_does_not_inherit_read_or_publish_unread_url(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        original_read = final["read_sources"][0]
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        src = next(s for s in doc["sources"] if s["id"] == "WEB-PYTHON-DOCS")
+        src["url"] = "https://unread.example.test/never-read"
+        doc["topics"] = _python_prep_topic(["WEB-PYTHON-DOCS"])
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        mutated = next(
+            s for s in state["draft"]["sources"] if s["id"] == "WEB-PYTHON-DOCS"
+        )
+        assert mutated["read"] is False
+        preserved = next(
+            r for r in state["read_sources"]
+            if r.get("source_id") == "WEB-PYTHON-DOCS"
+        )
+        assert preserved["url"] == original_read["url"]
+        assert preserved["excerpt"] == original_read["excerpt"]
+        assert {"read_source", "active_citation"} <= {
+            req["requirement"] for req in state["unmet_requirements"]
+        }
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        # Restoring the original URL can reuse the retained historical read
+        # provenance after explicit draft reread/revalidation.
+        current = client.get(f"/api/subject-drafts/{draft_id}").json()
+        restored_doc = json.loads(json.dumps(current["draft"]))
+        next(
+            s for s in restored_doc["sources"] if s["id"] == "WEB-PYTHON-DOCS"
+        )["url"] = original_read["url"]
+        restored = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": current["revision"], "draft": restored_doc},
+        )
+        assert restored.status_code == 200, restored.text
+        restored_state = restored.json()
+        assert next(
+            s for s in restored_state["draft"]["sources"]
+            if s["id"] == "WEB-PYTHON-DOCS"
+        )["read"] is True
+        assert restored_state["unmet_requirements"] == []
+
+
+def test_specific_replacement_must_be_relevant_read_source_supporting_cited_content(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        },
+                        {
+                            "title": "Python Overview",
+                            "url": "https://overview.example.test/guide",
+                            "content": "Python language overview.",
+                        },
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host == "overview.example.test":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Overview</title></head><body>"
+                    "<p>Python language overview for backend interviews.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(403, text="denied")
+
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        ]
+    )
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in final["read_sources"]
+        } == {"WEB-PYTHON-DOCS", "WEB-PYTHON-OVERVIEW"}
+        patched = _patch_doc(
+            client,
+            draft_id,
+            lambda doc: (
+                doc["subject"].__setitem__("id", "python-prep"),
+                doc["sources"].append(
+                    _unread_source_payload("WEB-UNREAD-GUIDE", "Unread Guide")
+                ),
+            ),
+        )
+        assert patched["search_primary_ok"] is True
+
+        proposal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose iterators citing the unread guide."},
+        )
+        proposal = next(
+            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
+        )["proposal"]
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert blocked.status_code == 409, blocked.text
+        error = next(
+            err for err in blocked.json()["validation_errors"]
+            if err.get("code") == "UNREAD_CITATION"
+        )
+        assert [item["source_id"] for item in error["read_replacements"]] == [
+            "WEB-PYTHON-DOCS"
+        ]
+
+        edited = json.loads(json.dumps(proposal["value"]))
+        edited["subtopics"][0]["source_ids"] = ["WEB-PYTHON-OVERVIEW"]
+        wrong = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"value": edited},
+        )
+        assert wrong.status_code == 409, wrong.text
+        assert any(
+            err.get("code") == "UNREVIEWED_CITATION_REMOVAL"
+            for err in wrong.json().get("validation_errors", [])
+        )
+        after_wrong = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert next(
+            p for p in after_wrong["proposals"] if p["id"] == proposal["id"]
+        )["status"] == "pending"
+
+        edited["subtopics"][0]["source_ids"] = ["WEB-PYTHON-DOCS"]
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"value": edited},
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        row = next(
+            p for p in accepted_state["proposals"] if p["id"] == proposal["id"]
+        )
+        assert row["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert row["effective_source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert accepted_state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
+            "WEB-PYTHON-DOCS"
+        ]
+
+
+def test_top_level_explicit_replacement_and_removal_use_effective_ids_with_audit(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    goal_with_unread = json.dumps(
+        {
+            "message": "Updated goal grounded in unread guide.",
+            "proposal": {
+                "section": "goal",
+                "summary": "Set an updated purpose.",
+                "source_ids": ["WEB-UNREAD-GUIDE"],
+                "value": {
+                    "purpose": "Backend interviews",
+                    "urgency": "high",
+                    "target_depth": "deep",
+                    "target_date": None,
+                    "coaching_profile": "direct drills",
+                },
+            },
+        }
+    )
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs.", goal_with_unread])
+    app = _app_with_model(model, _blocked_unread_transport())
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        patched = _patch_doc(
+            client,
+            draft_id,
+            lambda doc: (
+                doc["subject"].__setitem__("id", "python-prep"),
+                doc["sources"].append(
+                    _unread_source_payload("WEB-UNREAD-GUIDE", "Unread Guide")
+                ),
+            ),
+        )
+        assert patched["search_primary_ok"] is True
+        proposal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Revise the goal using the unread guide."},
+        )
+        proposal = next(
+            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
+        )["proposal"]
+
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert blocked.status_code == 409, blocked.text
+        replacement = blocked.json()["validation_errors"][0]
+        assert replacement["code"] == "UNREAD_CITATION"
+        assert replacement["read_replacements"][0]["source_id"] == "WEB-PYTHON-DOCS"
+
+        reviewed = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"source_ids": ["WEB-PYTHON-DOCS"]},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        state = reviewed.json()
+        row = next(p for p in state["proposals"] if p["id"] == proposal["id"])
+        assert row["status"] == "accepted"
+        assert row["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert row["reviewed_source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert row["effective_source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert row["accepted_value"] == proposal["value"]
+        assert state["search_primary_ok"] is True
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert next(
+            p for p in reloaded["proposals"] if p["id"] == proposal["id"]
+        )["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        handoff = created.json()["handoff"]
+        goal_rec = next(
+            rec for rec in handoff["accepted_recommendations"]
+            if rec["section"] == "goal"
+        )
+        assert goal_rec["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert [item["id"] for item in goal_rec["source_provenance"]] == [
+            "WEB-PYTHON-DOCS"
+        ]
+
+
+def test_unreviewed_pending_top_level_removal_is_rejected_but_changed_content_can_remove(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    goal_with_unread = json.dumps(
+        {
+            "message": "Updated goal grounded in unread guide.",
+            "proposal": {
+                "section": "goal",
+                "summary": "Set an updated purpose.",
+                "source_ids": ["WEB-UNREAD-GUIDE"],
+                "value": {
+                    "purpose": "Backend interviews",
+                    "urgency": "high",
+                    "target_depth": "deep",
+                    "target_date": None,
+                    "coaching_profile": "direct drills",
+                },
+            },
+        }
+    )
+    model = SequenceBuilderModel(
+        responses=["Grounded in the Python docs.", goal_with_unread, goal_with_unread]
+    )
+    app = _app_with_model(model, _blocked_unread_transport())
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: (
+                doc["subject"].__setitem__("id", "python-prep"),
+                doc["sources"].append(
+                    _unread_source_payload("WEB-UNREAD-GUIDE", "Unread Guide")
+                ),
+            ),
+        )
+        first_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Revise the goal using the unread guide."},
+        )
+        first = next(
+            data for name, data in _parse_sse(first_resp.text) if name == "final"
+        )["proposal"]
+        unreviewed = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/accept",
+            json={"source_ids": []},
+        )
+        assert unreviewed.status_code == 409, unreviewed.text
+        assert any(
+            err.get("code") == "UNREVIEWED_CITATION_REMOVAL"
+            for err in unreviewed.json().get("validation_errors", [])
+        )
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+
+        second_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Rewrite the goal content without the unread source."},
+        )
+        second = next(
+            data for name, data in _parse_sse(second_resp.text) if name == "final"
+        )["proposal"]
+        rewritten = dict(second["value"])
+        rewritten["coaching_profile"] = "completely rewritten coaching approach"
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second['id']}/accept",
+            json={"value": rewritten, "source_ids": []},
+        )
+        assert accepted.status_code == 200, accepted.text
+        state = accepted.json()
+        row = next(p for p in state["proposals"] if p["id"] == second["id"])
+        assert row["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert row["effective_source_ids"] == []
+        assert state["draft"]["subject"]["goal"]["coaching_profile"] == (
+            "completely rewritten coaching approach"
+        )
+        assert state["search_primary_ok"] is True
+        assert state["unmet_requirements"] == []
+
+
+def test_nested_pending_original_citation_removal_requires_changed_content_or_replacement(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            "Grounded in the Python docs.",
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE", description="Old content"),
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE", description="Old content"),
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: (
+                doc["subject"].__setitem__("id", "python-prep"),
+                doc["sources"].append(
+                    _unread_source_payload("WEB-UNREAD-GUIDE", "Unread Guide")
+                ),
+            ),
+        )
+        first_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose the iterator topic with the unread guide."},
+        )
+        first = next(
+            data for name, data in _parse_sse(first_resp.text) if name == "final"
+        )["proposal"]
+        unchanged = json.loads(json.dumps(first["value"]))
+        unchanged["subtopics"][0]["source_ids"] = []
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/accept",
+            json={"value": unchanged},
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert any(
+            err.get("code") == "UNREVIEWED_CITATION_REMOVAL"
+            for err in blocked.json().get("validation_errors", [])
+        )
+        assert next(
+            p for p in client.get(f"/api/subject-drafts/{draft_id}").json()["proposals"]
+            if p["id"] == first["id"]
+        )["status"] == "pending"
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+
+        second_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Rewrite the iterator topic without the old citation."},
+        )
+        second = next(
+            data for name, data in _parse_sse(second_resp.text) if name == "final"
+        )["proposal"]
+        edited = json.loads(json.dumps(second["value"]))
+        edited["subtopics"][0]["description"] = (
+            "Rewritten content that no longer depends on the old citation"
+        )
+        edited["subtopics"][0]["source_ids"] = []
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second['id']}/accept",
+            json={"value": edited},
+        )
+        assert accepted.status_code == 200, accepted.text
+        state = accepted.json()
+        row = next(p for p in state["proposals"] if p["id"] == second["id"])
+        assert row["source_ids"] == ["WEB-UNREAD-GUIDE"]
+        assert row["effective_source_ids"] == []
+        assert state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == []
+        assert state["draft"]["topics"][0]["subtopics"][0]["description"].startswith(
+            "Rewritten content"
+        )
+
+
+def test_acceptance_preflight_skips_reads_for_stale_or_invalid_requests_and_rechecks_after_fetch(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fetched: list[str] = []
+    mutate_during_fetch = {"enabled": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "docs.python.org":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Python Docs</title></head><body>"
+                    "<p>Python implements iteration with the iterator protocol.</p>"
+                    "</body></html>"
+                ),
+            )
+        if request.url.host in {"unread.example.test", "web-unread-guide.example.test"}:
+            fetched.append(str(request.url))
+            if mutate_during_fetch["enabled"]:
+                with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+                    with con:
+                        row = con.execute(
+                            "SELECT revision, draft_json FROM subject_drafts WHERE id = ?",
+                            (draft_id,),
+                        ).fetchone()
+                        doc = json.loads(row["draft_json"])
+                        doc["subject"]["title"] = "Concurrent Scope Edit"
+                        con.execute(
+                            "UPDATE subject_drafts SET revision = ?, draft_json = ? WHERE id = ?",
+                            (int(row["revision"]) + 1, json.dumps(doc), draft_id),
+                        )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>Unread Guide</title></head><body>"
+                    "<p>Python iterator state guide.</p>"
+                    "</body></html>"
+                ),
+            )
+        return httpx.Response(503, text="unavailable")
+
+    goal_with_unread = json.dumps(
+        {
+            "message": "Goal grounded in unread guide.",
+            "proposal": {
+                "section": "goal",
+                "summary": "Set an updated purpose.",
+                "source_ids": ["WEB-UNREAD-GUIDE"],
+                "value": {
+                    "purpose": "Backend interviews",
+                    "urgency": "high",
+                    "target_depth": "deep",
+                    "target_date": None,
+                    "coaching_profile": "direct drills",
+                },
+            },
+        }
+    )
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs.", goal_with_unread])
+    app = _app_with_model(model, httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: (
+                doc["subject"].__setitem__("id", "python-prep"),
+                doc["sources"].append(
+                    _unread_source_payload("WEB-UNREAD-GUIDE", "Unread Guide")
+                ),
+            ),
+        )
+        proposal_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose goal with unread citation."},
+        )
+        proposal = next(
+            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
+        )["proposal"]
+        state_before = client.get(f"/api/subject-drafts/{draft_id}").json()
+
+        wrong_revision = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"revision": state_before["revision"] - 1},
+        )
+        assert wrong_revision.status_code == 409, wrong_revision.text
+        assert wrong_revision.json()["error"]["code"] == "DRAFT_REVISION_CONFLICT"
+        assert fetched == []
+
+        invalid_source = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"source_ids": ["MISSING-SOURCE"]},
+        )
+        assert invalid_source.status_code == 409, invalid_source.text
+        assert fetched == []
+
+        mutate_during_fetch["enabled"] = True
+        raced = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"revision": state_before["revision"]},
+        )
+        assert raced.status_code == 409, raced.text
+        assert raced.json()["error"]["code"] == "DRAFT_REVISION_CONFLICT"
+        assert fetched == ["https://web-unread-guide.example.test/guide"]
+        after_race = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert next(
+            p for p in after_race["proposals"] if p["id"] == proposal["id"]
+        )["status"] == "pending"
+        assert {
+            str(item.get("source_id") or item.get("id"))
+            for item in after_race["read_sources"]
+        } == {"WEB-PYTHON-DOCS"}
+
+
+def test_irrelevant_local_document_is_not_a_read_source_for_current_scope(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "cooking.md"
+    doc_path.write_text(
+        "# Cooking Basics\n\nBake bread at 200C for 20 minutes until golden.\n",
+        encoding="utf-8",
+    )
+    model = SequenceBuilderModel(responses=["Reviewed my local notes."])
+    app = _app_with_model(model)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        draft_id, final, _ = _start_scoped_draft(
+            client, use_web_search=False, local_paths=[str(doc_path)]
+        )
+        assert final["read_sources"] == []
+        assert all(not src.get("read") for src in final["draft"]["sources"])
+        assert all(src.get("id") != "local-cooking" for src in final["draft"]["sources"])
+        requirements = final["unmet_requirements"]
+        assert "read_source" in {req["requirement"] for req in requirements}
+        assert "keyed_search" in {req["requirement"] for req in requirements}
+        assert final["grounding_ready"] is False
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: doc["subject"].__setitem__("id", "python-prep"),
+        )
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert "read source" in blocked.json()["detail"].lower()
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+
+def test_local_path_mutation_same_source_id_does_not_inherit_local_read(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "iterators.md"
+    doc_path.write_text(
+        "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
+        encoding="utf-8",
+    )
+    other_path = temp_db_paths["tmp_path"] / "never-read.md"
+    model = SequenceBuilderModel(responses=["Reviewed my local notes."])
+    app = _app_with_model(model)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        draft_id, final, _ = _start_scoped_draft(
+            client, use_web_search=False, local_paths=[str(doc_path)]
+        )
+        assert any(item.get("kind") == "local_document" for item in final["read_sources"])
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        src = next(s for s in doc["sources"] if s["id"] == "local-iterators")
+        original_path = src["local_path"]
+        src["local_path"] = str(other_path)
+        mutated = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert mutated.status_code == 200, mutated.text
+        state = mutated.json()
+        mutated_src = next(
+            s for s in state["draft"]["sources"] if s["id"] == "local-iterators"
+        )
+        assert mutated_src["read"] is False
+        assert mutated_src["local_path"] == str(other_path)
+        preserved = next(
+            item for item in state["read_sources"] if item.get("source_id") == "local-iterators"
+        )
+        assert preserved["local_path"] == original_path
+        assert "iterator protocol" in preserved["excerpt"]
+        assert "read_source" in {
+            req["requirement"] for req in state["unmet_requirements"]
+        }
+
+        current = client.get(f"/api/subject-drafts/{draft_id}").json()
+        restored_doc = json.loads(json.dumps(current["draft"]))
+        next(
+            s for s in restored_doc["sources"] if s["id"] == "local-iterators"
+        )["local_path"] = original_path
+        restored = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": current["revision"], "draft": restored_doc},
+        )
+        assert restored.status_code == 200, restored.text
+        restored_state = restored.json()
+        assert next(
+            s for s in restored_state["draft"]["sources"] if s["id"] == "local-iterators"
+        )["read"] is True
+        assert "read_source" not in {
+            req["requirement"] for req in restored_state["unmet_requirements"]
+        }

@@ -64,6 +64,14 @@ _Avoid_: global schedule
 The working version of a new **Subject**'s **Subject Goal**, **Mastery Milestones**, **Study Cadence**, and curriculum, shaped with the AI Builder and revisable until the learner creates the **Subject**.
 _Avoid_: Subject template, draft subject
 
+**Read Source**:
+Relevant, usable material with a successful read provenance. Research candidates are never interchangeable with Read Sources.
+_Avoid_: offered link, research candidate, unread source
+
+**Active Citation**:
+A citation that still supports the current draft, including citations in active accepted recommendations; superseded or otherwise historical proposal and link metadata is not active for validation or creation gates, while remaining stored and visible as audit history.
+_Avoid_: historical citation, vendored citation
+
 **Builder Handoff**:
 The concise creation summary and bounded history of applied edit summaries and lasting learner specifications for a **Subject**, so future Builder work starts from the learner's prior intent and the sources behind accepted recommendations.
 _Avoid_: full decision log, audit history

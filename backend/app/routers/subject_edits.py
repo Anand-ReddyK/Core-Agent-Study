@@ -10,11 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import (
-    attempt_proposal_citation_reads,
-    builder_research_priority_ids,
-    research_builder_sources,
-)
+from app.features.subject_authoring.builder import research_builder_sources
 from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
@@ -269,8 +265,6 @@ async def research_subject_edit(
         query_hint=hint,
         use_web_search=bool(use_web),
         local_paths=paths,
-        candidate_sources=list(research.get("search_sources") or []),
-        priority_source_ids=builder_research_priority_ids(state),
         http_transport=getattr(request.app.state, "http_transport", None),
         allowed_roots=get_allowed_doc_roots(request) or None,
     )
@@ -278,10 +272,9 @@ async def research_subject_edit(
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept")
-async def accept_subject_edit_proposal(
+def accept_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
-    request: Request,
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
@@ -289,15 +282,6 @@ async def accept_subject_edit_proposal(
     payload = body or SubjectDraftProposalResolveRequest()
     value, has_value = payload.resolved_value()
     try:
-        read_result = await attempt_proposal_citation_reads(
-            db_path,
-            edit_id,
-            proposal_id,
-            value=value,
-            has_value=has_value,
-            http_transport=getattr(request.app.state, "http_transport", None),
-            allowed_roots=get_allowed_doc_roots(request) or None,
-        )
         return resolve_proposal(
             db_path,
             edit_id,
@@ -306,7 +290,6 @@ async def accept_subject_edit_proposal(
             expected_revision=payload.expected_rev,
             value=value,
             has_value=has_value,
-            read_result=read_result,
         )
     except ValidationFailure as exc:
         return JSONResponse(

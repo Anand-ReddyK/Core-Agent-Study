@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -628,4 +628,8 @@ CREATE TABLE IF NOT EXISTS session_events (
 
 CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events (session_id, position);
 CREATE INDEX IF NOT EXISTS idx_session_events_artifact ON session_events (artifact_id);
+"""
+
+SCHEMA_V7_SQL = """
+ALTER TABLE subject_draft_proposals ADD COLUMN reviewed_source_ids_json TEXT;
 """

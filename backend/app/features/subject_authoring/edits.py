@@ -26,8 +26,6 @@ from app.features.subject_authoring.drafts import (
     _fetch_draft_row,
     _load_draft_document,
     _proposal_keys,
-    _read_provenance_maps,
-    _read_record_for_source,
     _subject_response_for_id,
     apply_section_value,
     build_creation_handoff,
@@ -35,6 +33,10 @@ from app.features.subject_authoring.drafts import (
     normalize_draft_document,
     save_handoff,
     scope_signature,
+)
+from app.features.subject_authoring.grounding import (
+    read_provenance_maps,
+    read_record_for_source,
 )
 from app.features.subject_authoring.validation import (
     ValidationFailure,
@@ -2083,7 +2085,7 @@ def _validate_edit_grounding(
             "Material factual edits require successfully read source material. "
             "Research sources before proposing or applying this edit.",
         )
-    read_by_id, read_by_url = _read_provenance_maps(read_sources)
+    read_by_id, read_by_url = read_provenance_maps(read_sources)
     sources_by_id = {
         str(src.get("id") or "").strip(): src
         for src in work_doc.get("sources") or []
@@ -2091,7 +2093,7 @@ def _validate_edit_grounding(
     }
     for sid in sorted(cited):
         source = sources_by_id.get(sid)
-        if source is None or _read_record_for_source(source, read_by_id, read_by_url) is None:
+        if source is None or read_record_for_source(source, read_by_id, read_by_url) is None:
             raise ApiProblem(
                 409,
                 "GROUNDING_REQUIRED",

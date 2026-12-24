@@ -295,6 +295,7 @@ export function SubjectCreatorModal({
                     busy={subjectDraft.busy}
                     error={subjectDraft.error}
                     errorCode={subjectDraft.errorCode}
+                    validationErrors={subjectDraft.validationErrors}
                     statusNote={subjectDraft.statusNote}
                     stages={subjectDraft.stages}
                     currentStage={subjectDraft.currentStage}

@@ -25,7 +25,7 @@ from app.features.subject_authoring.drafts import (
     apply_research_result,
     apply_section_value,
     load_draft_state,
-    proposal_cited_source_ids,
+    proposal_effective_citation_ids,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
@@ -42,6 +42,10 @@ from app.features.subject_authoring.subject_import import (
 )
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
+from app.features.subject_authoring.grounding import (
+    read_provenance_maps,
+    read_record_for_source,
+)
 from app.runtime.acquisition import acquire_sources
 from app.runtime.chat_graph import ModelResolver
 
@@ -114,14 +118,10 @@ If the payload carries `validation_feedback`, fix every structured field error a
 """
 
 
-def _proposal_cited_source_ids(proposal: Mapping[str, Any]) -> set[str]:
-    return set(proposal_cited_source_ids(proposal))
-
-
 def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any]) -> bool:
     if not bool(state.get("grounding_ready")):
         return False
-    cited = _proposal_cited_source_ids(proposal)
+    cited = set(proposal_effective_citation_ids(proposal))
     if not cited:
         return bool(state.get("read_sources"))
     draft = state.get("draft") or {}
@@ -130,25 +130,15 @@ def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any])
         for src in draft.get("sources") or []
         if isinstance(src, Mapping) and src.get("id")
     }
-    read_ids: set[str] = set()
-    read_urls: set[str] = set()
-    for item in state.get("read_sources") or []:
-        if not isinstance(item, Mapping):
-            continue
-        sid = str(item.get("source_id") or item.get("id") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if sid:
-            read_ids.add(sid)
-        if url:
-            read_urls.add(url)
+    read_by_id, read_by_url = read_provenance_maps(state.get("read_sources") or [])
     for sid in cited:
         source = sources_by_id.get(sid)
-        source_url = str((source or {}).get("url") or "").strip()
-        if sid in read_ids:
+        if source is not None:
+            if read_record_for_source(source, read_by_id, read_by_url) is None:
+                return False
             continue
-        if source_url and source_url in read_urls:
-            continue
-        return False
+        if sid not in read_by_id:
+            return False
     return True
 
 
@@ -303,22 +293,10 @@ def builder_research_priority_ids(state: Mapping[str, Any]) -> list[str]:
         for src in seed_sources
         if str(src.get("id") or "").strip()
     }
-    read_ids: set[str] = set()
-    read_urls: set[str] = set()
-    for item in research.get("read_sources") or []:
-        if not isinstance(item, Mapping):
-            continue
-        sid = str(item.get("source_id") or item.get("id") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if sid:
-            read_ids.add(sid)
-        if url:
-            read_urls.add(url)
+    read_by_id, read_by_url = read_provenance_maps(research.get("read_sources") or [])
 
     def is_read(source: Mapping[str, Any]) -> bool:
-        sid = str(source.get("id") or "").strip()
-        url = str(source.get("url") or "").strip()
-        return bool((sid and sid in read_ids) or (url and url in read_urls))
+        return read_record_for_source(source, read_by_id, read_by_url) is not None
 
     draft = state.get("draft") or {}
     cited_ids = active_citation_source_ids(
@@ -399,8 +377,11 @@ async def attempt_proposal_citation_reads(
     draft_id: str,
     proposal_id: str,
     *,
+    expected_revision: int | None = None,
     value: Any = None,
     has_value: bool = False,
+    source_ids: Sequence[str] | None = None,
+    has_source_ids: bool = False,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> dict[str, Any] | None:
@@ -409,8 +390,11 @@ async def attempt_proposal_citation_reads(
         db_path,
         draft_id,
         proposal_id,
+        expected_revision=expected_revision,
         value=value,
         has_value=has_value,
+        source_ids=source_ids,
+        has_source_ids=has_source_ids,
     )
     if not unread:
         return None
@@ -936,10 +920,16 @@ async def run_builder_turn(
             query_hint=hint,
             use_web_search=effective_use_web,
             local_paths=effective_local,
-            candidate_sources=list(
-                (state.get("research") or {}).get("search_sources") or []
+            candidate_sources=(
+                []
+                if is_edit
+                else list(
+                    (state.get("research") or {}).get("search_sources") or []
+                )
             ),
-            priority_source_ids=builder_research_priority_ids(state),
+            priority_source_ids=(
+                [] if is_edit else builder_research_priority_ids(state)
+            ),
             http_transport=http_transport,
             allowed_roots=allowed_roots,
         )
@@ -1169,7 +1159,7 @@ async def run_builder_turn(
         break
 
     if is_edit and proposal_for_save is not None:
-        has_citations = bool(_proposal_cited_source_ids(proposal_for_save))
+        has_citations = bool(proposal_effective_citation_ids(proposal_for_save))
         if proposal_requires_material_research(proposal_for_save, state.get("draft") or {}) or has_citations:
             if not _proposal_is_grounded(proposal_for_save, state):
                 proposal_for_save = None
