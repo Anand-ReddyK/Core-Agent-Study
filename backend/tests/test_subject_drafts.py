@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -222,6 +223,75 @@ def _start_grounded_draft(
     events = _parse_sse(resp.text)
     final = next(data for name, data in events if name == "final")
     return draft_id, final, events
+
+
+def _start_scoped_draft(
+    client: TestClient,
+    *,
+    title: str = "Python Prep",
+    description: str = "Core Python",
+    purpose: str = "Backend interviews",
+    target_depth: str = "deep",
+    use_web_search: bool = True,
+    local_paths: list[str] | None = None,
+    prompt: str = "Find official Python documentation.",
+) -> tuple[str, dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    draft = client.post(
+        "/api/subject-drafts",
+        json={
+            "title": title,
+            "description": description,
+            "goal": {"purpose": purpose, "urgency": "high", "target_depth": target_depth},
+            "use_web_search": use_web_search,
+            "local_paths": local_paths or [],
+        },
+    )
+    assert draft.status_code == 201, draft.text
+    draft_id = draft.json()["draft_id"]
+    resp = client.post(
+        f"/api/subject-drafts/{draft_id}/messages",
+        json={
+            "message": prompt,
+            "use_web_search": use_web_search,
+            **({"local_paths": local_paths} if local_paths is not None else {}),
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    events = _parse_sse(resp.text)
+    final = next(data for name, data in events if name == "final")
+    return draft_id, final, events
+
+
+def _denied_page_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Denied Page",
+                            "url": "https://denied.example/page",
+                            "content": "A page that rejects access.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(403, text="Access denied")
+
+    return httpx.MockTransport(handler)
+
+
+def _patch_doc(client: TestClient, draft_id: str, mutate) -> dict[str, Any]:
+    page = client.get(f"/api/subject-drafts/{draft_id}").json()
+    doc = json.loads(json.dumps(page["draft"]))
+    mutate(doc)
+    patched = client.patch(
+        f"/api/subject-drafts/{draft_id}",
+        json={"revision": page["revision"], "draft": doc},
+    )
+    assert patched.status_code == 200, patched.text
+    return patched.json()
 
 
 def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
@@ -880,6 +950,370 @@ def test_failed_same_scope_refresh_preserves_keyed_search_evidence(
         created = client.post(f"/api/subject-drafts/{draft_id}/create")
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
+
+
+def test_same_scope_source_correction_preserves_keyed_search_proof(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+        assert final["grounding_ready"] is True
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            src = next(s for s in doc["sources"] if s["id"] == "WEB-PYTHON-DOCS")
+            src["title"] = "Python Docs — corrected reference"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is True
+        assert patched["grounding_ready"] is True
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["search_primary_ok"] is True
+        assert reloaded["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        assert created.json()["created_subject_id"] == "python-prep"
+
+
+def test_non_scope_goal_fields_preserve_keyed_search_proof(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["subject"]["goal"]["urgency"] = "low"
+            doc["subject"]["goal"]["coaching_profile"] = "gentle drills"
+            doc["subject"]["goal"]["target_date"] = "2027-06-01"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is True
+        assert patched["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_keyed_search_proof_survives_local_evidence_addition_without_prior_reads(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "iterators.md"
+    doc_path.write_text(
+        "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
+        encoding="utf-8",
+    )
+    model = SequenceBuilderModel(responses=["Searched but the page denied access."])
+    app = _app_with_model(model, transport=_denied_page_transport())
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+        assert final["read_sources"] == []
+        assert final["grounding_ready"] is False
+
+        localized = client.post(
+            f"/api/subject-drafts/{draft_id}/research",
+            json={"use_web_search": False, "local_paths": [str(doc_path)]},
+        )
+        assert localized.status_code == 200, localized.text
+        state = localized.json()
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        assert any(
+            r.get("source_id") == "local-iterators"
+            and "iterator protocol" in (r.get("excerpt") or "")
+            for r in state["read_sources"]
+        )
+        _patch_doc(client, draft_id, lambda doc: doc["subject"].__setitem__("id", "python-prep"))
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["title", "description", "goal_purpose", "target_depth"],
+)
+def test_each_scope_field_change_requires_fresh_keyed_search(
+    temp_db_paths: dict[str, Path],
+    change: str,
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            if change == "title":
+                doc["subject"]["title"] = "Python Advanced"
+            elif change == "description":
+                doc["subject"]["description"] = "Async Python services"
+            elif change == "goal_purpose":
+                doc["subject"]["goal"]["purpose"] = "Data platform backend"
+            else:
+                doc["subject"]["goal"]["target_depth"] = "practical"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is False
+        assert patched["grounding_ready"] is False
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        detail = blocked.json()["detail"].lower()
+        assert "stale" in detail and "keyed" in detail
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_scope_change_carries_relevant_reads_only_after_fresh_keyed_success(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        original_read = final["read_sources"][0]
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["subject"]["title"] = "Python Async"
+            doc["subject"]["description"] = "Async Python services"
+            doc["subject"]["goal"]["purpose"] = "Build async Python APIs"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is False
+        assert patched["grounding_ready"] is False
+        assert any(
+            r.get("source_id") == original_read["source_id"] for r in patched["read_sources"]
+        )
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert "stale" in blocked.json()["detail"].lower()
+
+        # Fresh keyed search succeeds, but no new page can be read. The still
+        # relevant prior Read Source carries the read requirement.
+        app.state.http_transport = _denied_page_transport()
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        assert any(
+            r.get("source_id") == original_read["source_id"]
+            and "iterator protocol" in (r.get("excerpt") or "")
+            for r in state["read_sources"]
+        )
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_scope_change_drops_irrelevant_prior_reads_and_blocks_creation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["read_sources"]
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "rubiks-cube"
+            doc["subject"]["title"] = "Rubik's Cube"
+            doc["subject"]["description"] = "Speedcubing techniques"
+            doc["subject"]["goal"]["purpose"] = "Solve puzzles faster"
+            doc["subject"]["goal"]["target_depth"] = "practical"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["search_primary_ok"] is False
+        assert patched["grounding_ready"] is False
+        assert patched["read_sources"] == []
+        assert all(
+            not src.get("read")
+            for src in patched["draft"]["sources"]
+            if src.get("id") == "WEB-PYTHON-DOCS"
+        )
+
+        # Keyed search succeeds for the new scope, but no page reads and the
+        # old unrelated read must not satisfy the read requirement.
+        app.state.http_transport = _denied_page_transport()
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is False
+        assert state["read_sources"] == []
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        assert "read source" in blocked.json()["detail"].lower()
+        assert client.get("/api/subjects/rubiks-cube").status_code == 404
+
+
+def _fallback_capable_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Python Docs",
+                            "url": "https://docs.python.org/3/",
+                            "content": "Official Python documentation.",
+                        }
+                    ]
+                },
+            )
+        if request.url.host == "html.duckduckgo.com":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    '<html><body><div class="result">'
+                    '<a class="result__a" href="https://docs.python.org/3/">Python Docs</a>'
+                    '<div class="result__snippet">Official docs</div>'
+                    "</div></body></html>"
+                ),
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=(
+                "<html><head><title>Python Docs</title></head>"
+                "<body><p>Python implements iteration with the iterator protocol.</p></body></html>"
+            ),
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_duckduckgo_fallback_never_counts_as_keyed_success(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Reviewed sources."])
+    app = _app_with_model(model, transport=_fallback_capable_transport())
+    with TestClient(app) as client:
+        _seed_provider(client)
+        fallback_only = client.put(
+            "/api/settings/search",
+            json={
+                "provider": "tavily",
+                "api_key": None,
+                "is_enabled": False,
+                "fallback_enabled": True,
+            },
+        )
+        assert fallback_only.status_code == 200, fallback_only.text
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is False
+        assert final["grounding_ready"] is True
+        assert final["research"]["used_fallback"] is True
+        assert any(r.get("kind") == "web_page" for r in final["read_sources"])
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: doc["subject"].__setitem__("id", "python-prep"),
+        )
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        assert "keyed" in blocked.json()["detail"].lower()
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["search_primary_ok"] is False
+        assert reloaded["grounding_ready"] is True
+
+        # A keyed success for the same scope is required; it then survives a
+        # later DuckDuckGo fallback outage for the same scope.
+        _seed_search(client)
+        keyed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert keyed.status_code == 200, keyed.text
+        assert keyed.json()["search_primary_ok"] is True
+
+        fallback_again = client.put(
+            "/api/settings/search",
+            json={
+                "provider": "tavily",
+                "api_key": None,
+                "is_enabled": False,
+                "fallback_enabled": True,
+            },
+        )
+        assert fallback_again.status_code == 200
+        outage = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert outage.status_code == 200, outage.text
+        outage_state = outage.json()
+        assert outage_state["research"]["used_fallback"] is True
+        assert outage_state["search_primary_ok"] is True
+        assert outage_state["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+
+
+def test_first_ever_keyed_outage_with_approved_local_read_blocks_until_keyed_success(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc_path = temp_db_paths["tmp_path"] / "iterators.md"
+    doc_path.write_text(
+        "# Python Iterators\n\nPython implements iteration with the iterator protocol.\n",
+        encoding="utf-8",
+    )
+    model = SequenceBuilderModel(responses=["Reviewed my local notes."])
+    app = _app_with_model(model)
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        draft_id, final, _ = _start_scoped_draft(
+            client,
+            use_web_search=True,
+            local_paths=[str(doc_path)],
+        )
+        assert final["search_primary_ok"] is False
+        assert final["grounding_ready"] is True
+        assert any(r.get("kind") == "local_document" for r in final["read_sources"])
+        assert final["search_errors"][0]["code"] == "missing_key"
+        _patch_doc(
+            client,
+            draft_id,
+            lambda doc: doc["subject"].__setitem__("id", "python-prep"),
+        )
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert "keyed" in blocked.json()["detail"].lower()
+
+        _seed_search(client)
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        state = refreshed.json()
+        assert state["search_primary_ok"] is True
+        assert state["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
 
 
 def test_topic_proposal_conflicts_with_learner_subtopic_edit(

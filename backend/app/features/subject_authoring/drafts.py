@@ -70,7 +70,6 @@ _DEFAULT_MILESTONES: list[dict[str, Any]] = [
 
 _SOURCE_META_KEYS = ("read", "local_path", "snippet", "kind", "provenance")
 _SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description", "subject.id"})
-_MATERIAL_SCOPE_KEYS = frozenset({"subject.goal", "subject.title", "subject.description"})
 _DEPENDENT_SECTIONS = frozenset({"milestones", "cadence", "topic", "subtopic", "sources"})
 
 
@@ -87,22 +86,94 @@ def scope_signature(draft: Mapping[str, Any]) -> str:
     return _canonical_json(scope)
 
 
-def _is_material_draft_change(changed_keys: set[str]) -> bool:
-    return any(
-        key in _MATERIAL_SCOPE_KEYS or key == "sources" or key.startswith("sources.")
-        for key in changed_keys
-    )
-
-
 def _research_after_draft_change(
     research: Mapping[str, Any],
-    changed_keys: set[str],
+    old_doc: Mapping[str, Any],
+    new_doc: Mapping[str, Any],
 ) -> dict[str, Any]:
     updated = dict(research)
-    if _is_material_draft_change(changed_keys):
+    if scope_signature(old_doc) != scope_signature(new_doc):
         updated["grounding_ready"] = False
         updated["search_primary_ok"] = False
+        updated["read_sources"] = _filter_relevant_reads(
+            research.get("read_sources") or [], new_doc
+        )
     return updated
+
+
+_RELEVANCE_WORD_RE = re.compile(r"[a-z0-9]+")
+_RELEVANCE_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "for",
+        "with", "from", "as", "is", "are", "was", "were", "be", "been", "being",
+        "it", "its", "this", "that", "these", "those", "your", "you", "we", "our",
+        "i", "my", "me", "how", "what", "why", "when", "where", "who", "which",
+        "can", "will", "would", "should", "could", "do", "does", "did", "not", "no",
+        "yes", "if", "then", "than", "into", "about", "using", "use", "used", "via",
+        "per", "more", "most", "less", "least", "very", "also", "just", "only",
+        "all", "any", "some", "each", "every", "both", "other", "another", "such",
+        "so", "up", "down", "out", "over", "under", "again", "once", "here",
+        "there", "learn", "learning", "study", "studying", "subject", "course",
+        "guide", "docs", "doc", "documentation", "official", "reference", "online",
+        "page", "web", "http", "https", "www", "com", "org", "net", "html", "pdf",
+        "md", "txt", "file", "local", "build", "building", "create", "creating",
+        "make", "making", "get", "getting", "master", "mastering", "prepare",
+        "prep", "preparation", "interview", "interviews", "backend", "frontend",
+        "deep", "practical", "basic", "basics", "core", "advanced", "beginner",
+        "beginners", "skill", "skills", "topic", "topics", "purpose", "goal",
+        "target", "depth", "level", "solve", "solving", "faster", "fast", "quickly",
+    }
+)
+
+
+def _relevance_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for raw in _RELEVANCE_WORD_RE.findall(text.lower()):
+        if len(raw) < 2 or raw in _RELEVANCE_STOPWORDS:
+            continue
+        if len(raw) > 3 and raw.endswith("s"):
+            raw = raw[:-1]
+        tokens.add(raw)
+    return tokens
+
+
+def _tokens_overlap(left: set[str], right: set[str]) -> bool:
+    if left & right:
+        return True
+    for a in left:
+        if len(a) < 5:
+            continue
+        prefix = a[:5]
+        if any(len(b) >= 5 and b[:5] == prefix for b in right):
+            return True
+    return False
+
+
+def _filter_relevant_reads(
+    read_sources: Sequence[Mapping[str, Any]] | None,
+    draft: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep prior Read Sources that still overlap the current four-field scope."""
+    subject = draft.get("subject") or {}
+    goal = subject.get("goal") or {}
+    scope_text = " ".join(
+        str(value or "")
+        for value in (subject.get("title"), subject.get("description"), goal.get("purpose"))
+    )
+    scope_tokens = _relevance_tokens(scope_text)
+    if not scope_tokens:
+        return [dict(item) for item in read_sources or [] if isinstance(item, Mapping)]
+    kept: list[dict[str, Any]] = []
+    for item in read_sources or []:
+        if not isinstance(item, Mapping):
+            continue
+        source_text = " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "excerpt", "url", "local_path")
+        )
+        if _tokens_overlap(_relevance_tokens(source_text), scope_tokens):
+            kept.append(dict(item))
+    return kept
 
 
 def _read_provenance_maps(
@@ -1355,12 +1426,19 @@ def apply_draft_patch(
                         topic_id=(value.get("topic_id") if isinstance(value, Mapping) else None),
                     )
                 new_doc = _canonicalize_doc(new_doc, previous_sources=old_doc.get("sources") or [])
+            scope_changed = scope_signature(old_doc) != scope_signature(new_doc)
+            updated_research = _research_after_draft_change(old_research, old_doc, new_doc)
+            if scope_changed:
+                new_doc["sources"] = _merge_draft_sources(
+                    new_doc.get("sources") or [],
+                    [],
+                    read_sources=updated_research.get("read_sources") or [],
+                )
             changed_keys = _diff_draft_keys(old_doc, new_doc)
             if not changed_keys:
                 state = load_draft_state(db_path, draft_id)
                 assert state is not None
                 return state
-            updated_research = _research_after_draft_change(old_research, changed_keys)
             new_revision = current_revision + 1
             con.execute(
                 """
@@ -1415,53 +1493,32 @@ def apply_research_result(
                 )
             new_doc = json.loads(json.dumps(old_doc))
             discovered = list(result.get("search_sources") or [])
-            new_read_sources = list(result.get("read_sources") or [])
             old_read_sources = list(old_research.get("read_sources") or [])
-            old_sig = old_research.get("scope_signature")
+            current_sig = scope_signature(old_doc)
             result_sig = result.get("scope_signature")
-            same_scope_as_old = old_sig is not None and old_sig == result_sig
-            result_search_ok = bool(result.get("search_primary_ok"))
-            old_search_ok = bool(old_research.get("search_primary_ok"))
-            old_grounding_ready = bool(old_research.get("grounding_ready"))
+            result_is_current = result_sig is None or result_sig == current_sig
+            old_sig = old_research.get("scope_signature")
+            old_matches_current = isinstance(old_sig, str) and old_sig == current_sig
+            if not old_matches_current:
+                old_read_sources = _filter_relevant_reads(old_read_sources, old_doc)
+            new_read_sources = list(result.get("read_sources") or [])
+            if not result_is_current:
+                new_read_sources = _filter_relevant_reads(new_read_sources, old_doc)
+            result_search_ok = bool(result.get("search_primary_ok")) and result_is_current
+            old_keyed_ok = bool(old_research.get("search_primary_ok")) and old_matches_current
             result_grounding_ready = bool(result.get("grounding_ready"))
 
-            # Preserve previously successful keyed-search evidence for the same
-            # scope when a refresh fails (or only finds local/registered reads).
-            preserve_old_keyed = (
-                not result_search_ok
-                and same_scope_as_old
-                and old_search_ok
-                and (old_grounding_ready or bool(old_read_sources))
-            )
-            if result_grounding_ready and not preserve_old_keyed:
+            # Keyed-search proof is bound to the exact four-field scope and is
+            # independent of successful reads; same-scope failures/local evidence
+            # preserve it while a scope change invalidates it.
+            effective_search_ok = result_search_ok or old_keyed_ok
+            if result_grounding_ready and result_search_ok and old_matches_current:
                 merged_read_sources = dedupe_read_sources(new_read_sources)
-            elif new_read_sources:
-                # Merge failed/partial refreshes with earlier read provenance.
+            else:
                 merged_read_sources = dedupe_read_sources(
                     [*old_read_sources, *new_read_sources]
                 )
-            else:
-                # A failed refresh must not erase earlier read provenance.
-                merged_read_sources = dedupe_read_sources(old_read_sources)
-
-            effective_search_ok = result_search_ok or (
-                preserve_old_keyed and bool(merged_read_sources)
-            )
-            if result_grounding_ready:
-                effective_grounded = True
-            elif new_read_sources and same_scope_as_old and old_grounding_ready:
-                effective_grounded = True
-            elif (
-                not new_read_sources
-                and old_grounding_ready
-                and same_scope_as_old
-                and bool(merged_read_sources)
-            ):
-                effective_grounded = True
-            elif preserve_old_keyed and old_grounding_ready and bool(merged_read_sources):
-                effective_grounded = True
-            else:
-                effective_grounded = False
+            effective_grounded = bool(merged_read_sources)
 
             new_doc["sources"] = _merge_draft_sources(
                 new_doc.get("sources") or [],
@@ -2035,9 +2092,17 @@ def resolve_proposal(
                         old_research = load_json(draft_row["research_json"], {})
                         if not isinstance(old_research, dict):
                             old_research = {}
+                        scope_changed = scope_signature(old_doc) != scope_signature(new_doc)
                         updated_research = _research_after_draft_change(
-                            old_research, changed_keys
+                            old_research, old_doc, new_doc
                         )
+                        if scope_changed:
+                            new_doc["sources"] = _merge_draft_sources(
+                                new_doc.get("sources") or [],
+                                [],
+                                read_sources=updated_research.get("read_sources") or [],
+                            )
+                            changed_keys = _diff_draft_keys(old_doc, new_doc)
                         new_revision = current_revision + 1
                         con.execute(
                             """
