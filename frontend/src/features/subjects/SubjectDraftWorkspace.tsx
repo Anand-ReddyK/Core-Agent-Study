@@ -14,10 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import type {
-  CandidateSource,
   OnboardingSubtopicDraft,
   OnboardingTopicDraft,
-  ReadSourcePayload,
   SubjectDraftDocument,
   SubjectDraftProposal,
   SubjectDraftState,
@@ -27,16 +25,19 @@ import type {
   StageEvent,
   ToolCallSummary,
 } from '../../api/runtimeTypes'
-import {
-  DEFAULT_STUDY_CADENCE,
-  defaultStudyCadence,
-  normalizeStudyCadence,
-} from './subjectCadence'
+import { DEFAULT_STUDY_CADENCE } from './subjectCadence'
 import { safeHttpUrl, splitCommaList } from '../../lib/format'
 import { SearchErrorBanner } from '../../components/SearchErrorBanner'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { GrowingTextarea } from '../live_study/GrowingTextarea'
 import { BuilderChat } from './BuilderChat'
+import {
+  BuilderDraftSplit,
+  DraftPaneFooter,
+  DraftPaneHeader,
+  useBuilderWideViewport,
+} from './BuilderDraftLayout'
+import { SubjectDraftSidebar } from './SubjectDraftSidebar'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import {
   InPlaceEditProvider,
@@ -70,6 +71,8 @@ interface SubjectDraftWorkspaceProps {
   onDismissStatus?: () => void
   onUpdateDraft: (next: SubjectDraftDocument) => void
   onFlushEdits: () => void
+  onSaveDraftDocument?: (next: SubjectDraftDocument) => Promise<void>
+  onDraftOpenChange?: (open: boolean) => void
   onEditProposalValue: (proposalId: string, value: unknown) => void
   onSaveProposalValue?: (proposalId: string, value: unknown) => Promise<void>
   onSendMessage: (message: string, options?: { action?: string }) => Promise<void>
@@ -86,10 +89,6 @@ interface SubjectDraftWorkspaceProps {
   onCreateSubject: () => Promise<boolean>
   onApplyChanges?: () => Promise<boolean>
   onOpenSearchSettings?: (tab?: 'providers' | 'search') => void
-}
-
-function cloneDoc(doc: SubjectDraftDocument): SubjectDraftDocument {
-  return JSON.parse(JSON.stringify(doc)) as SubjectDraftDocument
 }
 
 function applyCitationReplacementsToValue(
@@ -172,184 +171,12 @@ function isEditMode(draft: SubjectDraftState): boolean {
   )
 }
 
-function formatProposalPreview(section: string, value: unknown): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'string') return value
-  if (section === 'goal' && typeof value === 'object') {
-    const goal = value as AnyRecord
-    return [
-      goal.purpose ? `purpose: ${goal.purpose}` : null,
-      goal.urgency ? `urgency: ${goal.urgency}` : null,
-      goal.target_depth ? `depth: ${goal.target_depth}` : null,
-    ]
-      .filter(Boolean)
-      .join(' • ')
-  }
-  if (section === 'milestones' && Array.isArray(value)) {
-    return value
-      .map((m) => (m && typeof m === 'object' ? (m as AnyRecord).label : String(m)))
-      .filter(Boolean)
-      .join(', ')
-  }
-  if (section === 'cadence' && typeof value === 'object') {
-    const cadence = value as AnyRecord
-    return [
-      cadence.frequency ? `${cadence.frequency}` : null,
-      cadence.target_session_minutes ? `${cadence.target_session_minutes} min` : null,
-      cadence.sessions_per_week ? `${cadence.sessions_per_week}x/week` : null,
-      cadence.days_between_nudges ? `nudge every ${cadence.days_between_nudges}d` : null,
-    ]
-      .filter(Boolean)
-      .join(' • ')
-  }
-  if (
-    (section === 'outcomes' ||
-      section === 'outcome' ||
-      section === 'intended_outcomes' ||
-      section === 'subtopic_outcomes') &&
-    value &&
-    typeof value === 'object' &&
-    !Array.isArray(value)
-  ) {
-    return Object.values(value as Record<string, unknown>)
-      .map((v) => String(v ?? '').trim())
-      .filter(Boolean)
-      .join(' • ')
-  }
-  if ((section === 'topic' || section === 'subtopic') && typeof value === 'object') {
-    const item = value as AnyRecord
-    const outcomes =
-      item.outcomes && typeof item.outcomes === 'object' && !Array.isArray(item.outcomes)
-        ? Object.values(item.outcomes as Record<string, unknown>)
-            .map((v) => String(v ?? '').trim())
-            .filter(Boolean)
-            .join(' • ')
-        : ''
-    return [item.title, item.id, outcomes].filter(Boolean).join(' — ')
-  }
-  if (section === 'subject' && typeof value === 'object') {
-    const subject = value as AnyRecord
-    return Object.entries(subject)
-      .filter(([, v]) => v !== undefined && v !== null && v !== '')
-      .map(([k, v]) => `${k}: ${String(v)}`)
-      .join(' • ')
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  if (Array.isArray(value)) {
-    return value
-      .map((item) =>
-        item && typeof item === 'object'
-          ? Object.values(item as AnyRecord)
-              .filter((v) => v !== undefined && v !== null && v !== '')
-              .join(' • ')
-          : String(item ?? ''),
-      )
-      .filter(Boolean)
-      .join(', ')
-  }
-  if (typeof value === 'object') {
-    const record = value as AnyRecord
-    return Object.entries(record)
-      .filter(([, v]) => v !== undefined && v !== null && v !== '')
-      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-      .join(' • ')
-  }
-  return String(value)
-}
-
-export function validationFieldLabel(field?: string): string {
-  const normalized = String(field || '').replace(/^proposal\.value\.?/, '').replace(/^draft\./, '')
-  const lower = normalized.toLowerCase()
-  if (!normalized) return 'Draft'
-  if (lower === 'proposal') return 'Proposal'
-  if (lower === 'subject.title' || lower === 'title') return 'Subject Title'
-  if (lower === 'subject.description' || lower === 'description') return 'Description'
-  if (lower === 'subject.id' || lower === 'id') return 'Subject ID'
-  if (lower.startsWith('subject.goal') || lower === 'goal') return 'Subject Goal'
-  if (lower.startsWith('subject.cadence') || lower === 'cadence') return 'Study Cadence'
-  if (lower.startsWith('subject.milestones') || lower === 'milestones') return 'Mastery Milestones'
-  if (lower.includes('outcomes')) return 'Intended Outcomes'
-  if (lower.startsWith('sources') || lower.includes('source')) return 'Sources'
-  if (lower.startsWith('topics') || lower.startsWith('subtopics')) return 'Topics & Subtopics'
-  return normalized.replace(/\[(\d+)\]/g, ' #$1').replace(/\./g, ' ')
-}
-
-export function conciseValidationMessage(error: SubjectValidationError): string {
-  const raw = String(error.message || '').trim()
-  const compact = raw.replace(/`/g, '').replace(/\s+/g, ' ')
-  switch (error.code) {
-    case 'OUTCOMES_REQUIRED':
-      if (/existing Intended Outcomes/i.test(compact)) {
-        return 'Keep or update at least one concrete Intended Outcome for this Subtopic.'
-      }
-      return 'Add at least one concrete, observable Intended Outcome for this Subtopic.'
-    case 'INVALID_OUTCOMES':
-      return 'Intended Outcomes must be nonempty descriptive text.'
-    case 'SUBJECT_TITLE_REQUIRED':
-      return 'Subject title cannot be empty.'
-    case 'SUBJECT_TITLE_TOO_LONG':
-      return 'Subject title must be 160 characters or fewer.'
-    case 'PENDING_PROPOSAL_DECISION_REQUIRED':
-      return 'Resolve the pending proposal before changing the draft or refreshing research.'
-    case 'SUBJECT_ID_LOCKED':
-      return 'Subject ID cannot change while editing an existing Subject.'
-    case 'UNKNOWN_SOURCE':
-      return 'A referenced Source is not linked to this Subject. Add or link the source first.'
-    case 'GROUNDING_REQUIRED':
-      return 'Material factual edits need successfully read source material. Refresh research or open Search Settings.'
-    case 'INVALID_TOPIC_SUBTOPICS':
-      return 'Topic subtopics must be complete Subtopic objects, not IDs or malformed entries.'
-    default:
-      return compact || 'This value needs attention.'
-  }
-}
-
-export function validationSectionForField(field?: string): string | null {
-  const lower = String(field || '').toLowerCase()
-  if (!lower || lower.startsWith('proposal')) return null
-  if (lower.includes('subject.title')) return 'title'
-  if (lower.includes('subject.description')) return 'description'
-  if (lower.includes('subject.goal')) return 'goal'
-  if (lower.includes('subject.cadence')) return 'cadence'
-  if (lower.includes('subject.milestones')) return 'milestones'
-  if (lower.includes('outcomes')) return 'outcomes'
-  if (lower.includes('topics') || lower.includes('subtopics')) return 'topics'
-  if (lower.includes('sources')) return 'sources'
-  return null
-}
-
-function InlineFieldErrors({
-  errors,
-  testId,
-  marker,
-}: {
-  errors: SubjectValidationError[]
-  testId?: string
-  marker?: string
-}) {
-  if (errors.length === 0) return null
-  return (
-    <div
-      role="alert"
-      tabIndex={-1}
-      data-testid={testId}
-      data-inline-field-error={marker ?? errors[0]?.field ?? 'draft'}
-      className="mt-1.5 space-y-1 rounded-md border border-danger-line bg-danger-soft px-2.5 py-2 text-[11px] leading-relaxed text-danger-text-deep outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-    >
-      <ul className="space-y-0.5">
-        {errors.map((error, index) => (
-          <li
-            key={`${error.code}-${error.field ?? index}-${index}`}
-            className="break-words [overflow-wrap:anywhere]"
-          >
-            <span className="font-semibold">{validationFieldLabel(error.field)}:</span>{' '}
-            {conciseValidationMessage(error)}
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
+export {
+  conciseValidationMessage,
+  validationFieldLabel,
+  validationSectionForField,
+} from './subjectDraftValidation'
+import { InlineFieldErrors } from './subjectDraftValidation'
 
 export function PendingNotice({
   paths,
@@ -1816,6 +1643,152 @@ export function TopicEditor({
   )
 }
 
+function GroundingBlockedAlert({
+  draft,
+  localDoc,
+  busy,
+  showPanelSettings,
+  onRetryResearch,
+  onOpenSearchSettings,
+}: {
+  draft: SubjectDraftState
+  localDoc: SubjectDraftDocument
+  busy: boolean
+  showPanelSettings: boolean
+  onRetryResearch: () => Promise<void>
+  onOpenSearchSettings?: (tab?: 'providers' | 'search') => void
+}) {
+  const structuredUnmet = Array.isArray(draft.unmet_requirements)
+    ? draft.unmet_requirements
+    : undefined
+  const unmetRead = structuredUnmet?.find((req) => req.requirement === 'read_source')
+  const unmetKeyed = structuredUnmet?.find((req) => req.requirement === 'keyed_search')
+  const unmetActive = structuredUnmet?.filter((req) => req.requirement === 'active_citation') ?? []
+  const sources = localDoc.sources ?? []
+  return (
+    <div
+      role="alert"
+      data-testid="subject-draft-grounding-blocked"
+      className="space-y-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3.5 py-2.5 text-xs text-warning-text-darkest"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+        <div className="space-y-1 min-w-0">
+          <p className="font-semibold">Create Subject blocked: source grounding required</p>
+          {structuredUnmet ? (
+            <div className="space-y-2 text-warning-text-deep">
+              <ul data-testid="subject-draft-unmet-requirements" className="space-y-1.5">
+                {structuredUnmet.map((req: SubjectUnmetRequirement, idx: number) => {
+                  const label =
+                    req.requirement === 'keyed_search'
+                      ? 'Fresh keyed search required'
+                      : req.requirement === 'read_source'
+                        ? 'Relevant Read Source required'
+                        : req.requirement === 'active_citation'
+                          ? 'Active citation review required'
+                          : req.code
+                  return (
+                    <li
+                      key={`${req.code}-${req.source_id ?? req.field ?? idx}`}
+                      data-requirement={req.requirement}
+                      className="rounded-md border border-warning-line bg-surface/70 px-2 py-1.5"
+                    >
+                      <span className="font-semibold">{label}.</span>{' '}
+                      {req.message ||
+                        (req.requirement === 'keyed_search'
+                          ? 'Rerun research with keyed web search for the current Subject scope.'
+                          : req.requirement === 'read_source'
+                            ? 'Successfully read relevant source material for the current scope.'
+                            : 'Correct the active citation by reading it or changing the content it supports.')}
+                      {req.requirement === 'keyed_search' &&
+                        !(req.reasons ?? []).includes('stale_scope') && (
+                          <span>
+                            {' '}
+                            Your draft is preserved; rerun research after fixing keyed search
+                            availability.
+                          </span>
+                        )}
+                      {req.requirement === 'active_citation' && (
+                        <div
+                          data-testid="subject-draft-active-citation-blocker"
+                          className="mt-1 space-y-1 text-[11px]"
+                        >
+                          <span className="font-mono">{req.source_id}</span>
+                          {(() => {
+                            const source = sources.find((src) => src.id === req.source_id)
+                            const href = safeHttpUrl(source?.url)
+                            return href ? (
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block break-all font-mono text-primary [overflow-wrap:anywhere] hover:underline"
+                              >
+                                {href}
+                              </a>
+                            ) : null
+                          })()}
+                          {(req.read_replacements ?? []).length > 0 && (
+                            <p>
+                              Read replacements available for explicit review:{' '}
+                              {(req.read_replacements ?? [])
+                                .map(
+                                  (item) => `${item.title || item.source_id} (${item.source_id})`,
+                                )
+                                .join(', ')}
+                              . Retry research to read this source, or edit the draft citation or
+                              content explicitly.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+              {unmetRead && !unmetKeyed && !unmetActive.length && (
+                <p>
+                  Your draft is preserved. Read relevant source material for the current scope and
+                  rerun research; approved local material can satisfy this requirement but not keyed
+                  search.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-warning-text-deep">
+              AI creation requires a working keyed search provider and successfully read relevant
+              source material. Approved local material can ground research and factual edits, but
+              live search must succeed for the latest scope before creating the Subject. Your draft
+              is preserved; fix search settings and retry research before creating the Subject.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onRetryResearch()}
+              className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry research
+            </button>
+            {showPanelSettings && (
+              <button
+                type="button"
+                onClick={() => onOpenSearchSettings?.('search')}
+                className="inline-flex items-center gap-1 rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-xs font-medium text-warning-text-darker hover:bg-warning-soft-hover"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Open Search Settings
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function SubjectDraftWorkspace({
   draft,
   localDoc,
@@ -1839,6 +1812,8 @@ export function SubjectDraftWorkspace({
   onDismissStatus,
   onUpdateDraft,
   onFlushEdits,
+  onSaveDraftDocument,
+  onDraftOpenChange,
   onEditProposalValue,
   onSaveProposalValue,
   onSendMessage,
@@ -1850,6 +1825,7 @@ export function SubjectDraftWorkspace({
   onApplyChanges,
   onOpenSearchSettings,
 }: SubjectDraftWorkspaceProps) {
+  const isWide = useBuilderWideViewport()
   const [message, setMessage] = useState('')
   const [proposalEdits, setProposalEdits] = useState<Record<string, unknown>>({})
   const [replacementChoices, setReplacementChoices] = useState<
@@ -1857,19 +1833,6 @@ export function SubjectDraftWorkspace({
   >({})
   const [showFullForm, setShowFullForm] = useState(true)
   const isEdit = mode === 'edit' || draft.mode === 'edit' || Boolean(draft.edit_id)
-
-  const subject = (localDoc.subject ?? {}) as AnyRecord
-  const goal = (subject.goal ?? {}) as AnyRecord
-  const cadence = (subject.cadence ?? {}) as AnyRecord
-  const milestones = Array.isArray(subject.milestones) ? (subject.milestones as AnyRecord[]) : []
-  const topics = localDoc.topics ?? []
-  const sources = localDoc.sources ?? []
-  const activeProposals = (draft.proposals ?? []).filter(
-    (p) => p.status === 'pending' || p.status === 'stale',
-  )
-  const acceptedNeedingReview = (draft.proposals ?? []).filter(
-    (p) => p.status === 'accepted' && p.needs_review,
-  )
 
   useEffect(() => {
     setProposalEdits((prev) => {
@@ -1899,94 +1862,12 @@ export function SubjectDraftWorkspace({
     return proposal.value
   }
 
-  const pendingGoal = activeProposals.find((p) => p.section === 'goal')
-  const pendingCadence = activeProposals.find((p) => p.section === 'cadence')
-  const pendingMilestones = activeProposals.find((p) => p.section === 'milestones')
-  const pendingSubject = activeProposals.find((p) => p.section === 'subject')
-  const pendingSubjectFields = (pendingSubject?.value ?? {}) as AnyRecord
-  const pendingTopic = activeProposals.find((p) => p.section === 'topic')
-  const pendingSubtopic = activeProposals.find((p) => p.section === 'subtopic')
-  const pendingSources = activeProposals.find((p) => p.section === 'sources')
-
-  const goalPreview = pendingGoal
-    ? formatProposalPreview('goal', proposalValue(pendingGoal))
-    : ''
-  const cadencePreview = pendingCadence
-    ? formatProposalPreview('cadence', proposalValue(pendingCadence))
-    : ''
-  const milestonesPreview = pendingMilestones
-    ? formatProposalPreview('milestones', proposalValue(pendingMilestones))
-    : ''
-
-  const updateSubjectField = (patch: AnyRecord) => {
-    const next = cloneDoc(localDoc)
-    next.subject = { ...(next.subject as AnyRecord), ...patch } as any
-    onUpdateDraft(next)
-  }
-
-  const updateGoal = (patch: AnyRecord) => {
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const currentGoal = (currentSubject.goal ?? {}) as AnyRecord
-    next.subject = { ...currentSubject, goal: { ...currentGoal, ...patch } } as any
-    onUpdateDraft(next)
-  }
-
-  const updateCadence = (patch: AnyRecord) => {
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const currentCadence = { ...defaultStudyCadence(), ...((currentSubject.cadence ?? {}) as AnyRecord), ...patch }
-    next.subject = {
-      ...currentSubject,
-      cadence: normalizeStudyCadence(currentCadence as any),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const updateMilestone = (idx: number, patch: AnyRecord) => {
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    next.subject = {
-      ...currentSubject,
-      milestones: current.map((m, i) => (i === idx ? { ...m, ...patch } : m)),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const removeMilestone = (idx: number) => {
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    next.subject = {
-      ...currentSubject,
-      milestones: current.filter((_, i) => i !== idx),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const updateTopics = (nextTopics: OnboardingTopicDraft[]) => {
-    const next = cloneDoc(localDoc)
-    next.topics = nextTopics
-    onUpdateDraft(next)
-  }
-
-  const updateSources = (nextSources: CandidateSource[]) => {
-    const next = cloneDoc(localDoc)
-    next.sources = nextSources
-    onUpdateDraft(next)
-  }
-
-  const submitMessage = async () => {
-    const trimmed = message.trim()
-    if (!trimmed || busy) return
-    setMessage('')
-    await onSendMessage(trimmed)
-  }
+  const activeProposals = (draft.proposals ?? []).filter(
+    (p) => p.status === 'pending' || p.status === 'stale',
+  )
+  const readOnly = isEdit && draft.status !== 'editing' && draft.status !== 'draft'
+  const mutationsDisabled =
+    isEdit && activeProposals.some((p) => p.status === 'pending') && !readOnly
 
   const messages = draft.messages ?? []
   const structuredUnmet = Array.isArray(draft.unmet_requirements)
@@ -1996,9 +1877,6 @@ export function SubjectDraftWorkspace({
   const unmetRead = structuredUnmet?.find((req) => req.requirement === 'read_source')
   const unmetActive =
     structuredUnmet?.filter((req) => req.requirement === 'active_citation') ?? []
-  const searchProviderErrors = (draft.search_errors ?? []).some(
-    (err) => err.settings_url !== null && err.provider !== 'fetch',
-  )
   const creationReady = isEdit
     ? Boolean(draft.grounding_ready && draft.search_primary_ok)
     : structuredUnmet
@@ -2024,14 +1902,28 @@ export function SubjectDraftWorkspace({
       ? (draft.search_errors ?? []).length === 0
       : Boolean(unmetKeyed) &&
         (unmetKeyed?.reasons ?? []).includes('keyed_search_not_succeeded'))
-  const showErrorBannerSettings =
-    Boolean(onOpenSearchSettings) &&
-    allowSearchSettings &&
-    (structuredUnmet === undefined
-      ? true
-      : Boolean(unmetKeyed) &&
-        ((unmetKeyed?.reasons ?? []).includes('keyed_search_not_succeeded') ||
-          searchProviderErrors))
+
+  const submitMessage = async () => {
+    const trimmed = message.trim()
+    if (!trimmed || busy) return
+    setMessage('')
+    await onSendMessage(trimmed)
+  }
+
+  const saveDraft = async (next: SubjectDraftDocument) => {
+    if (onSaveDraftDocument) {
+      await onSaveDraftDocument(next)
+      return
+    }
+    onUpdateDraft(next)
+    onFlushEdits()
+  }
+
+  const saveProposalForCard = async (proposalId: string, next: unknown) => {
+    if (!onSaveProposalValue) throw new Error('Proposal editing is unavailable.')
+    await onSaveProposalValue(proposalId, next)
+    setProposalEdits((prev) => ({ ...prev, [proposalId]: next }))
+  }
 
   const fieldErrorsForProposal = (proposal: SubjectDraftProposal) => {
     return validationErrors.filter((err) => {
@@ -2111,6 +2003,157 @@ export function SubjectDraftWorkspace({
     )
   }
 
+  const focusPendingProposal = () => {
+    if (typeof document === 'undefined') return
+    const card = document.querySelector(
+      '[data-testid="subject-draft-proposal-card"][data-proposal-status="pending"]',
+    )
+    if (card instanceof HTMLElement) {
+      card.scrollIntoView?.({ block: 'center' })
+      card.querySelector<HTMLElement>('button')?.focus?.()
+    }
+  }
+
+  const groundingNotice = (
+    <>
+      <SearchErrorBanner
+        errors={draft.search_errors ?? []}
+        onOpenSearchSettings={
+          onOpenSearchSettings && allowSearchSettings
+            ? () => onOpenSearchSettings('search')
+            : undefined
+        }
+      />
+      {hasGroundingBlock && (
+        <GroundingBlockedAlert
+          draft={draft}
+          localDoc={localDoc}
+          busy={busy}
+          showPanelSettings={showPanelSettings}
+          onRetryResearch={onRetryResearch}
+          onOpenSearchSettings={onOpenSearchSettings}
+        />
+      )}
+    </>
+  )
+
+  const chatPane = (
+    <BuilderChat
+      messages={messages}
+      proposals={draft.proposals ?? []}
+      renderProposal={(proposal) => (
+        <ProposalCard
+          key={proposal.id}
+          proposal={proposal}
+          draft={draft}
+          busy={busy}
+          readOnly={readOnly}
+          editedValue={proposalValue(proposal)}
+          fieldErrors={fieldErrorsForProposal(proposal)}
+          replacementChoices={replacementChoices[proposal.id] ?? {}}
+          onChooseReplacement={(sourceId, replacementId) => {
+            setReplacementChoices((prev) => ({
+              ...prev,
+              [proposal.id]: {
+                ...(prev[proposal.id] ?? {}),
+                [sourceId]: replacementId,
+              },
+            }))
+          }}
+          onEditValue={(next) => {
+            setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
+            onEditProposalValue(proposal.id, next)
+          }}
+          onSaveValue={
+            onSaveProposalValue ? (next) => saveProposalForCard(proposal.id, next) : undefined
+          }
+          onAccept={() => handleAcceptProposal(proposal)}
+          onDecline={() => {
+            setReplacementChoices((prev) => {
+              const next = { ...prev }
+              delete next[proposal.id]
+              return next
+            })
+            void onDeclineProposal(proposal)
+          }}
+          onRegenerate={() => void onRegenerateProposal()}
+        />
+      )}
+      pendingUserMessage={pendingUserMessage}
+      streamingText={streamingText}
+      busy={busy}
+      stages={stages}
+      currentStage={currentStage}
+      startedAt={startedAt}
+      thinking={thinking}
+      toolCalls={toolCalls}
+      message={message}
+      onMessageChange={setMessage}
+      onSubmit={() => void submitMessage()}
+      title="Subject Builder"
+      subtitle="One decision at a time — ask freely or approve a proposed section."
+      notice={groundingNotice}
+      emptyState={
+        <p className="text-xs text-ink-subtle">
+          Describe what you want to learn to start shaping the Subject Draft.
+        </p>
+      }
+      hero={
+        fullPage ? (
+          <div className="flex flex-col items-center px-2 pb-6 pt-3 text-center">
+            <h2 className="text-2xl font-semibold tracking-tight text-ink">
+              What do you want to learn?
+            </h2>
+            <p className="mt-2 max-w-[56ch] text-sm leading-relaxed text-ink-subtle">
+              Describe a Subject and the Builder will shape it with you — one decision at a
+              time, grounded in sources you can review before anything goes live.
+            </p>
+          </div>
+        ) : undefined
+      }
+      compactChrome={compactChrome}
+      paneTestId={fullPage ? 'subject-builder-chat-pane' : 'subject-draft-chat-pane'}
+      transcriptTestId="subject-draft-conversation"
+      composerTestId="subject-draft-composer"
+      className={fullPage ? 'h-full' : 'max-h-[64vh] min-h-[360px]'}
+    />
+  )
+
+  const sidebarNode = (
+    <SubjectDraftSidebar
+      draft={draft}
+      localDoc={localDoc}
+      mode={isEdit ? 'edit' : 'create'}
+      busy={busy}
+      readOnly={readOnly}
+      mutationsDisabled={mutationsDisabled}
+      fieldErrors={validationErrors}
+      proposalValues={proposalEdits}
+      onSaveDraft={saveDraft}
+      onSaveProposal={onSaveProposalValue ? saveProposalForCard : undefined}
+      onOpenProposal={focusPendingProposal}
+    />
+  )
+
+  const draftPaneContent = (
+    <>
+      <DraftPaneHeader
+        draftId={draft.draft_id}
+        revision={draft.revision}
+        statusLabel={readinessLabel}
+        statusTone={creationReady ? 'success' : 'warning'}
+        onClose={fullPage ? () => onDraftOpenChange?.(false) : () => setShowFullForm(false)}
+      />
+      <div className="draft-scroll">{sidebarNode}</div>
+      <DraftPaneFooter
+        editing={isEdit}
+        onRefresh={() => void onRetryResearch()}
+        refreshDisabled={busy || readOnly || mutationsDisabled}
+        busy={busy}
+      />
+    </>
+  )
+
   return (
     <InPlaceEditProvider>
       <div
@@ -2121,1737 +2164,167 @@ export function SubjectDraftWorkspace({
         }
         data-testid="subject-draft-workspace"
       >
-      {error && (
-        <FeedbackBanner
-          tone="error"
-          message={error}
-          onDismiss={onDismissError}
-          action={
-            onOpenSearchSettings &&
-            errorCode &&
-            new Set([
-              'MODEL_NOT_SPECIFIED',
-              'PROVIDER_NOT_FOUND',
-              'PROVIDER_DISABLED',
-              'MISSING_API_KEY',
-              'INVALID_API_KEY',
-            ]).has(errorCode) ? (
-              <button
-                type="button"
-                onClick={() => onOpenSearchSettings('providers')}
-                className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Open Settings
-              </button>
-            ) : errorCode === 'GROUNDING_REQUIRED' && showErrorBannerSettings ? (
-              <button
-                type="button"
-                onClick={() => onOpenSearchSettings?.('search')}
-                className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Open Search Settings
-              </button>
-            ) : undefined
-          }
-        />
-      )}
-      {statusNote && (
-        <FeedbackBanner
-          tone="info"
-          message={statusNote}
-          onDismiss={onDismissStatus}
-        />
-      )}
-
-      {!fullPage && (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle/60 px-3 py-2 text-xs text-ink-muted">
-        <span className="inline-flex items-center gap-1.5">
-          <MessageSquare className="h-3.5 w-3.5 text-primary" />
-          {isEdit ? (
-            <>
-              Subject Edit <span className="font-mono">{draft.edit_id || draft.draft_id}</span> for{' '}
-              <span className="font-mono">{String(draft.subject_id || subject.id || '')}</span> •
-              revision {draft.revision} • {draft.status}
-            </>
-          ) : (
-            <>
-              Subject Draft <span className="font-mono">{draft.draft_id}</span> • revision{' '}
-              {draft.revision} • {draft.status}
-            </>
-          )}
-        </span>
-        <div className="flex items-center gap-2">
-          {isEdit ? (
-            <span
-              className={
-                draft.has_changes
-                  ? 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest'
-                  : 'rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted'
-              }
-            >
-              {draft.has_changes ? 'Staged changes' : 'No staged changes'}
-            </span>
-          ) : (
-            <span
-              className={
-                creationReady
-                  ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
-                  : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
-              }
-            >
-              {readinessLabel}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowFullForm((v) => !v)}
-            aria-expanded={showFullForm}
-            className="rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
-          >
-            {showFullForm ? 'Hide full draft panel' : 'Show full draft panel'}
-          </button>
-        </div>
-      </div>
-      )}
-
-      {isEdit && draft.diff && <SubjectEditDiff diff={draft.diff} mode="draft" />}
-
-      <div
-        className={`${
-          fullPage
-            ? showDraft
-              ? 'grid min-h-0 flex-1 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(380px,1fr)]'
-              : 'grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden'
-            : `grid gap-4 ${
-                showFullForm ? 'lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]' : 'grid-cols-1'
-              }`
-        }`}
-      >
-        {(fullPage ? showDraft : showFullForm) && (
-          <section
-            aria-label="Full draft panel"
-            data-testid="subject-draft-full-form"
-            className={
-              fullPage
-                ? 'order-2 flex h-full min-h-0 min-w-0 flex-col space-y-4 overflow-y-auto rounded-xl border border-line bg-surface p-4 pr-3'
-                : 'max-h-[64vh] space-y-4 overflow-y-auto rounded-xl border border-line bg-surface p-4 pr-3'
-            }
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h4 className="text-sm font-semibold text-ink">Full Subject Draft</h4>
-                <p className="text-xs text-ink-subtle">
-                  Edit any value here. Pending proposals stay highlighted until you approve them.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="block text-xs sm:col-span-2">
-                <span className="font-medium text-ink-secondary">Subject Title</span>
-                <input
-                  type="text"
-                  aria-label="Draft Subject Title"
-                  value={String(subject.title ?? '')}
-                  aria-describedby={pendingSubjectFields.title ? 'pending-subject-title' : undefined}
-                  onChange={(e) => updateSubjectField({ title: e.target.value })}
-                  onBlur={onFlushEdits}
-                  className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                />
-                <PendingNotice
-                  fieldId="pending-subject-title"
-                  paths={['subject.title']}
-                  text={pendingSubjectFields.title ? `title: ${String(pendingSubjectFields.title)}` : ''}
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="font-medium text-ink-secondary">Subject ID</span>
-                <input
-                  type="text"
-                  aria-label="Draft Subject ID"
-                  value={String(subject.id ?? '')}
-                  disabled={isEdit}
-                  title={isEdit ? 'Subject ID cannot change while editing an existing Subject.' : undefined}
-                  onChange={(e) => updateSubjectField({ id: e.target.value })}
-                  onBlur={onFlushEdits}
-                  className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-sm disabled:opacity-60"
-                />
-                <PendingNotice
-                  paths={['subject.id']}
-                  text={pendingSubjectFields.id ? `id: ${String(pendingSubjectFields.id)}` : ''}
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="font-medium text-ink-secondary">Description</span>
-                <input
-                  type="text"
-                  aria-label="Draft Subject Description"
-                  value={String(subject.description ?? '')}
-                  onChange={(e) => updateSubjectField({ description: e.target.value })}
-                  onBlur={onFlushEdits}
-                  className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                />
-                <PendingNotice
-                  paths={['subject.description']}
-                  text={
-                    pendingSubjectFields.description
-                      ? `description: ${String(pendingSubjectFields.description)}`
-                      : ''
-                  }
-                />
-              </label>
-            </div>
-
-            <fieldset className="space-y-2.5 rounded-lg border border-line bg-surface-subtle/50 p-3">
-              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-                Subject Goal
-              </legend>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <label className="block text-xs sm:col-span-2">
-                  <span className="font-medium text-ink-secondary">Goal purpose</span>
-                  <input
-                    type="text"
-                    aria-label="Draft Subject Goal Purpose"
-                    value={String(goal.purpose ?? '')}
-                    aria-describedby={goalPreview ? 'pending-goal' : undefined}
-                    onChange={(e) => updateGoal({ purpose: e.target.value })}
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                  <PendingNotice paths={['subject.goal']} text={goalPreview} fieldId="pending-goal" />
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Urgency</span>
-                  <select
-                    aria-label="Draft Subject Goal Urgency"
-                    value={String(goal.urgency ?? 'medium')}
-                    onChange={(e) => updateGoal({ urgency: e.target.value })}
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  >
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                  </select>
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Target depth</span>
-                  <select
-                    aria-label="Draft Subject Goal Target Depth"
-                    value={String(goal.target_depth ?? 'practical')}
-                    onChange={(e) => updateGoal({ target_depth: e.target.value })}
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  >
-                    <option value="practical">practical</option>
-                    <option value="deep">deep</option>
-                    <option value="hobby">hobby</option>
-                  </select>
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Target date</span>
-                  <input
-                    type="date"
-                    aria-label="Draft Subject Goal Target Date"
-                    value={String(goal.target_date ?? '')}
-                    onChange={(e) =>
-                      updateGoal({ target_date: e.target.value ? e.target.value : null })
-                    }
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Coaching profile</span>
-                  <input
-                    type="text"
-                    aria-label="Draft Subject Coaching Profile"
-                    value={String(goal.coaching_profile ?? '')}
-                    onChange={(e) => updateGoal({ coaching_profile: e.target.value })}
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-              </div>
-            </fieldset>
-
-            <fieldset className="space-y-2.5 rounded-lg border border-line bg-surface-subtle/50 p-3">
-              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-                Study Cadence
-              </legend>
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Frequency</span>
-                  <input
-                    type="text"
-                    aria-label="Draft Study Cadence Frequency"
-                    value={String(cadence.frequency ?? DEFAULT_STUDY_CADENCE.frequency)}
-                    onChange={(e) => updateCadence({ frequency: e.target.value })}
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Session minutes</span>
-                  <input
-                    type="number"
-                    min={5}
-                    max={240}
-                    aria-label="Draft Session Minutes"
-                    value={Number(
-                      cadence.target_session_minutes ?? DEFAULT_STUDY_CADENCE.target_session_minutes,
-                    )}
-                    onChange={(e) =>
-                      updateCadence({
-                        target_session_minutes:
-                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.target_session_minutes,
-                      })
-                    }
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Sessions per week</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={28}
-                    aria-label="Draft Sessions Per Week"
-                    value={Number(
-                      cadence.sessions_per_week ?? DEFAULT_STUDY_CADENCE.sessions_per_week,
-                    )}
-                    onChange={(e) =>
-                      updateCadence({
-                        sessions_per_week:
-                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.sessions_per_week,
-                      })
-                    }
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="block text-xs">
-                  <span className="font-medium text-ink-secondary">Nudge after (days)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    aria-label="Draft Nudge After (days)"
-                    value={Number(
-                      cadence.days_between_nudges ?? DEFAULT_STUDY_CADENCE.days_between_nudges,
-                    )}
-                    onChange={(e) =>
-                      updateCadence({
-                        days_between_nudges:
-                          Number(e.target.value) || DEFAULT_STUDY_CADENCE.days_between_nudges,
-                      })
-                    }
-                    onBlur={onFlushEdits}
-                    className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-                  />
-                </label>
-              </div>
-              <PendingNotice paths={['subject.cadence']} text={cadencePreview} />
-            </fieldset>
-
-            <fieldset className="space-y-2.5 rounded-lg border border-line bg-surface-subtle/50 p-3">
-              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-                Mastery Milestones
-              </legend>
-              {milestones.map((m, idx) => (
-                <div key={`${m.id ?? 'ms'}-${idx}`} className="space-y-2 rounded-lg border border-line bg-surface p-2.5">
-                  <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                    <label className="block text-xs">
-                      <span className="font-medium text-ink-muted">Label</span>
-                      <input
-                        type="text"
-                        aria-label={`Milestone label ${idx + 1}`}
-                        value={String(m.label ?? '')}
-                        onChange={(e) => updateMilestone(idx, { label: e.target.value })}
-                        onBlur={onFlushEdits}
-                        className="mt-1 w-full rounded border border-line-strong px-2 py-1 text-xs"
-                      />
-                    </label>
-                    <label className="block text-xs">
-                      <span className="font-medium text-ink-muted">Description</span>
-                      <input
-                        type="text"
-                        aria-label={`Milestone description ${idx + 1}`}
-                        value={String(m.description ?? '')}
-                        onChange={(e) => updateMilestone(idx, { description: e.target.value })}
-                        onBlur={onFlushEdits}
-                        className="mt-1 w-full rounded border border-line-strong px-2 py-1 text-xs"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      aria-label={`Remove milestone ${idx + 1}`}
-                      onClick={() => removeMilestone(idx)}
-                      className="self-end rounded p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-              <PendingNotice paths={['subject.milestones']} text={milestonesPreview} />
-              <div className="flex items-center gap-2">
+        {error && (
+          <FeedbackBanner
+            tone="error"
+            message={error}
+            onDismiss={onDismissError}
+            action={
+              onOpenSearchSettings &&
+              errorCode &&
+              new Set([
+                'MODEL_NOT_SPECIFIED',
+                'PROVIDER_NOT_FOUND',
+                'PROVIDER_DISABLED',
+                'MISSING_API_KEY',
+                'INVALID_API_KEY',
+              ]).has(errorCode) ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = cloneDoc(localDoc)
-                    const currentSubject = (next.subject ?? {}) as AnyRecord
-                    const current = Array.isArray(currentSubject.milestones)
-                      ? (currentSubject.milestones as AnyRecord[])
-                      : []
-                    next.subject = {
-                      ...currentSubject,
-                      milestones: [
-                        ...current,
-                        {
-                          id: `milestone-${current.length + 1}`,
-                          label: '',
-                          description: '',
-                          default_level: 2.0,
-                        },
-                      ],
-                    } as any
-                    onUpdateDraft(next)
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary"
+                  onClick={() => onOpenSearchSettings('providers')}
+                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Milestone
+                  <Settings className="h-3.5 w-3.5" />
+                  Open Settings
                 </button>
-              </div>
-            </fieldset>
-
-            <fieldset className="space-y-2.5 rounded-lg border border-line bg-surface-subtle/50 p-3">
-              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-                Topics &amp; Subtopics
-              </legend>
-              <PendingNotice
-                paths={[
-                  ...(pendingTopic ? ['topics'] : []),
-                  ...(pendingSubtopic ? ['subtopics'] : []),
-                ]}
-                text={
-                  pendingTopic
-                    ? formatProposalPreview('topic', proposalValue(pendingTopic))
-                    : pendingSubtopic
-                      ? formatProposalPreview('subtopic', proposalValue(pendingSubtopic))
-                      : ''
-                }
-              />
-              <TopicEditor topics={topics} onChange={updateTopics} />
-            </fieldset>
-
-            <fieldset className="space-y-2 rounded-lg border border-line bg-surface-subtle/50 p-3">
-              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-                Sources ({sources.length})
-              </legend>
-              <SearchErrorBanner
-                errors={draft.search_errors ?? []}
-                onOpenSearchSettings={
-                  onOpenSearchSettings && allowSearchSettings
-                    ? () => onOpenSearchSettings('search')
-                    : undefined
-                }
-              />
-              {sources.length === 0 ? (
-                <p className="text-xs text-ink-subtle">No sources attached yet.</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {sources.map((src, idx) => (
-                    <li key={`${src.id}-${idx}`} className="space-y-1.5 rounded border border-line bg-surface p-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            src.read
-                              ? 'bg-success-soft text-success-text-strong'
-                              : 'bg-surface-muted text-ink-muted'
-                          }`}
-                        >
-                          {src.read ? 'Read' : 'Offered link'}
-                        </span>
-                        <input
-                          type="text"
-                          aria-label={`Source ID ${idx + 1}`}
-                          value={src.id ?? ''}
-                          onChange={(e) =>
-                            updateSources(
-                              sources.map((s, i) => (i === idx ? { ...s, id: e.target.value } : s)),
-                            )
-                          }
-                          onBlur={onFlushEdits}
-                          className="w-36 rounded border border-line-strong px-2 py-1 font-mono text-[11px]"
-                        />
-                        <input
-                          type="text"
-                          aria-label={`Source title ${idx + 1}`}
-                          value={src.title ?? ''}
-                          onChange={(e) =>
-                            updateSources(
-                              sources.map((s, i) =>
-                                i === idx ? { ...s, title: e.target.value } : s,
-                              ),
-                            )
-                          }
-                          onBlur={onFlushEdits}
-                          className="min-w-0 flex-1 rounded border border-line-strong px-2 py-1 text-xs"
-                        />
-                        <button
-                          type="button"
-                          aria-label={`Remove source ${src.id}`}
-                          onClick={() => updateSources(sources.filter((_, i) => i !== idx))}
-                          className="rounded p-1 text-ink-faint hover:bg-danger-soft hover:text-danger-text"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        aria-label={`Source URL ${idx + 1}`}
-                        value={src.url ?? ''}
-                        onChange={(e) =>
-                          updateSources(
-                            sources.map((s, i) => (i === idx ? { ...s, url: e.target.value } : s)),
-                          )
-                        }
-                        onBlur={onFlushEdits}
-                        className="w-full rounded border border-line-strong px-2 py-1 font-mono text-[11px]"
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <PendingNotice paths={['sources']} text={pendingSources ? formatProposalPreview('sources', proposalValue(pendingSources)) : ''} />
-            </fieldset>
-
-            {(draft.read_sources ?? []).length > 0 && (
-              <section
-                data-testid="subject-draft-read-sources"
-                className="space-y-2 rounded-lg border border-success-line bg-success-soft/30 p-3"
-              >
-                <h5 className="text-xs font-semibold text-ink-soft">
-                  Read Source Material ({(draft.read_sources ?? []).length})
-                </h5>
-                <ul className="space-y-1.5">
-                  {(draft.read_sources ?? []).map((readSource: ReadSourcePayload, idx: number) => {
-                    const href = safeHttpUrl(readSource.url)
-                    return (
-                      <li key={`${readSource.source_id ?? readSource.id ?? idx}`} className="rounded border border-line bg-surface px-2 py-1.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong">
-                            Read
-                          </span>
-                          <span className="font-medium text-ink-secondary">
-                            {readSource.title || readSource.source_id || readSource.id}
-                          </span>
-                        </div>
-                        {href && (
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="block truncate font-mono text-[11px] text-primary hover:underline"
-                          >
-                            {href}
-                          </a>
-                        )}
-                        <p className="mt-0.5 whitespace-pre-wrap text-[11px] text-ink-muted">
-                          {String(readSource.excerpt ?? '').slice(0, 320)}
-                        </p>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </section>
-            )}
-
-            {acceptedNeedingReview.length > 0 && (
-              <div
-                role="status"
-                data-testid="subject-draft-rereview"
-                className="space-y-1 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2 text-xs text-warning-text-darkest"
-              >
-                <p className="font-semibold">Accepted choices marked for re-review</p>
-                <ul className="list-disc space-y-0.5 pl-4">
-                  {acceptedNeedingReview.map((p) => (
-                    <li key={p.id}>
-                      {sectionTitle(p.section)}: {p.review_reason || 'Goal/scope changed.'}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {hasGroundingBlock && (
-              <div
-                role="alert"
-                data-testid="subject-draft-grounding-blocked"
-                className="space-y-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3.5 py-2.5 text-xs text-warning-text-darkest"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">Create Subject blocked: source grounding required</p>
-                    {structuredUnmet ? (
-                      <div className="space-y-2 text-warning-text-deep">
-                        <ul
-                          data-testid="subject-draft-unmet-requirements"
-                          className="space-y-1.5"
-                        >
-                          {structuredUnmet.map((req: SubjectUnmetRequirement, idx: number) => {
-                            const label =
-                              req.requirement === 'keyed_search'
-                                ? 'Fresh keyed search required'
-                                : req.requirement === 'read_source'
-                                  ? 'Relevant Read Source required'
-                                  : req.requirement === 'active_citation'
-                                    ? 'Active citation review required'
-                                    : req.code
-                            return (
-                              <li
-                                key={`${req.code}-${req.source_id ?? req.field ?? idx}`}
-                                data-requirement={req.requirement}
-                                className="rounded-md border border-warning-line bg-surface/70 px-2 py-1.5"
-                              >
-                                <span className="font-semibold">{label}.</span>{' '}
-                                {req.message ||
-                                  (req.requirement === 'keyed_search'
-                                    ? 'Rerun research with keyed web search for the current Subject scope.'
-                                    : req.requirement === 'read_source'
-                                      ? 'Successfully read relevant source material for the current scope.'
-                                      : 'Correct the active citation by reading it or changing the content it supports.')}
-                                {req.requirement === 'keyed_search' &&
-                                  !(req.reasons ?? []).includes('stale_scope') && (
-                                    <span>
-                                      {' '}
-                                      Your draft is preserved; rerun research after fixing keyed
-                                      search availability.
-                                    </span>
-                                  )}
-                                {req.requirement === 'active_citation' && (
-                                  <div
-                                    data-testid="subject-draft-active-citation-blocker"
-                                    className="mt-1 space-y-1 text-[11px]"
-                                  >
-                                    <span className="font-mono">{req.source_id}</span>
-                                    {(() => {
-                                      const source = sources.find(
-                                        (src) => src.id === req.source_id,
-                                      )
-                                      const href = safeHttpUrl(source?.url)
-                                      return href ? (
-                                        <a
-                                          href={href}
-                                          target="_blank"
-                                          rel="noreferrer"
-                                          className="block break-all font-mono text-primary [overflow-wrap:anywhere] hover:underline"
-                                        >
-                                          {href}
-                                        </a>
-                                      ) : null
-                                    })()}
-                                    {(req.read_replacements ?? []).length > 0 && (
-                                      <p>
-                                        Read replacements available for explicit review:{' '}
-                                        {(req.read_replacements ?? [])
-                                          .map(
-                                            (item) =>
-                                              `${item.title || item.source_id} (${item.source_id})`,
-                                          )
-                                          .join(', ')}
-                                        . Retry research to read this source, or edit the draft
-                                        citation or content explicitly.
-                                      </p>
-                                    )}
-                                  </div>
-                                )}
-                              </li>
-                            )
-                          })}
-                        </ul>
-                        {unmetRead && !unmetKeyed && !unmetActive.length && (
-                          <p>
-                            Your draft is preserved. Read relevant source material for the current
-                            scope and rerun research; approved local material can satisfy this
-                            requirement but not keyed search.
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <p className="text-warning-text-deep">
-                        AI creation requires a working keyed search provider and successfully read
-                        relevant source material. Approved local material can ground research and
-                        factual edits, but live search must succeed for the latest scope before
-                        creating the Subject. Your draft is preserved; fix search settings and retry
-                        research before creating the Subject.
-                      </p>
-                    )}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void onRetryResearch()}
-                        className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Retry research
-                      </button>
-                      {showPanelSettings && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenSearchSettings?.('search')}
-                          className="inline-flex items-center gap-1 rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-xs font-medium text-warning-text-darker hover:bg-warning-soft-hover"
-                        >
-                          <Settings className="h-3.5 w-3.5" />
-                          Open Search Settings
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface/95 pt-3 backdrop-blur">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onRetryResearch()}
-                className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Refresh research
-              </button>
-              {!fullPage && (
-              <div className="flex items-center gap-2">
-                {isEdit ? (
-                  <>
-                    {!draft.has_changes && (
-                      <span className="text-[11px] text-ink-subtle">No staged changes</span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy || !draft.has_changes || draft.status !== 'editing'}
-                      onClick={() => void onApplyChanges?.()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Apply changes
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {!creationReady && (
-                      <span className="text-[11px] text-warning-text-darker">
-                        {unmetActive.length > 0
-                          ? 'Resolve active citations before creation'
-                          : unmetRead && !unmetKeyed
-                            ? 'Read relevant source material before creation'
-                            : 'Keyed search grounding required before creation'}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy || !creationReady || draft.status !== 'draft'}
-                      onClick={() => void onCreateSubject()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs hover:bg-primary-solid-hover disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Create Subject
-                    </button>
-                  </>
-                )}
-              </div>
-              )}
-            </div>
-          </section>
+              ) : errorCode === 'GROUNDING_REQUIRED' && showPanelSettings ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenSearchSettings?.('search')}
+                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Open Search Settings
+                </button>
+              ) : undefined
+            }
+          />
+        )}
+        {statusNote && (
+          <FeedbackBanner tone="info" message={statusNote} onDismiss={onDismissStatus} />
         )}
 
-        <BuilderChat
-          messages={messages}
-          proposals={draft.proposals ?? []}
-          renderProposal={(proposal) => (
-            <ProposalCard
-              key={proposal.id}
-              proposal={proposal}
-              draft={draft}
-              busy={busy}
-              readOnly={isEdit && draft.status !== 'editing' && draft.status !== 'draft'}
-              editedValue={proposalValue(proposal)}
-              fieldErrors={fieldErrorsForProposal(proposal)}
-              replacementChoices={replacementChoices[proposal.id] ?? {}}
-              onChooseReplacement={(sourceId, replacementId) => {
-                setReplacementChoices((prev) => ({
-                  ...prev,
-                  [proposal.id]: {
-                    ...(prev[proposal.id] ?? {}),
-                    [sourceId]: replacementId,
-                  },
-                }))
-              }}
-              onEditValue={(next) => {
-                setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
-                onEditProposalValue(proposal.id, next)
-              }}
-              onSaveValue={
-                onSaveProposalValue
-                  ? async (next) => {
-                      await onSaveProposalValue(proposal.id, next)
-                      setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
-                    }
-                  : undefined
-              }
-              onAccept={() => handleAcceptProposal(proposal)}
-              onDecline={() => {
-                setReplacementChoices((prev) => {
-                  const next = { ...prev }
-                  delete next[proposal.id]
-                  return next
-                })
-                void onDeclineProposal(proposal)
-              }}
-              onRegenerate={() => void onRegenerateProposal()}
-            />
-          )}
-          pendingUserMessage={pendingUserMessage}
-          streamingText={streamingText}
-          busy={busy}
-          stages={stages}
-          currentStage={currentStage}
-          startedAt={startedAt}
-          thinking={thinking}
-          toolCalls={toolCalls}
-          message={message}
-          onMessageChange={setMessage}
-          onSubmit={() => void submitMessage()}
-          title="Subject Builder"
-          subtitle="One decision at a time — ask freely or approve a proposed section."
-          emptyState={
-            <p className="text-xs text-ink-subtle">
-              Describe what you want to learn to start shaping the Subject Draft.
-            </p>
-          }
-          hero={
-            fullPage ? (
-              <div className="flex flex-col items-center px-2 pb-6 pt-3 text-center">
-                <h2 className="text-2xl font-semibold tracking-tight text-ink">
-                  What do you want to learn?
-                </h2>
-                <p className="mt-2 max-w-[56ch] text-sm leading-relaxed text-ink-subtle">
-                  Describe a Subject and the Builder will shape it with you — one decision at a
-                  time, grounded in sources you can review before anything goes live.
-                </p>
-              </div>
-            ) : undefined
-          }
-          compactChrome={compactChrome}
-          paneTestId={fullPage ? 'subject-builder-chat-pane' : 'subject-draft-chat-pane'}
-          transcriptTestId="subject-draft-conversation"
-          composerTestId="subject-draft-composer"
-          className={fullPage ? 'order-1 h-full' : 'max-h-[64vh] min-h-[360px]'}
-        />
-      </div>
+        {!fullPage && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle/60 px-3 py-2 text-xs text-ink-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <MessageSquare className="h-3.5 w-3.5 text-primary" />
+              {isEdit ? (
+                <>
+                  Subject Edit <span className="font-mono">{draft.edit_id || draft.draft_id}</span>{' '}
+                  for <span className="font-mono">{String(draft.subject_id || subjectId(draft, localDoc) || '')}</span> ·
+                  revision {draft.revision} • {draft.status}
+                </>
+              ) : (
+                <>
+                  Subject Draft <span className="font-mono">{draft.draft_id}</span> · revision{' '}
+                  {draft.revision} · {draft.status}
+                </>
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              {isEdit ? (
+                <span
+                  className={
+                    draft.has_changes
+                      ? 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest'
+                      : 'rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted'
+                  }
+                >
+                  {draft.has_changes ? 'Staged changes' : 'No staged changes'}
+                </span>
+              ) : (
+                <span
+                  className={
+                    creationReady
+                      ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
+                      : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
+                  }
+                >
+                  {readinessLabel}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowFullForm((v) => !v)}
+                aria-expanded={showFullForm}
+                className="rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle"
+              >
+                {showFullForm ? 'Hide full draft panel' : 'Show full draft panel'}
+              </button>
+              {isEdit ? (
+                <button
+                  type="button"
+                  disabled={busy || !draft.has_changes || draft.status !== 'editing'}
+                  onClick={() => void onApplyChanges?.()}
+                  className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Apply changes
+                </button>
+              ) : (
+                <>
+                  {!creationReady && (
+                    <span className="text-[11px] text-warning-text-darker">
+                      {unmetActive.length > 0
+                        ? 'Resolve active citations before creation'
+                        : unmetRead && !unmetKeyed
+                          ? 'Read relevant source material before creation'
+                          : 'Keyed search grounding required before creation'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || !creationReady || draft.status !== 'draft'}
+                    onClick={() => void onCreateSubject()}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Create Subject
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!fullPage && isEdit && draft.diff && (
+          <SubjectEditDiff diff={draft.diff} mode="draft" />
+        )}
+
+        {fullPage ? (
+          <BuilderDraftSplit
+            open={showDraft}
+            isWide={isWide}
+            chat={chatPane}
+            draft={draftPaneContent}
+            testId="subject-builder-workspace"
+            draftPaneTestId="subject-builder-draft-pane"
+            draftAriaLabel="Subject Draft"
+          />
+        ) : (
+          <div
+            className={`grid gap-4 ${
+              showFullForm ? 'lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]' : 'grid-cols-1'
+            }`}
+          >
+            {showFullForm && (
+              <aside
+                aria-label="Subject Draft"
+                data-testid="subject-draft-full-form"
+                className="flex max-h-[64vh] min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface"
+              >
+                {draftPaneContent}
+              </aside>
+            )}
+            {chatPane}
+          </div>
+        )}
       </div>
     </InPlaceEditProvider>
   )
 }
 
-interface SubjectEditDraftFormProps {
-  draft: SubjectDraftState
-  localDoc: SubjectDraftDocument
-  proposalValues?: Record<string, unknown>
-  readOnly?: boolean
-  mutationsDisabled?: boolean
-  fieldErrors?: SubjectValidationError[]
-  busy?: boolean
-  onUpdateDraft: (next: SubjectDraftDocument) => void
-  onFlushEdits: () => void
-  onRetryResearch: () => Promise<void>
-  onOpenSearchSettings?: (tab?: 'providers' | 'search') => void
-}
-
-export function SubjectEditDraftForm({
-  draft,
-  localDoc,
-  proposalValues = {},
-  readOnly = false,
-  mutationsDisabled = false,
-  fieldErrors = [],
-  busy = false,
-  onUpdateDraft,
-  onFlushEdits,
-  onRetryResearch,
-  onOpenSearchSettings,
-}: SubjectEditDraftFormProps) {
+function subjectId(draft: SubjectDraftState, localDoc: SubjectDraftDocument): string {
   const subject = (localDoc.subject ?? {}) as AnyRecord
-  const goal = (subject.goal ?? {}) as AnyRecord
-  const cadence = (subject.cadence ?? {}) as AnyRecord
-  const milestones = Array.isArray(subject.milestones) ? (subject.milestones as AnyRecord[]) : []
-  const topics = localDoc.topics ?? []
-  const sources = localDoc.sources ?? []
-  const activeProposals = (draft.proposals ?? []).filter(
-    (p) => p.status === 'pending' || p.status === 'stale',
-  )
-  const acceptedNeedingReview = (draft.proposals ?? []).filter(
-    (p) => p.status === 'accepted' && p.needs_review,
-  )
-  const locked = readOnly || mutationsDisabled
-  const formErrors = fieldErrors.filter((error) => !String(error.field || '').startsWith('proposal'))
-  const unmatchedErrors = formErrors.filter((error) => !validationSectionForField(error.field))
-  const sectionErrors = (section: string) =>
-    formErrors.filter((error) => validationSectionForField(error.field) === section)
-  const flushOnBlur = () => {
-    if (!locked) onFlushEdits()
-  }
-
-  const valueFor = (proposal?: SubjectDraftProposal): unknown => {
-    if (!proposal) return undefined
-    if (proposal.id in proposalValues) return proposalValues[proposal.id]
-    if (proposal.user_value !== null && proposal.user_value !== undefined) return proposal.user_value
-    return proposal.value
-  }
-
-  const pendingSubject = activeProposals.find((p) => p.section === 'subject')
-  const pendingGoal = activeProposals.find((p) => p.section === 'goal')
-  const pendingCadence = activeProposals.find((p) => p.section === 'cadence')
-  const pendingMilestones = activeProposals.find((p) => p.section === 'milestones')
-  const pendingTopic = activeProposals.find((p) => p.section === 'topic')
-  const pendingSubtopic = activeProposals.find((p) => p.section === 'subtopic')
-  const pendingSources = activeProposals.find((p) => p.section === 'sources')
-  const pendingOutcomeProposals = activeProposals.filter(
-    (p) =>
-      ['outcomes', 'outcome', 'intended_outcomes', 'subtopic_outcomes'].includes(
-        p.section.toLowerCase(),
-      ) ||
-      (p.section === 'subtopic' &&
-        p.value &&
-        typeof p.value === 'object' &&
-        !Array.isArray(p.value) &&
-        'outcomes' in (p.value as AnyRecord)),
-  )
-  const pendingSubjectFields = (valueFor(pendingSubject) ?? {}) as AnyRecord
-  const pendingOutcomePreview = pendingOutcomeProposals
-    .map((p) => {
-      const value = valueFor(p)
-      if (p.section === 'subtopic' && value && typeof value === 'object') {
-        const record = value as AnyRecord
-        return formatProposalPreview('outcomes', record.outcomes) || String(record.title ?? '')
-      }
-      return formatProposalPreview(p.section, value)
-    })
-    .filter(Boolean)
-    .join(' • ')
-
-  const updateSubjectField = (patch: AnyRecord) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    next.subject = { ...(next.subject as AnyRecord), ...patch } as any
-    onUpdateDraft(next)
-  }
-
-  const updateGoal = (patch: AnyRecord) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const currentGoal = (currentSubject.goal ?? {}) as AnyRecord
-    next.subject = { ...currentSubject, goal: { ...currentGoal, ...patch } } as any
-    onUpdateDraft(next)
-  }
-
-  const updateCadence = (patch: AnyRecord) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const currentCadence = {
-      ...defaultStudyCadence(),
-      ...((currentSubject.cadence ?? {}) as AnyRecord),
-      ...patch,
-    }
-    next.subject = {
-      ...currentSubject,
-      cadence: normalizeStudyCadence(currentCadence as any),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const updateMilestone = (idx: number, patch: AnyRecord) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    next.subject = {
-      ...currentSubject,
-      milestones: current.map((m, i) => (i === idx ? { ...m, ...patch } : m)),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const moveMilestone = (idx: number, direction: -1 | 1) => {
-    if (locked) return
-    const target = idx + direction
-    if (target < 0 || target >= milestones.length) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    if (target < 0 || target >= current.length) return
-    const reordered = [...current]
-    const [item] = reordered.splice(idx, 1)
-    reordered.splice(target, 0, item)
-    next.subject = { ...currentSubject, milestones: reordered } as any
-    onUpdateDraft(next)
-  }
-
-  const removeMilestone = (idx: number) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    next.subject = {
-      ...currentSubject,
-      milestones: current.filter((_, i) => i !== idx),
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const addMilestone = () => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    const currentSubject = (next.subject ?? {}) as AnyRecord
-    const current = Array.isArray(currentSubject.milestones)
-      ? (currentSubject.milestones as AnyRecord[])
-      : []
-    const used = new Set(current.map((m) => String(m.id ?? '')))
-    let counter = current.length + 1
-    while (used.has(`milestone-${counter}`)) counter += 1
-    next.subject = {
-      ...currentSubject,
-      milestones: [
-        ...current,
-        {
-          id: `milestone-${counter}`,
-          label: '',
-          description: '',
-          default_level: 2.0,
-        },
-      ],
-    } as any
-    onUpdateDraft(next)
-  }
-
-  const updateSubtopicOutcomes = (
-    topicIdx: number,
-    subIdx: number,
-    outcomeRecord: Record<string, string>,
-  ) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    next.topics = next.topics.map((topic, tIdx) =>
-      tIdx === topicIdx
-        ? {
-            ...topic,
-            subtopics: (topic.subtopics ?? []).map((sub, sIdx) =>
-              sIdx === subIdx ? { ...sub, outcomes: outcomeRecord } : sub,
-            ),
-          }
-        : topic,
-    )
-    onUpdateDraft(next)
-  }
-
-  const updateTopics = (nextTopics: OnboardingTopicDraft[]) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    next.topics = nextTopics
-    onUpdateDraft(next)
-  }
-
-  const updateSources = (nextSources: CandidateSource[]) => {
-    if (locked) return
-    const next = cloneDoc(localDoc)
-    next.sources = nextSources
-    onUpdateDraft(next)
-  }
-
-  const updateSource = (idx: number, patch: Partial<CandidateSource>) => {
-    updateSources(sources.map((source, i) => (i === idx ? { ...source, ...patch } : source)))
-  }
-
-  const addSource = () => {
-    if (locked) return
-    const used = new Set(sources.map((source) => String(source.id ?? '')))
-    let counter = sources.length + 1
-    while (used.has(`SRC-${counter}`)) counter += 1
-    updateSources([
-      ...sources,
-      {
-        id: `SRC-${counter}`,
-        title: '',
-        url: '',
-        read: false,
-      },
-    ])
-  }
-
-  const inputClass =
-    'mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle disabled:text-ink-muted'
-  const proseClass = `${inputClass} resize-none leading-relaxed`
-  const sectionClass =
-    'min-w-0 space-y-3 border-t border-line-subtle pt-5 first:border-t-0 first:pt-0'
-  const legendClass = 'px-0 text-xs font-semibold uppercase tracking-wide text-ink-subtle'
-
-  return (
-    <div data-testid="subject-edit-draft-form" className="min-w-0 space-y-6">
-      {mutationsDisabled && !readOnly && (
-        <div
-          role="status"
-          data-testid="subject-edit-pending-lock"
-          className="space-y-1 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs leading-relaxed text-warning-text-darkest"
-        >
-          <p className="font-semibold">Draft editing is paused while a proposal is pending.</p>
-          <p>
-            Resolve the pending proposal in Chat first: edit its value, accept or decline it, or
-            keep discussing it. Field edits, add/remove controls, and research refresh resume
-            afterward.
-          </p>
-        </div>
-      )}
-      {unmatchedErrors.length > 0 && (
-        <InlineFieldErrors
-          errors={unmatchedErrors}
-          testId="draft-error-general"
-          marker="draft"
-        />
-      )}
-      {acceptedNeedingReview.length > 0 && (
-        <div
-          role="status"
-          data-testid="subject-edit-rereview"
-          className="space-y-1 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs text-warning-text-darkest"
-        >
-          <p className="font-semibold">Accepted choices marked for re-review</p>
-          <ul className="list-disc space-y-0.5 pl-4">
-            {acceptedNeedingReview.map((p) => (
-              <li key={p.id} className="break-words [overflow-wrap:anywhere]">
-                {sectionTitle(p.section)}: {p.review_reason || 'Goal/scope changed.'}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Subject Metadata</legend>
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <label className="block min-w-0 text-xs sm:col-span-2">
-            <span className="font-medium text-ink-secondary">Subject Title</span>
-            <GrowingTextarea
-              rows={1}
-              maxHeightPx={140}
-              aria-label="Draft Subject Title"
-              value={String(subject.title ?? '')}
-              disabled={locked}
-              aria-describedby={pendingSubjectFields.title ? 'pending-subject-title' : undefined}
-              onChange={(e) => updateSubjectField({ title: e.target.value })}
-              onBlur={flushOnBlur}
-              className={proseClass}
-            />
-            <PendingNotice
-              fieldId="pending-subject-title"
-              paths={['subject.title']}
-              text={pendingSubjectFields.title ? `title: ${String(pendingSubjectFields.title)}` : ''}
-            />
-            <InlineFieldErrors errors={sectionErrors('title')} testId="draft-error-title" />
-          </label>
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Subject ID</span>
-            <input
-              type="text"
-              aria-label="Draft Subject ID"
-              value={String(subject.id ?? draft.subject_id ?? '')}
-              disabled
-              readOnly
-              title="Subject ID cannot change while editing an existing Subject."
-              className={`${inputClass} font-mono disabled:opacity-70`}
-            />
-            <PendingNotice
-              paths={['subject.id']}
-              text={pendingSubjectFields.id ? `id: ${String(pendingSubjectFields.id)}` : ''}
-            />
-          </label>
-          <label className="block min-w-0 text-xs sm:col-span-2">
-            <span className="font-medium text-ink-secondary">Description</span>
-            <GrowingTextarea
-              rows={3}
-              maxHeightPx={240}
-              aria-label="Draft Subject Description"
-              value={String(subject.description ?? '')}
-              disabled={locked}
-              onChange={(e) => updateSubjectField({ description: e.target.value })}
-              onBlur={flushOnBlur}
-              className={proseClass}
-            />
-            <PendingNotice
-              paths={['subject.description']}
-              text={
-                pendingSubjectFields.description
-                  ? `description: ${String(pendingSubjectFields.description)}`
-                  : ''
-              }
-            />
-            <InlineFieldErrors errors={sectionErrors('description')} testId="draft-error-description" />
-          </label>
-        </div>
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Subject Goal</legend>
-        <div className="space-y-2.5">
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Goal purpose</span>
-            <GrowingTextarea
-              rows={3}
-              maxHeightPx={240}
-              aria-label="Draft Subject Goal Purpose"
-              value={String(goal.purpose ?? '')}
-              disabled={locked}
-              aria-describedby={pendingGoal ? 'pending-goal' : undefined}
-              onChange={(e) => updateGoal({ purpose: e.target.value })}
-              onBlur={flushOnBlur}
-              className={proseClass}
-            />
-          </label>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <label className="block min-w-0 text-xs">
-              <span className="font-medium text-ink-secondary">Urgency</span>
-              <select
-                aria-label="Draft Subject Goal Urgency"
-                value={String(goal.urgency ?? 'medium')}
-                disabled={locked}
-                onChange={(e) => updateGoal({ urgency: e.target.value })}
-                onBlur={flushOnBlur}
-                className={inputClass}
-              >
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-              </select>
-            </label>
-            <label className="block min-w-0 text-xs">
-              <span className="font-medium text-ink-secondary">Target depth</span>
-              <select
-                aria-label="Draft Subject Goal Target Depth"
-                value={String(goal.target_depth ?? 'practical')}
-                disabled={locked}
-                onChange={(e) => updateGoal({ target_depth: e.target.value })}
-                onBlur={flushOnBlur}
-                className={inputClass}
-              >
-                <option value="practical">practical</option>
-                <option value="deep">deep</option>
-                <option value="hobby">hobby</option>
-              </select>
-            </label>
-          </div>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <label className="block min-w-0 text-xs">
-              <span className="font-medium text-ink-secondary">Target date</span>
-              <input
-                type="date"
-                aria-label="Draft Subject Goal Target Date"
-                value={String(goal.target_date ?? '')}
-                disabled={locked}
-                onChange={(e) =>
-                  updateGoal({ target_date: e.target.value ? e.target.value : null })
-                }
-                onBlur={flushOnBlur}
-                className={inputClass}
-              />
-            </label>
-            <label className="block min-w-0 text-xs">
-              <span className="font-medium text-ink-secondary">Coaching profile</span>
-              <GrowingTextarea
-                rows={2}
-                maxHeightPx={180}
-                aria-label="Draft Subject Coaching Profile"
-                value={String(goal.coaching_profile ?? '')}
-                disabled={locked}
-                onChange={(e) => updateGoal({ coaching_profile: e.target.value })}
-                onBlur={flushOnBlur}
-                className={proseClass}
-              />
-            </label>
-          </div>
-          <PendingNotice
-            paths={['subject.goal']}
-            text={pendingGoal ? formatProposalPreview('goal', valueFor(pendingGoal)) : ''}
-            fieldId="pending-goal"
-          />
-          <InlineFieldErrors errors={sectionErrors('goal')} testId="draft-error-goal" />
-        </div>
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Intended Outcomes</legend>
-        <PendingNotice paths={['subtopics.outcomes']} text={pendingOutcomePreview} />
-        <InlineFieldErrors errors={sectionErrors('outcomes')} testId="draft-error-outcomes" />
-        {topics.every((topic) => (topic.subtopics ?? []).length === 0) ? (
-          <p className="text-xs leading-relaxed text-ink-subtle">
-            Add a Subtopic under Topics &amp; Subtopics, then define the concrete, observable
-            outcomes it should teach here.
-          </p>
-        ) : (
-          <div className="space-y-4">
-            {topics.flatMap((topic, topicIdx) =>
-              (topic.subtopics ?? []).map((sub, subIdx) => {
-                const outcomeProposal = pendingOutcomeProposals.find(
-                  (p) =>
-                    p.section === 'subtopic' &&
-                    p.value &&
-                    typeof p.value === 'object' &&
-                    (p.value as AnyRecord).id === sub.id,
-                )
-                return (
-                  <div
-                    key={`${sub.id || 'sub'}-${topicIdx}-${subIdx}`}
-                    data-testid={`edit-subtopic-outcomes-${sub.id}`}
-                    className="space-y-2.5 border-t border-line-subtle pt-3 first:border-t-0 first:pt-0"
-                  >
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-sm font-medium text-ink">
-                        {sub.title || sub.id || 'Untitled Subtopic'}
-                      </span>
-                      <span className="break-all font-mono text-[10px] text-ink-faint [overflow-wrap:anywhere]">
-                        {sub.id}
-                      </span>
-                    </div>
-                    {outcomeProposal && (
-                      <PendingNotice
-                        paths={[`subtopics.${sub.id}.outcomes`]}
-                        text={formatProposalPreview('outcomes', (valueFor(outcomeProposal) as AnyRecord)?.outcomes)}
-                      />
-                    )}
-                    <OutcomesEditor
-                      outcomes={sub.outcomes}
-                      onChange={(nextOutcomes) =>
-                        updateSubtopicOutcomes(topicIdx, subIdx, nextOutcomes)
-                      }
-                      labelPrefix="Intended Outcome"
-                      addLabel="Add Intended Outcome"
-                      readOnly={readOnly}
-                      disabled={mutationsDisabled}
-                      idPrefix={`sub-${sub.id || `${topicIdx}-${subIdx}`}`}
-                    />
-                  </div>
-                )
-              }),
-            )}
-          </div>
-        )}
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Mastery Milestones</legend>
-        <div className="space-y-2.5">
-          {milestones.length === 0 && (
-            <p className="text-xs leading-relaxed text-ink-subtle">
-              No mastery milestones yet. Add measurable bars that describe progress across
-              Subtopics.
-            </p>
-          )}
-          {milestones.map((milestone, idx) => (
-            <div
-              key={`${milestone.id ?? 'ms'}-${idx}`}
-              className="space-y-2 rounded-lg border border-line bg-surface-subtle/40 p-3"
-            >
-              <div className="flex items-start gap-2">
-                <div className="grid min-w-0 flex-1 gap-2.5 sm:grid-cols-2">
-                  <label className="block min-w-0 text-xs">
-                    <span className="font-medium text-ink-muted">Label</span>
-                    <GrowingTextarea
-                      rows={1}
-                      maxHeightPx={100}
-                      aria-label={`Milestone label ${idx + 1}`}
-                      value={String(milestone.label ?? '')}
-                      disabled={locked}
-                      onChange={(e) => updateMilestone(idx, { label: e.target.value })}
-                      onBlur={flushOnBlur}
-                      className={proseClass}
-                    />
-                  </label>
-                  <label className="block min-w-0 text-xs">
-                    <span className="font-medium text-ink-muted">Default level</span>
-                    <input
-                      type="number"
-                      step="0.5"
-                      aria-label={`Milestone default level ${idx + 1}`}
-                      value={Number(milestone.default_level ?? 2)}
-                      disabled={locked}
-                      onChange={(e) =>
-                        updateMilestone(idx, { default_level: Number(e.target.value) || 0 })
-                      }
-                      onBlur={flushOnBlur}
-                      className={inputClass}
-                    />
-                  </label>
-                  <label className="block min-w-0 text-xs sm:col-span-2">
-                    <span className="font-medium text-ink-muted">Description</span>
-                    <GrowingTextarea
-                      rows={2}
-                      maxHeightPx={180}
-                      aria-label={`Milestone description ${idx + 1}`}
-                      value={String(milestone.description ?? '')}
-                      disabled={locked}
-                      onChange={(e) => updateMilestone(idx, { description: e.target.value })}
-                      onBlur={flushOnBlur}
-                      className={proseClass}
-                    />
-                  </label>
-                </div>
-                {!readOnly && (
-                  <div className="mt-4 flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      aria-label={`Move milestone ${idx + 1} up`}
-                      disabled={locked || idx === 0}
-                      onClick={() => moveMilestone(idx, -1)}
-                      className="rounded p-1 text-ink-faint transition hover:bg-surface hover:text-ink-secondary disabled:opacity-30"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Move milestone ${idx + 1} down`}
-                      disabled={locked || idx === milestones.length - 1}
-                      onClick={() => moveMilestone(idx, 1)}
-                      className="rounded p-1 text-ink-faint transition hover:bg-surface hover:text-ink-secondary disabled:opacity-30"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Remove milestone ${idx + 1}`}
-                      disabled={locked}
-                      onClick={() => removeMilestone(idx)}
-                      className="rounded p-1 text-ink-faint transition hover:bg-danger-soft hover:text-danger-text"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-          <PendingNotice
-            paths={['subject.milestones']}
-            text={pendingMilestones ? formatProposalPreview('milestones', valueFor(pendingMilestones)) : ''}
-          />
-          <InlineFieldErrors errors={sectionErrors('milestones')} testId="draft-error-milestones" />
-          {!readOnly && (
-            <button
-              type="button"
-              disabled={locked}
-              title={mutationsDisabled ? 'Resolve the pending proposal before adding a Milestone.' : undefined}
-              onClick={addMilestone}
-              className="inline-flex items-center gap-1 rounded-md border border-dashed border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-primary-line-strong hover:text-primary-strong disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Milestone
-            </button>
-          )}
-        </div>
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Study Cadence</legend>
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Frequency</span>
-            <input
-              type="text"
-              aria-label="Draft Study Cadence Frequency"
-              value={String(cadence.frequency ?? DEFAULT_STUDY_CADENCE.frequency)}
-              disabled={locked}
-              onChange={(e) => updateCadence({ frequency: e.target.value })}
-              onBlur={flushOnBlur}
-              className={inputClass}
-            />
-          </label>
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Session minutes</span>
-            <input
-              type="number"
-              min={5}
-              max={240}
-              aria-label="Draft Session Minutes"
-              value={Number(
-                cadence.target_session_minutes ?? DEFAULT_STUDY_CADENCE.target_session_minutes,
-              )}
-              disabled={locked}
-              onChange={(e) =>
-                updateCadence({
-                  target_session_minutes:
-                    Number(e.target.value) || DEFAULT_STUDY_CADENCE.target_session_minutes,
-                })
-              }
-              onBlur={flushOnBlur}
-              className={inputClass}
-            />
-          </label>
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Sessions per week</span>
-            <input
-              type="number"
-              min={1}
-              max={28}
-              aria-label="Draft Sessions Per Week"
-              value={Number(cadence.sessions_per_week ?? DEFAULT_STUDY_CADENCE.sessions_per_week)}
-              disabled={locked}
-              onChange={(e) =>
-                updateCadence({
-                  sessions_per_week:
-                    Number(e.target.value) || DEFAULT_STUDY_CADENCE.sessions_per_week,
-                })
-              }
-              onBlur={flushOnBlur}
-              className={inputClass}
-            />
-          </label>
-          <label className="block min-w-0 text-xs">
-            <span className="font-medium text-ink-secondary">Nudge after (days)</span>
-            <input
-              type="number"
-              min={1}
-              max={90}
-              aria-label="Draft Nudge After (days)"
-              value={Number(
-                cadence.days_between_nudges ?? DEFAULT_STUDY_CADENCE.days_between_nudges,
-              )}
-              disabled={locked}
-              onChange={(e) =>
-                updateCadence({
-                  days_between_nudges:
-                    Number(e.target.value) || DEFAULT_STUDY_CADENCE.days_between_nudges,
-                })
-              }
-              onBlur={flushOnBlur}
-              className={inputClass}
-            />
-          </label>
-        </div>
-        <PendingNotice
-          paths={['subject.cadence']}
-          text={pendingCadence ? formatProposalPreview('cadence', valueFor(pendingCadence)) : ''}
-        />
-        <InlineFieldErrors errors={sectionErrors('cadence')} testId="draft-error-cadence" />
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Topics &amp; Subtopics</legend>
-        <PendingNotice
-          paths={[
-            ...(pendingTopic ? ['topics'] : []),
-            ...(pendingSubtopic ? ['subtopics'] : []),
-          ]}
-          text={
-            pendingTopic
-              ? formatProposalPreview('topic', valueFor(pendingTopic))
-              : pendingSubtopic
-                ? formatProposalPreview('subtopic', valueFor(pendingSubtopic))
-                : ''
-          }
-        />
-        <InlineFieldErrors errors={sectionErrors('topics')} testId="draft-error-topics" />
-        <TopicEditor topics={topics} onChange={updateTopics} readOnly={readOnly} disabled={mutationsDisabled} />
-      </fieldset>
-
-      <fieldset className={sectionClass}>
-        <legend className={legendClass}>Sources ({sources.length})</legend>
-        <SearchErrorBanner
-          errors={draft.search_errors ?? []}
-          onOpenSearchSettings={
-            onOpenSearchSettings ? () => onOpenSearchSettings('search') : undefined
-          }
-        />
-        {sources.length === 0 ? (
-          <p className="text-xs leading-relaxed text-ink-subtle">
-            No sources attached yet. Add a source or ask the Builder to ground the edit with
-            research.
-          </p>
-        ) : (
-          <ul className="space-y-2.5">
-            {sources.map((src, idx) => (
-              <li
-                key={`${src.id}-${idx}`}
-                className="space-y-2.5 rounded-lg border border-line bg-surface-subtle/40 p-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      src.read
-                        ? 'bg-success-soft text-success-text-strong'
-                        : 'bg-surface-muted text-ink-muted'
-                    }`}
-                  >
-                    {src.read ? 'Read' : 'Offered link'}
-                  </span>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      aria-label={`Remove source ${src.id}`}
-                      disabled={locked}
-                      onClick={() => updateSources(sources.filter((_, i) => i !== idx))}
-                      className="rounded p-1 text-ink-faint transition hover:bg-danger-soft hover:text-danger-text"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-                <div className="grid gap-2.5 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-                  <label className="block min-w-0 text-xs">
-                    <span className="font-medium text-ink-muted">Source ID</span>
-                    <input
-                      type="text"
-                      aria-label={`Source ID ${idx + 1}`}
-                      value={src.id ?? ''}
-                      disabled={locked}
-                      onChange={(e) => updateSource(idx, { id: e.target.value })}
-                      onBlur={flushOnBlur}
-                      className={`${inputClass} font-mono text-xs`}
-                    />
-                  </label>
-                  <label className="block min-w-0 text-xs">
-                    <span className="font-medium text-ink-muted">Title</span>
-                    <GrowingTextarea
-                      rows={1}
-                      maxHeightPx={120}
-                      aria-label={`Source title ${idx + 1}`}
-                      value={src.title ?? ''}
-                      disabled={locked}
-                      onChange={(e) => updateSource(idx, { title: e.target.value })}
-                      onBlur={flushOnBlur}
-                      className={proseClass}
-                    />
-                  </label>
-                </div>
-                <label className="block min-w-0 text-xs">
-                  <span className="font-medium text-ink-muted">URL</span>
-                  <GrowingTextarea
-                    rows={1}
-                    maxHeightPx={100}
-                    aria-label={`Source URL ${idx + 1}`}
-                    value={src.url ?? ''}
-                    disabled={locked}
-                    onChange={(e) => updateSource(idx, { url: e.target.value })}
-                    onBlur={flushOnBlur}
-                    className={`${proseClass} break-all font-mono text-xs [overflow-wrap:anywhere]`}
-                  />
-                </label>
-                {src.url && safeHttpUrl(src.url) && (
-                  <a
-                    href={safeHttpUrl(src.url)!}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block break-all font-mono text-[11px] text-primary [overflow-wrap:anywhere] hover:underline"
-                  >
-                    {src.url}
-                  </a>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <PendingNotice
-          paths={['sources']}
-          text={pendingSources ? formatProposalPreview('sources', valueFor(pendingSources)) : ''}
-        />
-        <InlineFieldErrors errors={sectionErrors('sources')} testId="draft-error-sources" />
-        {!readOnly && (
-          <button
-            type="button"
-            disabled={locked}
-            title={mutationsDisabled ? 'Resolve the pending proposal before adding a Source.' : undefined}
-            onClick={addSource}
-            className="inline-flex items-center gap-1 rounded-md border border-dashed border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-primary-line-strong hover:text-primary-strong disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add source
-          </button>
-        )}
-      </fieldset>
-
-      {(draft.read_sources ?? []).length > 0 && (
-        <section
-          data-testid="subject-edit-read-sources"
-          className="space-y-2.5 border-t border-line-subtle pt-5"
-        >
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-            Read Source Material ({(draft.read_sources ?? []).length})
-          </h3>
-          <ul className="space-y-2">
-            {(draft.read_sources ?? []).map((readSource: ReadSourcePayload, idx: number) => {
-              const href = safeHttpUrl(readSource.url)
-              return (
-                <li
-                  key={`${readSource.source_id ?? readSource.id ?? idx}`}
-                  className="min-w-0 rounded-lg border border-line bg-surface-subtle/40 px-3 py-2.5 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong">
-                      Read
-                    </span>
-                    <span className="min-w-0 break-words font-medium text-ink-secondary [overflow-wrap:anywhere]">
-                      {readSource.title || readSource.source_id || readSource.id}
-                    </span>
-                  </div>
-                  {href && (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-1 block break-all font-mono text-[11px] text-primary [overflow-wrap:anywhere] hover:underline"
-                    >
-                      {href}
-                    </a>
-                  )}
-                  {readSource.excerpt && (
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
-                      {String(readSource.excerpt)}
-                    </p>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </section>
-      )}
-
-      {!readOnly && (
-        <div className="flex justify-end border-t border-line-subtle pt-4">
-          <button
-            type="button"
-            disabled={busy || locked}
-            title={mutationsDisabled ? 'Resolve the pending proposal before refreshing research.' : undefined}
-            onClick={() => void onRetryResearch()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle disabled:opacity-50"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Refresh research
-          </button>
-        </div>
-      )}
-    </div>
-  )
+  return String(subject.id || draft.subject_id || '')
 }

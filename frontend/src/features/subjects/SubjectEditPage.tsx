@@ -25,17 +25,23 @@ import type {
 import { buildHash, navigate, parseHash, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { BuilderChat } from './BuilderChat'
+import {
+  BuilderDraftSplit,
+  DraftPaneFooter,
+  DraftPaneHeader,
+  useBuilderWideViewport,
+} from './BuilderDraftLayout'
 import { InPlaceEditProvider } from './InPlaceEditController'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import { SubjectEditHistoryDialog } from './SubjectEditHistoryDialog'
 import {
   ProposalCard,
-  SubjectEditDraftForm,
   conciseValidationMessage,
   validationFieldLabel,
   validationSectionForField,
 } from './SubjectDraftWorkspace'
+import { SubjectDraftSidebar } from './SubjectDraftSidebar'
 import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectEditPageProps {
@@ -75,27 +81,6 @@ interface ValidationLogEntry {
   field?: string
   message: string
   outcome?: string
-}
-
-function useIsWideViewport(): boolean {
-  const [isWide, setIsWide] = useState(() => {
-    if (typeof window === 'undefined') return true
-    if (typeof window.matchMedia !== 'function') return true
-    return window.matchMedia('(min-width: 1024px)').matches
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia('(min-width: 1024px)')
-    const onChange = () => setIsWide(query.matches)
-    onChange()
-    if (typeof query.addEventListener === 'function') {
-      query.addEventListener('change', onChange)
-      return () => query.removeEventListener('change', onChange)
-    }
-    query.addListener?.(onChange)
-    return () => query.removeListener?.(onChange)
-  }, [])
-  return isWide
 }
 
 function useViewportHeight(): number {
@@ -161,7 +146,7 @@ export function SubjectEditPage({
   onOpenSettings,
   onSelectEdit,
 }: SubjectEditPageProps) {
-  const isWide = useIsWideViewport()
+  const isWide = useBuilderWideViewport()
   const viewportHeight = useViewportHeight()
   const compactChrome = !isWide || viewportHeight < 720
   const edit = useSubjectDraft({
@@ -234,9 +219,7 @@ export function SubjectEditPage({
   )
   const hasClientValidationErrors = clientValidationErrors.length > 0
 
-  const [mobilePane, setMobilePane] = useState<'chat' | 'draft'>(
-    initialPane === 'chat' ? 'chat' : 'draft',
-  )
+  const [draftOpen, setDraftOpen] = useState(initialPane !== 'chat')
   const [leftPane, setLeftPane] = useState<'draft' | 'changes'>(
     initialPane === 'changes' ? 'changes' : 'draft',
   )
@@ -327,7 +310,7 @@ export function SubjectEditPage({
     setReviewRequired(false)
     setReviewAcknowledged(false)
     setLeftPane('changes')
-    if (!isWide) setMobilePane('draft')
+    setDraftOpen(true)
     // Only transition when the edit completes, not on every width change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCompleted])
@@ -403,7 +386,7 @@ export function SubjectEditPage({
     return () => clearTimeout(timer)
   }, [applyOpen, applyNotice?.id])
 
-  const chatVisible = isWide || mobilePane === 'chat'
+  const chatVisible = isWide || !draftOpen
   const transcriptActivityKey = [
     draft?.draft_id ?? '',
     draft?.messages?.length ?? 0,
@@ -675,7 +658,7 @@ export function SubjectEditPage({
       }, 40)
     }
     if (isProposalValidationError(error)) {
-      if (!isWide) setMobilePane('chat')
+      if (!isWide) setDraftOpen(false)
       focusWithDelay([
         '[data-testid="proposal-validation-errors"]',
         '[data-testid="subject-draft-proposal-card"][data-proposal-status="pending"]',
@@ -685,7 +668,7 @@ export function SubjectEditPage({
     }
     const section = validationSectionForField(error.field)
     setLeftPane('draft')
-    if (!isWide) setMobilePane('draft')
+    setDraftOpen(true)
     focusWithDelay([
       section ? `[data-testid="draft-error-${section}"]` : '[data-testid="draft-error-general"]',
       '[data-testid="subject-edit-draft-pane"]',
@@ -741,11 +724,6 @@ export function SubjectEditPage({
     if (!trimmed || edit.busy || !isEditable) return
     setMessage('')
     await edit.sendMessage(trimmed)
-  }
-
-  const handleUpdateDraft = (next: typeof localDoc) => {
-    if (!next) return
-    edit.updateLocalDraft(next)
   }
 
   const handleEditProposalValue = (proposal: SubjectDraftProposal, next: unknown) => {
@@ -1052,6 +1030,19 @@ export function SubjectEditPage({
     )
   }
 
+  const openPendingProposal = () => {
+    if (!isWide) setDraftOpen(false)
+    window.setTimeout(() => {
+      const card = document.querySelector(
+        '[data-testid="subject-draft-proposal-card"][data-proposal-status="pending"]',
+      )
+      if (card instanceof HTMLElement) {
+        card.scrollIntoView?.({ block: 'center' })
+        card.querySelector<HTMLElement>('button')?.focus?.()
+      }
+    }, 0)
+  }
+
   const header = (
     <SubjectBuilderHeader
       testId="subject-edit-header"
@@ -1134,6 +1125,21 @@ export function SubjectEditPage({
           compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
         } lg:justify-end`}
       >
+        <button
+          type="button"
+          aria-label="Draft"
+          aria-pressed={draftOpen}
+          onClick={() => setDraftOpen((open) => !open)}
+          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+        >
+          <FileText className="h-3.5 w-3.5" />
+          Draft
+          {hasBlockingProposal && (
+            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
+              {pendingCount + staleCount}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           aria-label="Edit history"
@@ -1266,24 +1272,25 @@ export function SubjectEditPage({
   }
 
   const draftPane = (
-    <section
-      aria-label="Draft and staged changes"
-      data-testid="subject-edit-draft-pane"
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface"
+    <Tabs.Root
+      value={leftPane}
+      onValueChange={(value) => setLeftPane(value as 'draft' | 'changes')}
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      <Tabs.Root
-        value={leftPane}
-        onValueChange={(value) => setLeftPane(value as 'draft' | 'changes')}
-        className="flex h-full min-h-0 flex-col"
-      >
-        <div
-          className={`flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface ${
-            compactChrome ? 'px-3 py-2' : 'px-4 py-2.5'
-          }`}
-        >
+      <DraftPaneHeader
+        draftId={draft.edit_id || draft.draft_id}
+        revision={draft.revision}
+        statusLabel={
+          draft.grounding_ready || (draft.read_sources ?? []).length > 0 ? 'Grounded' : statusLabel
+        }
+        statusTone={
+          draft.grounding_ready || (draft.read_sources ?? []).length > 0 ? 'success' : 'warning'
+        }
+        onClose={() => setDraftOpen(false)}
+        tabs={
           <Tabs.List
             aria-label="Draft and changes view"
-            className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg border border-line bg-surface-subtle p-0.5"
+            className="seg inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg border border-line bg-surface-subtle p-0.5"
           >
             <Tabs.Tab
               value="draft"
@@ -1312,75 +1319,73 @@ export function SubjectEditPage({
               )}
             </Tabs.Tab>
           </Tabs.List>
-          {!compactChrome && (
-            <p className="text-[11px] leading-snug text-ink-subtle">
-              Live Subject stays unchanged until you apply.
-            </p>
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <Tabs.Panel
+          value="draft"
+          keepMounted
+          className="draft-scroll h-full min-h-0"
+        >
+          {localDoc && (
+            <SubjectDraftSidebar
+              draft={draft}
+              localDoc={localDoc}
+              mode="edit"
+              busy={edit.busy}
+              readOnly={isReadOnly}
+              mutationsDisabled={mutationsDisabled}
+              fieldErrors={draftFieldErrors}
+              proposalValues={proposalEdits}
+              onSaveDraft={edit.saveDraftDocument}
+              onSaveProposal={async (proposalId, next) => {
+                await edit.saveProposalValue(proposalId, next)
+                setProposalEdits((prev) => ({ ...prev, [proposalId]: next }))
+              }}
+              onOpenProposal={openPendingProposal}
+            />
           )}
-        </div>
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <Tabs.Panel
-            value="draft"
-            keepMounted
-            className={`h-full min-h-0 overflow-y-auto ${
-              compactChrome ? 'px-3 py-3' : 'px-4 py-5 sm:px-6'
-            }`}
-          >
-            <div className="mx-auto w-full min-w-0 max-w-[860px]">
-              {localDoc && (
-                <SubjectEditDraftForm
-                  draft={draft}
-                  localDoc={localDoc}
-                  proposalValues={proposalEdits}
-                  readOnly={isReadOnly}
-                  mutationsDisabled={mutationsDisabled}
-                  fieldErrors={draftFieldErrors}
-                  busy={edit.busy}
-                  onUpdateDraft={handleUpdateDraft}
-                  onFlushEdits={() => void edit.flushEdits().catch(() => {})}
-                  onRetryResearch={edit.retryResearch}
-                  onOpenSearchSettings={onOpenSettings}
-                />
-              )}
-            </div>
-          </Tabs.Panel>
-          <Tabs.Panel
-            value="changes"
-            keepMounted
-            className={`h-full min-h-0 overflow-y-auto ${
-              compactChrome ? 'px-3 py-3' : 'px-4 py-5 sm:px-6'
-            }`}
-          >
-            <div className="mx-auto w-full min-w-0 max-w-[860px] space-y-4">
-              {hasBlockingProposal && !isReadOnly && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs text-warning-text-darkest">
-                  <span className="inline-flex items-start gap-1.5">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
-                    {pendingCount > 0
-                      ? 'A proposal is awaiting your decision in Chat. Resolve it before applying.'
-                      : 'A stale proposal needs regeneration or review in Chat before applying.'}
-                  </span>
-                  {!isWide && (
-                    <button
-                      type="button"
-                      onClick={() => setMobilePane('chat')}
-                      className="rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-[11px] font-medium text-warning-text-darkest transition hover:bg-warning-soft-hover"
-                    >
-                      Open Chat
-                    </button>
-                  )}
-                </div>
-              )}
-              <SubjectEditDiff
-                diff={diff}
-                mode={isApplied ? 'applied' : isDiscarded ? 'discarded' : 'draft'}
-                headingLevel={3}
-              />
-            </div>
-          </Tabs.Panel>
-        </div>
-      </Tabs.Root>
-    </section>
+        </Tabs.Panel>
+        <Tabs.Panel
+          value="changes"
+          keepMounted
+          className="draft-scroll h-full min-h-0"
+        >
+          <div className="mx-auto w-full min-w-0 max-w-[860px] space-y-4">
+            {hasBlockingProposal && !isReadOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs text-warning-text-darkest">
+                <span className="inline-flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
+                  {pendingCount > 0
+                    ? 'A proposal is awaiting your decision in Chat. Resolve it before applying.'
+                    : 'A stale proposal needs regeneration or review in Chat before applying.'}
+                </span>
+                {!isWide && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftOpen(false)}
+                    className="rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-[11px] font-medium text-warning-text-darkest transition hover:bg-warning-soft-hover"
+                  >
+                    Open Chat
+                  </button>
+                )}
+              </div>
+            )}
+            <SubjectEditDiff
+              diff={diff}
+              mode={isApplied ? 'applied' : isDiscarded ? 'discarded' : 'draft'}
+              headingLevel={3}
+            />
+          </div>
+        </Tabs.Panel>
+      </div>
+      <DraftPaneFooter
+        editing
+        onRefresh={() => void edit.retryResearch()}
+        refreshDisabled={edit.busy || isReadOnly || mutationsDisabled}
+        busy={edit.busy}
+      />
+    </Tabs.Root>
   )
 
   const validationNotice =
@@ -1481,67 +1486,17 @@ export function SubjectEditPage({
     />
   )
 
-  const workspace = isWide ? (
-    <div
-      data-testid="subject-edit-workspace"
-      className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1.35fr)_minmax(380px,1fr)] gap-3 overflow-hidden"
-    >
-      {chatPane}
-      {draftPane}
-    </div>
-  ) : (
-    <Tabs.Root
-      value={mobilePane}
-      onValueChange={(value) => setMobilePane(value as 'chat' | 'draft')}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-    >
-      <Tabs.List
-        aria-label="Edit builder sections"
-        className="flex shrink-0 min-w-0 items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-xs"
-      >
-        <Tabs.Tab
-          value="chat"
-          className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-ink-muted transition hover:text-ink data-[active]:bg-surface-subtle data-[active]:text-ink data-[active]:shadow-xs ${
-            compactChrome ? 'py-1.5 text-xs' : 'py-2 text-sm'
-          }`}
-        >
-          <MessageSquare className="h-4 w-4" />
-          Chat
-          {hasBlockingProposal && (
-            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              {pendingCount + staleCount} pending
-            </span>
-          )}
-        </Tabs.Tab>
-        <Tabs.Tab
-          value="draft"
-          className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-ink-muted transition hover:text-ink data-[active]:bg-surface-subtle data-[active]:text-ink data-[active]:shadow-xs ${
-            compactChrome ? 'py-1.5 text-xs' : 'py-2 text-sm'
-          }`}
-        >
-          <FileText className="h-4 w-4" />
-          Draft
-          {hasStagedChanges && (
-            <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              {stagedCount} staged
-            </span>
-          )}
-          {hasBlockingProposal && (
-            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              pending
-            </span>
-          )}
-        </Tabs.Tab>
-      </Tabs.List>
-      <div className="min-h-0 min-w-0 flex-1 overflow-hidden pt-2">
-        <Tabs.Panel value="chat" keepMounted className="h-full min-h-0 overflow-hidden">
-          {chatPane}
-        </Tabs.Panel>
-        <Tabs.Panel value="draft" keepMounted className="h-full min-h-0 overflow-hidden">
-          {draftPane}
-        </Tabs.Panel>
-      </div>
-    </Tabs.Root>
+  const workspace = (
+    <BuilderDraftSplit
+      open={draftOpen}
+      isWide={isWide}
+      chat={chatPane}
+      draft={draftPane}
+      testId="subject-edit-workspace"
+      draftPaneTestId="subject-edit-draft-pane"
+      draftAriaLabel="Subject Draft"
+      draftMode="edit"
+    />
   )
 
   return (

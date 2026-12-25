@@ -334,6 +334,7 @@ export interface UseSubjectDraftResult {
   startNew: (prompt: string) => Promise<boolean>
   sendMessage: (message: string, options?: { action?: string }) => Promise<void>
   updateLocalDraft: (next: SubjectDraftDocument) => void
+  saveDraftDocument: (next: SubjectDraftDocument) => Promise<void>
   flushEdits: () => Promise<SubjectDraftState | null>
   flushAll: () => Promise<SubjectDraftState | null>
   replaceStateFromServer: (
@@ -797,6 +798,49 @@ export function useSubjectDraft({
       }
     },
     [activeApi, captureError, clearError, syncFromServer],
+  )
+
+  const saveDraftDocument = useCallback(
+    async (next: SubjectDraftDocument): Promise<void> => {
+      const active = draftRef.current
+      if (!active) throw new Error('No editable Subject Draft is loaded.')
+      if (isEdit) {
+        const pending = active.pending_proposals ?? []
+        if (
+          pending.length > 0 ||
+          (active.proposals ?? []).some((proposal) => proposal.status === 'pending')
+        ) {
+          throw new Error('Resolve the pending proposal before changing the draft.')
+        }
+      }
+      if (streamingRef.current) {
+        throw new Error('Wait for the Builder to finish before saving.')
+      }
+      clearError()
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      const previousLocal = localDocRef.current
+      const previousBaseline = baselineDocRef.current
+      const previousDirty = dirtyRef.current
+      if (!baselineDocRef.current) baselineDocRef.current = cloneDoc(active.draft)
+      const nextDoc = cloneDoc(next)
+      localDocRef.current = nextDoc
+      dirtyRef.current = true
+      if (mountedRef.current) setLocalDocState(nextDoc)
+      setStatusNote(null)
+      try {
+        await flushEdits()
+      } catch (err) {
+        localDocRef.current = previousLocal
+        baselineDocRef.current = previousBaseline
+        dirtyRef.current = previousDirty
+        if (mountedRef.current) setLocalDocState(previousLocal)
+        throw err
+      }
+    },
+    [clearError, flushEdits, isEdit],
   )
 
   const updateLocalDraft = useCallback(
@@ -1450,6 +1494,7 @@ export function useSubjectDraft({
     startNew,
     sendMessage,
     updateLocalDraft,
+    saveDraftDocument,
     flushEdits,
     flushAll,
     replaceStateFromServer,
