@@ -42,5 +42,5 @@ CI uses Python 3.12 and Node 22. Frontend verification order is `typecheck -> te
 
 - Test public HTTP/SSE and React UI seams with real temporary SQLite state. Fake only external LLM, HTTP, and search boundaries.
 - Topic Context is deterministic by subtopic; do not introduce vector retrieval. Render generated Visual Artifacts only through the sandboxed iframe contract.
-- Read `GLOSSARY.md` and relevant `docs/adr/` entries before domain changes. The implemented specs in `docs/specs/` explain architecture; active work is tracked as GitHub issues in `Anand-ReddyK/Core-Agent-Study` via `gh` (see `docs/agents/issue-tracker.md`).
+- Read `GLOSSARY.md` and relevant `docs/adr/` entries before domain changes.active work is tracked as GitHub issues in `Anand-ReddyK/Core-Agent-Study` via `gh` (see `docs/agents/issue-tracker.md`).
 - Commits use `feat(<scope>): <summary>` with optional bullet-point bodies and no harness/model attribution.

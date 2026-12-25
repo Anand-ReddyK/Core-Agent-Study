@@ -16,7 +16,15 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 Check with the user that these seams match their expectations.
 
-3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
+3. Write the spec using the template below.
+
+4. Publish the spec itself as the parent issue to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage. If this repository mirrors specs locally (for example under `docs/specs/`), save the same spec there and update the spec index if one exists.
+
+5. Break all work in the spec into multiple workable, testable chunks:
+   - Each chunk must be a coherent unit of work with a clear scope and explicit **Considered done when** acceptance criteria that can be verified at the spec's test seams. Do not bundle unrelated changes, and do not split so finely that a chunk cannot be tested on its own.
+   - Keep chunks that touch the same files, contracts, or generated output sequential. Express dependencies with the issue tracker's native issue blocking (`--blocked-by` / blocking edges) or the tracker's documented fallback. Independent chunks need no dependency edge.
+   - Create one child issue per chunk and link every child under the spec's parent issue (for example `gh issue create --parent <parent>` or `Part of #<parent>`). Apply the `ready-for-agent` label to each child. Each child body should state what it tackles and what it is considered done when, and point back to the parent spec.
+   - Update the parent spec issue body (and its local copy) with an `## Implementation Tickets` table containing one row per child issue. Verify the children are linked as sub-issues and that blocking dependencies are recorded.
 
 <spec-template>
 
@@ -71,5 +79,13 @@ A description of the things that are out of scope for this spec.
 ## Further Notes
 
 Any further notes about the feature.
+
+## Implementation Tickets
+
+A table with one row per child issue created from this spec. The spec itself remains the parent issue and every implementation chunk is its child issue.
+
+| GitHub issue | Issue name | What it tackles | Considered done when |
+|---|---|---|---|
+| #<number> | <concise issue title> | <the work chunk and its boundaries> | <testable acceptance criteria proving the chunk is complete> |
 
 </spec-template>
