@@ -48,12 +48,6 @@ def build_builder_turn_graph(
     """Build a single-turn Builder graph backed by the persisted Subject Draft."""
 
     async def builder_turn(state: BuilderTurnState) -> dict[str, Any]:
-        await emit_stage(
-            "builder",
-            "Subject Builder",
-            "running",
-            "Preparing the next Builder turn...",
-        )
         result = await run_builder_turn(
             db_path,
             str(state.get("draft_id") or ""),

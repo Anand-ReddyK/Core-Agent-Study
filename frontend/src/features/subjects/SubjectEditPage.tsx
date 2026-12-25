@@ -1445,6 +1445,8 @@ export function SubjectEditPage({
       stages={edit.stages}
       currentStage={edit.currentStage}
       startedAt={edit.startedAt}
+      thinking={edit.thinking}
+      toolCalls={edit.toolCalls}
       message={message}
       onMessageChange={setMessage}
       onSubmit={() => void sendCurrentMessage()}

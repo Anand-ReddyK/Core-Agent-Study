@@ -4,8 +4,15 @@ import type {
   StageEvent,
   SubjectDraftMessage,
   SubjectDraftProposal,
+  ToolCallSummary,
 } from '../../api/runtimeTypes'
 import { AgentWorkTrace } from '../../components/AgentWorkTrace'
+import { UsageFooter, latestDraftAssistantUsage } from '../../components/UsageFooter'
+import {
+  readDurationMs,
+  readStages,
+  readToolCalls,
+} from '../live_study/LiveTranscript'
 import { GrowingTextarea } from '../live_study/GrowingTextarea'
 
 export type BuilderTimelineEntry =
@@ -78,6 +85,8 @@ export interface BuilderChatProps {
   stages: StageEvent[]
   currentStage: StageEvent | null
   startedAt: string | null
+  thinking?: string
+  toolCalls?: ToolCallSummary[]
   message: string
   onMessageChange: (next: string) => void
   onSubmit: () => void
@@ -109,6 +118,8 @@ export function BuilderChat({
   stages,
   currentStage,
   startedAt,
+  thinking = '',
+  toolCalls = [],
   message,
   onMessageChange,
   onSubmit,
@@ -130,6 +141,7 @@ export function BuilderChat({
   className = '',
 }: BuilderChatProps) {
   const timeline = buildBuilderTimeline(messages, proposals)
+  const latestUsage = latestDraftAssistantUsage(messages)
   const hasTimelineContent =
     timeline.length > 0 ||
     Boolean(pendingUserMessage) ||
@@ -238,6 +250,8 @@ export function BuilderChat({
                   stages={stages}
                   currentStage={currentStage}
                   startedAt={startedAt}
+                  thinking={thinking}
+                  toolCalls={toolCalls}
                 />
               }
             />
@@ -301,7 +315,23 @@ export function BuilderChat({
           </div>
         </form>
       )}
+      <UsageFooter usage={latestUsage} ariaLabel="Latest Builder reply usage" />
     </section>
+  )
+}
+
+function readPersistedThinking(metadata: Record<string, unknown>): string | null {
+  const raw = metadata.thinking ?? metadata.reasoning
+  return typeof raw === 'string' && raw.trim() ? raw : null
+}
+
+function readPersistedToolCalls(metadata: Record<string, unknown>): ToolCallSummary[] {
+  const raw = metadata.tool_calls
+  if (!Array.isArray(raw)) return []
+  return readToolCalls(
+    raw.filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === 'object'),
+    ),
   )
 }
 
@@ -320,6 +350,15 @@ function AssistantTurn({
 }) {
   const content = message?.content ?? streamingText ?? ''
   const isStreaming = Boolean(streamingText) || Boolean(trace)
+  const metadata = message?.metadata ?? {}
+  const persistedThinking = message ? readPersistedThinking(metadata) : null
+  const persistedToolCalls = message ? readPersistedToolCalls(metadata) : []
+  const persistedStages = message ? readStages(metadata) : []
+  const hasPersistedTrace =
+    Boolean(message) &&
+    (Boolean(persistedThinking) ||
+      persistedToolCalls.length > 0 ||
+      persistedStages.length > 0)
   return (
     <div
       data-testid="subject-draft-message-assistant"
@@ -339,6 +378,17 @@ function AssistantTurn({
           <p className="mb-1 text-xs leading-4 font-semibold text-ink-soft">
             Subject Builder
           </p>
+          {hasPersistedTrace && (
+            <div className="mb-1.5 space-y-1.5">
+              <AgentWorkTrace
+                active={false}
+                thinking={persistedThinking}
+                toolCalls={persistedToolCalls}
+                stages={persistedStages}
+                durationMs={readDurationMs(metadata)}
+              />
+            </div>
+          )}
           {trace && <div className="space-y-2">{trace}</div>}
           {content && (
             <p
