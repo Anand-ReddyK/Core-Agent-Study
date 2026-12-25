@@ -1609,4 +1609,66 @@ describe('Spec 08 #87 Mission in Subject Builder', () => {
       )
     })
   })
+
+  it('accepts Mission proposal edits with blank lines, keeps extension keys, and hides mirrored Purpose rows', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true })
+    server.scriptedProposals = [
+      goalProposal({
+        value: {
+          why: 'Backend interviews',
+          purpose: 'Backend interviews',
+          success_looks_like: ['Explain Python iterators'],
+          constraints: ['Study in the evening'],
+          out_of_scope: ['Async runtime internals'],
+          urgency: 'high',
+          target_depth: 'deep',
+          target_date: null,
+          coaching_profile: '',
+          custom_key: 'keep',
+        },
+      }),
+    ]
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
+    await launchNewDraft(user, 'Learn Python for backend work')
+
+    const proposalCard = await screen.findByTestId('subject-draft-proposal-card')
+    const successInput = within(proposalCard).getByLabelText('Proposed Success looks like')
+    await user.clear(successInput)
+    await user.type(
+      successInput,
+      'Explain iterators{enter}{enter}Explain generators{enter}',
+    )
+    expect(successInput).toHaveValue('Explain iterators\n\nExplain generators\n')
+
+    await waitFor(() => {
+      const edit = server.requests.find((r) => r.path.endsWith('/edit'))
+      expect(edit?.body.value.success_looks_like).toEqual([
+        'Explain iterators',
+        'Explain generators',
+      ])
+      expect(edit?.body.value.custom_key).toBe('keep')
+    })
+    expect(successInput).toHaveValue('Explain iterators\n\nExplain generators\n')
+
+    await user.click(within(proposalCard).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() => {
+      const accepted = server.requests.find((r) => r.path.endsWith('/accept'))
+      expect(accepted?.body.value.success_looks_like).toEqual([
+        'Explain iterators',
+        'Explain generators',
+      ])
+      expect(accepted?.body.value.custom_key).toBe('keep')
+    })
+
+    const acceptedCard = await findProposalCardWithStatus('accepted')
+    const finalRow = within(acceptedCard).getByTestId('subject-draft-proposal-final')
+    expect(within(finalRow).getAllByText('Why')).toHaveLength(1)
+    expect(within(finalRow).queryByText('Purpose')).not.toBeInTheDocument()
+    expect(finalRow).toHaveTextContent('Explain iterators')
+    expect(finalRow).toHaveTextContent('Explain generators')
+    expect(server.state?.draft.subject.goal).toMatchObject({ custom_key: 'keep' })
+  })
 })

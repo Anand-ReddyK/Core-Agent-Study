@@ -14,7 +14,18 @@ import type {
   TopicNode,
 } from '../api/types'
 import { jsonResponse } from './fixtures'
-import { missionChanged, normalizeMissionGoal, renderMissionMarkdown } from '../features/subjects/subjectMission'
+import { normalizeMissionGoal, renderMissionMarkdown } from '../features/subjects/subjectMission'
+
+function missionChanged(existing: unknown, proposed: unknown): boolean {
+  const before = normalizeMissionGoal(existing as Parameters<typeof normalizeMissionGoal>[0])
+  const after = normalizeMissionGoal(proposed as Parameters<typeof normalizeMissionGoal>[0])
+  return (
+    before.why !== after.why ||
+    JSON.stringify(before.success_looks_like) !== JSON.stringify(after.success_looks_like) ||
+    JSON.stringify(before.constraints) !== JSON.stringify(after.constraints) ||
+    JSON.stringify(before.out_of_scope) !== JSON.stringify(after.out_of_scope)
+  )
+}
 
 export interface MockState {
   health: HealthResponse

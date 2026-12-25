@@ -1,11 +1,5 @@
 import type { SubjectGoal } from '../../api/types'
 
-export const MISSION_LIST_FIELDS = [
-  'success_looks_like',
-  'constraints',
-  'out_of_scope',
-] as const
-
 type UnknownRecord = Record<string, unknown>
 
 function cleanText(value: unknown): string {
@@ -20,12 +14,7 @@ function cleanNullableText(value: unknown): string | null {
 }
 
 function cleanList(value: unknown): string[] {
-  if (typeof value === 'string') {
-    return value
-      .split(/\r?\n/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-  }
+  if (typeof value === 'string') return parseMissionLines(value)
   if (!Array.isArray(value)) return []
   return value
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
@@ -45,6 +34,16 @@ export function parseMissionLines(value: string): string[] {
   return splitMissionTextarea(value)
     .map((line) => line.trim())
     .filter(Boolean)
+}
+
+export function cleanMissionProposalValue(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const source = value as UnknownRecord
+  const next: UnknownRecord = { ...source }
+  for (const field of ['success_looks_like', 'constraints', 'out_of_scope']) {
+    if (field in source) next[field] = cleanList(source[field])
+  }
+  return next
 }
 
 export function normalizeMissionGoal(
@@ -80,17 +79,6 @@ export function normalizeMissionGoal(
     coaching_profile: cleanText(source.coaching_profile),
     legacy_default_target: cleanNullableText(source.legacy_default_target),
   }
-}
-
-export function missionChanged(existing: unknown, proposed: unknown): boolean {
-  const before = normalizeMissionGoal(existing as Partial<SubjectGoal>)
-  const after = normalizeMissionGoal(proposed as Partial<SubjectGoal>)
-  return (
-    before.why !== after.why ||
-    JSON.stringify(before.success_looks_like) !== JSON.stringify(after.success_looks_like) ||
-    JSON.stringify(before.constraints) !== JSON.stringify(after.constraints) ||
-    JSON.stringify(before.out_of_scope) !== JSON.stringify(after.out_of_scope)
-  )
 }
 
 export function renderMissionMarkdown(goal: Partial<SubjectGoal> | null | undefined): string {

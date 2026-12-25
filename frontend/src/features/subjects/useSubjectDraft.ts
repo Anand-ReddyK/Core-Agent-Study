@@ -22,6 +22,7 @@ import {
 import { parseHash, replaceRoute } from '../../lib/router'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 import { mergeBuilderDebugEvents } from './builderActionChain'
+import { cleanMissionProposalValue } from './subjectMission'
 
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
 export const SUBJECT_EDIT_STORAGE_KEY = 'workbench.subject-edit-id'
@@ -968,30 +969,42 @@ export function useSubjectDraft({
     [syncFromServer],
   )
 
+  const cleanProposalEditValue = useCallback((proposalId: string, value: unknown): unknown => {
+    const current = draftRef.current
+    if (!current) return value
+    const proposal = [...(current.proposals ?? []), ...(current.pending_proposals ?? [])].find(
+      (item) => item.id === proposalId,
+    )
+    if (proposal?.section.toLowerCase() !== 'goal') return value
+    return cleanMissionProposalValue(value)
+  }, [])
+
   const editProposalValue = useCallback(
     (proposalId: string, value: unknown) => {
       clearError()
-      proposalEditsRef.current = { ...proposalEditsRef.current, [proposalId]: value }
+      const cleaned = cleanProposalEditValue(proposalId, value)
+      proposalEditsRef.current = { ...proposalEditsRef.current, [proposalId]: cleaned }
       if (proposalEditTimerRef.current) clearTimeout(proposalEditTimerRef.current)
       proposalEditTimerRef.current = setTimeout(() => {
         proposalEditTimerRef.current = null
         void flushProposalEdits().catch(() => {})
       }, 350)
     },
-    [clearError, flushProposalEdits],
+    [cleanProposalEditValue, clearError, flushProposalEdits],
   )
 
   const saveProposalValue = useCallback(
     async (proposalId: string, value: unknown): Promise<void> => {
       clearError()
       if (!draftRef.current) return
-      proposalEditsRef.current = { ...proposalEditsRef.current, [proposalId]: value }
+      const cleaned = cleanProposalEditValue(proposalId, value)
+      proposalEditsRef.current = { ...proposalEditsRef.current, [proposalId]: cleaned }
       try {
         await flushProposalEdits()
       } catch (err) {
         if (proposalId in proposalEditsRef.current) {
           if (
-            canonical(proposalEditsRef.current[proposalId]) === canonical(value)
+            canonical(proposalEditsRef.current[proposalId]) === canonical(cleaned)
           ) {
             const nextPending = { ...proposalEditsRef.current }
             delete nextPending[proposalId]
@@ -1002,7 +1015,7 @@ export function useSubjectDraft({
         return
       }
     },
-    [clearError, flushProposalEdits],
+    [cleanProposalEditValue, clearError, flushProposalEdits],
   )
 
   const saveDraftDocument = useCallback(
@@ -1475,7 +1488,14 @@ export function useSubjectDraft({
         async () => {
           const current = draftRef.current ?? active
           const payload: Record<string, unknown> = { revision: current.revision }
-          if (hasValue) payload.value = value
+          const cleanedValue =
+            proposal.section.toLowerCase() === 'goal'
+              ? cleanMissionProposalValue(value)
+              : value
+          const cleanedGoal =
+            proposal.section.toLowerCase() === 'goal' &&
+            canonical(cleanedValue) !== canonical(value)
+          if (hasValue || cleanedGoal) payload.value = cleanedValue
           if (hasSourceIds) payload.source_ids = sourceIds ?? []
           return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
         },

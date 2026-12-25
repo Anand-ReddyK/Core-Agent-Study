@@ -52,6 +52,7 @@ export interface SubjectGoal {
   target_date: string | null
   coaching_profile: string
   legacy_default_target?: string | null
+  [key: string]: unknown
 }
 
 export interface StudyCadence {
