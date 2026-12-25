@@ -161,6 +161,14 @@ def test_resource_and_gap_crud_source_identity_and_gap_resolution(
             item["id"]
             for item in client.get("/api/subjects/sub-a/resources?include_archived=true").json()
         } == {kid, wbody["id"]}
+        unarchived = client.patch(
+            f"/api/subjects/sub-a/resources/{wbody['id']}", json={"archived": False}
+        )
+        assert unarchived.status_code == 200
+        assert unarchived.json()["archived"] is False
+        assert {
+            item["id"] for item in client.get("/api/subjects/sub-a/resources").json()
+        } == {kid, wbody["id"]}
 
         # Gaps: open/covered, resolving resource must belong to the same Subject.
         gap = client.post(
@@ -536,6 +544,199 @@ def test_wisdom_resources_cannot_ground_pack_claims_and_knowledge_and_subject_is
             json=_pack_draft("sub-b.t.s", "SHARED"),
         )
         assert other_allowed.status_code == 200, other_allowed.text
+
+
+def test_wisdom_reclassification_of_pack_cited_source_is_rejected_without_data_loss(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed(client)
+        _seed_pack_resources(client, "sub-a", "sub-a.t", "sub-a.t.s")
+        _create_source(client, "sub-a", "PACK-SRC", title="Pack Source", url="https://example.test/pack")
+        _create_source(client, "sub-a", "OTHER-SRC", title="Other", url="https://example.test/other")
+
+        activated = client.put(
+            "/api/subjects/sub-a/knowledge-packs/sub-a.t.s",
+            json=_pack_draft("sub-a.t.s", "PACK-SRC"),
+        )
+        assert activated.status_code == 200, activated.text
+
+        # A Source already cited by an active Knowledge Pack cannot be curated as
+        # Wisdom in the same Subject.
+        blocked_create = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "PACK-SRC", "kind": "wisdom", "annotation": "Advice only."},
+        )
+        assert blocked_create.status_code == 409, blocked_create.text
+        assert "wisdom" in blocked_create.json()["detail"].lower()
+        assert "PACK-SRC" in blocked_create.json()["detail"]
+
+        # Knowledge curation for the cited Source remains allowed.
+        knowledge = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "PACK-SRC", "kind": "knowledge", "annotation": "Facts."},
+        )
+        assert knowledge.status_code == 201, knowledge.text
+        knowledge_body = knowledge.json()
+
+        blocked_kind_change = client.patch(
+            f"/api/subjects/sub-a/resources/{knowledge_body['id']}",
+            json={"kind": "wisdom", "annotation": "Try to reclassify."},
+        )
+        assert blocked_kind_change.status_code == 409, blocked_kind_change.text
+        assert "wisdom" in blocked_kind_change.json()["detail"].lower()
+        assert "PACK-SRC" in blocked_kind_change.json()["detail"]
+
+        # An unrelated Source may still be Wisdom, and the rejected change left the
+        # existing Resource and active Knowledge Pack intact.
+        independent = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "OTHER-SRC", "kind": "wisdom", "annotation": "Independent advice."},
+        )
+        assert independent.status_code == 201, independent.text
+        unchanged = client.get(f"/api/subjects/sub-a/resources/{knowledge_body['id']}").json()
+        assert unchanged["kind"] == "knowledge"
+        assert unchanged["annotation"] == "Facts."
+        pack = client.get("/api/subjects/sub-a/knowledge-packs/sub-a.t.s")
+        assert pack.status_code == 200, pack.text
+        assert pack.json()["claims"][0]["source_ids"] == ["PACK-SRC"]
+        assert pack.json()["pack"]["claims"][0]["source_ids"] == ["PACK-SRC"]
+
+
+def test_wisdom_resource_rejects_community_opt_out_note_for_knowledge_kind(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed(client)
+        _create_source(client, "sub-a", "NOTE-SRC", title="Note Source")
+        rejected_create = client.post(
+            "/api/subjects/sub-a/resources",
+            json={
+                "source_id": "NOTE-SRC",
+                "kind": "knowledge",
+                "annotation": "Facts.",
+                "community_opt_out_note": "Not allowed on Knowledge.",
+            },
+        )
+        assert rejected_create.status_code == 422, rejected_create.text
+
+        created = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "NOTE-SRC", "kind": "knowledge", "annotation": "Facts."},
+        )
+        assert created.status_code == 201, created.text
+        rid = created.json()["id"]
+        rejected_update = client.patch(
+            f"/api/subjects/sub-a/resources/{rid}",
+            json={"community_opt_out_note": "Still not allowed."},
+        )
+        assert rejected_update.status_code == 422, rejected_update.text
+
+        # Changing a Wisdom Resource to Knowledge clears the Wisdom-only note
+        # unless a note is supplied with the Knowledge kind.
+        _create_source(client, "sub-a", "WISDOM-NOTE-SRC", title="Wisdom Note Source")
+        wisdom = client.post(
+            "/api/subjects/sub-a/resources",
+            json={
+                "source_id": "WISDOM-NOTE-SRC",
+                "kind": "wisdom",
+                "annotation": "Advice.",
+                "community_opt_out_note": "Do not treat as factual authority.",
+            },
+        )
+        assert wisdom.status_code == 201, wisdom.text
+        wisdom_id = wisdom.json()["id"]
+        rejected_switch = client.patch(
+            f"/api/subjects/sub-a/resources/{wisdom_id}",
+            json={"kind": "knowledge", "community_opt_out_note": "Still attached."},
+        )
+        assert rejected_switch.status_code == 422, rejected_switch.text
+        switched = client.patch(
+            f"/api/subjects/sub-a/resources/{wisdom_id}",
+            json={"kind": "knowledge"},
+        )
+        assert switched.status_code == 200, switched.text
+        assert switched.json()["kind"] == "knowledge"
+        assert switched.json()["community_opt_out_note"] is None
+        # Switching back to Wisdom allows the note again.
+        switched_back = client.patch(
+            f"/api/subjects/sub-a/resources/{wisdom_id}",
+            json={"kind": "wisdom", "community_opt_out_note": "Guidance only."},
+        )
+        assert switched_back.status_code == 200, switched_back.text
+        assert switched_back.json()["community_opt_out_note"] == "Guidance only."
+
+
+def test_reassigning_resource_source_unlinks_old_source_and_cleans_orphans(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed(client)
+        _create_source(client, "sub-a", "OLD-ONLY", title="Old Only")
+        _create_source(client, "sub-a", "NEW-ONLY", title="New Only")
+        _create_source(client, "sub-a", "SHARED", title="Shared", url="https://example.test/shared")
+        assert client.post(
+            "/api/subjects/sub-b/sources",
+            json={"id": "SHARED", "attach_existing": True},
+        ).status_code == 201
+        _create_source(client, "sub-a", "SECOND-NEW", title="Second New")
+
+        resource = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "OLD-ONLY", "kind": "knowledge", "annotation": "Before move."},
+        )
+        assert resource.status_code == 201, resource.text
+        rid = resource.json()["id"]
+
+        moved = client.patch(
+            f"/api/subjects/sub-a/resources/{rid}",
+            json={"source_id": "NEW-ONLY"},
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["source_id"] == "NEW-ONLY"
+
+        subject_sources = [s["id"] for s in client.get("/api/subjects/sub-a/sources").json()]
+        assert "NEW-ONLY" in subject_sources
+        assert "OLD-ONLY" not in subject_sources
+        # The orphan Source row was removed so its ID can be recreated cleanly.
+        _create_source(client, "sub-a", "OLD-ONLY", title="Reborn Old")
+
+        # A Source shared with another Subject is retained globally but unlinked
+        # from this Subject when its last reference here moves away.
+        shared_resource = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "SHARED", "kind": "knowledge", "annotation": "Shared in A."},
+        )
+        assert shared_resource.status_code == 201, shared_resource.text
+        sub_b_resource = client.post(
+            "/api/subjects/sub-b/resources",
+            json={"source_id": "SHARED", "kind": "knowledge", "annotation": "Shared in B."},
+        )
+        assert sub_b_resource.status_code == 201, sub_b_resource.text
+        moved_shared = client.patch(
+            f"/api/subjects/sub-a/resources/{shared_resource.json()['id']}",
+            json={"source_id": "SECOND-NEW"},
+        )
+        assert moved_shared.status_code == 200, moved_shared.text
+        assert "SHARED" not in [
+            s["id"] for s in client.get("/api/subjects/sub-a/sources").json()
+        ]
+        assert "SHARED" in [
+            s["id"] for s in client.get("/api/subjects/sub-b/sources").json()
+        ]
+        assert client.get(f"/api/subjects/sub-a/resources/{rid}").json()["source_id"] == "NEW-ONLY"
+
+        # A failed move to an already-used Source rolls back without unlinking the
+        # old Source.
+        failed = client.patch(
+            f"/api/subjects/sub-a/resources/{rid}",
+            json={"source_id": "SECOND-NEW"},
+        )
+        assert failed.status_code == 409, failed.text
+        assert "NEW-ONLY" in [
+            s["id"] for s in client.get("/api/subjects/sub-a/sources").json()
+        ]
+        assert client.get(f"/api/subjects/sub-a/resources/{rid}").json()["source_id"] == "NEW-ONLY"
 
 
 def test_resource_read_rejects_location_change_during_fetch_without_persisting_stale_excerpt(

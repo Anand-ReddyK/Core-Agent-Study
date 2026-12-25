@@ -1317,6 +1317,16 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         if (!payload.annotation?.trim()) {
           return jsonResponse({ detail: 'Annotation is required' }, 422)
         }
+        if (payload.kind !== 'knowledge' && payload.kind !== 'wisdom') {
+          return jsonResponse({ detail: 'Kind must be knowledge or wisdom' }, 422)
+        }
+        const note = (payload.community_opt_out_note ?? '').trim() || null
+        if (payload.kind !== 'wisdom' && note) {
+          return jsonResponse(
+            { detail: 'Community opt-out note is only allowed for wisdom resources.' },
+            422,
+          )
+        }
         if (list.some((resource) => resource.source_id === payload.source_id)) {
           return jsonResponse(
             {
@@ -1329,10 +1339,10 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           id: `res-new-${nextResourceSeq++}`,
           subject_id: subjectId,
           source_id: payload.source_id,
-          kind: payload.kind === 'wisdom' ? 'wisdom' : 'knowledge',
+          kind: payload.kind,
           annotation: payload.annotation.trim(),
           when_to_use: payload.when_to_use ?? null,
-          community_opt_out_note: payload.community_opt_out_note ?? null,
+          community_opt_out_note: payload.kind === 'wisdom' ? note : null,
           read_excerpt: null,
           read_excerpt_fetched_at: null,
           read_excerpt_checksum: null,
@@ -1384,9 +1394,32 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         if (sourceChanged && !(state.sources[subjectId] ?? []).some((s) => s.id === patch.source_id)) {
           return jsonResponse({ detail: 'Source not linked to subject' }, 400)
         }
+        const nextKind = patch.kind ?? list[idx].kind
+        if (nextKind !== 'knowledge' && nextKind !== 'wisdom') {
+          return jsonResponse({ detail: 'Kind must be knowledge or wisdom' }, 422)
+        }
+        const noteProvided = 'community_opt_out_note' in patch
+        const providedNote =
+          typeof patch.community_opt_out_note === 'string'
+            ? patch.community_opt_out_note.trim() || null
+            : (patch.community_opt_out_note ?? null)
+        if (nextKind !== 'wisdom' && noteProvided && providedNote) {
+          return jsonResponse(
+            { detail: 'Community opt-out note is only allowed for wisdom resources.' },
+            422,
+          )
+        }
+        const nextNote =
+          nextKind === 'wisdom'
+            ? noteProvided
+              ? providedNote
+              : list[idx].community_opt_out_note
+            : null
         list[idx] = {
           ...list[idx],
           ...patch,
+          kind: nextKind,
+          community_opt_out_note: nextNote,
           ...(sourceChanged
             ? {
                 read_excerpt: null,
