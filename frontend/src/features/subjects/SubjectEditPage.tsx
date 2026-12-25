@@ -4,6 +4,7 @@ import { Tabs } from '@base-ui/react/tabs'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bug,
   CheckCircle2,
   FileText,
   History,
@@ -31,6 +32,11 @@ import {
   DraftPaneHeader,
   useBuilderWideViewport,
 } from './BuilderDraftLayout'
+import { BuilderDebugInspector } from './BuilderDebugInspector'
+import {
+  buildLocalValidationEntries,
+  type ValidationLogEntry,
+} from './builderDebugValidation'
 import { InPlaceEditProvider } from './InPlaceEditController'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
@@ -71,17 +77,6 @@ const APPLY_CONFLICT_CODES = new Set([
 ])
 
 type ReviewNotice = { id: number; message: string }
-
-interface ValidationLogEntry {
-  id: string
-  timestamp: string
-  stage: string
-  severity: string
-  code: string
-  field?: string
-  message: string
-  outcome?: string
-}
 
 function useViewportHeight(): number {
   const [height, setHeight] = useState(() => {
@@ -127,12 +122,6 @@ function validationSummaryText(errors: SubjectValidationError[]): string {
 function isProposalValidationError(error: SubjectValidationError): boolean {
   const field = String(error.field || '')
   return field.startsWith('proposal') || error.code === 'PROPOSAL_VALIDATION_ERROR'
-}
-
-function asRecord(value: unknown): Record<string, any> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, any>)
-    : null
 }
 
 export function SubjectEditPage({
@@ -230,6 +219,7 @@ export function SubjectEditPage({
   const [discardedDismissed, setDiscardedDismissed] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [debugOpen, setDebugOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [discardError, setDiscardError] = useState<string | null>(null)
@@ -280,6 +270,10 @@ export function SubjectEditPage({
       return changed ? next : prev
     })
   }, [draft?.proposals])
+
+  useEffect(() => {
+    if (!debugMode) setDebugOpen(false)
+  }, [debugMode])
 
   useEffect(() => {
     setAppliedDismissed(false)
@@ -448,116 +442,24 @@ export function SubjectEditPage({
 
   const debugEntries = useMemo<ValidationLogEntry[]>(() => {
     if (!debugMode) return []
-    const entries: ValidationLogEntry[] = []
-    const baseTimestamp = edit.errorAt || draft?.updated_at || ''
-    const pushError = (
-      error: SubjectValidationError,
-      fallbackStage: string,
-      outcome: string,
-      fallbackTimestamp = baseTimestamp,
-      prefix = 'server',
-      index = 0,
-    ) => {
-      entries.push({
-        id: `${prefix}-${index}-${error.code || 'validation'}-${error.field || 'field'}`,
-        timestamp: String(error.timestamp || fallbackTimestamp || '—'),
-        stage: String(error.stage || fallbackStage),
-        severity: String(error.severity || 'error').toLowerCase(),
-        code: String(error.code || 'VALIDATION_ERROR'),
-        field: error.field ? String(error.field) : undefined,
-        message: String(error.message || ''),
-        outcome,
-      })
-    }
-    ;(draft?.validation_errors ?? []).forEach((error, index) =>
-      pushError(error, 'validation', 'blocked', baseTimestamp, 'validation', index),
-    )
-    ;(draft?.repair_errors ?? []).forEach((error, index) =>
-      pushError(
-        error,
-        `repair${error.attempt ? ` #${error.attempt}` : ''}`,
-        'repair attempt failed',
-        baseTimestamp,
-        'repair-error',
-        index,
-      ),
-    )
-    const pushTrace = (rawHistory: unknown, prefix: string) => {
-      if (!Array.isArray(rawHistory)) return
-      rawHistory.forEach((rawAttempt, attemptIndex) => {
-        const attempt = asRecord(rawAttempt)
-        if (!attempt) return
-        const attemptNo = attempt.attempt ?? attemptIndex + 1
-        const timestamp = String(attempt.timestamp || baseTimestamp || '—')
-        const stage = String(attempt.stage || `repair #${attemptNo}`)
-        const attemptErrors = Array.isArray(attempt.errors) ? attempt.errors : []
-        if (attemptErrors.length === 0) {
-          entries.push({
-            id: `${prefix}-${attemptIndex}-passed`,
-            timestamp,
-            stage,
-            severity: 'passed',
-            code: 'REPAIR_ATTEMPT',
-            field: undefined,
-            message: `Attempt ${attemptNo} completed without validation errors.`,
-            outcome: 'passed',
-          })
-          return
-        }
-        attemptErrors.forEach((rawError, errorIndex) => {
-          const error = asRecord(rawError)
-          if (!error) return
-          pushError(
-            error as SubjectValidationError,
-            stage,
-            'repair trace',
-            timestamp,
-            `${prefix}-attempt-${attemptNo}`,
-            errorIndex,
-          )
-          entries[entries.length - 1].stage = String(error.stage || stage)
-        })
-      })
-    }
-    pushTrace(draft?.repair_trace, 'repair-trace')
-    const research = asRecord(draft?.research)
-    pushTrace(asRecord(asRecord(research?.edit)?.repair)?.history, 'research-repair')
-    if (clientValidationErrors.length > 0) {
-      clientValidationErrors.forEach((error, index) =>
-        pushError(
-          error,
-          'client-validation',
-          `blocked ${edit.errorCode || 'action'}`,
-          edit.errorAt || baseTimestamp || '—',
-          'client',
-          index,
-        ),
-      )
-    } else if (edit.error) {
-      entries.push({
-        id: 'client-error',
-        timestamp: edit.errorAt || baseTimestamp || '—',
-        stage: 'client-error',
-        severity: 'error',
-        code: edit.errorCode || 'CLIENT_ERROR',
-        field: edit.errorField || undefined,
-        message: edit.error,
-        outcome: 'blocked action',
-      })
-    }
-    if (draft && isEditable) {
-      entries.push({
-        id: 'apply-gate',
-        timestamp: baseTimestamp || '—',
+    return buildLocalValidationEntries({
+      draft,
+      isEditable,
+      clientValidationErrors,
+      error: edit.error,
+      errorCode: edit.errorCode,
+      errorField: edit.errorField,
+      errorAt: edit.errorAt,
+      applyGate: {
         stage: 'client-apply-gate',
-        severity: applyBlockedReason ? 'warning' : 'passed',
-        code: applyBlockedReason ? edit.errorCode || 'APPLY_BLOCKED' : 'APPLY_READY',
-        field: edit.errorField || undefined,
-        message: applyBlockedReason || 'Apply preconditions passed for the staged changes.',
-        outcome: applyBlockedReason ? 'blocked action' : 'passed',
-      })
-    }
-    return entries
+        blockedReason: applyBlockedReason,
+        passedMessage: 'Apply preconditions passed for the staged changes.',
+        blockedCode: 'APPLY_BLOCKED',
+        readyCode: 'APPLY_READY',
+        code: edit.errorCode,
+        field: edit.errorField,
+      },
+    })
   }, [
     debugMode,
     draft,
@@ -1125,6 +1027,18 @@ export function SubjectEditPage({
           compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
         } lg:justify-end`}
       >
+        {debugMode && (
+          <button
+            type="button"
+            onClick={() => setDebugOpen(true)}
+            aria-label="Open builder debug inspector"
+            title="Open builder debug inspector"
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+          >
+            <Bug className="h-3.5 w-3.5" />
+            Debug
+          </button>
+        )}
         <button
           type="button"
           aria-label="Draft"
@@ -1191,11 +1105,40 @@ export function SubjectEditPage({
     />
   )
 
+  const debugInspector = debugMode ? (
+    <BuilderDebugInspector
+      open={debugOpen}
+      onClose={() => setDebugOpen(false)}
+      mode="edit"
+      recordId={draft?.draft_id ?? editId ?? null}
+      liveDebugEvents={edit.liveDebugEvents}
+      validation={{
+        draft,
+        isEditable,
+        clientValidationErrors,
+        error: edit.error,
+        errorCode: edit.errorCode,
+        errorField: edit.errorField,
+        errorAt: edit.errorAt,
+        applyGate: {
+          stage: 'client-apply-gate',
+          blockedReason: applyBlockedReason,
+          passedMessage: 'Apply preconditions passed for the staged changes.',
+          blockedCode: 'APPLY_BLOCKED',
+          readyCode: 'APPLY_READY',
+          code: edit.errorCode,
+          field: edit.errorField,
+        },
+      }}
+    />
+  ) : null
+
   if (!draft) {
     return (
-      <SubjectBuilderShell editRoot compactChrome={compactChrome}>
-        {header}
-        {edit.error && (
+      <>
+        <SubjectBuilderShell editRoot compactChrome={compactChrome}>
+          {header}
+          {edit.error && (
           <FeedbackBanner
             tone="error"
             message={edit.error}
@@ -1267,7 +1210,9 @@ export function SubjectEditPage({
             </div>
           </div>
         )}
-      </SubjectBuilderShell>
+        </SubjectBuilderShell>
+        {debugInspector}
+      </>
     )
   }
 
@@ -1500,6 +1445,7 @@ export function SubjectEditPage({
   )
 
   return (
+    <>
     <SubjectBuilderShell editRoot compactChrome={compactChrome}>
       {header}
 
@@ -1867,5 +1813,7 @@ export function SubjectEditPage({
         onSelectEdit={handleSelectEdit}
       />
     </SubjectBuilderShell>
+    {debugInspector}
+    </>
   )
 }
