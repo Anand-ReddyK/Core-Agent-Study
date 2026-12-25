@@ -892,7 +892,10 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await user.click(screen.getByRole('button', { name: /send message/i }))
     const topicCard = await findProposalCardWithStatus('pending')
     expect(topicCard).toHaveTextContent(/Proposed Topic/i)
-    expect(within(topicCard).getByLabelText('Proposed Topic Title')).toHaveValue('Core Language')
+    expect(within(topicCard).getByText('Core Language')).toBeInTheDocument()
+    await user.click(within(topicCard).getByRole('button', { name: /edit new topic/i }))
+    expect(within(topicCard).getByLabelText('Topic title')).toHaveValue('Core Language')
+    await user.click(within(topicCard).getByRole('button', { name: /^cancel$/i }))
     await user.click(within(topicCard).getByRole('button', { name: /decline proposal/i }))
     await waitFor(() =>
       expect(server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/decline'))).toBe(true),
@@ -1319,7 +1322,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       replacements: [pythonDocsReplacement()],
     }
 
-    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    await user.click(within(card).getByRole('button', { name: /accept topic/i }))
     const radio = await screen.findByRole('radio', {
       name: /Use Python Docs \(PY-DOCS\) as replacement for UNREAD-GUIDE/i,
     })
@@ -1327,9 +1330,9 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))).toHaveLength(
       1,
     )
-    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    await user.click(within(card).getByRole('button', { name: /accept topic/i }))
     await waitFor(() => expect(card).toHaveAttribute('data-proposal-status', 'accepted'))
-    expect(within(card).queryByRole('button', { name: /accept proposal/i })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: /accept topic/i })).not.toBeInTheDocument()
     const accepted = server.requests
       .filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))
       .at(-1)

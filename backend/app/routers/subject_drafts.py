@@ -115,6 +115,15 @@ def _research_request_options(
     return hint, bool(use_web), paths
 
 
+def _latest_assistant_metadata(state: dict[str, Any]) -> dict[str, Any]:
+    for item in reversed(state.get("messages") or []):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        metadata = item.get("metadata")
+        return dict(metadata) if isinstance(metadata, dict) else {}
+    return {}
+
+
 def _final_payload(
     state: dict[str, Any],
     *,
@@ -127,6 +136,7 @@ def _final_payload(
     effective_proposal = proposal
     if effective_proposal is None and state.get("latest_proposal"):
         effective_proposal = state["latest_proposal"]
+    assistant_metadata = _latest_assistant_metadata(state)
     return {
         **state,
         "thread_id": state.get("thread_id") or state.get("draft_id"),
@@ -135,6 +145,7 @@ def _final_payload(
         "sources": draft.get("sources") or [],
         "proposal": effective_proposal,
         "assistant_message": assistant_message,
+        "usage": assistant_metadata.get("usage"),
         "created_subject_id": state.get("created_subject_id"),
         "cancelled": False,
         "summary": None,
@@ -151,6 +162,7 @@ def _interrupt_payload(
 ) -> dict[str, Any]:
     thread_id = state.get("thread_id") or state.get("draft_id")
     draft = state.get("draft") or {}
+    assistant_metadata = _latest_assistant_metadata(state)
     return {
         "interrupt_id": proposal.get("id") if proposal else None,
         "thread_id": thread_id,
@@ -173,6 +185,7 @@ def _interrupt_payload(
             "read_sources": state.get("read_sources") or [],
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
+            "usage": assistant_metadata.get("usage"),
             "status": state.get("status"),
             "mode": state.get("mode"),
             "subject_id": state.get("subject_id"),

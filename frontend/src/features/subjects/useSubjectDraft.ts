@@ -11,6 +11,7 @@ import type {
   SubjectUnmetRequirement,
   SubjectValidationError,
   StageEvent,
+  ToolCallSummary,
 } from '../../api/runtimeTypes'
 import {
   streamSubjectDraft,
@@ -60,11 +61,30 @@ function normalizeDraftState(
     (incoming.pending_proposals as SubjectDraftState['pending_proposals'] | undefined) ??
     proposals.filter((p) => p.status === 'pending')
   )
-  const messages =
+  let messages =
     (incoming.messages as SubjectDraftState['messages'] | undefined) ??
     (incoming.conversation as SubjectDraftState['messages'] | undefined) ??
     previous?.messages ??
     []
+  const incomingUsage = incoming.usage
+  if (incomingUsage && typeof incomingUsage === 'object') {
+    let lastAssistantIndex = -1
+    messages.forEach((item, index) => {
+      if (item.role === 'assistant') lastAssistantIndex = index
+    })
+    if (lastAssistantIndex >= 0) {
+      const target = messages[lastAssistantIndex]
+      const metadata =
+        target.metadata && typeof target.metadata === 'object' ? target.metadata : {}
+      if (!('usage' in metadata)) {
+        messages = messages.map((item, index) =>
+          index === lastAssistantIndex
+            ? { ...item, metadata: { ...metadata, usage: incomingUsage } }
+            : item,
+        )
+      }
+    }
+  }
   return {
     ...(previous ?? {}),
     ...incoming,
@@ -305,6 +325,8 @@ export interface UseSubjectDraftResult {
   currentStage: StageEvent | null
   startedAt: string | null
   streamingText: string
+  thinking: string
+  toolCalls: ToolCallSummary[]
   pendingUserMessage: string | null
   clearError: () => void
   clearStatusNote: () => void
@@ -319,6 +341,7 @@ export interface UseSubjectDraftResult {
     options?: { persist?: boolean },
   ) => void
   editProposalValue: (proposalId: string, value: unknown) => void
+  saveProposalValue: (proposalId: string, value: unknown) => Promise<void>
   acceptProposal: (
     proposal: SubjectDraftProposal,
     value?: unknown,
@@ -364,6 +387,8 @@ export function useSubjectDraft({
   const [currentStage, setCurrentStage] = useState<StageEvent | null>(null)
   const [startedAt, setStartedAt] = useState<string | null>(null)
   const [streamingText, setStreamingText] = useState('')
+  const [thinking, setThinking] = useState('')
+  const [toolCalls, setToolCalls] = useState<ToolCallSummary[]>([])
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null)
 
   const draftRef = useRef<SubjectDraftState | null>(null)
@@ -470,6 +495,8 @@ export function useSubjectDraft({
       setCurrentStage(null)
       setStartedAt(null)
       setStreamingText('')
+      setThinking('')
+      setToolCalls([])
       setPendingUserMessage(null)
     }
   }, [setBusy, storageKey])
@@ -729,6 +756,49 @@ export function useSubjectDraft({
     [clearError, flushProposalEdits],
   )
 
+  const saveProposalValue = useCallback(
+    async (proposalId: string, value: unknown): Promise<void> => {
+      clearError()
+      if (proposalEditTimerRef.current) {
+        clearTimeout(proposalEditTimerRef.current)
+        proposalEditTimerRef.current = null
+      }
+      const active = draftRef.current
+      if (!active) return
+      if (proposalId in proposalEditsRef.current) {
+        const nextPending = { ...proposalEditsRef.current }
+        delete nextPending[proposalId]
+        proposalEditsRef.current = nextPending
+      }
+      try {
+        const updated = await activeApi.editProposal(active.draft_id, proposalId, {
+          revision: active.revision,
+          value,
+        })
+        syncFromServer(updated, { preserveLocal: true })
+      } catch (err) {
+        captureError(err)
+        if (err instanceof ApiError) {
+          const code = err.code ?? ''
+          if (
+            code === 'DRAFT_REVISION_CONFLICT' ||
+            code === 'EDIT_REVISION_CONFLICT' ||
+            code === 'PROPOSAL_STALE'
+          ) {
+            try {
+              const latest = await activeApi.get(active.draft_id)
+              syncFromServer(latest, { preserveLocal: true })
+            } catch {
+              // keep the inline edit error visible
+            }
+          }
+        }
+        throw err
+      }
+    },
+    [activeApi, captureError, clearError, syncFromServer],
+  )
+
   const updateLocalDraft = useCallback(
     (next: SubjectDraftDocument) => {
       if (!draftRef.current) return
@@ -771,6 +841,55 @@ export function useSubjectDraft({
       }
       if (event.type === 'token') {
         if (event.data?.text) setStreamingText((prev) => prev + event.data.text)
+        return
+      }
+      if (event.type === 'thinking') {
+        if (event.data?.text) setThinking((prev) => prev + event.data.text)
+        return
+      }
+      if (event.type === 'tool:start') {
+        const callId = event.data.call_id
+        const entry: ToolCallSummary = {
+          call_id: callId,
+          name: event.data.name,
+          input: event.data.input,
+          status: 'running',
+        }
+        setToolCalls((prev) => {
+          const index = prev.findIndex((tool) => tool.call_id === callId)
+          if (index === -1) return [...prev, entry]
+          return prev.map((tool, idx) => (idx === index ? { ...tool, ...entry } : tool))
+        })
+        return
+      }
+      if (event.type === 'tool:end') {
+        const callId = event.data.call_id
+        const status: ToolCallSummary['status'] =
+          event.data.status === 'error' ? 'error' : 'ok'
+        setToolCalls((prev) => {
+          const index = prev.findIndex((tool) => tool.call_id === callId)
+          if (index === -1) {
+            return [
+              ...prev,
+              {
+                call_id: callId,
+                name: event.data.name,
+                output: event.data.output,
+                status,
+              },
+            ]
+          }
+          return prev.map((tool, idx) =>
+            idx === index
+              ? {
+                  ...tool,
+                  name: event.data.name || tool.name,
+                  output: event.data.output,
+                  status,
+                }
+              : tool,
+          )
+        })
         return
       }
       if (event.type === 'interrupt') {
@@ -819,6 +938,8 @@ export function useSubjectDraft({
       setStages([])
       setCurrentStage(null)
       setStreamingText('')
+      setThinking('')
+      setToolCalls([])
       setPendingUserMessage(prompt)
       setStartedAt(new Date().toISOString())
       setBusy(true)
@@ -857,6 +978,8 @@ export function useSubjectDraft({
           setBusy(false)
           setStartedAt(null)
           setStreamingText('')
+          setThinking('')
+          setToolCalls([])
           setPendingUserMessage(null)
         }
         if (dirtyRef.current && draftRef.current) {
@@ -892,6 +1015,8 @@ export function useSubjectDraft({
       setStages([])
       setCurrentStage(null)
       setStreamingText('')
+      setThinking('')
+      setToolCalls([])
       setPendingUserMessage(message.trim() || null)
       setStartedAt(new Date().toISOString())
       setBusy(true)
@@ -942,6 +1067,8 @@ export function useSubjectDraft({
           setBusy(false)
           setStartedAt(null)
           setStreamingText('')
+          setThinking('')
+          setToolCalls([])
           setPendingUserMessage(null)
         }
         if (dirtyRef.current && draftRef.current) {
@@ -1314,6 +1441,8 @@ export function useSubjectDraft({
     currentStage,
     startedAt,
     streamingText,
+    thinking,
+    toolCalls,
     pendingUserMessage,
     clearError,
     clearStatusNote,
@@ -1325,6 +1454,7 @@ export function useSubjectDraft({
     flushAll,
     replaceStateFromServer,
     editProposalValue,
+    saveProposalValue,
     acceptProposal,
     declineProposal,
     regenerateProposal,

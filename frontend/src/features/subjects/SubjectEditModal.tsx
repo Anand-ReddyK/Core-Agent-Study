@@ -99,12 +99,15 @@ export function SubjectEditModal({
                   currentStage={edit.currentStage}
                   startedAt={edit.startedAt}
                   streamingText={edit.streamingText}
+                  thinking={edit.thinking}
+                  toolCalls={edit.toolCalls}
                   pendingUserMessage={edit.pendingUserMessage}
                   onDismissError={edit.clearError}
                   onDismissStatus={edit.clearStatusNote}
                   onUpdateDraft={edit.updateLocalDraft}
                   onFlushEdits={() => void edit.flushEdits().catch(() => {})}
                   onEditProposalValue={edit.editProposalValue}
+                  onSaveProposalValue={edit.saveProposalValue}
                   onSendMessage={edit.sendMessage}
                   onAcceptProposal={edit.acceptProposal}
                   onDeclineProposal={edit.declineProposal}

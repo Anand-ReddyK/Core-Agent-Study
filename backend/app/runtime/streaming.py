@@ -88,6 +88,17 @@ async def emit_tool_activity(
         return
 
 
+async def emit_thinking(text: str) -> None:
+    """Emit captured model reasoning as a normalized custom thinking event."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return
+    try:
+        await adispatch_custom_event("thinking", {"text": text})
+    except RuntimeError:
+        return
+
+
 def _split_partial_tag(buffer: str, tag: str) -> tuple[str, str]:
     """Split buffer into (safe_prefix, held_suffix) for a partial tag boundary."""
     lower_buf = buffer.lower()
@@ -819,6 +830,11 @@ async def stream_graph_events(
                             stages.append(stage_record)
                         current_stage = stage_record
                         yield format_sse("stage", {**stage_record, **frame_scope})
+                elif custom_name == "thinking" and isinstance(data, dict):
+                    thinking_text = str(data.get("text") or "")
+                    if thinking_text:
+                        thinking_parts.append(thinking_text)
+                        yield format_sse("thinking", {"text": thinking_text, **frame_scope})
                 elif custom_name == "tool_activity" and isinstance(data, dict):
                     phase = str(data.get("phase") or "").strip().lower()
                     call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")

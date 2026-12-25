@@ -57,7 +57,8 @@ from app.runtime.model_usage import (
     cache_read_percent,
     extract_usage_from_message,
 )
-from app.runtime.streaming import extract_chunk_deltas
+from app.runtime.json_safe import json_safe as _json_safe
+from app.runtime.streaming import emit_thinking, emit_tool_activity, extract_chunk_deltas
 
 logger = logging.getLogger(__name__)
 
@@ -888,6 +889,13 @@ async def run_builder_turn(
     """Run one conversational Builder turn using the latest persisted draft."""
     resolved_run_id = run_id or getattr(run_trace, "run_id", None)
     trace_secrets = getattr(run_trace, "secrets", ()) if run_trace is not None else ()
+    turn_started_mono = time.monotonic()
+    trace_stages: list[dict[str, Any]] = []
+    trace_stage_index: dict[str, int] = {}
+    trace_thinking_parts: list[str] = []
+    trace_tool_order: list[str] = []
+    trace_tool_calls: dict[str, dict[str, Any]] = {}
+    thinking_emitted = False
 
     async def trace_record(kind: str, name: str, **kwargs: Any) -> Any:
         if run_trace is None:
@@ -917,8 +925,40 @@ async def run_builder_turn(
             return None
 
     async def stage(stage_name: str, label: str, status: str, detail: str | None = None) -> None:
+        stage_record: dict[str, Any] = {
+            "stage": stage_name,
+            "label": label,
+            "status": status,
+            "timestamp": utc_now_iso(),
+        }
+        if detail is not None:
+            stage_record["detail"] = detail
+        if stage_name in trace_stage_index:
+            trace_stages[trace_stage_index[stage_name]] = stage_record
+        else:
+            trace_stage_index[stage_name] = len(trace_stages)
+            trace_stages.append(stage_record)
         if on_stage is not None:
             await on_stage(stage_name, label, status, detail)
+
+    async def record_thinking(reasoning: str | None) -> None:
+        nonlocal thinking_emitted
+        if not reasoning or not reasoning.strip():
+            return
+        trace_thinking_parts.append(reasoning)
+        prefix = "\n\n" if thinking_emitted else ""
+        thinking_emitted = True
+        try:
+            await emit_thinking(f"{prefix}{reasoning}")
+        except Exception:
+            logger.warning("Builder thinking frame emission failed", exc_info=True)
+
+    await stage(
+        "builder",
+        "Subject Builder",
+        "running",
+        "Preparing the next Builder turn...",
+    )
 
     state = load_draft_state(db_path, draft_id)
     if state is None:
@@ -986,6 +1026,37 @@ async def run_builder_turn(
         )
 
         async def record_tool_activity(**kwargs: Any) -> None:
+            phase = str(kwargs.get("phase") or "").strip().lower()
+            call_id = str(kwargs.get("call_id") or "")
+            tool_name = str(kwargs.get("name") or "tool")
+            if phase == "start":
+                if call_id and call_id not in trace_tool_calls:
+                    trace_tool_order.append(call_id)
+                if call_id:
+                    trace_tool_calls[call_id] = {
+                        "call_id": call_id,
+                        "name": tool_name,
+                        "input": _json_safe(kwargs.get("input_data")),
+                        "status": "running",
+                    }
+            elif phase == "end":
+                entry = trace_tool_calls.get(call_id)
+                if entry is None:
+                    if call_id:
+                        trace_tool_order.append(call_id)
+                    entry = {
+                        "call_id": call_id or f"tool-{len(trace_tool_order)}",
+                        "name": tool_name,
+                        "input": None,
+                    }
+                    trace_tool_calls[call_id] = entry
+                entry["name"] = tool_name
+                entry["output"] = _json_safe(kwargs.get("output_data"))
+                entry["status"] = str(kwargs.get("status") or "ok")
+            try:
+                await emit_tool_activity(**kwargs)
+            except Exception:
+                logger.warning("Builder tool activity emission failed", exc_info=True)
             if run_trace is None:
                 return
             try:
@@ -1030,7 +1101,7 @@ async def run_builder_turn(
                 ),
                 http_transport=http_transport,
                 allowed_roots=allowed_roots,
-                on_tool_activity=record_tool_activity if run_trace is not None else None,
+                on_tool_activity=record_tool_activity,
             )
             state = apply_research_result(db_path, draft_id, result)
         except Exception as exc:
@@ -1262,9 +1333,11 @@ async def run_builder_turn(
             raw_text, state
         )
         usage_norm = extract_usage_from_message(response)
+        reasoning = _extract_builder_reasoning(response, raw_text)
+        await record_thinking(reasoning)
         attempt_trace = {
             "messages": serialized_messages,
-            "reasoning": _extract_builder_reasoning(response, raw_text),
+            "reasoning": reasoning,
             "usage": _trace_usage_payload(usage_norm),
             "duration_ms": llm_duration_ms,
             "provider_id": provider_id,
@@ -1655,6 +1728,19 @@ async def run_builder_turn(
                 **usage_report["totals"],
                 "calls": usage_report["calls"],
             }
+    thinking_text = "\n\n".join(part for part in trace_thinking_parts if part.strip())
+    trace_tool_list = [
+        dict(trace_tool_calls[call_id])
+        for call_id in trace_tool_order
+        if call_id in trace_tool_calls
+    ]
+    model_metadata = {
+        **(model_metadata or {}),
+        "thinking": thinking_text or None,
+        "tool_calls": trace_tool_list,
+        "stages": [dict(stage_record) for stage_record in trace_stages],
+        "duration_ms": max(0, int((time.monotonic() - turn_started_mono) * 1000)),
+    }
     state, proposal = save_assistant_proposal(
         db_path,
         draft_id,
