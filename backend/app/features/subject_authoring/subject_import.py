@@ -121,8 +121,8 @@ def import_subject_tx(
                     INSERT INTO sources (
                         id, authority_type, evidence_quality, status, title, url,
                         accessed_at, reviewed_at, review_by, implementation,
-                        license_name, legacy, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        license_name, legacy, data_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         src.id,
@@ -137,6 +137,9 @@ def import_subject_tx(
                         src.implementation,
                         src.license_name,
                         int(src.legacy),
+                        dump_json(
+                            {"local_path": src.local_path} if src.local_path else {}
+                        ),
                         ts,
                         ts,
                     ),

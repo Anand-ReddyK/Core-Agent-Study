@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { installMockFetch } from './mockApi'
+import { createSeedState, installMockFetch } from './mockApi'
 
 describe('Subject resource workspace', () => {
   beforeEach(() => {
@@ -202,5 +202,43 @@ describe('Subject resource workspace', () => {
     await waitFor(() => {
       expect(screen.queryByText('Consistent hashing')).not.toBeInTheDocument()
     })
+  })
+
+  it('reads an unread Resource from the workspace and shows the verified excerpt', async () => {
+    const seed = createSeedState()
+    const wisdomSource = seed.sources['algorithms-lab'].find((source) => source.id === 'shared-ref')
+    if (!wisdomSource) throw new Error('seed wisdom source missing')
+    wisdomSource.local_path = '/docs/community-notes.md'
+    const server = installMockFetch(seed)
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/resources'
+
+    render(<App />)
+    const wisdom = await screen.findByTestId('resources-wisdom')
+    const wisdomCard = await within(wisdom).findByTestId('resource-card-res-wisdom')
+    expect(within(wisdomCard).getByTestId('resource-read-status')).toHaveTextContent(/unread/i)
+    expect(within(wisdomCard).queryByText(/Verified excerpt for Shared Study Reference/)).not.toBeInTheDocument()
+
+    await user.click(within(wisdomCard).getByRole('button', { name: /^read source$/i }))
+    await waitFor(() => {
+      expect(
+        server.calls.some(
+          (call) =>
+            call.method === 'POST' &&
+            call.url === '/api/subjects/algorithms-lab/resources/res-wisdom/read',
+        ),
+      ).toBe(true)
+    })
+
+    const updatedCard = await screen.findByTestId('resource-card-res-wisdom')
+    await waitFor(() => {
+      expect(within(updatedCard).getByTestId('resource-read-status')).toHaveTextContent(
+        /read verified/i,
+      )
+    })
+    expect(
+      within(updatedCard).getByText(/Verified excerpt for Shared Study Reference/),
+    ).toBeInTheDocument()
   })
 })

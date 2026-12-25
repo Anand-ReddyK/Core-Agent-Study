@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from contextlib import closing
 from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
 
+from app.db import connect_db
 from app.main import create_app
 from app.runtime.acquisition import _EXCERPT_CHAR_LIMIT
 
@@ -438,3 +441,313 @@ def test_client_supplied_excerpt_fields_are_ignored_and_not_persisted(
         )
         assert patched.status_code == 200
         assert patched.json()["read_excerpt"] is None
+
+
+def _seed_pack_resources(client: TestClient, subject_id: str, topic_id: str, subtopic_id: str) -> None:
+    topic_resp = client.post(
+        "/api/curriculum/topics",
+        json={"id": topic_id, "subject_id": subject_id, "title": "Topics"},
+    )
+    assert topic_resp.status_code == 201, topic_resp.text
+    sub_resp = client.post(
+        "/api/curriculum/subtopics",
+        json={
+            "id": subtopic_id,
+            "subject_id": subject_id,
+            "topic_id": topic_id,
+            "title": "Subtopic",
+        },
+    )
+    assert sub_resp.status_code == 201, sub_resp.text
+
+
+def _pack_draft(subtopic_id: str, source_id: str) -> dict[str, object]:
+    return {
+        "subtopic_id": subtopic_id,
+        "title": "Pack Title",
+        "version_scope": "Current edition",
+        "outcomes": {"core": "Explain the concept."},
+        "sources": [source_id],
+        "claims": [
+            {
+                "claim_id": "c1",
+                "claim_type": "fact",
+                "statement": "A factual claim.",
+                "source_ids": [source_id],
+                "locators": [{"source_id": source_id, "section": "1"}],
+            }
+        ],
+    }
+
+
+def test_wisdom_resources_cannot_ground_pack_claims_and_knowledge_and_subject_isolation_hold(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as client:
+        _seed(client)
+        _seed_pack_resources(client, "sub-a", "sub-a.t", "sub-a.t.s")
+        _seed_pack_resources(client, "sub-b", "sub-b.t", "sub-b.t.s")
+        _create_source(client, "sub-a", "SHARED", title="Shared", url="https://example.test/shared")
+        assert client.post(
+            "/api/subjects/sub-b/sources",
+            json={"id": "SHARED", "attach_existing": True},
+        ).status_code == 201
+        _create_source(client, "sub-a", "KNOW-A", title="Knowledge A", url="https://example.test/know")
+
+        wisdom = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "SHARED", "kind": "wisdom", "annotation": "Advice only."},
+        )
+        assert wisdom.status_code == 201, wisdom.text
+        knowledge = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "KNOW-A", "kind": "knowledge", "annotation": "Facts."},
+        )
+        assert knowledge.status_code == 201, knowledge.text
+        other_knowledge = client.post(
+            "/api/subjects/sub-b/resources",
+            json={"source_id": "SHARED", "kind": "knowledge", "annotation": "B facts."},
+        )
+        assert other_knowledge.status_code == 201, other_knowledge.text
+
+        # Wisdom cannot ground factual pack claims in its Subject.
+        blocked = client.put(
+            "/api/subjects/sub-a/knowledge-packs/sub-a.t.s",
+            json=_pack_draft("sub-a.t.s", "SHARED"),
+        )
+        assert blocked.status_code == 400, blocked.text
+        assert any(
+            "wisdom" in error.lower() and "SHARED" in error
+            for error in blocked.json()["validation_errors"]
+        )
+        assert client.get("/api/subjects/sub-a/knowledge-packs/sub-a.t.s").status_code == 404
+
+        # Knowledge resources still ground pack claims.
+        allowed = client.put(
+            "/api/subjects/sub-a/knowledge-packs/sub-a.t.s",
+            json=_pack_draft("sub-a.t.s", "KNOW-A"),
+        )
+        assert allowed.status_code == 200, allowed.text
+
+        # Subject isolation: the same shared Source is Knowledge in sub-b, so it
+        # still grounds sub-b claims even though sub-a classifies it as Wisdom.
+        other_allowed = client.put(
+            "/api/subjects/sub-b/knowledge-packs/sub-b.t.s",
+            json=_pack_draft("sub-b.t.s", "SHARED"),
+        )
+        assert other_allowed.status_code == 200, other_allowed.text
+
+
+def test_resource_read_rejects_location_change_during_fetch_without_persisting_stale_excerpt(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed(client)
+        _create_source(
+            client,
+            "sub-a",
+            "WEB-RACE",
+            title="Race",
+            url="https://example.test/original",
+        )
+        resource = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "WEB-RACE", "kind": "knowledge", "annotation": "Race check."},
+        )
+        assert resource.status_code == 201, resource.text
+        rid = resource.json()["id"]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+                with con:
+                    con.execute(
+                        "UPDATE sources SET url = ? WHERE id = ?",
+                        ("https://example.test/moved-during-read", "WEB-RACE"),
+                    )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text="<html><body><p>Original page evidence.</p></body></html>",
+            )
+
+        app.state.http_transport = httpx.MockTransport(handler)
+        read = client.post(f"/api/subjects/sub-a/resources/{rid}/read")
+        assert read.status_code == 409, read.text
+        assert read.json()["error"]["code"] == "SOURCE_LOCATION_CHANGED"
+        after = client.get(f"/api/subjects/sub-a/resources/{rid}").json()
+        assert after["read_excerpt"] is None
+        assert after["read_excerpt_fetched_at"] is None
+        assert after["read_excerpt_checksum"] is None
+
+
+def test_linked_resources_reuse_bounded_builder_provenance_and_reject_stale_or_unverified(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    doc = temp_db_paths["tmp_path"] / "builder-notes.md"
+    doc.write_text("# Builder Notes\n\nLocal builder evidence.\n", encoding="utf-8")
+    old_path = temp_db_paths["tmp_path"] / "old-notes.md"
+    old_path.write_text("Old local evidence.", encoding="utf-8")
+    new_path = temp_db_paths["tmp_path"] / "new-notes.md"
+    new_path.write_text("New local evidence.", encoding="utf-8")
+    fetched_at = "2026-12-20T10:00:00Z"
+    long_excerpt = "A" * (_EXCERPT_CHAR_LIMIT + 250)
+
+    with TestClient(create_app()) as client:
+        _seed(client)
+        _create_source(
+            client,
+            "sub-a",
+            "BUILDER-WEB",
+            title="Builder Web",
+            url="https://builder.example.test/page",
+        )
+        _create_source(
+            client,
+            "sub-a",
+            "BUILDER-LOCAL",
+            title="Builder Local",
+            local_path=str(doc),
+        )
+        _create_source(
+            client,
+            "sub-a",
+            "STALE-LOCAL",
+            title="Stale Local",
+            local_path=str(new_path),
+        )
+        _create_source(
+            client,
+            "sub-a",
+            "UNVERIFIED",
+            title="Unverified",
+            url="https://unverified.example.test/page",
+        )
+
+        # Existing successful Builder acquisition read provenance stored on a
+        # created Draft row (legacy/current data source).
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO subject_drafts (
+                        id, thread_id, status, revision, draft_json, research_json,
+                        handoff_json, created_subject_id, provider_id, model_id,
+                        created_at, updated_at, created_subject_at
+                    ) VALUES (?, ?, 'created', 1, ?, ?, NULL, 'sub-a', NULL, NULL, ?, ?, ?)
+                    """,
+                    (
+                        "draft-builder-read",
+                        "draft-builder-read",
+                        json.dumps(
+                            {
+                                "subject": {"id": "sub-a"},
+                                "sources": [
+                                    {"id": "BUILDER-WEB", "url": "https://builder.example.test/page", "read": True},
+                                    {"id": "UNVERIFIED", "url": "https://unverified.example.test/page", "read": True},
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "fetched_at": fetched_at,
+                                "read_sources": [
+                                    {
+                                        "source_id": "BUILDER-WEB",
+                                        "id": "BUILDER-WEB",
+                                        "title": "Builder Web",
+                                        "url": "https://builder.example.test/page",
+                                        "kind": "web_page",
+                                        "excerpt": long_excerpt,
+                                    },
+                                    {
+                                        "source_id": "BUILDER-LOCAL",
+                                        "id": "BUILDER-LOCAL",
+                                        "title": "Builder Local",
+                                        "local_path": str(doc),
+                                        "kind": "local_document",
+                                        "excerpt": "Local builder evidence.",
+                                    },
+                                    {
+                                        "source_id": "STALE-LOCAL",
+                                        "id": "STALE-LOCAL",
+                                        "title": "Stale Local",
+                                        "local_path": str(old_path),
+                                        "kind": "local_document",
+                                        "excerpt": "Old local evidence.",
+                                    },
+                                ],
+                            }
+                        ),
+                        fetched_at,
+                        fetched_at,
+                        fetched_at,
+                    ),
+                )
+
+        web = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "BUILDER-WEB", "kind": "knowledge", "annotation": "Web."},
+        )
+        assert web.status_code == 201, web.text
+        web_body = web.json()
+        assert web_body["read_excerpt"]
+        assert len(web_body["read_excerpt"]) <= _EXCERPT_CHAR_LIMIT
+        assert web_body["read_excerpt"] == long_excerpt[:_EXCERPT_CHAR_LIMIT]
+        assert web_body["read_excerpt_fetched_at"] == fetched_at
+        assert web_body["read_excerpt_checksum"] == hashlib.sha256(
+            web_body["read_excerpt"].encode("utf-8")
+        ).hexdigest()
+
+        local = client.post(
+            "/api/subjects/sub-a/resources",
+            json={"source_id": "BUILDER-LOCAL", "kind": "knowledge", "annotation": "Local."},
+        )
+        assert local.status_code == 201, local.text
+        local_body = local.json()
+        assert local_body["read_excerpt"] == "Local builder evidence."
+        assert local_body["read_excerpt_fetched_at"] == fetched_at
+        assert local_body["read_excerpt_checksum"] == hashlib.sha256(
+            b"Local builder evidence."
+        ).hexdigest()
+
+        # Location mismatch, candidate-only, and read-flag-without-provenance
+        # never receive excerpts.
+        for source_id in ("STALE-LOCAL", "UNVERIFIED"):
+            resource = client.post(
+                "/api/subjects/sub-a/resources",
+                json={"source_id": source_id, "kind": "knowledge", "annotation": "Check."},
+            )
+            assert resource.status_code == 201, resource.text
+            body = resource.json()
+            assert body["read_excerpt"] is None, (source_id, body)
+            assert body["read_excerpt_fetched_at"] is None
+            assert body["read_excerpt_checksum"] is None
+
+        # Unchanged Source identity (title edit) preserves the excerpt.
+        title_patch = client.patch(
+            "/api/subjects/sub-a/sources/BUILDER-WEB",
+            json={"title": "Builder Web Renamed"},
+        )
+        assert title_patch.status_code == 200, title_patch.text
+        preserved = client.get(f"/api/subjects/sub-a/resources/{web_body['id']}").json()
+        assert preserved["read_excerpt"] == web_body["read_excerpt"]
+
+        # Source location mutations invalidate the stale Resource excerpt.
+        url_patch = client.patch(
+            "/api/subjects/sub-a/sources/BUILDER-WEB",
+            json={"url": "https://builder.example.test/moved"},
+        )
+        assert url_patch.status_code == 200, url_patch.text
+        stale_web = client.get(f"/api/subjects/sub-a/resources/{web_body['id']}").json()
+        assert stale_web["read_excerpt"] is None
+        assert stale_web["read_excerpt_fetched_at"] is None
+        assert stale_web["read_excerpt_checksum"] is None
+
+        local_patch = client.patch(
+            "/api/subjects/sub-a/sources/BUILDER-LOCAL",
+            json={"local_path": str(new_path)},
+        )
+        assert local_patch.status_code == 200, local_patch.text
+        stale_local = client.get(f"/api/subjects/sub-a/resources/{local_body['id']}").json()
+        assert stale_local["read_excerpt"] is None

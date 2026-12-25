@@ -273,6 +273,7 @@ class ImportSourceItem(BaseModel):
     status: SourceStatus = "active"
     title: str = ""
     url: str | None = None
+    local_path: str | None = None
     accessed_at: str | None = None
     reviewed_at: str | None = None
     review_by: str | None = None
@@ -287,6 +288,15 @@ class ImportSourceItem(BaseModel):
     @classmethod
     def _check_url(cls, value: str | None) -> str | None:
         return _validate_http_url(value)
+
+    @field_validator("local_path", mode="before")
+    @classmethod
+    def _clean_local_path(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("local_path must be a string")
+        return value.strip() or None
 
 
 class ImportSubtopicItem(BaseModel):

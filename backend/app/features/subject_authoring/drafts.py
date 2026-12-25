@@ -21,6 +21,7 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
@@ -4270,6 +4271,13 @@ def create_subject_from_draft(
                 )
             try:
                 created_id = import_subject_tx(con, import_req, now_iso=ts)
+                persist_builder_read_provenance_tx(
+                    con,
+                    created_id,
+                    read_sources=research.get("read_sources") or [],
+                    fetched_at=research.get("fetched_at"),
+                    now_iso=ts,
+                )
             except SubjectImportError as exc:
                 raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
             promoted = con.execute(

@@ -8,6 +8,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.db import connect_db, load_json, utc_now_iso
+from app.domain.resource_reads import invalidate_source_read_provenance
 from app.routers.common import (
     cleanup_orphan_sources,
     ensure_subject_exists,
@@ -235,11 +236,25 @@ def update_source(
             data_meta = load_json(row["data_json"], {})
             if not isinstance(data_meta, dict):
                 data_meta = {}
+
+            def _location_value(value: object) -> str | None:
+                if not isinstance(value, str):
+                    return None
+                cleaned = value.strip()
+                return cleaned or None
+
+            previous_url = _location_value(row["url"])
+            previous_local_path = _location_value(data_meta.get("local_path"))
             if "local_path" in updates:
                 if updates["local_path"]:
                     data_meta["local_path"] = updates["local_path"]
                 else:
                     data_meta.pop("local_path", None)
+            next_url = _location_value(updates.get("url", row["url"]))
+            next_local_path = _location_value(data_meta.get("local_path"))
+            location_changed = (
+                previous_url != next_url or previous_local_path != next_local_path
+            )
             con.execute(
                 """
                 UPDATE sources
@@ -265,6 +280,8 @@ def update_source(
                     source_id,
                 ),
             )
+            if location_changed:
+                invalidate_source_read_provenance(con, source_id, now_iso=now_iso)
             if "apis" in updates and payload.apis is not None:
                 replace_list_rows(con, "source_apis", "source_id", source_id, "api", payload.apis)
             if "capabilities" in updates and payload.capabilities is not None:

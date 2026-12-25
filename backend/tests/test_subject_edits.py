@@ -1855,6 +1855,20 @@ def test_edit_source_id_rename_preserves_references_read_evidence_and_reloads(
         live_sources = client.get("/api/subjects/algo/sources").json()
         assert any(src["id"] == "SRC-GRAPHS-RENAMED" for src in live_sources)
 
+        # Applied edit read provenance is available to a linked Resource.
+        resource = client.post(
+            "/api/subjects/algo/resources",
+            json={
+                "source_id": "SRC-GRAPHS-RENAMED",
+                "kind": "knowledge",
+                "annotation": "Graph evidence.",
+            },
+        )
+        assert resource.status_code == 201, resource.text
+        resource_body = resource.json()
+        assert resource_body["read_excerpt"] == "Graph read evidence."
+        assert resource_body["read_excerpt_fetched_at"]
+
 
 def test_edit_patch_rejects_invalid_and_duplicate_source_ids_without_mutation(
     temp_db_paths: dict[str, Path],

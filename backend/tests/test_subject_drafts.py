@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import closing
 from pathlib import Path
@@ -673,6 +674,37 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         assert subject.json()["goal"]["purpose"] == "Backend interviews"
         tree = client.get("/api/subjects/python-prep/curriculum").json()
         assert tree["topics"][0]["subtopics"][0]["id"] == "python-prep.core.iterators"
+
+        # Existing successful Builder acquisition excerpt is usable by a linked
+        # Resource without refetching, bounded to the acquisition limit.
+        resource = client.post(
+            "/api/subjects/python-prep/resources",
+            json={
+                "source_id": "WEB-PYTHON-DOCS",
+                "kind": "knowledge",
+                "annotation": "Official Python docs.",
+            },
+        )
+        assert resource.status_code == 201, resource.text
+        resource_body = resource.json()
+        assert resource_body["read_excerpt"]
+        assert "iterator protocol" in resource_body["read_excerpt"]
+        assert len(resource_body["read_excerpt"]) <= 4_000
+        assert resource_body["read_excerpt_fetched_at"]
+        assert resource_body["read_excerpt_checksum"] == hashlib.sha256(
+            resource_body["read_excerpt"].encode("utf-8")
+        ).hexdigest()
+
+        # Changing the Source location invalidates the inherited excerpt.
+        moved = client.patch(
+            "/api/subjects/python-prep/sources/WEB-PYTHON-DOCS",
+            json={"url": "https://docs.python.org/3/library/"},
+        )
+        assert moved.status_code == 200, moved.text
+        stale = client.get(
+            f"/api/subjects/python-prep/resources/{resource_body['id']}"
+        ).json()
+        assert stale["read_excerpt"] is None
 
         # Retrying create is idempotent and never creates a second Subject or 409.
         retry = client.post(

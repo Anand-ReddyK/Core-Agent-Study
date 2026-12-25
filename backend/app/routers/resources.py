@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import hashlib
 from pathlib import Path
 import sqlite3
 import uuid
@@ -11,6 +10,12 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.db import connect_db, load_json, utc_now_iso
+from app.domain.resource_reads import (
+    inherit_resource_provenance_tx,
+    resource_read_fields,
+    source_location_from_row,
+    store_verified_read_tx,
+)
 from app.errors import ApiProblem
 from app.routers.common import (
     cleanup_orphan_sources,
@@ -58,7 +63,11 @@ def _ensure_source_linked(
     return row
 
 
-def _row_to_resource(row: sqlite3.Row) -> ResourceResponse:
+def _row_to_resource(
+    row: sqlite3.Row,
+    source_row: sqlite3.Row | None = None,
+) -> ResourceResponse:
+    excerpt, fetched_at, checksum = resource_read_fields(row, source_row)
     return ResourceResponse(
         id=row["id"],
         subject_id=row["subject_id"],
@@ -67,14 +76,27 @@ def _row_to_resource(row: sqlite3.Row) -> ResourceResponse:
         annotation=row["annotation"],
         when_to_use=row["when_to_use"],
         community_opt_out_note=row["community_opt_out_note"],
-        read_excerpt=row["read_excerpt"],
-        read_excerpt_fetched_at=row["read_excerpt_fetched_at"],
-        read_excerpt_checksum=row["read_excerpt_checksum"],
+        read_excerpt=excerpt,
+        read_excerpt_fetched_at=fetched_at,
+        read_excerpt_checksum=checksum,
         order_index=int(row["order_index"]),
         archived=bool(row["archived"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _source_row_for_resource(
+    con: sqlite3.Connection,
+    row: sqlite3.Row,
+) -> sqlite3.Row | None:
+    return con.execute(
+        "SELECT * FROM sources WHERE id = ?", (row["source_id"],)
+    ).fetchone()
+
+
+def _resource_response(con: sqlite3.Connection, row: sqlite3.Row) -> ResourceResponse:
+    return _row_to_resource(row, _source_row_for_resource(con, row))
 
 
 def _row_to_gap(row: sqlite3.Row) -> ResourceGapResponse:
@@ -207,7 +229,19 @@ def list_resources(
             """,
             params,
         ).fetchall()
-        return [_row_to_resource(row) for row in rows]
+        source_ids = {str(row["source_id"]) for row in rows}
+        source_rows: dict[str, sqlite3.Row] = {}
+        if source_ids:
+            placeholders = ",".join("?" for _ in source_ids)
+            for source_row in con.execute(
+                f"SELECT * FROM sources WHERE id IN ({placeholders})",
+                sorted(source_ids),
+            ).fetchall():
+                source_rows[str(source_row["id"])] = source_row
+        return [
+            _row_to_resource(row, source_rows.get(str(row["source_id"])))
+            for row in rows
+        ]
 
 
 @router.get("/{resource_id}", response_model=ResourceResponse)
@@ -218,7 +252,7 @@ def get_resource(
 ) -> ResourceResponse:
     with closing(connect_db(db_path)) as con:
         ensure_subject_exists(con, subject_id)
-        return _row_to_resource(_fetch_resource(con, subject_id, resource_id))
+        return _resource_response(con, _fetch_resource(con, subject_id, resource_id))
 
 
 @router.post("", response_model=ResourceResponse, status_code=status.HTTP_201_CREATED)
@@ -232,7 +266,7 @@ def create_resource(
         with closing(connect_db(db_path)) as con:
             with con:
                 ensure_subject_exists(con, subject_id)
-                _ensure_source_linked(con, subject_id, payload.source_id)
+                source_row = _ensure_source_linked(con, subject_id, payload.source_id)
                 if payload.order_index is None:
                     next_order = int(
                         con.execute(
@@ -264,10 +298,17 @@ def create_resource(
                         now_iso,
                     ),
                 )
-                row = con.execute(
+                inherit_resource_provenance_tx(
+                    con,
+                    resource_id,
+                    subject_id,
+                    source_row,
+                    now_iso=now_iso,
+                )
+                created = con.execute(
                     "SELECT * FROM resources WHERE id = ?", (resource_id,)
                 ).fetchone()
-                return _row_to_resource(row)
+                return _resource_response(con, created)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -294,8 +335,7 @@ def update_resource(
                 updates = payload.model_dump(exclude_unset=True)
                 source_id = updates.get("source_id", row["source_id"])
                 source_changed = source_id != row["source_id"]
-                if source_changed:
-                    _ensure_source_linked(con, subject_id, source_id)
+                source_row = _ensure_source_linked(con, subject_id, source_id)
                 con.execute(
                     """
                     UPDATE resources
@@ -329,8 +369,16 @@ def update_resource(
                         subject_id,
                     ),
                 )
+                if source_changed:
+                    inherit_resource_provenance_tx(
+                        con,
+                        resource_id,
+                        subject_id,
+                        source_row,
+                        now_iso=now_iso,
+                    )
                 updated = _fetch_resource(con, subject_id, resource_id)
-                return _row_to_resource(updated)
+                return _resource_response(con, updated)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -382,9 +430,9 @@ async def read_resource(
                 f"Source '{resource['source_id']}' not found.",
                 field="source_id",
             )
-        meta = load_json(source["data_json"], {})
-        local_path = meta.get("local_path") if isinstance(meta, dict) else None
-        source_url = source["url"]
+        location = source_location_from_row(source)
+        source_url = location["url"]
+        local_path = location["local_path"]
 
     excerpt = ""
     try:
@@ -427,22 +475,42 @@ async def read_resource(
         )
 
     now_iso = utc_now_iso()
-    checksum = hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
     with closing(connect_db(db_path)) as con:
         with con:
             ensure_subject_exists(con, subject_id)
-            _fetch_resource(con, subject_id, resource_id)
-            con.execute(
-                """
-                UPDATE resources
-                SET read_excerpt = ?, read_excerpt_fetched_at = ?, read_excerpt_checksum = ?,
-                    updated_at = ?
-                WHERE id = ? AND subject_id = ?
-                """,
-                (excerpt, now_iso, checksum, now_iso, resource_id, subject_id),
+            resource_now = _fetch_resource(con, subject_id, resource_id)
+            source_now = con.execute(
+                "SELECT * FROM sources WHERE id = ?", (resource_now["source_id"],)
+            ).fetchone()
+            if source_now is None:
+                raise ApiProblem(
+                    404,
+                    "SOURCE_NOT_FOUND",
+                    f"Source '{resource_now['source_id']}' not found.",
+                    field="source_id",
+                )
+            current_location = source_location_from_row(source_now)
+            if current_location != location:
+                raise ApiProblem(
+                    409,
+                    "SOURCE_LOCATION_CHANGED",
+                    (
+                        f"Source '{resource_now['source_id']}' location changed while "
+                        "reading; retry the read."
+                    ),
+                    field="source_id",
+                )
+            store_verified_read_tx(
+                con,
+                resource_id,
+                str(resource_now["source_id"]),
+                location=current_location,
+                excerpt=excerpt,
+                fetched_at=now_iso,
+                now_iso=now_iso,
             )
             updated = _fetch_resource(con, subject_id, resource_id)
-            return _row_to_resource(updated)
+            return _resource_response(con, updated)
 
 
 @gaps_router.get("", response_model=list[ResourceGapResponse])

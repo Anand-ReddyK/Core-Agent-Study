@@ -20,6 +20,7 @@ from app.db import connect_db, load_json
 from app.domain.knowledge_packs import (
     commit_research_batch,
     list_subject_source_ids,
+    list_subject_wisdom_source_ids,
     validate_pack_draft,
 )
 from app.domain.mission import mission_prompt_block
@@ -394,6 +395,7 @@ def _validate_batch_drafts(
         return ["At least one Knowledge Pack draft is required before approval."]
     with closing(connect_db(db_path)) as con:
         registered_ids = list_subject_source_ids(con, subject_id)
+        wisdom_ids = list_subject_wisdom_source_ids(con, subject_id)
     candidate_ids = {
         str(s.get("id")).strip()
         for s in sources
@@ -412,6 +414,7 @@ def _validate_batch_drafts(
                 pack,
                 valid_source_ids=valid_source_ids,
                 read_source_ids=read_source_ids,
+                wisdom_source_ids=wisdom_ids,
             )
         )
     return errors

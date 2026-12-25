@@ -20,6 +20,7 @@ import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.mission import normalize_goal
+from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
@@ -2185,6 +2186,13 @@ def apply_subject_edit(
                     )
                 _validate_edit_grounding(base_doc, work_doc, research)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
+                persist_builder_read_provenance_tx(
+                    con,
+                    subject_id,
+                    read_sources=research.get("read_sources") or [],
+                    fetched_at=research.get("fetched_at"),
+                    now_iso=ts,
+                )
                 applied = con.execute(
                     """
                     UPDATE subject_drafts

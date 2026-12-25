@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from app.domain.resource_reads import persist_builder_read_provenance_for_subject
 from app.features.subject_authoring.drafts import scope_signature
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
@@ -698,6 +699,11 @@ def build_onboarding_graph(
 
         try:
             created_id = import_subject_atomic(db_path, import_req)
+            persist_builder_read_provenance_for_subject(
+                db_path,
+                created_id,
+                read_sources=read_sources,
+            )
         except SubjectImportError as exc:
             await emit_stage(
                 "review_draft",
