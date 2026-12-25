@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -632,4 +632,59 @@ CREATE INDEX IF NOT EXISTS idx_session_events_artifact ON session_events (artifa
 
 SCHEMA_V7_SQL = """
 ALTER TABLE subject_draft_proposals ADD COLUMN reviewed_source_ids_json TEXT;
+"""
+
+SCHEMA_V8_SQL = """
+CREATE TABLE IF NOT EXISTS builder_runs (
+    id TEXT PRIMARY KEY,
+    record_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('create', 'edit')),
+    subject_id TEXT,
+    action TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms INTEGER,
+    provider_id TEXT,
+    model_id TEXT,
+    debug_captured INTEGER NOT NULL DEFAULT 0 CHECK (debug_captured IN (0, 1)),
+    event_count INTEGER NOT NULL DEFAULT 0,
+    aborted INTEGER NOT NULL DEFAULT 0 CHECK (aborted IN (0, 1)),
+    interrupted INTEGER NOT NULL DEFAULT 0 CHECK (interrupted IN (0, 1)),
+    error_code TEXT,
+    error_message TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_builder_runs_record ON builder_runs (record_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_builder_runs_mode_record ON builder_runs (mode, record_id);
+
+CREATE TABLE IF NOT EXISTS builder_run_events (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES builder_runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    parent_id TEXT,
+    status TEXT NOT NULL DEFAULT 'ok',
+    duration_ms INTEGER,
+    payload_captured INTEGER NOT NULL DEFAULT 1 CHECK (payload_captured IN (0, 1)),
+    input_json TEXT,
+    action_json TEXT,
+    output_json TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    truncation_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (run_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_builder_run_events_run ON builder_run_events (run_id, seq);
+
+ALTER TABLE model_usage ADD COLUMN builder_run_id TEXT;
+ALTER TABLE model_usage ADD COLUMN builder_record_id TEXT;
+ALTER TABLE model_usage ADD COLUMN builder_mode TEXT;
+ALTER TABLE model_usage ADD COLUMN builder_attempt INTEGER;
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_builder_run ON model_usage (builder_run_id, id);
+CREATE INDEX IF NOT EXISTS idx_model_usage_builder_record ON model_usage (builder_record_id, builder_attempt, id);
 """

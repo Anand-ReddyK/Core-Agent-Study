@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+import json
 from pathlib import Path
 from typing import Any
 import uuid
@@ -18,7 +20,9 @@ from app.features.subject_authoring.builder import (
     builder_research_priority_ids,
     research_builder_sources,
 )
+from app.features.live_study.diagnostics import get_diagnostics_settings
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
+from app.features.subject_authoring.run_trace import BuilderRunTrace
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
@@ -186,6 +190,32 @@ async def _stream_draft_turn(
     action: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
+    state = load_draft_state(db_path, draft_id)
+    is_edit = bool(
+        state
+        and (
+            state.get("mode") == "edit"
+            or state.get("status") in {"editing", "applied"}
+        )
+    )
+    mode = "edit" if is_edit else "create"
+    subject_id = state.get("subject_id") if state else None
+    effective_action = action or body.action or ("message" if body.message_text else None)
+    debug_captured = bool(get_diagnostics_settings(db_path).get("debug_mode"))
+    builder_trace = await BuilderRunTrace.start(
+        db_path,
+        record_id=draft_id,
+        mode=mode,
+        subject_id=subject_id,
+        action=effective_action,
+        message=body.message_text,
+        provider_id=provider_id,
+        model_id=model_id,
+        secrets=secrets,
+        debug_captured=debug_captured,
+        use_web_search=body.use_web_search,
+        local_paths=body.local_paths,
+    )
     # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
     # keeps them out of the study-session checkpoint threads entirely.
     graph = build_builder_turn_graph(
@@ -194,6 +224,7 @@ async def _stream_draft_turn(
         model_resolver=make_model_resolver(request, db_path),
         http_transport=getattr(request.app.state, "http_transport", None),
         allowed_roots=get_allowed_doc_roots(request) or None,
+        builder_trace=builder_trace,
     )
     turn_thread_id = f"builder-turn-{draft_id}-{uuid.uuid4().hex[:12]}"
     config = {"configurable": {"thread_id": turn_thread_id}}
@@ -267,22 +298,86 @@ async def _stream_draft_turn(
             "created_subject_id": state.get("created_subject_id"),
         }
 
-    async for frame in stream_graph_events(
-        graph,
-        graph_input,
-        config,
-        db_path=None,
-        session_id=None,
-        thread_id=draft_id,
-        provider_id=provider_id,
-        model_id=model_id,
-        secrets=secrets,
-        model_text_stream=False,
-        pre_final_frames_builder=_pre_final_frames,
-        final_payload_builder=_final_payload_builder,
-        done_extra_builder=_done_extra,
-    ):
+    async def _stream_frames() -> AsyncIterator[str]:
+        completed = False
+        failed = False
+        aborted = False
+        interrupted = False
+        try:
+            async for frame in stream_graph_events(
+                graph,
+                graph_input,
+                config,
+                db_path=None,
+                session_id=None,
+                thread_id=draft_id,
+                provider_id=provider_id,
+                model_id=model_id,
+                secrets=secrets,
+                model_text_stream=False,
+                pre_final_frames_builder=_pre_final_frames,
+                final_payload_builder=_final_payload_builder,
+                done_extra_builder=_done_extra,
+                builder_trace=builder_trace,
+            ):
+                event_name, payload = _parse_sse_frame(frame)
+                if event_name == "error" and payload is not None:
+                    failed = True
+                    await builder_trace.mark_error(
+                        code=str(payload.get("code") or "STREAM_ERROR"),
+                        message=str(payload.get("message") or ""),
+                        detail=payload.get("detail"),
+                    )
+                elif event_name == "done" and payload is not None:
+                    interrupted = bool(payload.get("interrupted"))
+                    if payload.get("aborted") and not failed:
+                        aborted = True
+                yield frame
+            completed = True
+        except asyncio.CancelledError:
+            aborted = True
+            raise
+        except Exception as exc:
+            failed = True
+            await builder_trace.mark_error(
+                code="STREAM_ERROR",
+                message=str(exc) or exc.__class__.__name__,
+            )
+            raise
+        finally:
+            if not completed and not failed and not aborted:
+                aborted = True
+            try:
+                await asyncio.shield(
+                    builder_trace.finish_run(
+                        aborted=aborted,
+                        interrupted=interrupted,
+                    )
+                )
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+    async for frame in _stream_frames():
         yield frame
+
+
+def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
+    event_name = ""
+    data_lines: list[str] = []
+    for line in frame.splitlines():
+        if line.startswith("event:"):
+            event_name = line[len("event:") :].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[len("data:") :].strip())
+    if not event_name or not data_lines:
+        return event_name, None
+    try:
+        parsed = json.loads("\n".join(data_lines))
+    except json.JSONDecodeError:
+        return event_name, None
+    return event_name, parsed if isinstance(parsed, dict) else None
 
 
 def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRouter:

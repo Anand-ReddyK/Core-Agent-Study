@@ -546,6 +546,7 @@ async def stream_graph_events(
     model_text_stream: bool = True,
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     turn_metadata: dict[str, Any] | None = None,
+    builder_trace: Any | None = None,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
 
@@ -684,6 +685,46 @@ async def stream_graph_events(
             kind = event.get("event")
             run_id = str(event.get("run_id") or "")
             data = event.get("data") or {}
+
+            if builder_trace is not None and kind in {
+                "on_chain_start",
+                "on_chain_end",
+                "on_chain_error",
+            }:
+                metadata = event.get("metadata") or {}
+                node_name = metadata.get("langgraph_node")
+                if (
+                    isinstance(node_name, str)
+                    and node_name
+                    and str(event.get("name") or "") == node_name
+                    and metadata.get("langgraph_checkpoint_ns")
+                ):
+                    try:
+                        if kind == "on_chain_start":
+                            await builder_trace.begin_graph_node(
+                                run_id,
+                                node_name,
+                                data.get("input"),
+                            )
+                        elif kind == "on_chain_end":
+                            await builder_trace.end_graph_node(
+                                run_id,
+                                status="ok",
+                                output_data=data.get("output"),
+                            )
+                        else:
+                            await builder_trace.end_graph_node(
+                                run_id,
+                                status="error",
+                                error=str(data.get("error") or "Graph node failed"),
+                            )
+                    except Exception:
+                        logger.warning(
+                            "Builder trace graph-node capture failed for %s",
+                            node_name,
+                            exc_info=True,
+                        )
+                    continue
 
             if kind == "on_chat_model_stream":
                 if not model_text_stream:
