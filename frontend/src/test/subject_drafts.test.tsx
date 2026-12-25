@@ -19,6 +19,7 @@ import {
   createChunkedSseResponse,
   sseEvent,
 } from './mockRuntimeApi'
+import { mirrorSourcePatch, validateSourceDraft } from './sourcePatchMirror'
 
 function SubjectCreatorModal(props: ComponentProps<typeof BaseSubjectCreatorModal>) {
   const [hash, setHash] = useState(() => window.location.hash)
@@ -471,10 +472,14 @@ function createDraftServer(
           409,
         )
       }
-      state.draft = body.draft
-      state.subject = body.draft.subject
-      state.topics = body.draft.topics
-      state.sources = body.draft.sources
+      const invalidSources = validateSourceDraft(body?.draft ?? {})
+      if (invalidSources) return json(invalidSources, 400)
+      const nextDraft = JSON.parse(JSON.stringify(body.draft))
+      mirrorSourcePatch(server.state.draft, nextDraft, state, state.proposals)
+      state.draft = nextDraft
+      state.subject = nextDraft.subject
+      state.topics = nextDraft.topics
+      state.sources = nextDraft.sources
       state.revision += 1
       // Mirror backend overlap behavior: pending proposals become stale when edited.
       const goalChanged =

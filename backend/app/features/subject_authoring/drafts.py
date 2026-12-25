@@ -663,6 +663,431 @@ def _keys_overlap(a: set[str], b: set[str]) -> bool:
     return False
 
 
+def _source_entries(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        dict(src)
+        for src in doc.get("sources") or []
+        if isinstance(src, Mapping)
+    ]
+
+
+def _source_patch_validation_errors(
+    con: sqlite3.Connection,
+    old_doc: Mapping[str, Any],
+    new_doc: Mapping[str, Any],
+    *,
+    raw_sources: Any,
+    subject_id: str | None,
+) -> list[dict[str, str]]:
+    """Validate explicit source IDs and source-ID ownership before mutation."""
+    errors: list[dict[str, str]] = []
+    old_sources = _source_entries(old_doc)
+    if isinstance(raw_sources, list):
+        for index, raw in enumerate(raw_sources):
+            if not isinstance(raw, Mapping):
+                continue
+            old_id = ""
+            if index < len(old_sources):
+                old_id = str(old_sources[index].get("id") or "").strip()
+            has_id = "id" in raw and raw.get("id") is not None
+            raw_id = raw.get("id") if has_id else None
+            invalid = (
+                not isinstance(raw_id, str) or not raw_id.strip()
+                if has_id
+                else True
+            )
+            if not invalid:
+                continue
+            # Preserve older title-derived fallback documents where the stored
+            # source itself also lacked an explicit ID at this slot. Explicitly
+            # blanking or omitting an existing/new source ID is rejected.
+            if old_id or index >= len(old_sources):
+                code = "SOURCE_ID_REQUIRED"
+                errors.append(
+                    field_error(
+                        code,
+                        f"draft.sources[{index}].id"
+                        if has_id
+                        else f"draft.sources[{index}]",
+                        "Every source needs a nonempty string id.",
+                    )
+                )
+
+    new_sources = _source_entries(new_doc)
+    counts: dict[str, int] = {}
+    for index, src in enumerate(new_sources):
+        sid = str(src.get("id") or "").strip()
+        counts[sid] = counts.get(sid, 0) + 1
+        if not sid:
+            errors.append(
+                field_error(
+                    "SOURCE_ID_REQUIRED",
+                    "draft.sources",
+                    "Every source needs a nonempty id.",
+                )
+            )
+        elif len(sid) > 120:
+            errors.append(
+                field_error(
+                    "INVALID_SOURCE_ID",
+                    f"draft.sources[{index}].id",
+                    "Source IDs must be at most 120 characters.",
+                )
+            )
+    for sid, count in counts.items():
+        if sid and count > 1:
+            errors.append(
+                field_error(
+                    "DUPLICATE_SOURCE_ID",
+                    "draft.sources",
+                    f"Duplicate source ID '{sid}'.",
+                )
+            )
+    if con is not None:
+        for index, src in enumerate(new_sources):
+            sid = str(src.get("id") or "").strip()
+            if not sid:
+                continue
+            rows = con.execute(
+                """
+                SELECT ss.subject_id
+                FROM sources s
+                LEFT JOIN source_subjects ss ON ss.source_id = s.id
+                WHERE s.id = ?
+                """,
+                (sid,),
+            ).fetchall()
+            links = {
+                str(row["subject_id"])
+                for row in rows
+                if row["subject_id"] is not None
+            }
+            if subject_id is None:
+                if links:
+                    owner = sorted(links)[0]
+                    errors.append(
+                        field_error(
+                            "SOURCE_ID_CONFLICT",
+                            f"draft.sources[{index}].id",
+                            f"Source ID '{sid}' already belongs to subject '{owner}'.",
+                        )
+                    )
+            elif any(link != subject_id for link in links):
+                errors.append(
+                    field_error(
+                        "SOURCE_ID_CONFLICT",
+                        f"draft.sources[{index}].id",
+                        f"Source ID '{sid}' already belongs to another subject.",
+                    )
+                )
+    return errors
+
+
+def _source_patch_rename_map(
+    old_doc: Mapping[str, Any],
+    new_doc: Mapping[str, Any],
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Build an explicit, positional old->new source-ID rename map.
+
+    Only an ID that disappeared from its old source slot and a new ID that did
+    not exist anywhere in the previous source list are paired. Reorders, swaps,
+    removals, and additions are never guessed from title or URL, and ambiguous
+    duplicate legacy IDs are rejected instead of remapped.
+    """
+    old_ids = [
+        str(src.get("id") or "").strip() for src in _source_entries(old_doc)
+    ]
+    new_ids = [
+        str(src.get("id") or "").strip() for src in _source_entries(new_doc)
+    ]
+    old_set = {sid for sid in old_ids if sid}
+    new_set = {sid for sid in new_ids if sid}
+    mapping: dict[str, str] = {}
+    errors: list[dict[str, str]] = []
+    for index in range(min(len(old_ids), len(new_ids))):
+        old_id = old_ids[index]
+        new_id = new_ids[index]
+        if not old_id or not new_id or old_id == new_id:
+            continue
+        if old_id in new_set or new_id in old_set:
+            continue
+        if old_ids.count(old_id) > 1 or new_ids.count(new_id) > 1:
+            if old_ids.count(old_id) > 1:
+                errors.append(
+                    field_error(
+                        "INVALID_SOURCE_ID_MAPPING",
+                        f"draft.sources[{index}].id",
+                        f"Cannot safely rename ambiguous duplicate source ID '{old_id}'.",
+                    )
+                )
+            continue
+        mapping[old_id] = new_id
+    if len(set(mapping.values())) != len(mapping):
+        errors.append(
+            field_error(
+                "INVALID_SOURCE_ID_MAPPING",
+                "draft.sources",
+                "Source ID renames must map each old ID to a unique new ID.",
+            )
+        )
+        mapping = {}
+    return mapping, errors
+
+
+def _remap_source_ids_list(values: Any, mapping: Mapping[str, str]) -> Any:
+    if not isinstance(values, list) or not mapping:
+        return values
+    result: list[Any] = []
+    for item in values:
+        if isinstance(item, str) and item.strip() in mapping:
+            result.append(mapping[item.strip()])
+        else:
+            result.append(item)
+    return result
+
+
+def _remap_source_ids_value(value: Any, mapping: Mapping[str, str]) -> Any:
+    if not mapping:
+        return value
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "source_ids":
+                result[key] = _remap_source_ids_list(item, mapping)
+            elif key == "source_id" and isinstance(item, str):
+                result[key] = mapping.get(item.strip(), item)
+            else:
+                result[key] = _remap_source_ids_value(item, mapping)
+        return result
+    if isinstance(value, list):
+        return [_remap_source_ids_value(item, mapping) for item in value]
+    return value
+
+
+def _remap_snapshot_value(value: Any, mapping: Mapping[str, str]) -> Any:
+    if not mapping:
+        return value
+    if isinstance(value, Mapping):
+        result: dict[Any, Any] = {}
+        for key, item in value.items():
+            new_key = key
+            remapped_item = item
+            if isinstance(key, str) and key.startswith("sources."):
+                old_id = key.split(".", 1)[1].strip()
+                if old_id in mapping:
+                    new_key = f"sources.{mapping[old_id]}"
+                    if isinstance(item, Mapping) and item.get("id") == old_id:
+                        remapped_item = {**item, "id": mapping[old_id]}
+            if key == "sources":
+                remapped_item = _remap_source_object_refs(item, mapping)
+            elif key == "source_ids":
+                remapped_item = _remap_source_ids_list(item, mapping)
+            elif key == "source_id" and isinstance(item, str):
+                remapped_item = mapping.get(item.strip(), item)
+            result[new_key] = _remap_snapshot_value(remapped_item, mapping)
+        return result
+    if isinstance(value, list):
+        return [_remap_snapshot_value(item, mapping) for item in value]
+    return value
+
+
+def _remap_proposal_value(
+    value: Any,
+    mapping: Mapping[str, str],
+    *,
+    section: str,
+) -> Any:
+    remapped = json.loads(json.dumps(value))
+    if section == "sources":
+        items = remapped if isinstance(remapped, list) else [remapped]
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip() in mapping
+            ):
+                item["id"] = mapping[item["id"].strip()]
+    return _remap_source_ids_value(remapped, mapping)
+
+
+def _remap_source_object_refs(
+    items: Any,
+    mapping: Mapping[str, str],
+) -> Any:
+    if not isinstance(items, list) or not mapping:
+        return items
+    result: list[Any] = []
+    for raw in items:
+        if not isinstance(raw, Mapping):
+            result.append(raw)
+            continue
+        entry = dict(raw)
+        for key in ("source_id", "id"):
+            if isinstance(entry.get(key), str) and entry[key].strip() in mapping:
+                entry[key] = mapping[entry[key].strip()]
+        result.append(entry)
+    return result
+
+
+def _remap_research_source_refs(
+    research: Mapping[str, Any],
+    mapping: Mapping[str, str],
+) -> dict[str, Any]:
+    updated = json.loads(json.dumps(dict(research)))
+    if not mapping:
+        return updated
+    for key in ("read_sources", "search_sources"):
+        if isinstance(updated.get(key), list):
+            updated[key] = _remap_source_object_refs(updated[key], mapping)
+    return updated
+
+
+def _remap_doc_source_references(
+    doc: dict[str, Any],
+    mapping: Mapping[str, str],
+) -> None:
+    if not mapping:
+        return
+    for topic in doc.get("topics") or []:
+        if not isinstance(topic, Mapping):
+            continue
+        for sub in topic.get("subtopics") or []:
+            if isinstance(sub, Mapping) and isinstance(sub.get("source_ids"), list):
+                sub["source_ids"] = _remap_source_ids_list(
+                    sub.get("source_ids"), mapping
+                )
+
+
+def _remap_old_doc_for_semantic_diff(
+    old_doc: Mapping[str, Any],
+    mapping: Mapping[str, str],
+) -> dict[str, Any]:
+    if not mapping:
+        return json.loads(json.dumps(dict(old_doc)))
+    remapped = json.loads(json.dumps(dict(old_doc)))
+    for src in remapped.get("sources") or []:
+        if not isinstance(src, Mapping):
+            continue
+        sid = str(src.get("id") or "").strip()
+        if sid in mapping:
+            src["id"] = mapping[sid]
+    _remap_doc_source_references(remapped, mapping)
+    return remapped
+
+
+def _copy_renamed_source_meta(
+    old_doc: Mapping[str, Any],
+    new_doc: dict[str, Any],
+    mapping: Mapping[str, str],
+) -> None:
+    if not mapping:
+        return
+    old_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in old_doc.get("sources") or []
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    }
+    for src in new_doc.get("sources") or []:
+        if not isinstance(src, dict):
+            continue
+        new_id = str(src.get("id") or "").strip()
+        old_id = next((old for old, new in mapping.items() if new == new_id), None)
+        old_src = old_by_id.get(old_id or "")
+        if old_src is None or not locations_are_compatible(old_src, src):
+            continue
+        for key in _SOURCE_META_KEYS:
+            if key in old_src and key not in src:
+                src[key] = old_src[key]
+
+
+def _remap_active_proposal_source_refs(
+    con: sqlite3.Connection,
+    draft_id: str,
+    mapping: Mapping[str, str],
+) -> None:
+    """Keep active pending/accepted suggestions pointing at renamed sources."""
+    if not mapping:
+        return
+    rows = con.execute(
+        """
+        SELECT * FROM subject_draft_proposals
+        WHERE draft_id = ? AND status IN ('pending', 'accepted')
+        """,
+        (draft_id,),
+    ).fetchall()
+    for row in rows:
+        keys = set(row.keys())
+        section = str(row["section"] or "").strip().lower()
+        updates: dict[str, Any] = {}
+        for column in ("value_json", "user_value_json", "accepted_value_json"):
+            if column not in keys or not row[column]:
+                continue
+            raw_value = load_json(row[column], None)
+            if raw_value is None:
+                continue
+            remapped_value = _remap_proposal_value(
+                raw_value, mapping, section=section
+            )
+            if _canonical_json(remapped_value) != _canonical_json(raw_value):
+                updates[column] = dump_json(remapped_value)
+        if "base_value_json" in keys and row["base_value_json"]:
+            raw_base = load_json(row["base_value_json"], None)
+            if isinstance(raw_base, Mapping):
+                remapped_base = _remap_snapshot_value(raw_base, mapping)
+                if _canonical_json(remapped_base) != _canonical_json(raw_base):
+                    updates["base_value_json"] = dump_json(remapped_base)
+        for column in ("source_ids_json", "reviewed_source_ids_json"):
+            if column not in keys or not row[column]:
+                continue
+            raw_ids = load_json(row[column], None)
+            if not isinstance(raw_ids, list):
+                continue
+            remapped_ids = _remap_source_ids_list(raw_ids, mapping)
+            if remapped_ids != raw_ids:
+                updates[column] = dump_json(remapped_ids)
+        field_key = str(row["field_key"] or "")
+        if section == "sources" and field_key.startswith("sources."):
+            old_id = field_key.split(".", 1)[1].strip()
+            if old_id in mapping:
+                updates["field_key"] = f"sources.{mapping[old_id]}"
+        if updates:
+            assignments = ", ".join(f"{column} = ?" for column in updates)
+            values = [updates[column] for column in updates]
+            con.execute(
+                f"UPDATE subject_draft_proposals SET {assignments} WHERE id = ?",
+                (*values, row["id"]),
+            )
+
+
+def _sync_edit_source_reads(
+    sources: Sequence[Mapping[str, Any]],
+    read_sources: Sequence[Mapping[str, Any]] | None,
+    *,
+    previous_sources: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    if read_sources:
+        return _sync_draft_source_reads(sources, read_sources)
+    previous_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in previous_sources or []
+        if isinstance(src, Mapping) and str(src.get("id") or "").strip()
+    }
+    result: list[dict[str, Any]] = []
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        entry = dict(src)
+        sid = str(src.get("id") or "").strip()
+        previous = previous_by_id.get(sid)
+        entry["read"] = bool(
+            previous is not None
+            and locations_are_compatible(previous, src)
+            and previous.get("read")
+        )
+        result.append(entry)
+    return result
+
+
 def _snapshot_for_keys(doc: dict[str, Any], keys: set[str]) -> dict[str, Any]:
     subject = doc.get("subject") or {}
     snapshot: dict[str, Any] = {}
@@ -1604,6 +2029,7 @@ def apply_draft_patch(
                 )
             old_doc = _load_draft_document(row)
             new_doc = json.loads(json.dumps(old_doc))
+            raw_source_items: list[Any] | None = None
             if draft is not None:
                 draft_topics_raw = draft.get("topics")
                 if draft_topics_raw is not None:
@@ -1616,6 +2042,8 @@ def apply_draft_patch(
                     )
                 else:
                     incoming_topics = []
+                if isinstance(draft.get("sources"), list):
+                    raw_source_items = list(draft.get("sources") or [])
                 new_doc = normalize_draft_document(
                     draft.get("subject") if isinstance(draft.get("subject"), Mapping) else {},
                     incoming_topics,
@@ -1623,6 +2051,8 @@ def apply_draft_patch(
                     previous_sources=old_doc.get("sources") or [],
                 )
             else:
+                if sources is not None:
+                    raw_source_items = list(sources)
                 if topics is not None:
                     _raise_patch_validation(
                         _patch_subtopic_shape_errors(topics, prefix="topics")
@@ -1669,6 +2099,11 @@ def apply_draft_patch(
                         normalized_sources,
                     )
                 if section_alias:
+                    if section_alias == "sources" and raw_source_items is None:
+                        if isinstance(value, list):
+                            raw_source_items = list(value)
+                        elif isinstance(value, Mapping):
+                            raw_source_items = [value]
                     new_doc, _ = apply_section_value(
                         new_doc,
                         section_alias,
@@ -1676,25 +2111,55 @@ def apply_draft_patch(
                         topic_id=(value.get("topic_id") if isinstance(value, Mapping) else None),
                     )
                 new_doc = _canonicalize_doc(new_doc, previous_sources=old_doc.get("sources") or [])
+            subject_id = None
+            if is_edit_draft:
+                subject_id = (
+                    str(edit_meta.get("subject_id") or row["created_subject_id"] or "").strip()
+                    or None
+                )
+            source_errors = _source_patch_validation_errors(
+                con,
+                old_doc,
+                new_doc,
+                raw_sources=raw_source_items,
+                subject_id=subject_id,
+            )
+            rename_map, rename_errors = _source_patch_rename_map(old_doc, new_doc)
+            _raise_patch_validation(source_errors + rename_errors)
+            _copy_renamed_source_meta(old_doc, new_doc, rename_map)
+            _remap_doc_source_references(new_doc, rename_map)
+            semantic_old_doc = _remap_old_doc_for_semantic_diff(old_doc, rename_map)
             changed_keys = _diff_draft_keys(old_doc, new_doc)
+            semantic_changed_keys = _diff_draft_keys(semantic_old_doc, new_doc)
             if not changed_keys:
                 state = load_draft_state(db_path, draft_id)
                 assert state is not None
                 return state
             if is_edit_draft:
                 updated_research = _legacy_research_after_draft_change(
-                    old_research, changed_keys
+                    old_research, semantic_changed_keys
+                )
+                updated_research = _remap_research_source_refs(
+                    updated_research, rename_map
+                )
+                new_doc["sources"] = _sync_edit_source_reads(
+                    new_doc.get("sources") or [],
+                    updated_research.get("read_sources") or [],
+                    previous_sources=semantic_old_doc.get("sources") or [],
                 )
             else:
                 updated_research = _research_after_draft_change(
                     old_research, old_doc, new_doc
+                )
+                updated_research = _remap_research_source_refs(
+                    updated_research, rename_map
                 )
                 new_doc["sources"] = _sync_draft_source_reads(
                     new_doc.get("sources") or [],
                     updated_research.get("read_sources") or [],
                 )
                 removal_errors = _draft_citation_removal_errors(
-                    old_doc, new_doc, updated_research.get("read_sources") or []
+                    semantic_old_doc, new_doc, updated_research.get("read_sources") or []
                 )
                 if removal_errors:
                     message = (
@@ -1712,6 +2177,7 @@ def apply_draft_patch(
                         status_code=409,
                     )
             new_revision = current_revision + 1
+            _remap_active_proposal_source_refs(con, draft_id, rename_map)
             con.execute(
                 """
                 UPDATE subject_drafts
@@ -1723,7 +2189,7 @@ def apply_draft_patch(
             _mark_overlapping_pending(
                 con,
                 draft_id,
-                changed_keys,
+                semantic_changed_keys,
                 ts,
                 reason="Draft was edited while this proposal was pending; review the latest draft or regenerate.",
             )
@@ -1731,11 +2197,11 @@ def apply_draft_patch(
                 _mark_overlapping_accepted(
                     con,
                     draft_id,
-                    changed_keys,
+                    semantic_changed_keys,
                     ts,
                     reason="Draft was edited directly; accepted recommendation is superseded by the current draft.",
                 )
-            _mark_dependents_for_review(con, draft_id, changed_keys, ts)
+            _mark_dependents_for_review(con, draft_id, semantic_changed_keys, ts)
     state = load_draft_state(db_path, draft_id)
     assert state is not None
     return state

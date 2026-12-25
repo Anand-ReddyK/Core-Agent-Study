@@ -14,6 +14,7 @@ import type {
   SubjectEditState,
 } from '../api/runtimeTypes'
 import { createChunkedSseResponse, sseEvent } from './mockRuntimeApi'
+import { mirrorSourcePatch, validateSourceDraft } from './sourcePatchMirror'
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -566,10 +567,14 @@ function createEditServer(options: { initial?: SubjectEditState | null } = {}) {
           409,
         )
       }
-      next.draft = body.draft
-      next.subject = next.draft.subject
-      next.topics = next.draft.topics
-      next.sources = next.draft.sources
+      const invalidSources = validateSourceDraft(body?.draft ?? {})
+      if (invalidSources) return json(invalidSources, 400)
+      const nextDraft = JSON.parse(JSON.stringify(body.draft))
+      mirrorSourcePatch(server.state.draft, nextDraft, next, next.proposals)
+      next.draft = nextDraft
+      next.subject = nextDraft.subject
+      next.topics = nextDraft.topics
+      next.sources = nextDraft.sources
       next.diff = computeSimpleDiff(next.base_draft ?? baseDoc(), next.draft)
       next.has_changes = next.diff.has_changes
       next.can_apply = next.status === 'editing' && next.has_changes
@@ -2760,6 +2765,230 @@ describe('Full-page Edit AI Builder', () => {
     expect(sourcesCard).not.toHaveClass('is-editing')
     expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBeforeToggle)
     expect(sourcesCard).toHaveTextContent('Graph Notes Renamed')
+  })
+
+  it('renames grounded source IDs through PATCH, remaps curriculum and proposal references, and reloads read provenance', async () => {
+    const user = userEvent.setup()
+    const initial = makeEditState()
+    initial.search_sources = [
+      {
+        id: 'SRC-GRAPHS',
+        title: 'Graph Notes',
+        url: 'https://example.com/graphs',
+      },
+    ]
+    const proposal = makeProposal(
+      initial,
+      {
+        id: 'prop-source-ref',
+        section: 'topic',
+        value: {
+          id: 'algo.graphs',
+          title: 'Graphs',
+          description: 'Traversal and connectivity',
+          order_index: 0,
+          subtopics: [
+            {
+              id: 'algo.graphs.bfs',
+              title: 'BFS',
+              description: 'Breadth-first search',
+              outcomes: { o1: 'Traverse level by level' },
+              prerequisites: [],
+              source_ids: ['SRC-GRAPHS'],
+            },
+          ],
+        },
+        source_ids: ['SRC-GRAPHS'],
+        status: 'accepted',
+      },
+      1,
+    )
+    proposal.accepted_value = clone(proposal.value)
+    proposal.resolved_at = '2026-01-01T00:00:00Z'
+    initial.proposals = [proposal]
+    const server = createEditServer({ initial })
+    vi.stubGlobal('fetch', server.fetch)
+
+    const firstRender = render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    const idInput = within(sourcesCard).getByLabelText('Source 1 ID')
+    await user.clear(idInput)
+    await user.type(idInput, 'SRC-GRAPHS-RENAMED')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      expect(patch?.body.draft.sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+      expect(patch?.body.draft.sources[0]).not.toHaveProperty('read')
+    })
+    await waitFor(() => expect(sourcesCard).not.toHaveClass('is-editing'))
+    expect(sourcesCard).toHaveTextContent('Grounded in 1 read source')
+    expect(sourcesCard).toHaveTextContent('SRC-GRAPHS-RENAMED')
+    expect(sourcesCard).toHaveTextContent('Read')
+    expect(server.state?.draft.sources[0].read).toBe(true)
+    expect(server.state?.draft.sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+    for (const topic of server.state?.draft.topics ?? []) {
+      for (const subtopic of topic.subtopics ?? []) {
+        expect(subtopic.source_ids).toEqual(['SRC-GRAPHS-RENAMED'])
+      }
+    }
+    expect(server.state?.read_sources[0].source_id).toBe('SRC-GRAPHS-RENAMED')
+    expect(server.state?.search_sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+    expect(server.state?.proposals[0].source_ids).toEqual(['SRC-GRAPHS-RENAMED'])
+    expect(
+      (server.state?.proposals[0].value as any).subtopics[0].source_ids,
+    ).toEqual(['SRC-GRAPHS-RENAMED'])
+    expect(await screen.findByTestId('subject-draft-proposal-card')).toHaveTextContent(
+      'SRC-GRAPHS-RENAMED',
+    )
+    expect(
+      (server.state?.proposals[0].accepted_value as any).subtopics[0].source_ids,
+    ).toEqual(['SRC-GRAPHS-RENAMED'])
+
+    firstRender.unmount()
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const reloadedSidebar = await waitForDraftSidebar()
+    const reloadedCard = within(reloadedSidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(reloadedCard).getByRole('button', { name: 'Toggle grounded sources' }),
+    )
+    expect(reloadedCard).toHaveTextContent('Grounded in 1 read source')
+    expect(reloadedCard).toHaveTextContent('SRC-GRAPHS-RENAMED')
+    expect(reloadedCard).toHaveTextContent('Read')
+    expect(
+      server.requests.some(
+        (r) => r.method === 'GET' && r.path === '/api/subject-edits/edit-1',
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps failed source ID edits open with entered values and leaves server state unchanged', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    state.draft.sources.push({
+      id: 'SRC-EXTRA',
+      title: 'Extra Notes',
+      url: 'https://example.com/extra',
+    })
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    const idInput = within(sourcesCard).getByLabelText('Source 1 ID')
+    const before = clone(server.state)
+    const patchesBefore = server.requests.filter((r) => r.method === 'PATCH').length
+
+    await user.clear(idInput)
+    await user.type(idInput, 'SRC-EXTRA')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      expect(within(sourcesCard).getByTestId('draft-edit-error')).toHaveTextContent(
+        /Duplicate source ID 'SRC-EXTRA'/,
+      )
+    })
+    expect(sourcesCard).toHaveClass('is-editing')
+    expect(within(sourcesCard).getByLabelText('Source 1 ID')).toHaveValue('SRC-EXTRA')
+    expect(server.state).toEqual(before)
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore + 1)
+
+    await user.clear(idInput)
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      expect(within(sourcesCard).getByTestId('draft-edit-error')).toHaveTextContent(
+        /nonempty string id/,
+      )
+    })
+    expect(sourcesCard).toHaveClass('is-editing')
+    expect(within(sourcesCard).getByLabelText('Source 1 ID')).toHaveValue('')
+    expect(server.state).toEqual(before)
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore + 2)
+
+    await user.click(within(sourcesCard).getByRole('button', { name: 'Cancel' }))
+    expect(sourcesCard).not.toHaveClass('is-editing')
+    expect(sourcesCard.querySelector('[data-field="source1-id"]')).toHaveTextContent('SRC-GRAPHS')
+    expect(within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' })).toBeInTheDocument()
+  })
+
+  it('does not claim read state when a read-only source row is edited to a new location', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    state.read_sources = [
+      ...(state.read_sources ?? []),
+      {
+        source_id: 'READONLY-SRC',
+        id: 'READONLY-SRC',
+        title: 'Read Only Notes',
+        url: 'https://example.com/readonly',
+        excerpt: 'Read-only provenance excerpt.',
+      },
+    ]
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    expect(sourcesCard).toHaveTextContent('Grounded in 2 read sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    expect(within(sourcesCard).getByLabelText('Source 2 ID')).toHaveValue('READONLY-SRC')
+    const urlInput = within(sourcesCard).getByLabelText('Source 2 URL')
+    await user.clear(urlInput)
+    await user.type(urlInput, 'https://example.com/new-location')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      const added = patch?.body.draft.sources.find(
+        (source: any) => source.id === 'READONLY-SRC',
+      )
+      expect(added).toBeDefined()
+      expect(added).not.toHaveProperty('read')
+      expect(added.url).toBe('https://example.com/new-location')
+    })
+    await waitFor(() => expect(sourcesCard).not.toHaveClass('is-editing'))
+    expect(
+      server.state?.draft.sources.find((source) => source.id === 'READONLY-SRC')?.read,
+    ).toBe(false)
+    expect(sourcesCard).toHaveTextContent('Grounded in 1 read source')
+    expect(sourcesCard).toHaveTextContent('Offered link')
+    expect(sourcesCard).not.toHaveTextContent('Grounded in 2 read sources')
   })
 
   it('maps pending topic/subtopic proposals into D1 with warning state, edits subtopic proposals through editProposal, and updates the strip title on save', async () => {

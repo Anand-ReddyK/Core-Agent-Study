@@ -1983,11 +1983,33 @@ function SourcesCard({
       const nextSources: CandidateSource[] = draftSources.map((source, index) => {
         const row = formRows.find((item) => item.sourceIndex === index)
         if (!row) return source
+        const id = row.id.trim()
+        const url = row.url.trim() || null
+        const identityChanged =
+          id !== row.initial.id || row.url.trim() !== row.initial.url
+        if (!identityChanged) {
+          return {
+            ...source,
+            title: row.title.trim(),
+            id,
+            url,
+          }
+        }
+        // Source read/provenance metadata belongs to the previous identity and
+        // location. Let the backend derive it from matched read evidence.
+        const {
+          read: _read,
+          provenance: _provenance,
+          local_path: _localPath,
+          snippet: _snippet,
+          kind: _kind,
+          ...rest
+        } = source
         return {
-          ...source,
+          ...rest,
+          id,
           title: row.title.trim(),
-          id: row.id.trim(),
-          url: row.url.trim() || null,
+          url,
         }
       })
       for (const row of formRows) {
@@ -2001,7 +2023,6 @@ function SourcesCard({
             id: row.id.trim(),
             title: row.title.trim(),
             url: row.url.trim() || null,
-            read: true,
           })
         }
       }
@@ -2201,6 +2222,26 @@ function SourcesCard({
   )
 }
 
+function sourceLocationsCompatible(
+  left: { url?: unknown; local_path?: unknown },
+  right: { url?: unknown; local_path?: unknown },
+): boolean {
+  for (const key of ['url', 'local_path'] as const) {
+    const leftValue = asText(left[key]).trim()
+    const rightValue = asText(right[key]).trim()
+    if (leftValue && rightValue && leftValue !== rightValue) return false
+  }
+  const leftUrl = asText(left.url).trim()
+  const rightUrl = asText(right.url).trim()
+  const leftPath = asText(left.local_path).trim()
+  const rightPath = asText(right.local_path).trim()
+  if (leftUrl && !rightUrl && rightPath) return false
+  if (rightUrl && !leftUrl && leftPath) return false
+  if (leftPath && !rightPath && rightUrl) return false
+  if (rightPath && !leftPath && leftUrl) return false
+  return true
+}
+
 function buildSourceRows(
   draft: SubjectDraftState,
   localDoc: SubjectDraftDocument,
@@ -2216,13 +2257,18 @@ function buildSourceRows(
   const draftSources = localDoc.sources ?? []
   draftSources.forEach((source, index) => {
     const id = asText(source.id)
-    const read = readByKey.get(id)
-    const isRead =
-      Boolean(source.read) ||
-      Boolean(read) ||
-      (draft.read_sources ?? []).some(
-        (entry) => asText(entry.source_id || entry.id) === id,
-      )
+    const url = asText(source.url).trim()
+    const matchedRead = id && readByKey.has(id)
+      ? sourceLocationsCompatible(source, readByKey.get(id)!) && readByKey.get(id)
+      : url
+        ? readSources.find(
+            (entry) =>
+              asText(entry.url).trim() === url &&
+              sourceLocationsCompatible(source, entry),
+          )
+        : undefined
+    const read = matchedRead || undefined
+    const isRead = Boolean(source.read) || Boolean(read)
     seen.add(id)
     rows.push({
       key: `draft-source-${index}-${id}`,
