@@ -4414,16 +4414,17 @@ def test_discard_active_subject_draft_is_atomic_idempotent_and_never_creates_or_
         assert refused_create.json()["error"]["code"] == "DRAFT_CANCELLED"
         assert client.get(f"/api/subject-drafts/{draft_id}").json()["status"] == "cancelled"
 
-        # The unrelated active draft still works and can be discarded via the alias route.
+        # The unrelated active draft still works and uses the single discard endpoint.
         kept = client.patch(
             f"/api/subject-drafts/{other_id}",
             json={"revision": other["revision"], "section": "subject", "value": {"title": "Still active"}},
         )
         assert kept.status_code == 200, kept.text
         assert kept.json()["draft"]["subject"]["title"] == "Still active"
-        alias = client.post(f"/api/subject-drafts/{other_id}/cancel")
-        assert alias.status_code == 200, alias.text
-        assert alias.json()["status"] == "cancelled"
+        assert client.post(f"/api/subject-drafts/{other_id}/cancel").status_code == 404
+        discarded_other = client.post(f"/api/subject-drafts/{other_id}/discard")
+        assert discarded_other.status_code == 200, discarded_other.text
+        assert discarded_other.json()["status"] == "cancelled"
 
 
 def test_discard_draft_failure_rolls_back_and_preserves_retryable_active_work(

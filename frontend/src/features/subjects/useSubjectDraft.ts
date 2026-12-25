@@ -19,7 +19,7 @@ import {
   streamSubjectDraftMessage,
   streamSubjectEditMessage,
 } from '../../api/sse'
-import { buildHash, type AppRoute } from '../../lib/router'
+import { parseHash, replaceRoute } from '../../lib/router'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 import { mergeBuilderDebugEvents } from './builderActionChain'
 
@@ -376,12 +376,8 @@ export interface UseSubjectDraftResult {
   resetDraft: () => void
 }
 
-function replaceHash(route: AppRoute): void {
-  if (typeof window === 'undefined') return
-  const next = buildHash(route)
-  if (window.location.hash !== next) {
-    window.history.replaceState(null, '', next)
-  }
+function draftRouteId(state: SubjectDraftState, isEdit: boolean): string {
+  return isEdit ? state.edit_id || state.draft_id : state.draft_id
 }
 
 export function useSubjectDraft({
@@ -482,7 +478,7 @@ export function useSubjectDraft({
       if (mountedRef.current) {
         setDraftState(state)
       }
-      if (options.persist !== false) {
+      if (options.persist !== false && mountedRef.current) {
         writeStorage(storageKey, state.draft_id)
       }
       if (!options.preserveLocal || !dirtyRef.current) {
@@ -536,6 +532,43 @@ export function useSubjectDraft({
     }
   }, [setBusy, storageKey])
 
+  const isCurrentRoute = useCallback(() => {
+    if (typeof window === 'undefined') return false
+    const current = parseHash(window.location.hash)
+    if (isEdit) {
+      return (
+        current.view === 'edit' &&
+        current.subjectId === subjectId &&
+        (current.editId ?? undefined) === (editId ?? undefined)
+      )
+    }
+    return (
+      current.view === 'builder' &&
+      (current.draftId ?? undefined) === (routeDraftId ?? undefined)
+    )
+  }, [editId, isEdit, routeDraftId, subjectId])
+
+  const updateRoute = useCallback(
+    (nextId: string) => {
+      if (!mountedRef.current || !isCurrentRoute()) return
+      if (isEdit) {
+        if (!subjectId) return
+        const current = parseHash(window.location.hash)
+        const pane =
+          current.view === 'edit' && current.subjectId === subjectId ? current.pane : undefined
+        replaceRoute({
+          view: 'edit',
+          subjectId,
+          editId: nextId,
+          ...(pane ? { pane } : {}),
+        })
+        return
+      }
+      replaceRoute({ view: 'builder', draftId: nextId })
+    },
+    [isCurrentRoute, isEdit, subjectId],
+  )
+
   const restore = useCallback(async () => {
     if (restoreAttemptedRef.current) return
     restoreAttemptedRef.current = true
@@ -552,15 +585,13 @@ export function useSubjectDraft({
           const created = isEdit
             ? await api.subjectEdits.create(subjectId!)
             : await api.subjectDrafts.create({})
+          if (!mountedRef.current) return
           pendingFreshRestartRef.current = false
-          if (mountedRef.current) syncFromServer(created)
-          replaceHash(
-            isEdit
-              ? { view: 'edit', subjectId: subjectId!, editId: created.draft_id }
-              : { view: 'builder', draftId: created.draft_id },
-          )
+          syncFromServer(created)
+          updateRoute(draftRouteId(created, isEdit))
           return
         } catch (err) {
+          if (!mountedRef.current) return
           restoreAttemptedRef.current = false
           captureError(err)
           return
@@ -574,25 +605,26 @@ export function useSubjectDraft({
         if (editId) {
           try {
             const state = await api.subjectEdits.get(editId)
+            if (!mountedRef.current) return
             if (state.status === 'editing') {
-              if (mountedRef.current) syncFromServer(state)
+              syncFromServer(state)
+              updateRoute(draftRouteId(state, true))
             } else {
               if (stored === state.draft_id) writeStorage(storageKey, null)
-              if (mountedRef.current) syncFromServer(state, { persist: false })
+              syncFromServer(state, { persist: false })
             }
             return
           } catch (err) {
+            if (!mountedRef.current) return
             if (err instanceof ApiError && err.status === 404) {
               restoreAttemptedRef.current = false
-              if (mountedRef.current) {
-                setError(
-                  'This Subject edit could not be found. It may have been discarded or removed.',
-                )
-                setErrorCode(err.code ?? null)
-                setErrorField(null)
-                setValidationErrors([])
-                setErrorAt(new Date().toISOString())
-              }
+              setError(
+                'This Subject edit could not be found. It may have been discarded or removed.',
+              )
+              setErrorCode(err.code ?? null)
+              setErrorField(null)
+              setValidationErrors([])
+              setErrorAt(new Date().toISOString())
               return
             }
             throw err
@@ -601,65 +633,85 @@ export function useSubjectDraft({
         if (stored) {
           try {
             const state = await api.subjectEdits.get(stored)
+            if (!mountedRef.current) return
             if (state.status === 'editing') {
-              if (mountedRef.current) syncFromServer(state)
+              syncFromServer(state)
+              updateRoute(draftRouteId(state, true))
               return
             }
             writeStorage(storageKey, null)
           } catch (err) {
+            if (!mountedRef.current) return
             if (!(err instanceof ApiError) || err.status !== 404) throw err
             writeStorage(storageKey, null)
           }
         }
         try {
           const list = await api.subjectEdits.list(subjectId, 'editing')
+          if (!mountedRef.current) return
           if (Array.isArray(list) && list.length > 0) {
-            if (mountedRef.current) syncFromServer(list[0])
+            syncFromServer(list[0])
+            updateRoute(draftRouteId(list[0], true))
             return
           }
         } catch (err) {
+          if (!mountedRef.current) return
           if (!(err instanceof ApiError) || err.status !== 404) throw err
         }
         const created = await api.subjectEdits.create(subjectId)
-        if (mountedRef.current) syncFromServer(created)
+        if (!mountedRef.current) return
+        syncFromServer(created)
+        updateRoute(draftRouteId(created, true))
         return
       }
       const targetDraftId = routeDraftId || stored
+      let skipLegacyList = false
       if (targetDraftId) {
         try {
           const state = await api.subjectDrafts.get(targetDraftId)
+          if (!mountedRef.current) return
           if (state.status === 'draft') {
-            if (mountedRef.current) syncFromServer(state)
+            syncFromServer(state)
             return
           }
-          if (stored === targetDraftId) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+          if (routeDraftId || stored === targetDraftId) {
+            writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+          }
+          // An explicit draft that resolved to a terminal/cancelled state must
+          // not fall through to an unrelated legacy active draft.
+          skipLegacyList = true
         } catch (err) {
+          if (!mountedRef.current) return
           if (!(err instanceof ApiError) || err.status !== 404) throw err
           if (stored === targetDraftId) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
           if (routeDraftId) {
             restoreAttemptedRef.current = false
-            if (mountedRef.current) {
-              setError('This Subject Draft could not be found. It may have been created or removed.')
-            }
+            setError('This Subject Draft could not be found. It may have been created or removed.')
             return
           }
         }
       }
-      try {
-        const list = await api.subjectDrafts.list('draft')
-        if (Array.isArray(list) && list.length > 0) {
-          if (mountedRef.current) syncFromServer(list[0])
-          return
+      if (!skipLegacyList) {
+        try {
+          const list = await api.subjectDrafts.list('draft')
+          if (!mountedRef.current) return
+          if (Array.isArray(list) && list.length > 0) {
+            syncFromServer(list[0])
+            return
+          }
+        } catch (err) {
+          if (!mountedRef.current) return
+          if (!(err instanceof ApiError) || err.status !== 404) throw err
         }
-      } catch (err) {
-        if (!(err instanceof ApiError) || err.status !== 404) throw err
       }
       if (restoreCreatesFresh) {
         const created = await api.subjectDrafts.create({})
-        if (mountedRef.current) syncFromServer(created)
-        replaceHash({ view: 'builder', draftId: created.draft_id })
+        if (!mountedRef.current) return
+        syncFromServer(created)
+        updateRoute(created.draft_id)
       }
     } catch (err) {
+      if (!mountedRef.current) return
       restoreAttemptedRef.current = false
       captureError(err)
     } finally {
@@ -675,6 +727,7 @@ export function useSubjectDraft({
     storageKey,
     subjectId,
     syncFromServer,
+    updateRoute,
   ])
   useEffect(() => {
     if (!enabled) {
@@ -1675,13 +1728,16 @@ export function useSubjectDraft({
       }
     } catch (err) {
       const message = captureError(err)
-      setBusy(previousBusy)
+      if (mountedRef.current) setBusy(previousBusy)
       return {
         ok: false,
         discarded: false,
         error: message,
         code: err instanceof ApiError ? err.code ?? null : null,
       }
+    }
+    if (!mountedRef.current) {
+      return { ok: false, discarded: true }
     }
 
     // The old attempt is terminally discarded. Stop old async work and clear
@@ -1699,31 +1755,29 @@ export function useSubjectDraft({
     proposalEditsRef.current = {}
     resetDraft()
     setBusy(true)
-    if (mountedRef.current) setLoading(true)
-    if (isEdit && subjectId) {
-      replaceHash({ view: 'edit', subjectId })
-    }
+    setLoading(true)
     const freshGeneration = generationRef.current
     try {
       const fresh = isEdit
         ? await api.subjectEdits.create(subjectId!)
         : await api.subjectDrafts.create({})
+      if (!mountedRef.current) {
+        return { ok: false, discarded: true }
+      }
       if (generationRef.current !== freshGeneration) {
         return { ok: false, discarded: true, error: 'Cancellation was superseded.' }
       }
       pendingFreshRestartRef.current = false
       restoreAttemptedRef.current = true
-      if (mountedRef.current) syncFromServer(fresh)
-      else syncFromServer(fresh, { persist: true })
-      replaceHash(
-        isEdit
-          ? { view: 'edit', subjectId: subjectId!, editId: fresh.draft_id }
-          : { view: 'builder', draftId: fresh.draft_id },
-      )
+      syncFromServer(fresh)
       setBusy(false)
-      if (mountedRef.current) setLoading(false)
+      setLoading(false)
+      updateRoute(draftRouteId(fresh, isEdit))
       return { ok: true, discarded: true }
     } catch (err) {
+      if (!mountedRef.current) {
+        return { ok: false, discarded: true }
+      }
       if (generationRef.current !== freshGeneration) {
         return { ok: false, discarded: true }
       }
@@ -1731,7 +1785,7 @@ export function useSubjectDraft({
       pendingFreshRestartRef.current = true
       restoreAttemptedRef.current = false
       setBusy(false)
-      if (mountedRef.current) setLoading(false)
+      setLoading(false)
       return {
         ok: false,
         discarded: true,
@@ -1747,6 +1801,7 @@ export function useSubjectDraft({
     setBusy,
     subjectId,
     syncFromServer,
+    updateRoute,
   ])
 
   const flushAll = useCallback(async (): Promise<SubjectDraftState | null> => {

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
@@ -447,7 +447,7 @@ function createDraftCancelServer(options: {
       if (!found) return json({ detail: 'Not found' }, 404)
       return json(found)
     }
-    const draftDiscard = parsed.pathname.match(/^\/api\/subject-drafts\/([^/]+)\/(discard|cancel)$/)
+    const draftDiscard = parsed.pathname.match(/^\/api\/subject-drafts\/([^/]+)\/discard$/)
     if (draftDiscard && method === 'POST') {
       if (server.discardFailure) {
         return json(
@@ -697,8 +697,8 @@ describe('Builder cancel and fresh-session lifecycle', () => {
       server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-drafts/draft-1/discard'),
     ).toBe(true)
     expect(
-      server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
-    ).toBe(true)
+      server.requests.filter((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
+    ).toHaveLength(1)
     expect(
       server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/create')),
     ).toBe(false)
@@ -776,38 +776,187 @@ describe('Builder cancel and fresh-session lifecycle', () => {
     expect(screen.queryByText('Old Rust error chat reply.')).not.toBeInTheDocument()
   })
 
-  it('recovers stale cancelled draft routes into a fresh blank draft and keeps restoring legacy active drafts', async () => {
+  it('recovers an explicit cancelled draft route into a fresh blank draft instead of an unrelated legacy draft', async () => {
     const cancelled = oldDraft('draft-old')
     cancelled.status = 'cancelled'
     const legacyActive = oldDraft('draft-legacy')
     legacyActive.messages = legacyActive.messages.map((item) =>
-      item.role === 'assistant' ? { ...item, content: 'Legacy active draft reply.' } : item,
+      item.role === 'assistant'
+        ? { ...item, content: 'Legacy active draft reply.' }
+        : item,
     )
     const server = createDraftCancelServer({ drafts: [cancelled, legacyActive] })
     vi.stubGlobal('fetch', server.fetch)
+    window.localStorage.setItem(SUBJECT_DRAFT_STORAGE_KEY, 'draft-legacy')
     window.location.hash = '#/subjects/new/draft-old'
-    const first = render(<App />)
-
-    expect(await screen.findByText('Legacy active draft reply.')).toBeInTheDocument()
-    expect(screen.queryByText('Old Rust error chat reply.')).not.toBeInTheDocument()
-    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-legacy')
-    first.unmount()
-
-    window.localStorage.clear()
-    window.location.hash = '#/subjects/new/draft-old'
-    const secondServer = createDraftCancelServer({
-      drafts: [{ ...cancelled }, { ...oldDraft('draft-extra'), status: 'cancelled' }],
-    })
-    vi.stubGlobal('fetch', secondServer.fetch)
-    window.localStorage.setItem(SUBJECT_DRAFT_STORAGE_KEY, 'draft-old')
     render(<App />)
+
     await waitFor(() => expect(window.location.hash).toBe('#/subjects/new/draft-2'))
-    expect(await screen.findByRole('heading', { name: 'What do you want to learn?' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
     expect(screen.queryByText('Old Rust error chat reply.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Legacy active draft reply.')).not.toBeInTheDocument()
     expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-2')
     expect(
-      secondServer.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
-    ).toBe(true)
+      server.requests.filter((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
+    ).toHaveLength(1)
+  })
+
+  it('keeps restoring an unrelated legacy active draft on the default New Subject route', async () => {
+    const legacyActive = oldDraft('draft-legacy')
+    legacyActive.messages = legacyActive.messages.map((item) =>
+      item.role === 'assistant'
+        ? { ...item, content: 'Legacy active draft reply.' }
+        : item,
+    )
+    const server = createDraftCancelServer({ drafts: [legacyActive] })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new'
+    render(<App />)
+
+    expect(await screen.findByText('Legacy active draft reply.')).toBeInTheDocument()
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-legacy')
+    expect(
+      server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
+    ).toBe(false)
+  })
+
+  it('reloads a fresh draft rather than an unrelated legacy draft after discard then failed create', async () => {
+    const user = userEvent.setup()
+    const cancelled = oldDraft('draft-1')
+    const legacyActive = oldDraft('draft-legacy')
+    legacyActive.messages = legacyActive.messages.map((item) =>
+      item.role === 'assistant'
+        ? { ...item, content: 'Legacy active draft reply.' }
+        : item,
+    )
+    const server = createDraftCancelServer({
+      drafts: [cancelled, legacyActive],
+      createFailure: true,
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    const first = render(<App />)
+
+    expect(await screen.findByText('Old Rust error chat reply.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: /discard and start fresh/i }),
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('subject-builder-load-error')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('Old Rust error chat reply.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Legacy active draft reply.')).not.toBeInTheDocument()
+    expect(server.drafts.get('draft-1')?.status).toBe('cancelled')
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBeNull()
+    first.unmount()
+
+    server.createFailure = false
+    render(<App />)
+    await waitFor(() => expect(window.location.hash).toBe('#/subjects/new/draft-2'))
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Old Rust error chat reply.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Legacy active draft reply.')).not.toBeInTheDocument()
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-2')
+  })
+
+  it('ignores delayed fresh-draft responses after the user leaves the builder route', async () => {
+    const user = userEvent.setup()
+    const server = createDraftCancelServer()
+    const originalFetch = server.fetch
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      createStarted = resolve
+    })
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts' && method === 'POST') {
+        createStarted()
+        await createGate
+      }
+      return originalFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    expect(await screen.findByText('Old Rust error chat reply.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: /discard and start fresh/i }),
+    )
+    await started
+    window.location.hash = '#/'
+    await waitFor(() => expect(window.location.hash).toBe('#/'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-builder-page')).not.toBeInTheDocument(),
+    )
+
+    await act(async () => {
+      releaseCreate()
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    expect(server.drafts.get('draft-1')?.status).toBe('cancelled')
+    expect(window.location.hash).toBe('#/')
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBeNull()
+  })
+
+  it('ignores delayed cancelled-draft restores after the user leaves the builder route', async () => {
+    const cancelled = oldDraft('draft-old')
+    cancelled.status = 'cancelled'
+    const server = createDraftCancelServer({ drafts: [cancelled] })
+    const originalFetch = server.fetch
+    let releaseGet!: () => void
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve
+    })
+    let getStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      getStarted = resolve
+    })
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts/draft-old' && method === 'GET') {
+        getStarted()
+        await getGate
+      }
+      return originalFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-old'
+    render(<App />)
+    await started
+    window.location.hash = '#/'
+    await waitFor(() => expect(window.location.hash).toBe('#/'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-builder-page')).not.toBeInTheDocument(),
+    )
+
+    await act(async () => {
+      releaseGet()
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    expect(window.location.hash).toBe('#/')
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBeNull()
+    expect(
+      server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-drafts'),
+    ).toBe(false)
   })
 
   it('cancels Edit with AI after confirmation, keeps history read-only, and seeds a new blank edit from the live Subject', async () => {
@@ -863,8 +1012,8 @@ describe('Builder cancel and fresh-session lifecycle', () => {
       server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-edits/edit-1/discard'),
     ).toBe(true)
     expect(
-      server.requests.some((r) => r.method === 'POST' && r.path === '/api/subject-edits'),
-    ).toBe(true)
+      server.requests.filter((r) => r.method === 'POST' && r.path === '/api/subject-edits'),
+    ).toHaveLength(1)
 
     // The discarded edit remains available read-only in Edit history.
     await user.click(screen.getByRole('button', { name: /edit history/i }))
@@ -940,7 +1089,7 @@ describe('Builder cancel and fresh-session lifecycle', () => {
     expect(server.applyCount).toBe(0)
     expect(server.live.title).toBe('Algorithms Live')
     expect(window.localStorage.getItem(`${SUBJECT_EDIT_STORAGE_KEY}:algo`)).toBeNull()
-    expect(window.location.hash).toBe('#/subjects/algo/edit')
+    expect(window.location.hash).toBe('#/subjects/algo/edit/edit-1')
 
     server.createFailure = false
     await user.click(screen.getByRole('button', { name: /try again/i }))
@@ -949,5 +1098,40 @@ describe('Builder cancel and fresh-session lifecycle', () => {
     expect(screen.queryByText('Old staged edit reply.')).not.toBeInTheDocument()
     expect(server.active?.edit_id).toBe('edit-2')
     expect(server.active?.messages).toEqual([])
+  })
+
+  it('preserves the requested edit pane when cancelling and starting fresh', async () => {
+    const user = userEvent.setup()
+    const server = createEditCancelServer()
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/algo/edit/edit-1?pane=chat'
+    render(<App />)
+
+    expect(await screen.findByText('Old staged edit reply.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: /discard and start fresh/i }),
+    )
+    await waitFor(() =>
+      expect(window.location.hash).toBe('#/subjects/algo/edit/edit-2?pane=chat'),
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('subject-edit-status')).toHaveTextContent('Editing'),
+    )
+    expect(screen.queryByText('Old staged edit reply.')).not.toBeInTheDocument()
+  })
+
+  it('restores an active edit with the edit id while preserving the requested pane', async () => {
+    const server = createEditCancelServer()
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/algo/edit?pane=chat'
+    render(<App />)
+
+    expect(await screen.findByText('Old staged edit reply.')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(window.location.hash).toBe('#/subjects/algo/edit/edit-1?pane=chat'),
+    )
+    expect(screen.getByTestId('subject-edit-status')).toHaveTextContent('Pending proposal')
   })
 })

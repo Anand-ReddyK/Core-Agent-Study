@@ -659,13 +659,6 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
     ) -> dict[str, Any]:
         return discard_subject_draft(db_path, draft_id)
 
-    @router.post("/{draft_id}/cancel")
-    def cancel_subject_draft_endpoint(
-        draft_id: str,
-        db_path: Path = Depends(get_db_path),
-    ) -> dict[str, Any]:
-        return discard_subject_draft(db_path, draft_id)
-
     @router.post("/{draft_id}/create")
     def create_subject_from_subject_draft(
         draft_id: str,

@@ -142,3 +142,11 @@ export function navigate(route: AppRoute): void {
     window.location.hash = next
   }
 }
+
+export function replaceRoute(route: AppRoute): void {
+  if (typeof window === 'undefined') return
+  const next = buildHash(route)
+  if (window.location.hash === next) return
+  window.history.replaceState(null, '', next)
+  window.dispatchEvent(new Event('hashchange'))
+}

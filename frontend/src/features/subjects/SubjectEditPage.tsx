@@ -16,7 +16,7 @@ import type {
   SubjectEditState,
   SubjectValidationError,
 } from '../../api/runtimeTypes'
-import { buildHash, navigate, parseHash, type EditPane } from '../../lib/router'
+import { navigate, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { BuilderCancelDialog } from './BuilderCancelDialog'
 import { BuilderChat } from './BuilderChat'
@@ -313,20 +313,6 @@ export function SubjectEditPage({
     }
     prevAcceptedCountRef.current = acceptedCount
   }, [draft, draft?.proposals])
-
-  useEffect(() => {
-    if (!draft || typeof window === 'undefined') return
-    const current = parseHash(window.location.hash)
-    if (current.view !== 'edit' || current.subjectId !== subject.id || current.editId) return
-    if (current.pane) return
-    const id = draft.edit_id || draft.draft_id
-    if (!id) return
-    window.history.replaceState(
-      null,
-      '',
-      buildHash({ view: 'edit', subjectId: subject.id, editId: id }),
-    )
-  }, [draft?.draft_id, draft?.edit_id, subject.id])
 
   useEffect(() => {
     if (isApplied) {
