@@ -70,9 +70,7 @@ interface SubjectDraftWorkspaceProps {
   pendingUserMessage: string | null
   onDismissError?: () => void
   onDismissStatus?: () => void
-  onUpdateDraft: (next: SubjectDraftDocument) => void
-  onFlushEdits: () => void
-  onSaveDraftDocument?: (next: SubjectDraftDocument) => Promise<void>
+  onSaveDraftDocument: (next: SubjectDraftDocument) => Promise<void>
   onDraftOpenChange?: (open: boolean) => void
   onEditProposalValue: (proposalId: string, value: unknown) => void
   onSaveProposalValue?: (proposalId: string, value: unknown) => Promise<void>
@@ -1811,8 +1809,6 @@ export function SubjectDraftWorkspace({
   pendingUserMessage,
   onDismissError,
   onDismissStatus,
-  onUpdateDraft,
-  onFlushEdits,
   onSaveDraftDocument,
   onDraftOpenChange,
   onEditProposalValue,
@@ -1910,15 +1906,6 @@ export function SubjectDraftWorkspace({
     if (!trimmed || busy) return
     setMessage('')
     await onSendMessage(trimmed)
-  }
-
-  const saveDraft = async (next: SubjectDraftDocument) => {
-    if (onSaveDraftDocument) {
-      await onSaveDraftDocument(next)
-      return
-    }
-    onUpdateDraft(next)
-    onFlushEdits()
   }
 
   const saveProposalForCard = async (proposalId: string, next: unknown) => {
@@ -2220,7 +2207,7 @@ export function SubjectDraftWorkspace({
       mutationsDisabled={mutationsDisabled}
       fieldErrors={validationErrors}
       proposalValues={proposalEdits}
-      onSaveDraft={saveDraft}
+      onSaveDraft={onSaveDraftDocument}
       onSaveProposal={onSaveProposalValue ? saveProposalForCard : undefined}
       onOpenProposal={focusPendingProposal}
     />

@@ -783,6 +783,22 @@ function milestonesProposal() {
 }
 
 
+async function launchNewDraft(
+  user: ReturnType<typeof userEvent.setup>,
+  prompt = 'Learn Python iterators',
+) {
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('button', { name: /open ai builder/i }))
+  await screen.findByTestId('subject-draft-workspace')
+  await screen.findByRole('heading', { name: 'What do you want to learn?' })
+  await user.type(screen.getByLabelText('Message Subject Builder'), prompt)
+  await user.click(screen.getByRole('button', { name: /send message/i }))
+  await screen.findByText('Here is an updated proposal.')
+  await waitFor(() =>
+    expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument(),
+  )
+}
+
 async function startDraftModal(
   server: MockDraftServer,
   proposal: Record<string, any>,
@@ -800,10 +816,7 @@ async function startDraftModal(
       onOpenSettings={options.onOpenSettings}
     />,
   )
-  await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-  await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python iterators')
-  await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
-  await screen.findByTestId('subject-draft-workspace')
+  await launchNewDraft(user)
   return user
 }
 
@@ -861,8 +874,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       'aria-selected',
       'true',
     )
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python for backend work')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await launchNewDraft(user, 'Learn Python for backend work')
 
     await screen.findByTestId('subject-draft-workspace')
     await screen.findByText('Learn Python for backend work')
@@ -956,9 +968,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     vi.stubGlobal('fetch', server.fetch)
 
     render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await launchNewDraft(user, 'Learn Python')
     await screen.findByTestId('subject-draft-proposal-card')
 
     // D1 card edits save immediately; the overlapping goal edit marks the pending proposal stale.
@@ -993,7 +1003,9 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     const freshCard = await findProposalCardWithStatus('pending')
     expect(freshCard).toHaveAttribute('data-proposal-status', 'pending')
     expect(within(freshCard).getByLabelText('Proposed Goal Purpose')).toHaveValue('Regenerated goal')
-    const messageCall = server.requests.find((r) => r.method === 'POST' && r.path.endsWith('/messages'))
+    const messageCall = server.requests
+      .filter((r) => r.method === 'POST' && r.path.endsWith('/messages'))
+      .at(-1)
     expect(messageCall?.body.message).toMatch(/regenerate/i)
     expect(server.requests.filter((r) => r.method === 'PATCH').at(-1)?.body.draft.subject.title).toBe(
       'Python Prep',
@@ -1016,9 +1028,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
         onOpenSettings={onOpenSettings}
       />,
     )
-    await user.click(screen.getByRole('tab', { name: /ai builder/i }))
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Python iterators')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await launchNewDraft(user, 'Python iterators')
 
     await screen.findByTestId('subject-draft-grounding-blocked')
     expect(screen.getByTestId('subject-draft-grounding-blocked')).toHaveTextContent(
@@ -1076,8 +1086,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
         onOpenSettings={onOpenSettings}
       />,
     )
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Python iterators')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await launchNewDraft(user, 'Python iterators')
 
     await screen.findByTestId('subject-draft-grounding-blocked')
     expect(screen.getByTestId('subject-draft-grounding-blocked')).toHaveTextContent(
@@ -1099,7 +1108,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(screen.getByTestId('subject-builder-status')).toHaveTextContent('Grounded')
   })
 
-  it('opens chat-first by default, keeps manual form secondary, and calls only the Subject Draft stream', async () => {
+  it('opens the full-page AI Builder from the modal, keeps manual form secondary, and starts chat without the legacy stream endpoint', async () => {
     const user = userEvent.setup()
     const server = createDraftServer({ groundedInitially: true })
     server.scriptedProposals = [goalProposal()]
@@ -1111,7 +1120,8 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       'aria-selected',
       'true',
     )
-    expect(screen.getByLabelText('Curriculum prompt')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /open ai builder/i })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Curriculum prompt')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/subject title/i)).not.toBeInTheDocument()
 
     // Manual form remains available as a secondary tab in the creator modal.
@@ -1120,12 +1130,18 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(within(dialog).getByLabelText(/subject title/i)).toBeInTheDocument()
     await user.click(within(dialog).getByRole('tab', { name: /ai builder/i }))
 
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
-    await screen.findByTestId('subject-draft-workspace')
+    await launchNewDraft(user, 'Learn Python')
+    expect(
+      server.requests.some((r) => r.path === '/api/subject-drafts' && r.method === 'POST'),
+    ).toBe(true)
+    expect(
+      server.requests.some(
+        (r) => r.path === '/api/subject-drafts/draft-1/messages' && r.method === 'POST',
+      ),
+    ).toBe(true)
     expect(
       server.requests.some((r) => r.path === '/api/subject-drafts/stream' && r.method === 'POST'),
-    ).toBe(true)
+    ).toBe(false)
     expect(server.requests.some((r) => r.path.startsWith('/api/onboarding/'))).toBe(false)
   })
 
@@ -1136,8 +1152,7 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     vi.stubGlobal('fetch', server.fetch)
 
     render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await launchNewDraft(user, 'Learn Python')
 
     // Edit individual D1 draft milestone rows in place with immediate save.
     await screen.findByTestId('subject-draft-sidebar')

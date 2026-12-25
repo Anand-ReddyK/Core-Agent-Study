@@ -241,7 +241,7 @@ def prepare_payload(
         return safe, None
 
     if isinstance(safe, str):
-        stored, _string_flag = _truncated_string(safe, max_chars)
+        stored = _truncated_string(safe, max_chars)[0]
         serialized_stored = dump_json(stored)
         flag = {
             "truncated": True,
@@ -469,7 +469,6 @@ class BuilderRunTrace:
         self._open_graph_nodes: dict[str, dict[str, Any]] = {}
         self._open_tools: dict[str, dict[str, Any]] = {}
         self._open_monos: dict[str, float] = {}
-        self.on_event = on_event
 
     @classmethod
     async def start(
@@ -1119,7 +1118,7 @@ class BuilderRunTrace:
             metadata["error_code"] = failure_code
         if failure_message:
             metadata["error_message"] = failure_message
-        run_end_event = await self.record_event(
+        await self.record_event(
             "run_end",
             "Run ended",
             parent_id=None,
@@ -1178,7 +1177,6 @@ class BuilderRunTrace:
             )
             con.commit()
         self._finished = True
-        _ = run_end_event
         summary = get_builder_run(self.db_path, self.run_id)
         return summary or {}
 

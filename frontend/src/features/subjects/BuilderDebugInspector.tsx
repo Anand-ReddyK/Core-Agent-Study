@@ -3,8 +3,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentType,
-  type ReactNode,
 } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Activity, BarChart3, Bug, RefreshCw, ShieldCheck, X } from 'lucide-react'
@@ -15,6 +13,7 @@ import type {
   BuilderDebugPromptMessage,
   BuilderDebugRunDetail,
   BuilderDebugRunSummary,
+  BuilderDebugUsageReport,
   SubjectDraftState,
   SubjectValidationError,
 } from '../../api/runtimeTypes'
@@ -57,30 +56,12 @@ export interface BuilderValidationContext {
   applyGate?: ApplyGateDiagnostic | null
 }
 
-export interface BuilderDebugInspectorExtensionContext {
-  mode: 'create' | 'edit'
-  recordId: string | null
-  runs: BuilderDebugRunSummary[]
-  selectedRunId: string | null
-  detail: BuilderDebugRunDetail | null
-  loading: boolean
-  reload: () => void
-}
-
-export interface BuilderDebugInspectorExtension {
-  id: string
-  label: string
-  icon?: ComponentType<{ className?: string }>
-  render: (context: BuilderDebugInspectorExtensionContext) => ReactNode
-}
-
 export interface BuilderDebugInspectorProps {
   open: boolean
   onClose: () => void
   mode: 'create' | 'edit'
   recordId?: string | null
   validation?: BuilderValidationContext
-  extensions?: BuilderDebugInspectorExtension[]
   liveDebugEvents?: BuilderDebugEvent[]
   refreshKey?: string | number
 }
@@ -531,7 +512,6 @@ export function BuilderDebugInspector({
   mode,
   recordId,
   validation,
-  extensions = [],
   liveDebugEvents = NO_LIVE_DEBUG_EVENTS,
   refreshKey,
 }: BuilderDebugInspectorProps) {
@@ -539,16 +519,21 @@ export function BuilderDebugInspector({
   const [runs, setRuns] = useState<BuilderDebugRunSummary[]>([])
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [detail, setDetail] = useState<BuilderDebugRunDetail | null>(null)
+  const [recordUsage, setRecordUsage] = useState<BuilderDebugUsageReport | null>(null)
   const [listLoading, setListLoading] = useState(false)
   const [listLoaded, setListLoaded] = useState(false)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [recordUsageLoading, setRecordUsageLoading] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
+  const [recordUsageError, setRecordUsageError] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
+  const [usageScope, setUsageScope] = useState<'run' | 'record'>('run')
   const [promptView, setPromptView] = useState<PromptView>('rendered')
   const [promptIndex, setPromptIndex] = useState(-1)
   const lastRefreshKeyRef = useRef<string | number | undefined>(undefined)
   const manualSelectionRef = useRef(false)
+  const seenRunEndIdsRef = useRef<Set<string>>(new Set())
   const liveDebugEventsRef = useRef<BuilderDebugEvent[]>(liveDebugEvents)
   liveDebugEventsRef.current = liveDebugEvents
 
@@ -573,6 +558,17 @@ export function BuilderDebugInspector({
   )
 
   const reload = () => setReloadToken((value) => value + 1)
+
+  useEffect(() => {
+    setRecordUsage(null)
+    setRecordUsageError(null)
+    setRecordUsageLoading(false)
+    setUsageScope('run')
+  }, [open, mode, recordId])
+
+  useEffect(() => {
+    seenRunEndIdsRef.current = new Set()
+  }, [mode, recordId])
 
   useEffect(() => {
     if (!open || !recordId) {
@@ -644,9 +640,51 @@ export function BuilderDebugInspector({
   }, [refreshKey, open])
 
   useEffect(() => {
+    let newlyEnded = false
+    for (const event of liveDebugEvents) {
+      if (event.kind !== 'run_end') continue
+      if (seenRunEndIdsRef.current.has(event.id)) continue
+      seenRunEndIdsRef.current.add(event.id)
+      newlyEnded = true
+    }
+    if (newlyEnded && open && recordId) {
+      setReloadToken((value) => value + 1)
+    }
+  }, [liveDebugEvents, open, recordId])
+
+  useEffect(() => {
     setPromptIndex(-1)
     setPromptView('rendered')
   }, [selectedRunId])
+
+  useEffect(() => {
+    if (!open || !recordId || usageScope !== 'record') return
+    let cancelled = false
+    const controller = new AbortController()
+    setRecordUsageLoading(true)
+    setRecordUsageError(null)
+    const load =
+      mode === 'edit'
+        ? api.subjectEdits.debugUsage(recordId, controller.signal)
+        : api.subjectDrafts.debugUsage(recordId, controller.signal)
+    load
+      .then((payload) => {
+        if (cancelled) return
+        setRecordUsage(payload)
+      })
+      .catch((err) => {
+        if (cancelled || controller.signal.aborted) return
+        setRecordUsage(null)
+        setRecordUsageError(getErrorMessage(err))
+      })
+      .finally(() => {
+        if (!cancelled && !controller.signal.aborted) setRecordUsageLoading(false)
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [open, mode, recordId, usageScope, reloadToken])
 
   useEffect(() => {
     if (!open || !recordId || !selectedRunId) {
@@ -710,11 +748,14 @@ export function BuilderDebugInspector({
   )
   const workSplitRows = useMemo(
     () =>
-      kindRowsFromGroups(detail?.usage?.groups ?? [], {
-        foreground: 'Builder · Foreground',
-        background: 'Background work',
-      }),
-    [detail],
+      kindRowsFromGroups(
+        (usageScope === 'record' ? recordUsage?.groups : detail?.usage?.groups) ?? [],
+        {
+          foreground: 'Builder · Foreground',
+          background: 'Background work',
+        },
+      ),
+    [usageScope, recordUsage, detail],
   )
   const runValidationCards = useMemo(
     () => buildRunValidationEntries(detail?.validation ?? []),
@@ -749,16 +790,11 @@ export function BuilderDebugInspector({
     { id: 'usage', label: 'Usage', icon: BarChart3 },
     { id: 'validation', label: 'Validation', icon: ShieldCheck },
     { id: 'action_chain', label: 'Action chain', icon: Activity },
-    ...extensions.map((extension) => ({
-      id: extension.id,
-      label: extension.label,
-      icon: extension.icon ?? Bug,
-    })),
   ]
-  const activeExtension = extensions.find((extension) => extension.id === activeTab)
   const showRunEmpty =
     !recordId ||
     (listLoaded && !listLoading && !listError && combinedRuns.length === 0)
+  const showContentEmpty = showRunEmpty && activeTab !== 'validation'
   const showRunLoading =
     Boolean(recordId) &&
     combinedRuns.length === 0 &&
@@ -908,6 +944,15 @@ export function BuilderDebugInspector({
                   />
                 </div>
               )}
+              {recordUsageError && (
+                <div className="mb-4">
+                  <FeedbackBanner
+                    tone="error"
+                    message={recordUsageError}
+                    onDismiss={() => setRecordUsageError(null)}
+                  />
+                </div>
+              )}
 
               {showRunLoading ? (
                 <p
@@ -916,7 +961,7 @@ export function BuilderDebugInspector({
                 >
                   Loading builder runs…
                 </p>
-              ) : showRunEmpty ? (
+              ) : showContentEmpty ? (
                 <div
                   data-testid="builder-debug-empty"
                   className="rounded-xl border border-dashed border-line-strong bg-surface-subtle/70 p-5 text-xs leading-relaxed text-ink-faint"
@@ -932,16 +977,6 @@ export function BuilderDebugInspector({
                 >
                   Loading run detail…
                 </p>
-              ) : activeExtension ? (
-                activeExtension.render({
-                  mode,
-                  recordId: recordId ?? null,
-                  runs,
-                  selectedRunId,
-                  detail,
-                  loading: listLoading || detailLoading,
-                  reload,
-                })
               ) : activeTab === 'prompt' ? (
                 <div className="space-y-4">
                   {!detail ? null : prompts.length === 0 ? (
@@ -1062,47 +1097,108 @@ export function BuilderDebugInspector({
                   )}
                 </div>
               ) : activeTab === 'usage' ? (
-                <UsageInspectorPanel
-                  usage={(detail?.usage ?? null) as InspectorUsageReport | null}
-                  loading={detailLoading && !detail}
-                  loadingLabel="Loading builder usage…"
-                  workSplitRows={workSplitRows}
-                  workSplitSubtitle="Builder foreground calls are separated from background helper work."
-                  legendNote={
-                    <>
-                      <strong>—</strong> means the provider did not report that metric (missing
-                      usage). <strong>0</strong> or <strong>0%</strong> means a real reported zero.
-                      Foreground bars are Builder model calls; background bars are helper work.
-                    </>
-                  }
-                  scopeNote={
-                    <span data-testid="builder-usage-scope">
-                      Scoped to {mode === 'edit' ? 'edit' : 'draft'} {recordId ?? '—'} · run{' '}
-                      {selectedRunId ?? '—'}. Usage is attributed to this Builder run and stays
-                      available even when prompt capture is off.
-                    </span>
-                  }
-                  providerSubtitle="Token usage grouped by the provider that served each Builder call."
-                  modelSubtitle="Token usage grouped by model, including models that differ from the current picker."
-                  roleSubtitle="Builder, verifier, summary, visualize, title, and compaction calls stay distinct."
-                  callContext={(call) => {
-                    const parts: string[] = []
-                    if (call.builder_run_id) parts.push(`Run ${call.builder_run_id}`)
-                    if (
-                      call.builder_attempt !== null &&
-                      call.builder_attempt !== undefined
-                    ) {
-                      parts.push(`Attempt ${call.builder_attempt}`)
+                <div className="space-y-4">
+                  <div
+                    role="group"
+                    aria-label="Builder usage scope"
+                    data-testid="builder-usage-scope-toggle"
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-subtle p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={usageScope === 'run'}
+                      onClick={() => setUsageScope('run')}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                        usageScope === 'run'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      Selected run
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={usageScope === 'record'}
+                      onClick={() => setUsageScope('record')}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                        usageScope === 'record'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      All runs
+                    </button>
+                  </div>
+                  <UsageInspectorPanel
+                    usage={
+                      (usageScope === 'record'
+                        ? recordUsage
+                        : detail?.usage ?? null) as InspectorUsageReport | null
                     }
-                    if (call.builder_record_id) {
-                      parts.push(
-                        `${mode === 'edit' ? 'Edit' : 'Draft'} ${call.builder_record_id}`,
-                      )
+                    loading={
+                      usageScope === 'record'
+                        ? recordUsageLoading && !recordUsage
+                        : detailLoading && !detail
                     }
-                    return parts.length > 0 ? parts.join(' · ') : null
-                  }}
-                  summaryAriaLabel="Builder usage totals"
-                />
+                    loadingLabel={
+                      usageScope === 'record'
+                        ? 'Loading all-runs builder usage…'
+                        : 'Loading builder usage…'
+                    }
+                    workSplitRows={workSplitRows}
+                    workSplitSubtitle="Builder foreground calls are separated from background helper work."
+                    legendNote={
+                      <>
+                        <strong>—</strong> means the provider did not report that metric (missing
+                        usage). <strong>0</strong> or <strong>0%</strong> means a real reported zero.
+                        Foreground bars are Builder model calls; background bars are helper work.
+                      </>
+                    }
+                    scopeNote={
+                      <span data-testid="builder-usage-scope">
+                        {usageScope === 'record' ? (
+                          <>
+                            Scoped to {mode === 'edit' ? 'edit' : 'draft'} {recordId ?? '—'} · all
+                            runs
+                            {recordUsage &&
+                            Object.keys(recordUsage.by_run ?? {}).length > 0
+                              ? ` (${Object.keys(recordUsage.by_run ?? {}).length} runs)`
+                              : ''}
+                            . Aggregates every Builder run recorded for this{' '}
+                            {mode === 'edit' ? 'edit' : 'draft'} and stays available even when
+                            prompt capture is off.
+                          </>
+                        ) : (
+                          <>
+                            Scoped to {mode === 'edit' ? 'edit' : 'draft'} {recordId ?? '—'} · run{' '}
+                            {selectedRunId ?? '—'}. Usage is attributed to this Builder run and
+                            stays available even when prompt capture is off.
+                          </>
+                        )}
+                      </span>
+                    }
+                    providerSubtitle="Token usage grouped by the provider that served each Builder call."
+                    modelSubtitle="Token usage grouped by model, including models that differ from the current picker."
+                    roleSubtitle="Builder, verifier, summary, visualize, title, and compaction calls stay distinct."
+                    callContext={(call) => {
+                      const parts: string[] = []
+                      if (call.builder_run_id) parts.push(`Run ${call.builder_run_id}`)
+                      if (
+                        call.builder_attempt !== null &&
+                        call.builder_attempt !== undefined
+                      ) {
+                        parts.push(`Attempt ${call.builder_attempt}`)
+                      }
+                      if (call.builder_record_id) {
+                        parts.push(
+                          `${mode === 'edit' ? 'Edit' : 'Draft'} ${call.builder_record_id}`,
+                        )
+                      }
+                      return parts.length > 0 ? parts.join(' · ') : null
+                    }}
+                    summaryAriaLabel="Builder usage totals"
+                  />
+                </div>
               ) : activeTab === 'validation' ? (
                 <div className="space-y-5">
                   <section className="space-y-2.5">

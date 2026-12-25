@@ -12,7 +12,6 @@ import type {
 } from '../../api/types'
 import { slugify } from '../../lib/format'
 import { navigate } from '../../lib/router'
-import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import {
   emptyMilestone,
   SubjectConfigFields,
@@ -47,10 +46,11 @@ export function SubjectCreatorModal({
 }: SubjectCreatorModalProps) {
   const [tab, setTab] = useState<'manual' | 'import' | 'ai'>(initialTab)
   const [submitting, setSubmitting] = useState(false)
+  const [launching, setLaunching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<string | null>(null)
-  const [prompt, setPrompt] = useState('')
   const launchedDraftRef = useRef<string | null>(null)
+  const pendingLaunchRef = useRef(false)
 
   const [id, setId] = useState('')
   const [idTouched, setIdTouched] = useState(false)
@@ -64,7 +64,6 @@ export function SubjectCreatorModal({
   const resetForm = () => {
     setError(null)
     setErrorCode(null)
-    setPrompt('')
     setId('')
     setIdTouched(false)
     setTitle('')
@@ -74,6 +73,7 @@ export function SubjectCreatorModal({
     setMilestones([emptyMilestone(0)])
     setJsonText('')
     setTab('ai')
+    setLaunching(false)
   }
 
   useEffect(() => {
@@ -93,6 +93,7 @@ export function SubjectCreatorModal({
   useEffect(() => {
     if (!open) {
       launchedDraftRef.current = null
+      setLaunching(false)
       return
     }
     if (tab !== 'ai' || subjectDraft.loading || subjectDraft.busy) return
@@ -106,18 +107,38 @@ export function SubjectCreatorModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tab, readyDraftId, subjectDraft.loading, subjectDraft.busy])
 
-  const runAiStart = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const trimmed = prompt.trim()
-    if (!trimmed) {
-      setError('Enter a prompt describing the Subject you want to learn.')
-      return
-    }
+  const launchAiBuilder = async () => {
+    if (launching || subjectDraft.busy) return
     setError(null)
     setErrorCode(null)
-    setPrompt('')
-    await subjectDraft.startNew(trimmed)
+    setLaunching(true)
+    if (subjectDraft.loading) {
+      pendingLaunchRef.current = true
+      return
+    }
+    const draftId = await subjectDraft.createBlankDraft()
+    if (!draftId) setLaunching(false)
   }
+
+  useEffect(() => {
+    if (!pendingLaunchRef.current) return
+    if (!open) {
+      pendingLaunchRef.current = false
+      return
+    }
+    if (subjectDraft.loading || subjectDraft.busy) return
+    pendingLaunchRef.current = false
+    if (readyDraftId) return
+    void subjectDraft.createBlankDraft().then((draftId) => {
+      if (!draftId) setLaunching(false)
+    })
+  }, [
+    open,
+    readyDraftId,
+    subjectDraft.busy,
+    subjectDraft.createBlankDraft,
+    subjectDraft.loading,
+  ])
 
   const handleTitleChange = (val: string) => {
     setTitle(val)
@@ -252,6 +273,9 @@ export function SubjectCreatorModal({
               <Tabs.List className="mb-4 inline-flex rounded-lg border border-line bg-surface-muted p-0.5">
                 <Tabs.Tab
                   value="ai"
+                  onClick={() => {
+                    if (tab === 'ai') void launchAiBuilder()
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium text-ink-muted transition data-[active]:bg-surface data-[active]:text-primary-strong data-[active]:shadow-xs"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
@@ -335,57 +359,33 @@ export function SubjectCreatorModal({
                     }
                   />
                 )}
-                {subjectDraft.busy && (
-                  <div className="space-y-2">
-                    <div
-                      data-testid="subject-draft-starting"
-                      className="rounded-lg border border-line bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-muted"
-                    >
-                      Starting your Subject Draft conversation…
-                    </div>
-                    <AgentWorkTrace
-                      active
-                      stages={subjectDraft.stages}
-                      currentStage={subjectDraft.currentStage}
-                      startedAt={subjectDraft.startedAt}
-                    />
+                <div className="space-y-3.5 rounded-lg border border-line bg-surface-subtle/60 px-4 py-4">
+                  <div className="space-y-1.5">
+                    <p className="text-sm font-medium text-ink">
+                      Shape your Subject in a focused Builder conversation
+                    </p>
+                    <p className="text-xs leading-relaxed text-ink-subtle">
+                      The AI Builder opens full-page with suggested starting points. Your Subject
+                      Draft is created empty first, and nothing is sent to a model until you send
+                      your first message.
+                    </p>
                   </div>
-                )}
-                <form onSubmit={(e) => void runAiStart(e)} className="space-y-3.5">
-                  <label className="block text-sm">
-                    <span className="font-medium text-ink-secondary">
-                      What Subject do you want to learn? *
-                    </span>
-                    <textarea
-                      required
-                      rows={3}
-                      aria-label="Curriculum prompt"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      placeholder="e.g., Distributed Systems for backend engineering interviews covering consensus, replication, and partitioning."
-                      className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-primary-focus focus:outline-none"
-                    />
-                  </label>
 
-                  <p className="text-xs text-ink-subtle">
-                    The Builder asks about your goal, milestones, study cadence, and curriculum
-                    one decision at a time, then researches readable sources before creation.
-                  </p>
-
-                  <div className="flex justify-end gap-2 border-t border-line pt-4">
+                  <div className="flex justify-end gap-2 border-t border-line pt-3.5">
                     <Dialog.Close className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-subtle">
                       Cancel
                     </Dialog.Close>
                     <button
-                      type="submit"
-                      disabled={subjectDraft.busy}
+                      type="button"
+                      onClick={() => void launchAiBuilder()}
+                      disabled={launching || subjectDraft.busy}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-2 text-sm font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover disabled:opacity-50"
                     >
                       <Sparkles className="h-4 w-4" />
-                      {subjectDraft.busy ? 'Drafting Subject…' : 'Draft Subject Curriculum'}
+                      {launching ? 'Opening AI Builder…' : 'Open AI Builder'}
                     </button>
                   </div>
-                </form>
+                </div>
               </Tabs.Panel>
 
 

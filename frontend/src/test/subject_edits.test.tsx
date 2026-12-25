@@ -531,6 +531,12 @@ function createEditServer(options: { initial?: SubjectEditState | null } = {}) {
       if (completed) return json(completed)
       return json({ detail: 'Not found' }, 404)
     }
+    if (parsed.pathname === '/api/subject-edits/edit-1/debug' && method === 'GET') {
+      if (!server.state || server.state.draft_id !== 'edit-1') {
+        return json({ detail: 'Not found' }, 404)
+      }
+      return json({ runs: [], latest_run_id: null })
+    }
     if (parsed.pathname === '/api/subject-edits/edit-1' && method === 'PATCH') {
       if (!server.state) return json({ detail: 'Not found' }, 404)
       const next = clone(server.state)
@@ -1639,7 +1645,7 @@ describe('Full-page Edit AI Builder', () => {
     expect(server.createCount).toBe(0)
     expect(server.requests.some((r) => r.method === 'GET' && r.path === '/api/subject-edits/missing-edit')).toBe(true)
   })
-  it('shows structured validation errors inline with a recovery action and only exposes detailed repair traces in Debug Mode', async () => {
+  it('shows structured validation errors inline and exposes detailed repair diagnostics only in the shared Debug inspector', async () => {
     const user = userEvent.setup()
     const doc = baseDoc()
     doc.subject.title = 'Algorithms II'
@@ -1755,19 +1761,23 @@ describe('Full-page Edit AI Builder', () => {
     await waitFor(() => expect(inline).toHaveFocus())
 
     rerender(<SubjectEditPage {...props} debugMode />)
-    const debugLog = await screen.findByTestId('subject-edit-debug-log')
-    await user.click(within(debugLog).getByText('Validation log'))
-    expect(await screen.findByText(/Detailed trace-only marker from repair attempt/)).toBeInTheDocument()
-    expect(screen.getByText(/Research repair history marker/)).toBeInTheDocument()
-    expect(within(debugLog).getByText(/client-apply-gate/)).toBeInTheDocument()
-
-    const severityFilter = screen.getByTestId('validation-log-severity-filter')
-    await user.selectOptions(severityFilter, 'passed')
-    await waitFor(() =>
-      expect(screen.queryByText(/Detailed trace-only marker from repair attempt/)).not.toBeInTheDocument(),
+    expect(screen.queryByTestId('subject-edit-debug-log')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('validation-log-severity-filter')).not.toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
     )
-    expect(screen.getByText(/REPAIR_ATTEMPT/)).toBeInTheDocument()
-    expect(screen.getByText(/Attempt 2 completed without validation errors/)).toBeInTheDocument()
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    await user.click(within(inspector).getByRole('tab', { name: 'Validation' }))
+    const localText = await waitFor(() => {
+      const entries = within(inspector).getAllByTestId('builder-validation-local-entry')
+      expect(entries.length).toBeGreaterThan(0)
+      return entries.map((entry) => entry.textContent).join('\n')
+    })
+    expect(localText).toContain('Detailed trace-only marker from repair attempt')
+    expect(localText).toContain('Research repair history marker')
+    expect(localText).toContain('client-apply-gate')
+    expect(localText).toContain('REPAIR_ATTEMPT')
+    expect(localText).toContain('Attempt 2 completed without validation errors')
   })
 
   it('shows proposal validation errors inline on the pending card and clears them when the value changes', async () => {
@@ -2844,7 +2854,7 @@ describe('Full-page Edit AI Builder', () => {
       }
     }
     expect(server.state?.read_sources[0].source_id).toBe('SRC-GRAPHS-RENAMED')
-    expect(server.state?.search_sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+    expect(server.state?.search_sources?.[0]?.id).toBe('SRC-GRAPHS-RENAMED')
     expect(server.state?.proposals[0].source_ids).toEqual(['SRC-GRAPHS-RENAMED'])
     expect(
       (server.state?.proposals[0].value as any).subtopics[0].source_ids,

@@ -17,12 +17,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
-from app.features.subject_authoring.run_trace import (
-    list_builder_run_events,
-    list_builder_runs,
-)
 from app.main import create_app
-from app.runtime.model_usage import build_builder_usage_report
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
@@ -40,6 +35,23 @@ def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
         if event_name and data_lines:
             events.append((event_name, json.loads("\n".join(data_lines))))
     return events
+
+
+def _debug_runs(client: TestClient, base: str, record_id: str) -> list[dict[str, Any]]:
+    response = client.get(f"{base}/{record_id}/debug")
+    assert response.status_code == 200, response.text
+    return response.json()["runs"]
+
+
+def _debug_detail(
+    client: TestClient,
+    base: str,
+    record_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    response = client.get(f"{base}/{record_id}/debug/runs/{run_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 class TraceBuilderModel(BaseChatModel):
@@ -224,7 +236,7 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
         assert debug_frames[0]["kind"] == "user_message"
         assert debug_frames[-1]["kind"] == "run_end"
 
-        runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+        runs = _debug_runs(client, "/api/subject-drafts", draft_id)
         assert len(runs) == 1
         run = runs[0]
         assert run["run_id"]
@@ -238,7 +250,8 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
         assert isinstance(run["duration_ms"], int) and run["duration_ms"] >= 0
         run_id = run["run_id"]
 
-        events = list_builder_run_events(temp_db_paths["workbench_db"], run_id)
+        detail = _debug_detail(client, "/api/subject-drafts", draft_id, run_id)
+        events = detail["events"]
         assert events
         assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
         assert len({event["id"] for event in events}) == len(events)
@@ -335,9 +348,7 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
         assert proposal_event["output"]["revision"] == final["revision"]
 
         serialized_trace = json.dumps(
-            {"run": run, "events": events, "usage": build_builder_usage_report(
-                temp_db_paths["workbench_db"], record_id=draft_id
-            )},
+            {"run": detail["run"], "events": events, "usage": detail["usage"]},
             ensure_ascii=False,
         )
         for secret in ("sk-test-trace-secret", "tvly-test-trace-key", "abc.def.ghi", "leak-me"):
@@ -346,7 +357,7 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
         assert search_event["input"]["query"]
         assert "tvly-test-trace-key" not in json.dumps(llm_event["input"])
 
-        usage = build_builder_usage_report(temp_db_paths["workbench_db"], run_id=run_id)
+        usage = detail["usage"]
         assert usage["totals"]["call_count"] == 1
         assert usage["totals"]["input_tokens"] == 120
         assert usage["totals"]["output_tokens"] == 24
@@ -371,7 +382,7 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
 
         # Runs are scoped to the owning record.
         other = client.post("/api/subject-drafts", json={"title": "Other"}).json()
-        assert list_builder_runs(temp_db_paths["workbench_db"], other["draft_id"]) == []
+        assert _debug_runs(client, "/api/subject-drafts", other["draft_id"]) == []
 
 
 def _seed_subject_with_curriculum(client: TestClient) -> None:
@@ -497,14 +508,15 @@ def test_edit_builder_retries_capture_attempts_usage_repair_and_proposal_save(
         final = next(data for name, data in frames if name == "final")
         assert final["proposal"]["section"] == "topic"
 
-        runs = list_builder_runs(temp_db_paths["workbench_db"], edit_id)
+        runs = _debug_runs(client, "/api/subject-edits", edit_id)
         assert len(runs) == 1
         run = runs[0]
         assert run["mode"] == "edit"
         assert run["subject_id"] == "algo"
         assert run["status"] == "completed"
         assert run["debug_captured"] is True
-        events = list_builder_run_events(temp_db_paths["workbench_db"], run["run_id"])
+        detail = _debug_detail(client, "/api/subject-edits", edit_id, run["run_id"])
+        events = detail["events"]
         assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
         node = next(event for event in events if event["kind"] == "graph_node")
         assert all(
@@ -551,9 +563,7 @@ def test_edit_builder_retries_capture_attempts_usage_repair_and_proposal_save(
         assert proposal_event["output"]["section"] == "topic"
         assert proposal_event["output"]["revision"] == final["revision"]
 
-        usage = build_builder_usage_report(
-            temp_db_paths["workbench_db"], record_id=edit_id
-        )
+        usage = detail["usage"]
         assert usage["totals"]["call_count"] == 2
         assert usage["totals"]["input_tokens"] == 300
         assert usage["totals"]["output_tokens"] == 30
@@ -648,12 +658,15 @@ def test_debug_off_retains_compact_history_marks_payload_unavailable_and_keeps_u
         first_final = next(data for name, data in first_frames if name == "final")
         assert "PRIVATE_MODEL_REPLY_MARKER" in first_final["assistant_message"]
 
-        runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+        runs = _debug_runs(client, "/api/subject-drafts", draft_id)
         assert len(runs) == 1
         off_run = runs[0]
         assert off_run["debug_captured"] is False
         assert off_run["status"] == "completed"
-        off_events = list_builder_run_events(temp_db_paths["workbench_db"], off_run["run_id"])
+        off_detail = _debug_detail(
+            client, "/api/subject-drafts", draft_id, off_run["run_id"]
+        )
+        off_events = off_detail["events"]
         assert [event["seq"] for event in off_events] == list(range(1, len(off_events) + 1))
         assert all(event["payload_captured"] is False for event in off_events)
         assert all(
@@ -691,9 +704,7 @@ def test_debug_off_retains_compact_history_marks_payload_unavailable_and_keeps_u
             assert marker not in off_trace_json
         assert "PRIVATE_USER_MESSAGE_MARKER" not in json.dumps(off_run, ensure_ascii=False)
 
-        off_usage = build_builder_usage_report(
-            temp_db_paths["workbench_db"], run_id=off_run["run_id"]
-        )
+        off_usage = off_detail["usage"]
         assert off_usage["totals"]["call_count"] == 1
         assert off_usage["totals"]["input_tokens"] == 64
         assert off_usage["totals"]["output_tokens"] == 16
@@ -709,11 +720,14 @@ def test_debug_off_retains_compact_history_marks_payload_unavailable_and_keeps_u
             json={"message": "Add milestones for the goal."},
         )
         assert second.status_code == 200, second.text
-        runs_after = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+        runs_after = _debug_runs(client, "/api/subject-drafts", draft_id)
         assert len(runs_after) == 2
         assert [run["debug_captured"] for run in runs_after] == [False, True]
         assert runs_after[0]["run_id"] == off_run["run_id"]
-        on_events = list_builder_run_events(temp_db_paths["workbench_db"], runs_after[1]["run_id"])
+        on_detail = _debug_detail(
+            client, "/api/subject-drafts", draft_id, runs_after[1]["run_id"]
+        )
+        on_events = on_detail["events"]
         assert all(event["payload_captured"] is True for event in on_events)
         assert on_events[0]["input"]["message"] == "Add milestones for the goal."
         assert any(
@@ -721,7 +735,10 @@ def test_debug_off_retains_compact_history_marks_payload_unavailable_and_keeps_u
             and event["output"]["raw_text"] == on_response["content"]
             for event in on_events
         )
-        assert len(list_builder_run_events(temp_db_paths["workbench_db"], off_run["run_id"])) == len(off_events)
+        off_again = _debug_detail(
+            client, "/api/subject-drafts", draft_id, off_run["run_id"]
+        )
+        assert len(off_again["events"]) == len(off_events)
 
 
 def test_builder_trace_explicitly_truncates_oversized_payloads_with_sizes(
@@ -757,9 +774,10 @@ def test_builder_trace_explicitly_truncates_oversized_payloads_with_sizes(
             },
         )
         assert response.status_code == 200, response.text
-        runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+        runs = _debug_runs(client, "/api/subject-drafts", draft_id)
         run = runs[0]
-        events = list_builder_run_events(temp_db_paths["workbench_db"], run["run_id"])
+        detail = _debug_detail(client, "/api/subject-drafts", draft_id, run["run_id"])
+        events = detail["events"]
 
         user_event = next(event for event in events if event["kind"] == "user_message")
         assert user_event["truncated"] is True
@@ -841,13 +859,14 @@ def test_builder_provider_failure_records_redacted_error_closes_run_and_keeps_pa
         done_frame = next(data for name, data in frames if name == "done")
         assert done_frame["aborted"] is True
 
-        runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+        runs = _debug_runs(client, "/api/subject-drafts", draft_id)
         assert len(runs) == 1
         run = runs[0]
         assert run["status"] == "failed"
         assert run["error_code"] == "STREAM_ERROR"
         assert secret not in json.dumps(run, ensure_ascii=False)
-        events = list_builder_run_events(temp_db_paths["workbench_db"], run["run_id"])
+        detail = _debug_detail(client, "/api/subject-drafts", draft_id, run["run_id"])
+        events = detail["events"]
         assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
         assert events[0]["kind"] == "user_message"
         assert events[-1]["kind"] == "run_end"
@@ -863,13 +882,13 @@ def test_builder_provider_failure_records_redacted_error_closes_run_and_keeps_pa
         assert error_event["status"] == "error"
         assert error_event["output"]["code"] == "STREAM_ERROR"
         assert error_event["output"]["message"]
-        trace_json = json.dumps({"run": run, "events": events}, ensure_ascii=False)
+        trace_json = json.dumps(
+            {"run": detail["run"], "events": events}, ensure_ascii=False
+        )
         assert secret not in trace_json
         assert "abc.def.ghi" not in trace_json
         assert "[REDACTED]" in trace_json
-        assert build_builder_usage_report(
-            temp_db_paths["workbench_db"], run_id=run["run_id"]
-        )["totals"]["call_count"] == 0
+        assert detail["usage"]["totals"]["call_count"] == 0
 
 
 def test_edit_factual_addition_records_research_tools_and_grounding_decisions(
@@ -926,9 +945,10 @@ def test_edit_factual_addition_records_research_tools_and_grounding_decisions(
             data for name, data in _parse_sse(response.text) if name == "final"
         )
         assert final["proposal"]["section"] == "subtopic"
-        run = list_builder_runs(temp_db_paths["workbench_db"], edit_id)[0]
+        run = _debug_runs(client, "/api/subject-edits", edit_id)[0]
         assert run["mode"] == "edit"
-        events = list_builder_run_events(temp_db_paths["workbench_db"], run["run_id"])
+        detail = _debug_detail(client, "/api/subject-edits", edit_id, run["run_id"])
+        events = detail["events"]
         node = next(event for event in events if event["kind"] == "graph_node")
         assert all(
             event["parent_id"] == node["id"]
@@ -1026,11 +1046,13 @@ async def test_builder_client_disconnect_closes_aborted_run_with_partial_trace(
                 await request_task
 
             deadline = time.monotonic() + 3
-            runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
+            runs: list[dict[str, Any]] = []
             while time.monotonic() < deadline:
-                runs = await asyncio.to_thread(
-                    list_builder_runs, temp_db_paths["workbench_db"], draft_id
+                listing = await client.get(
+                    f"/api/subject-drafts/{draft_id}/debug"
                 )
+                assert listing.status_code == 200, listing.text
+                runs = listing.json()["runs"]
                 if runs and runs[0]["status"] != "running":
                     break
                 await asyncio.sleep(0.02)
@@ -1039,9 +1061,11 @@ async def test_builder_client_disconnect_closes_aborted_run_with_partial_trace(
             assert run["status"] == "aborted"
             assert run["aborted"] is True
             assert run["duration_ms"] >= 0
-            events = await asyncio.to_thread(
-                list_builder_run_events, temp_db_paths["workbench_db"], run["run_id"]
+            detail_response = await client.get(
+                f"/api/subject-drafts/{draft_id}/debug/runs/{run['run_id']}"
             )
+            assert detail_response.status_code == 200, detail_response.text
+            events = detail_response.json()["events"]
             assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
             assert events[0]["kind"] == "user_message"
             assert events[-1]["kind"] == "run_end"

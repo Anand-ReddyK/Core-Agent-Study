@@ -65,8 +65,7 @@ function normalizeErrorRecords(raw: unknown): SubjectValidationError[] {
 
 /**
  * Local repair, validation, and apply/create gate diagnostics derived from the
- * draft state and live client error state. Shared by the Edit inline debug log
- * and the builder inspector Validation tab.
+ * draft state and live client error state for the builder inspector Validation tab.
  */
 export function buildLocalValidationEntries({
   draft,
