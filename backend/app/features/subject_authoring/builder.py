@@ -8,10 +8,12 @@ rules, and source-grounding flow apply.
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
+import logging
 from pathlib import Path
 import re
+import time
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
@@ -19,6 +21,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.errors import ApiProblem
+from app.features.live_study.diagnostics import serialize_prompt_messages
 from app.features.subject_authoring.drafts import (
     active_citation_source_ids,
     append_draft_message,
@@ -48,6 +51,15 @@ from app.features.subject_authoring.grounding import (
 )
 from app.runtime.acquisition import acquire_sources
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.model_usage import (
+    builder_usage_context,
+    build_builder_usage_report,
+    cache_read_percent,
+    extract_usage_from_message,
+)
+from app.runtime.streaming import extract_chunk_deltas
+
+logger = logging.getLogger(__name__)
 
 _MAX_BUILDER_FETCH_URLS = 3
 _EXCERPT_CHAR_LIMIT = 4_000
@@ -333,6 +345,7 @@ async def research_builder_sources(
     priority_source_ids: Sequence[str] | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
+    on_tool_activity: Callable[..., Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Run Builder acquisition using the shared search, local, fetch, and read pipeline."""
     query = _build_query(draft, query_hint)
@@ -355,6 +368,7 @@ async def research_builder_sources(
         excerpt_chars=_EXCERPT_CHAR_LIMIT,
         http_transport=http_transport,
         allowed_roots=allowed_roots,
+        on_tool_activity=on_tool_activity,
     )
     return {
         "query": query,
@@ -827,6 +841,30 @@ def normalize_proposal(
     }
 
 
+def _trace_usage_payload(usage: Any) -> dict[str, Any]:
+    return {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cached_input_tokens": usage.cached_input_tokens,
+        "total_tokens": usage.total_tokens,
+        "cache_read_percent": cache_read_percent(
+            usage.input_tokens, usage.cached_input_tokens
+        ),
+    }
+
+
+def _extract_builder_reasoning(response: Any, raw_text: str) -> str | None:
+    try:
+        _text, thinking = extract_chunk_deltas(response)
+    except Exception:
+        thinking = ""
+    if not thinking and raw_text:
+        matches = re.findall(r"<think>(.*?)</think>", raw_text, flags=re.IGNORECASE | re.DOTALL)
+        if matches:
+            thinking = "".join(matches)
+    return thinking or None
+
+
 async def run_builder_turn(
     db_path: Path,
     draft_id: str,
@@ -844,8 +882,40 @@ async def run_builder_turn(
     existing_subject: Mapping[str, Any] | None = None,
     handoff: Mapping[str, Any] | None = None,
     on_stage: Callable[..., Awaitable[None]] | None = None,
+    run_trace: Any | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     """Run one conversational Builder turn using the latest persisted draft."""
+    resolved_run_id = run_id or getattr(run_trace, "run_id", None)
+    trace_secrets = getattr(run_trace, "secrets", ()) if run_trace is not None else ()
+
+    async def trace_record(kind: str, name: str, **kwargs: Any) -> Any:
+        if run_trace is None:
+            return None
+        try:
+            return await run_trace.record_event(kind, name, **kwargs)
+        except Exception:
+            logger.warning("Builder trace record failed for %s/%s", kind, name, exc_info=True)
+            return None
+
+    async def trace_update(event_id: str | None, **kwargs: Any) -> Any:
+        if run_trace is None or not event_id:
+            return None
+        try:
+            return await run_trace.update_event(event_id, **kwargs)
+        except Exception:
+            logger.warning("Builder trace update failed for %s", event_id, exc_info=True)
+            return None
+
+    async def trace_start(kind: str, name: str, **kwargs: Any) -> Any:
+        if run_trace is None:
+            return None
+        try:
+            return await run_trace.start_event(kind, name, **kwargs)
+        except Exception:
+            logger.warning("Builder trace start failed for %s/%s", kind, name, exc_info=True)
+            return None
+
     async def stage(stage_name: str, label: str, status: str, detail: str | None = None) -> None:
         if on_stage is not None:
             await on_stage(stage_name, label, status, detail)
@@ -914,28 +984,127 @@ async def run_builder_turn(
             "running",
             "Searching for source material...",
         )
-        result = await research_builder_sources(
-            state.get("draft") or {},
-            db_path=db_path,
-            query_hint=hint,
-            use_web_search=effective_use_web,
-            local_paths=effective_local,
-            candidate_sources=(
-                []
-                if is_edit
-                else list(
-                    (state.get("research") or {}).get("search_sources") or []
-                )
-            ),
-            priority_source_ids=(
-                [] if is_edit else builder_research_priority_ids(state)
-            ),
-            http_transport=http_transport,
-            allowed_roots=allowed_roots,
+
+        async def record_tool_activity(**kwargs: Any) -> None:
+            if run_trace is None:
+                return
+            try:
+                await run_trace.handle_tool_activity(**kwargs)
+            except Exception:
+                logger.warning("Builder trace tool capture failed", exc_info=True)
+
+        research_started = time.monotonic()
+        research_event = await trace_start(
+            "tool",
+            "research",
+            input={
+                "query_hint": hint,
+                "use_web_search": effective_use_web,
+                "local_paths": list(effective_local),
+                "candidate_source_count": (
+                    len((state.get("research") or {}).get("search_sources") or [])
+                ),
+                "priority_source_ids": (
+                    [] if is_edit else builder_research_priority_ids(state)
+                ),
+            },
+            action={"operation": "research", "tool": "research_sources"},
+            metadata={"operation": "research", "tool_name": "research_sources"},
         )
-        state = apply_research_result(db_path, draft_id, result)
+        try:
+            result = await research_builder_sources(
+                state.get("draft") or {},
+                db_path=db_path,
+                query_hint=hint,
+                use_web_search=effective_use_web,
+                local_paths=effective_local,
+                candidate_sources=(
+                    []
+                    if is_edit
+                    else list(
+                        (state.get("research") or {}).get("search_sources") or []
+                    )
+                ),
+                priority_source_ids=(
+                    [] if is_edit else builder_research_priority_ids(state)
+                ),
+                http_transport=http_transport,
+                allowed_roots=allowed_roots,
+                on_tool_activity=record_tool_activity if run_trace is not None else None,
+            )
+            state = apply_research_result(db_path, draft_id, result)
+        except Exception as exc:
+            if research_event is not None:
+                await trace_update(
+                    research_event.get("id"),
+                    status="error",
+                    duration_ms=max(0, int((time.monotonic() - research_started) * 1000)),
+                    output={
+                        "error": str(exc),
+                        "error_code": getattr(exc, "code", type(exc).__name__),
+                    },
+                    metadata={"operation": "research", "error_code": getattr(exc, "code", type(exc).__name__)},
+                )
+            raise
         research_ready = bool(state.get("grounding_ready")) and (
             is_edit or bool(state.get("search_primary_ok"))
+        )
+        research_latency_ms = max(0, int((time.monotonic() - research_started) * 1000))
+        if research_event is not None:
+            read_sources = list(state.get("read_sources") or result.get("read_sources") or [])
+            sources = list(result.get("search_sources") or state.get("search_sources") or [])
+            urls = sorted(
+                {
+                    str(src.get("url") or "").strip()
+                    for src in [*read_sources, *sources]
+                    if isinstance(src, Mapping) and str(src.get("url") or "").strip()
+                }
+            )
+            await trace_update(
+                research_event.get("id"),
+                status="ok",
+                duration_ms=research_latency_ms,
+                output={
+                    "query": result.get("query"),
+                    "scope_signature": result.get("scope_signature"),
+                    "provider": result.get("provider"),
+                    "used_fallback": bool(result.get("used_fallback")),
+                    "search_attempted": bool(result.get("search_attempted")),
+                    "search_primary_ok": bool(state.get("search_primary_ok")),
+                    "grounding_ready": bool(state.get("grounding_ready")),
+                    "search_errors": list(result.get("search_errors") or []),
+                    "read_sources": read_sources,
+                    "sources": sources,
+                    "urls": urls,
+                },
+            )
+        await trace_record(
+            "validation",
+            "Grounding check",
+            status="ok" if research_ready else "error",
+            input={
+                "check": "grounding",
+                "query_hint": hint,
+                "use_web_search": effective_use_web,
+                "local_paths": list(effective_local),
+                "mode": mode,
+            },
+            action={
+                "check": "grounding",
+                "decision": "grounded" if research_ready else "ungrounded",
+            },
+            output={
+                "grounding_ready": bool(state.get("grounding_ready")),
+                "search_primary_ok": bool(state.get("search_primary_ok")),
+                "research_ready": research_ready,
+                "read_source_count": len(state.get("read_sources") or []),
+                "search_errors": list(result.get("search_errors") or []),
+            },
+            metadata={
+                "check": "grounding",
+                "outcome": "grounded" if research_ready else "ungrounded",
+                "decision": "grounded" if research_ready else "ungrounded",
+            },
         )
         detail = (
             f"Grounded with {len(state.get('read_sources') or [])} read source(s)."
@@ -974,6 +1143,7 @@ async def run_builder_turn(
     async def invoke_attempt(
         feedback: Mapping[str, Any] | None,
         previous_raw_text: str | None,
+        attempt_number: int,
     ) -> tuple[
         int,
         dict[str, Any],
@@ -982,6 +1152,7 @@ async def run_builder_turn(
         dict[str, Any] | None,
         list[dict[str, str]],
         str,
+        dict[str, Any],
     ]:
         nonlocal state
         state = load_draft_state(db_path, draft_id) or state
@@ -1026,18 +1197,79 @@ async def run_builder_turn(
                 SystemMessage(content=system_prompt),
                 HumanMessage(content=json.dumps(base_payload, ensure_ascii=False)),
             ]
+        serialized_messages = (
+            serialize_prompt_messages(messages_payload, secrets=trace_secrets)
+            if run_trace is not None
+            else []
+        )
         await stage(
             "draft_section",
             "Drafting Draft Section",
             "running",
             f"Generating the next section with {model_id}...",
         )
-        model = model_resolver(provider_id, model_id, draft_id)
-        response = await model.ainvoke(messages_payload)
+        llm_started = time.monotonic()
+        try:
+            model = model_resolver(provider_id, model_id, draft_id)
+            usage_scope = (
+                builder_usage_context(
+                    resolved_run_id,
+                    draft_id,
+                    mode,
+                    attempt=attempt_number,
+                )
+                if resolved_run_id
+                else nullcontext()
+            )
+            with usage_scope:
+                response = await model.ainvoke(messages_payload)
+        except Exception as exc:
+            error_code = getattr(exc, "code", None) or type(exc).__name__
+            await trace_record(
+                "llm_attempt",
+                f"LLM attempt {attempt_number}",
+                status="error",
+                duration_ms=max(0, int((time.monotonic() - llm_started) * 1000)),
+                input={
+                    "attempt": attempt_number,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "messages": serialized_messages,
+                },
+                action={
+                    "attempt": attempt_number,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                },
+                output={
+                    "error": str(exc),
+                    "error_code": error_code,
+                    "error_type": type(exc).__name__,
+                },
+                metadata={
+                    "attempt": attempt_number,
+                    "max_attempts": max_attempts,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "error_code": str(error_code),
+                    "error_message": str(exc),
+                },
+            )
+            raise
+        llm_duration_ms = max(0, int((time.monotonic() - llm_started) * 1000))
         raw_text = extract_text_content(response)
         response_message, raw_proposal, proposal, issues = _parse_builder_response_for_turn(
             raw_text, state
         )
+        usage_norm = extract_usage_from_message(response)
+        attempt_trace = {
+            "messages": serialized_messages,
+            "reasoning": _extract_builder_reasoning(response, raw_text),
+            "usage": _trace_usage_payload(usage_norm),
+            "duration_ms": llm_duration_ms,
+            "provider_id": provider_id,
+            "model_id": model_id,
+        }
         return (
             base_revision,
             base_doc,
@@ -1046,6 +1278,7 @@ async def run_builder_turn(
             proposal,
             issues,
             raw_text,
+            attempt_trace,
         )
 
     attempts = 0
@@ -1059,6 +1292,132 @@ async def run_builder_turn(
     base_revision = int(state["revision"])
     base_doc = json.loads(json.dumps(state.get("draft") or {}))
     research_redrafted = bool(pre_research)
+    dropped_ungrounded = False
+    latest_llm_event_id: str | None = None
+
+    async def record_attempt(
+        *,
+        attempt_number: int,
+        base_revision_value: int,
+        response_message: str,
+        raw_proposal: Mapping[str, Any] | None,
+        proposal_value: Mapping[str, Any] | None,
+        issues: list[dict[str, str]],
+        validation_errors: list[dict[str, str]],
+        raw_text: str,
+        attempt_trace: dict[str, Any],
+        retry_decision: str,
+        outcome: str,
+    ) -> None:
+        nonlocal latest_llm_event_id
+        if run_trace is None:
+            return
+        proposal_summary: dict[str, Any] | None = None
+        if isinstance(proposal_value, Mapping):
+            proposal_summary = {
+                "section": proposal_value.get("section"),
+                "summary": proposal_value.get("summary"),
+                "rationale": proposal_value.get("rationale"),
+                "source_ids": list(proposal_value.get("source_ids") or []),
+                "topic_id": proposal_value.get("topic_id"),
+                "field_key": proposal_value.get("field_key"),
+            }
+        error_codes = [
+            str(err.get("code"))
+            for err in validation_errors
+            if isinstance(err, Mapping) and err.get("code")
+        ]
+        trace_provider = attempt_trace.get("provider_id") or provider_id
+        trace_model = attempt_trace.get("model_id") or model_id
+        llm_event = await trace_record(
+            "llm_attempt",
+            f"LLM attempt {attempt_number}",
+            status="ok",
+            duration_ms=attempt_trace.get("duration_ms"),
+            input={
+                "attempt": attempt_number,
+                "provider_id": trace_provider,
+                "model_id": trace_model,
+                "messages": attempt_trace.get("messages") or [],
+            },
+            action={
+                "attempt": attempt_number,
+                "provider_id": trace_provider,
+                "model_id": trace_model,
+            },
+            output={
+                "raw_text": raw_text,
+                "reasoning": attempt_trace.get("reasoning"),
+                "reply": response_message,
+                "raw_proposal": raw_proposal,
+                "proposal": proposal_summary,
+                "parse_issues": issues,
+                "validation_errors": validation_errors,
+                "usage": attempt_trace.get("usage") or {},
+                "retry_decision": retry_decision,
+            },
+            metadata={
+                "attempt": attempt_number,
+                "max_attempts": max_attempts,
+                "provider_id": trace_provider,
+                "model_id": trace_model,
+                "retry_decision": retry_decision,
+                "outcome": outcome,
+                "section": (
+                    proposal_value.get("section")
+                    if isinstance(proposal_value, Mapping)
+                    else None
+                ),
+                "error_count": len(validation_errors),
+                "error_codes": error_codes,
+            },
+        )
+        if isinstance(llm_event, Mapping) and llm_event.get("id"):
+            latest_llm_event_id = str(llm_event.get("id"))
+        await trace_record(
+            "validation",
+            "Proposal validation",
+            status="error" if validation_errors else "ok",
+            input={
+                "attempt": attempt_number,
+                "proposal_section": (
+                    proposal_value.get("section")
+                    if isinstance(proposal_value, Mapping)
+                    else None
+                ),
+                "proposal_summary": (
+                    proposal_value.get("summary")
+                    if isinstance(proposal_value, Mapping)
+                    else None
+                ),
+                "revision": base_revision_value,
+                "has_proposal": proposal_value is not None,
+            },
+            action={
+                "check": "validate_proposal_against_draft",
+                "decision": outcome,
+                "retry_decision": retry_decision,
+            },
+            output={
+                "attempt": attempt_number,
+                "max_attempts": max_attempts,
+                "valid": not validation_errors,
+                "errors": validation_errors,
+            },
+            metadata={
+                "check": "proposal_validation",
+                "attempt": attempt_number,
+                "outcome": outcome,
+                "retry_decision": retry_decision,
+                "error_count": len(validation_errors),
+                "error_codes": error_codes,
+                "section": (
+                    proposal_value.get("section")
+                    if isinstance(proposal_value, Mapping)
+                    else None
+                ),
+            },
+        )
 
     while attempts < max_attempts:
         attempts += 1
@@ -1070,7 +1429,8 @@ async def run_builder_turn(
             proposal,
             issues,
             previous_raw_text,
-        ) = await invoke_attempt(feedback, previous_raw_text)
+            attempt_trace,
+        ) = await invoke_attempt(feedback, previous_raw_text, attempts)
         validation_errors: list[dict[str, str]] = []
         if issues:
             validation_errors = [dict(err) for err in issues]
@@ -1114,14 +1474,29 @@ async def run_builder_turn(
                 "max_attempts": max_attempts,
                 "errors": validation_errors,
             }
+            pending_blocked = any(
+                err.get("code") == "PENDING_PROPOSAL_DECISION_REQUIRED"
+                for err in validation_errors
+            )
+            validation_outcome = "pending_blocked" if pending_blocked else "invalid"
             if attempts < max_attempts:
+                await record_attempt(
+                    attempt_number=attempts,
+                    base_revision_value=base_revision,
+                    response_message=assistant_message,
+                    raw_proposal=_raw_proposal,
+                    proposal_value=proposal,
+                    issues=issues,
+                    validation_errors=validation_errors,
+                    raw_text=previous_raw_text or "",
+                    attempt_trace=attempt_trace,
+                    retry_decision="retry_validation_feedback",
+                    outcome=validation_outcome,
+                )
                 continue
             exhausted = True
             proposal_for_save = None
-            if any(
-                err.get("code") == "PENDING_PROPOSAL_DECISION_REQUIRED"
-                for err in validation_errors
-            ):
+            if pending_blocked:
                 assistant_message = (
                     "A proposal is still awaiting your decision. Accept, edit, decline, or discard it "
                     "before I propose new changes; the draft is unchanged."
@@ -1131,6 +1506,19 @@ async def run_builder_turn(
                     "I couldn't produce a valid proposal after a few attempts, so the draft is "
                     "unchanged. Please rephrase your request or ask me to try again."
                 )
+            await record_attempt(
+                attempt_number=attempts,
+                base_revision_value=base_revision,
+                response_message=assistant_message,
+                raw_proposal=_raw_proposal,
+                proposal_value=proposal,
+                issues=issues,
+                validation_errors=validation_errors,
+                raw_text=previous_raw_text or "",
+                attempt_trace=attempt_trace,
+                retry_decision="exhausted",
+                outcome=validation_outcome,
+            )
             break
 
         # Valid proposal (or discussion reply without proposal). Material factual
@@ -1143,6 +1531,19 @@ async def run_builder_turn(
             and proposal_requires_material_research(proposal, state.get("draft") or {})
         ):
             if attempts < max_attempts:
+                await record_attempt(
+                    attempt_number=attempts,
+                    base_revision_value=base_revision,
+                    response_message=assistant_message,
+                    raw_proposal=_raw_proposal,
+                    proposal_value=proposal,
+                    issues=issues,
+                    validation_errors=[],
+                    raw_text=previous_raw_text or "",
+                    attempt_trace=attempt_trace,
+                    retry_decision="retry_after_research",
+                    outcome="valid",
+                )
                 hint = proposal_research_hint(proposal, clean_message)
                 state = await perform_research(hint)
                 research_redrafted = True
@@ -1150,22 +1551,90 @@ async def run_builder_turn(
                 previous_raw_text = None
                 continue
             proposal_for_save = None
+            dropped_ungrounded = True
             assistant_message = (
                 "I could not finish grounding this factual addition in successfully read source material, "
                 "so I have not saved an applicable proposal. Configure or retry research first."
             )
+            await record_attempt(
+                attempt_number=attempts,
+                base_revision_value=base_revision,
+                response_message=assistant_message,
+                raw_proposal=_raw_proposal,
+                proposal_value=proposal,
+                issues=issues,
+                validation_errors=[],
+                raw_text=previous_raw_text or "",
+                attempt_trace=attempt_trace,
+                retry_decision="discard_ungrounded",
+                outcome="valid",
+            )
             break
         proposal_for_save = proposal
+        await record_attempt(
+            attempt_number=attempts,
+            base_revision_value=base_revision,
+            response_message=assistant_message,
+            raw_proposal=_raw_proposal,
+            proposal_value=proposal,
+            issues=issues,
+            validation_errors=[],
+            raw_text=previous_raw_text or "",
+            attempt_trace=attempt_trace,
+            retry_decision="accept" if proposal is not None else "accept_no_proposal",
+            outcome="valid" if proposal is not None else "no_proposal",
+        )
         break
 
     if is_edit and proposal_for_save is not None:
         has_citations = bool(proposal_effective_citation_ids(proposal_for_save))
-        if proposal_requires_material_research(proposal_for_save, state.get("draft") or {}) or has_citations:
-            if not _proposal_is_grounded(proposal_for_save, state):
+        requires_material = proposal_requires_material_research(
+            proposal_for_save, state.get("draft") or {}
+        )
+        if requires_material or has_citations:
+            grounded = _proposal_is_grounded(proposal_for_save, state)
+            citations = proposal_effective_citation_ids(proposal_for_save)
+            await trace_record(
+                "validation",
+                "Grounding check",
+                status="ok" if grounded else "error",
+                input={
+                    "check": "grounding",
+                    "proposal_section": proposal_for_save.get("section"),
+                    "proposal_summary": proposal_for_save.get("summary"),
+                    "source_ids": citations,
+                    "requires_material_research": bool(requires_material),
+                    "has_citations": has_citations,
+                },
+                action={
+                    "check": "grounding",
+                    "decision": "grounded" if grounded else "ungrounded",
+                },
+                output={
+                    "grounded": grounded,
+                    "source_ids": citations,
+                    "read_source_count": len(state.get("read_sources") or []),
+                },
+                metadata={
+                    "check": "grounding",
+                    "outcome": "grounded" if grounded else "ungrounded",
+                    "decision": "grounded" if grounded else "ungrounded",
+                },
+            )
+            if not grounded:
                 proposal_for_save = None
+                dropped_ungrounded = True
                 assistant_message = (
                     "I could not ground this factual addition in successfully read source material, "
                     "so I have not saved an applicable proposal. Configure or retry research first."
+                )
+                await trace_update(
+                    latest_llm_event_id,
+                    output={"retry_decision": "discard_ungrounded"},
+                    metadata={
+                        "retry_decision": "discard_ungrounded",
+                        "attempt": attempts,
+                    },
                 )
 
     model_metadata: dict[str, Any] | None = {"mode": mode} if mode != "create" else None
@@ -1175,6 +1644,17 @@ async def run_builder_turn(
             "validation_exhausted": True,
             "attempts": attempts,
         }
+    if resolved_run_id:
+        usage_report = build_builder_usage_report(db_path, run_id=resolved_run_id)
+        model_metadata = {
+            **(model_metadata or {}),
+            "builder_run_id": resolved_run_id,
+        }
+        if usage_report["totals"]["call_count"] > 0:
+            model_metadata["usage"] = {
+                **usage_report["totals"],
+                "calls": usage_report["calls"],
+            }
     state, proposal = save_assistant_proposal(
         db_path,
         draft_id,
@@ -1186,6 +1666,61 @@ async def run_builder_turn(
         model_id=model_id,
         model_metadata=model_metadata,
     )
+    saved = proposal is not None
+    if run_trace is not None:
+        no_op_reason = None
+        if not saved:
+            if exhausted:
+                no_op_reason = "validation_exhausted"
+            elif dropped_ungrounded:
+                no_op_reason = "grounding_failed"
+            else:
+                no_op_reason = "no_proposal"
+        await trace_record(
+            "proposal_saved",
+            "Proposal saved" if saved else "No proposal saved",
+            status="ok",
+            input={
+                "candidate_section": (
+                    proposal_for_save.get("section")
+                    if isinstance(proposal_for_save, Mapping)
+                    else None
+                ),
+                "candidate_summary": (
+                    proposal_for_save.get("summary")
+                    if isinstance(proposal_for_save, Mapping)
+                    else None
+                ),
+                "had_candidate": proposal_for_save is not None,
+            },
+            action={
+                "decision": "saved" if saved else "no_op",
+                "reason": no_op_reason,
+            },
+            output={
+                "saved": saved,
+                "proposal_id": proposal.get("id") if proposal else None,
+                "section": proposal.get("section") if proposal else None,
+                "status": proposal.get("status") if proposal else None,
+                "summary": proposal.get("summary") if proposal else None,
+                "revision": state.get("revision"),
+                "reason": no_op_reason,
+            },
+            metadata={
+                "saved": saved,
+                "section": (
+                    proposal.get("section")
+                    if proposal
+                    else (
+                        proposal_for_save.get("section")
+                        if isinstance(proposal_for_save, Mapping)
+                        else None
+                    )
+                ),
+                "proposal_id": proposal.get("id") if proposal else None,
+                "outcome": "saved" if saved else (no_op_reason or "no_proposal"),
+            },
+        )
     if is_edit:
         save_edit_repair_state(
             db_path,
@@ -1198,6 +1733,42 @@ async def run_builder_turn(
             updated_at=utc_now_iso(),
         )
         state = load_draft_state(db_path, draft_id) or state
+        repair_codes = [
+            str(err.get("code"))
+            for err in (terminal_errors if exhausted else [])
+            if isinstance(err, Mapping) and err.get("code")
+        ]
+        await trace_record(
+            "validation",
+            "Edit repair decision",
+            status="error" if exhausted else "ok",
+            input={
+                "check": "edit_repair",
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "exhausted": exhausted,
+            },
+            action={
+                "check": "edit_repair",
+                "decision": "exhausted" if exhausted else "clean",
+            },
+            output={
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "exhausted": exhausted,
+                "errors": terminal_errors if exhausted else [],
+                "history": new_history,
+            },
+            metadata={
+                "check": "edit_repair",
+                "attempt": attempts,
+                "max_attempts": max_attempts,
+                "outcome": "exhausted" if exhausted else "clean",
+                "retry_decision": "exhausted" if exhausted else "accept",
+                "error_count": len(terminal_errors) if exhausted else 0,
+                "error_codes": repair_codes,
+            },
+        )
     await stage(
         "draft_section",
         "Drafting Draft Section",

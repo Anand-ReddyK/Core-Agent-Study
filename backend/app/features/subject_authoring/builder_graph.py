@@ -43,6 +43,7 @@ def build_builder_turn_graph(
     model_resolver: ModelResolver,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
+    builder_trace: Any | None = None,
 ) -> CompiledStateGraph:
     """Build a single-turn Builder graph backed by the persisted Subject Draft."""
 
@@ -66,6 +67,8 @@ def build_builder_turn_graph(
             http_transport=http_transport,
             allowed_roots=allowed_roots,
             on_stage=emit_stage,
+            run_trace=builder_trace,
+            run_id=getattr(builder_trace, "run_id", None),
         )
         return {"result": result}
 
