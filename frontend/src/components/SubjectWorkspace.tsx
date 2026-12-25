@@ -57,8 +57,8 @@ interface SubjectWorkspaceProps {
   flashcards: FlashcardResponse[]
   glossary: GlossaryResponse | null
   sources: SourceResponse[]
-  resources: ResourceResponse[]
-  resourceGaps: ResourceGapResponse[]
+  resources?: ResourceResponse[]
+  resourceGaps?: ResourceGapResponse[]
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
@@ -82,8 +82,8 @@ export function SubjectWorkspace({
   flashcards,
   glossary,
   sources,
-  resources,
-  resourceGaps,
+  resources = [],
+  resourceGaps = [],
   sessions,
   loading,
   providersVersion,
