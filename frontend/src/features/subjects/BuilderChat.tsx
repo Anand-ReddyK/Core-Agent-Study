@@ -1,5 +1,5 @@
 import { type ReactNode, type RefObject } from 'react'
-import { Send, Sparkles } from 'lucide-react'
+import { ArrowUp, Sparkles } from 'lucide-react'
 import type {
   StageEvent,
   SubjectDraftMessage,
@@ -92,11 +92,9 @@ export interface BuilderChatProps {
   onSubmit: () => void
   placeholder?: string
   busyLabel?: string
+  composerNote?: string
   readOnlyNote?: ReactNode
   notice?: ReactNode
-  title?: string
-  subtitle?: string
-  statusBadge?: ReactNode
   hero?: ReactNode
   emptyState?: ReactNode
   compactChrome?: boolean
@@ -123,13 +121,11 @@ export function BuilderChat({
   message,
   onMessageChange,
   onSubmit,
-  placeholder = 'Ask a question or describe what to change…',
+  placeholder = 'Message Subject Builder…',
   busyLabel = 'Sending…',
+  composerNote = 'One proposal is active at a time. Nothing becomes a live Subject until Create Subject.',
   readOnlyNote,
   notice,
-  title,
-  subtitle,
-  statusBadge,
   hero,
   emptyState,
   compactChrome = false,
@@ -146,8 +142,7 @@ export function BuilderChat({
     timeline.length > 0 ||
     Boolean(pendingUserMessage) ||
     busy ||
-    Boolean(streamingText) ||
-    Boolean(hero)
+    Boolean(streamingText)
 
   return (
     <section
@@ -155,26 +150,8 @@ export function BuilderChat({
       aria-label="Subject Builder chat"
       data-testid={paneTestId}
       data-builder-chat="shared"
-      className={`flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-chat-surface ${className}`}
+      className={`flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface ${className}`}
     >
-      {title && (
-        <div
-          className={`flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface ${
-            compactChrome ? 'px-3 py-2' : 'px-4 py-3'
-          }`}
-        >
-          <div className="min-w-0">
-            <h2 className={`${compactChrome ? 'text-xs' : 'text-sm'} font-semibold text-ink`}>
-              {title}
-            </h2>
-            {!compactChrome && subtitle && (
-              <p className="mt-0.5 text-xs leading-relaxed text-ink-subtle">{subtitle}</p>
-            )}
-          </div>
-          {statusBadge}
-        </div>
-      )}
-
       {notice}
 
       <div
@@ -183,18 +160,17 @@ export function BuilderChat({
         className={`min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto ${
           compactChrome ? 'px-3.5 pt-5 pb-3' : 'px-5 pt-7 pb-5'
         }`}
-        style={{
-          backgroundImage: 'radial-gradient(var(--wb-dot-grid) 1px, transparent 1px)',
-          backgroundSize: '18px 18px',
-        }}
       >
         <div
-          className={`mx-auto flex w-full max-w-[768px] flex-col gap-[22px] ${
-            hero && !hasTimelineContent ? 'min-h-full justify-center' : ''
+          className={`mx-auto flex w-full flex-col gap-[22px] ${
+            !hasTimelineContent
+              ? hero
+                ? 'max-w-[820px] min-h-full justify-center pb-2.5'
+                : 'max-w-[768px] min-h-full justify-center'
+              : 'max-w-[768px]'
           }`}
         >
-          {hero && !hasTimelineContent && hero}
-          {emptyState && !hasTimelineContent && emptyState}
+          {!hasTimelineContent && (hero || emptyState)}
 
           {timeline.map((entry) =>
             entry.kind === 'user' ? (
@@ -267,53 +243,60 @@ export function BuilderChat({
           {readOnlyNote}
         </div>
       ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            onSubmit()
-          }}
-          className={`shrink-0 min-w-0 border-t border-line bg-surface ${
-            compactChrome ? 'px-3 py-2' : 'space-y-2 px-4 py-3'
+        <div
+          className={`shrink-0 min-w-0 bg-surface ${
+            compactChrome ? 'px-3 pt-2 pb-3' : 'px-5 pt-2.5 pb-3.5'
           }`}
         >
-          <GrowingTextarea
-            data-testid={composerTestId}
-            rows={2}
-            maxHeightPx={160}
-            aria-label="Message Subject Builder"
-            value={message}
-            onChange={(event) => onMessageChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          <div className="mx-auto w-full max-w-[768px]">
+            <form
+              onSubmit={(event) => {
                 event.preventDefault()
                 onSubmit()
-              }
-            }}
-            placeholder={placeholder}
-            disabled={busy}
-            className="w-full min-w-0 resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-ink focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle disabled:text-ink-muted"
-          />
-          <div
-            className={`flex min-w-0 items-center justify-between gap-2 ${
-              compactChrome ? 'mt-1.5' : ''
-            }`}
-          >
-            {!compactChrome && (
-              <p className="text-[11px] leading-snug text-ink-subtle">
-                Enter to send · Shift+Enter for a new line
-              </p>
-            )}
-            <button
-              type="submit"
-              disabled={busy || !message.trim()}
-              aria-label="Send message"
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
+              }}
+              className="builder-composer-box min-w-0"
             >
-              <Send className="h-3.5 w-3.5" />
-              {busy ? busyLabel : 'Send'}
-            </button>
+              <GrowingTextarea
+                data-testid={composerTestId}
+                rows={1}
+                maxHeightPx={160}
+                aria-label="Message Subject Builder"
+                value={message}
+                onChange={(event) => onMessageChange(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    onSubmit()
+                  }
+                }}
+                placeholder={placeholder}
+                disabled={busy}
+                className="w-full min-w-0 resize-none border-0 bg-transparent p-0.5 text-sm leading-[1.55] text-ink placeholder:text-ink-subtle focus:outline-none disabled:text-ink-muted"
+              />
+              <div className="mt-1 flex min-w-0 items-center justify-between gap-2.5">
+                {!compactChrome ? (
+                  <p className="text-[11px] leading-4 text-ink-subtle">
+                    Enter to send · Shift+Enter for a new line
+                  </p>
+                ) : (
+                  <span aria-hidden="true" />
+                )}
+                <button
+                  type="submit"
+                  disabled={busy || !message.trim()}
+                  aria-label="Send message"
+                  title={busy ? busyLabel : 'Send'}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-solid text-on-accent transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ArrowUp className="h-[17px] w-[17px]" aria-hidden="true" />
+                </button>
+              </div>
+            </form>
+            <p className="mt-[7px] text-center text-[11px] leading-4 text-ink-faint">
+              {composerNote}
+            </p>
           </div>
-        </form>
+        </div>
       )}
       <UsageFooter usage={latestUsage} ariaLabel="Latest Builder reply usage" />
     </section>

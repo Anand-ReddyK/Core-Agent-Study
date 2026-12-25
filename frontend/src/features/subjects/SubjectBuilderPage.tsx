@@ -14,6 +14,7 @@ import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { useBuilderWideViewport } from './BuilderDraftLayout'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
+import { SubjectCreatorModal } from './SubjectCreatorModal'
 import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
 import { useSubjectDraft } from './useSubjectDraft'
 
@@ -60,6 +61,7 @@ export function SubjectBuilderPage({
   const compactChrome = !isWide || viewportHeight < 720
   const [draftOpen, setDraftOpen] = useState(true)
   const [debugOpen, setDebugOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
 
   useEffect(() => {
@@ -120,10 +122,6 @@ export function SubjectBuilderPage({
                 ? 'Keyed search grounding required before creation'
                 : null
   const createDisabled = Boolean(createReason) || edit.busy
-  const statusChipClass = creationReady
-    ? 'bg-success-soft text-success-text-strong ring-success-line'
-    : 'bg-warning-soft-hover text-warning-text-darker ring-warning-line-strong'
-
   const handleLeave = async () => {
     if (leaving) return
     setLeaving(true)
@@ -142,74 +140,60 @@ export function SubjectBuilderPage({
       testId="subject-builder-header"
       compactChrome={compactChrome}
       leading={
-        <div className="flex min-w-0 items-start gap-2 sm:gap-3">
+        <div className={`${compactChrome ? 'gap-1.5' : 'gap-2 sm:gap-3'} flex min-w-[max-content] flex-1 items-center`}>
           <button
             type="button"
             aria-label="Leave New Subject"
             title="Leave New Subject"
             onClick={() => void handleLeave()}
             disabled={leaving}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50"
+            className={`${compactChrome ? 'h-7 w-7' : 'h-8 w-8'} inline-flex shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50`}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{leaving ? 'Leaving…' : 'Leave'}</span>
+            <ArrowLeft className="h-[18px] w-[18px]" />
           </button>
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-              <h1
-                className={`inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-ink ${
-                  compactChrome ? 'text-base' : 'text-lg'
+          <h1
+            className={`inline-flex shrink-0 items-center gap-[7px] font-semibold tracking-[-0.01em] whitespace-nowrap text-ink ${
+              compactChrome ? 'text-[13px]' : 'text-[15px] leading-[22px]'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 shrink-0 text-primary" />
+            New Subject
+          </h1>
+          {draft ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {!compactChrome && (
+                <span className="truncate text-[11px] leading-4 text-ink-subtle">
+                  Subject Draft{' '}
+                  <span className="font-mono text-ink-faint">{draft.draft_id}</span> · rev{' '}
+                  {draft.revision}
+                </span>
+              )}
+              <span
+                data-testid="subject-builder-status"
+                className={`${
+                  compactChrome ? 'hidden' : 'inline-flex'
+                } shrink-0 items-center gap-1 rounded-full border border-transparent px-2 py-0.5 text-[11px] leading-4 font-semibold whitespace-nowrap ${
+                  creationReady
+                    ? 'border-success-line bg-success-soft text-success-text-strong'
+                    : 'border-warning-line-strong bg-warning-soft-hover text-warning-text-darkest'
                 }`}
               >
-                <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-                New Subject
-              </h1>
-              {draft ? (
-                <>
-                  <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-medium text-ink-muted ring-1 ring-line sm:text-[11px]">
-                    rev {draft.revision}
-                  </span>
+                {creationReady && (
                   <span
-                    data-testid="subject-builder-status"
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 sm:text-[11px] ${statusChipClass}`}
-                  >
-                    {readinessLabel}
-                  </span>
-                </>
-              ) : (
-                <span className="h-5 w-28 animate-pulse rounded-full bg-surface-muted" />
-              )}
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-success-text-strong"
+                  />
+                )}
+                {readinessLabel}
+              </span>
             </div>
-            <p
-              className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-muted ${
-                compactChrome ? 'text-[11px]' : 'text-xs'
-              }`}
-            >
-              <span className="min-w-0 font-medium text-ink-secondary">Subject Draft</span>
-              {draft && (
-                <>
-                  <span aria-hidden="true" className="text-ink-ghost">
-                    ·
-                  </span>
-                  <span className="min-w-0 break-all font-mono text-[11px] text-ink-faint [overflow-wrap:anywhere]">
-                    {draft.draft_id}
-                  </span>
-                  <span aria-hidden="true" className="text-ink-ghost">
-                    ·
-                  </span>
-                  <span className="text-[11px] text-ink-subtle">staged only</span>
-                </>
-              )}
-            </p>
-          </div>
+          ) : (
+            <span className="h-4 w-28 animate-pulse rounded-full bg-surface-muted" />
+          )}
         </div>
       }
       actions={
-        <div
-          className={`flex shrink-0 flex-wrap items-start gap-1.5 ${
-            compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
-          } lg:justify-end`}
-        >
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
           {debugMode && (
             <button
               type="button"
@@ -219,7 +203,7 @@ export function SubjectBuilderPage({
               className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
             >
               <Bug className="h-3.5 w-3.5" />
-              Debug
+              <span className={compactChrome ? 'sr-only' : ''}>Debug</span>
             </button>
           )}
           <button
@@ -227,7 +211,7 @@ export function SubjectBuilderPage({
             aria-label="Draft"
             aria-pressed={draftOpen}
             onClick={() => setDraftOpen((open) => !open)}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+            className={`${compactChrome ? 'min-h-7 px-2 text-[11px]' : 'min-h-8 px-2.5 text-xs'} inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface py-1.5 font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus`}
           >
             <FileText className="h-3.5 w-3.5" />
             Draft
@@ -237,27 +221,27 @@ export function SubjectBuilderPage({
               </span>
             )}
           </button>
-          <div className="flex min-w-0 max-w-[185px] flex-col items-end gap-1 sm:max-w-none">
-            <button
-              type="button"
-              onClick={() => void edit.createSubject()}
-              disabled={createDisabled}
-              aria-describedby="subject-builder-create-reason"
-              title={createReason ?? 'Create the Subject from this grounded draft.'}
-              className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm"
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              Create Subject
-            </button>
+          {createReason && (
             <p
               id="subject-builder-create-reason"
-              className={`text-right leading-snug ${
-                compactChrome ? 'text-[10px]' : 'text-[11px] sm:max-w-[320px]'
-              } ${createReason ? 'text-ink-muted' : 'text-success-text-strong'}`}
+              className={`${
+                compactChrome ? 'hidden' : 'block'
+              } text-right text-[11px] leading-4 font-medium whitespace-nowrap text-warning-text-darkest`}
             >
-              {createReason ?? 'Ready to create the Subject.'}
+              {createReason}
             </p>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void edit.createSubject()}
+            disabled={createDisabled}
+            aria-describedby={createReason ? 'subject-builder-create-reason' : undefined}
+            title={createReason ?? 'Create the Subject from this grounded draft.'}
+            className={`${compactChrome ? 'min-h-7 px-2.5 text-[11px]' : 'min-h-8 px-3.5 text-xs'} inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid py-1.5 font-medium whitespace-nowrap text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-default disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm`}
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            Create Subject
+          </button>
         </div>
       }
     />
@@ -412,9 +396,20 @@ export function SubjectBuilderPage({
           onRetryResearch={edit.retryResearch}
           onCreateSubject={edit.createSubject}
           onOpenSearchSettings={onOpenSettings}
+          onImportJson={() => setImportOpen(true)}
         />
       </SubjectBuilderShell>
       {debugInspector}
+      <SubjectCreatorModal
+        open={importOpen}
+        initialTab="import"
+        onOpenChange={setImportOpen}
+        onOpenSettings={onOpenSettings}
+        onCreated={(created) => {
+          setImportOpen(false)
+          onCreated(created)
+        }}
+      />
     </>
   )
 }

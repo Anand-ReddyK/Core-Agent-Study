@@ -11,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
 import type {
@@ -89,6 +90,7 @@ interface SubjectDraftWorkspaceProps {
   onCreateSubject: () => Promise<boolean>
   onApplyChanges?: () => Promise<boolean>
   onOpenSearchSettings?: (tab?: 'providers' | 'search') => void
+  onImportJson?: () => void
 }
 
 function applyCitationReplacementsToValue(
@@ -1320,7 +1322,6 @@ function ProposalCardBody({
             aria-label="Regenerate proposal"
             className="p2-btn p2-btn-outline p2-btn-xs"
           >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
             Regenerate
           </button>
           <span className="p2-spacer" />
@@ -1824,6 +1825,7 @@ export function SubjectDraftWorkspace({
   onCreateSubject,
   onApplyChanges,
   onOpenSearchSettings,
+  onImportJson,
 }: SubjectDraftWorkspaceProps) {
   const isWide = useBuilderWideViewport()
   const [message, setMessage] = useState('')
@@ -2037,6 +2039,13 @@ export function SubjectDraftWorkspace({
     </>
   )
 
+  const hasConversationContent =
+    messages.length > 0 ||
+    (draft.proposals ?? []).length > 0 ||
+    Boolean(pendingUserMessage) ||
+    busy ||
+    Boolean(streamingText)
+
   const chatPane = (
     <BuilderChat
       messages={messages}
@@ -2090,23 +2099,105 @@ export function SubjectDraftWorkspace({
       message={message}
       onMessageChange={setMessage}
       onSubmit={() => void submitMessage()}
-      title="Subject Builder"
-      subtitle="One decision at a time — ask freely or approve a proposed section."
+      placeholder={
+        !isEdit && !hasConversationContent
+          ? 'Describe the Subject you want to learn…'
+          : 'Message Subject Builder…'
+      }
+      composerNote={
+        isEdit
+          ? 'One proposal is active at a time. Nothing becomes a live Subject until you approve Apply changes.'
+          : !hasConversationContent
+            ? 'Nothing becomes a live Subject until you approve Create Subject.'
+            : 'One proposal is active at a time. Nothing becomes a live Subject until Create Subject.'
+      }
       notice={groundingNotice}
       emptyState={
-        <p className="text-xs text-ink-subtle">
-          Describe what you want to learn to start shaping the Subject Draft.
-        </p>
+        fullPage && !isEdit ? undefined : (
+          <p className="mx-auto max-w-md text-center text-sm leading-relaxed text-ink-subtle">
+            Describe the change you want for this Subject. The Builder proposes one change at a
+            time for review; nothing touches the live Subject until you confirm Apply changes.
+          </p>
+        )
       }
       hero={
-        fullPage ? (
-          <div className="flex flex-col items-center px-2 pb-6 pt-3 text-center">
-            <h2 className="text-2xl font-semibold tracking-tight text-ink">
+        fullPage && !isEdit ? (
+          <div
+            className={`flex flex-col px-2 pt-3 pb-[26px] ${
+              compactChrome ? 'items-start text-left' : 'items-center text-center'
+            }`}
+          >
+            <div
+              aria-hidden="true"
+              className="mb-4 flex h-[46px] w-[46px] items-center justify-center rounded-[14px] bg-primary-soft text-primary-strong shadow-xs"
+            >
+              <Sparkles className="h-[22px] w-[22px]" />
+            </div>
+            <h2
+              className={`font-semibold tracking-[-0.025em] text-ink ${
+                compactChrome
+                  ? 'text-[23px] leading-[29px]'
+                  : 'text-[27px] leading-[34px]'
+              }`}
+            >
               What do you want to learn?
             </h2>
-            <p className="mt-2 max-w-[56ch] text-sm leading-relaxed text-ink-subtle">
+            <p className="mt-2 max-w-[56ch] text-sm leading-[1.6] text-ink-subtle">
               Describe a Subject and the Builder will shape it with you — one decision at a
               time, grounded in sources you can review before anything goes live.
+            </p>
+            <div
+              role="group"
+              aria-label="Example prompts"
+              className={`mt-5 flex flex-wrap gap-2 ${
+                compactChrome ? 'justify-start' : 'justify-center'
+              }`}
+            >
+              {[
+                {
+                  label: 'Distributed systems for interviews',
+                  prompt:
+                    'I want to learn distributed systems for backend interviews — consensus, replication, partitioning, and real system-design tradeoffs.',
+                },
+                {
+                  label: 'Rust systems programming',
+                  prompt:
+                    'I want to learn Rust systems programming — ownership, async, and building reliable CLI tools.',
+                },
+                {
+                  label: 'Linear algebra for ML',
+                  prompt:
+                    'I want to learn linear algebra well enough to understand machine learning papers.',
+                },
+              ].map((suggestion) => (
+                <button
+                  key={suggestion.label}
+                  type="button"
+                  onClick={() => {
+                    setMessage(suggestion.prompt)
+                    window.setTimeout(() => {
+                      document
+                        .querySelector<HTMLTextAreaElement>(
+                          'textarea[aria-label="Message Subject Builder"]',
+                        )
+                        ?.focus()
+                    }, 0)
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-[13px] py-[7px] text-xs leading-[18px] text-ink-secondary transition hover:border-line-strong hover:bg-surface-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+                >
+                  {suggestion.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-[18px] text-xs text-ink-subtle">
+              Already have a curriculum bundle?{' '}
+              <button
+                type="button"
+                onClick={() => onImportJson?.()}
+                className="text-primary-strong underline underline-offset-2 transition hover:text-primary-darker focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+              >
+                Import JSON instead
+              </button>
             </p>
           </div>
         ) : undefined

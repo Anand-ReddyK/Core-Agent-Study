@@ -269,6 +269,32 @@
 }
 
 /* ============================================================
+   Subject Builder shared chat composer
+   ============================================================ */
+.builder-composer-box {
+  border: 1px solid var(--wb-border-strong);
+  background: var(--wb-surface);
+  border-radius: 20px;
+  padding: 10px 10px 8px 14px;
+  box-shadow:
+    0 2px 8px -4px color-mix(in srgb, var(--wb-ink) 10%, transparent),
+    0 1px 2px color-mix(in srgb, var(--wb-ink) 5%, transparent);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.builder-composer-box:focus-within {
+  border-color: var(--wb-primary-focus);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--wb-primary-line) 70%, transparent),
+    0 2px 8px -4px color-mix(in srgb, var(--wb-ink) 10%, transparent);
+}
+.builder-composer-box textarea {
+  min-height: 24px;
+  max-height: 160px;
+}
+
+/* ============================================================
    Subject Builder P2 change receipt (#64)
    Prototype structure/geometry expressed with workbench tokens.
    ============================================================ */
@@ -1487,12 +1513,7 @@ body.resizing-draft * {
   line-height: 1.5;
   color: var(--wb-ink-subtle);
   margin-top: 2px;
-  padding-left: 24px;
   overflow-wrap: anywhere;
-}
-.topic-line .inplace-field,
-.topic-scope > .d1-edit-block {
-  padding-left: 24px;
 }
 .topic-subtopics {
   margin: 8px 0 0 9px;

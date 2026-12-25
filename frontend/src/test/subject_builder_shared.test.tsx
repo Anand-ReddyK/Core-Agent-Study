@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import App from '../App'
 import { buildHash, parseHash } from '../lib/router'
 import { SUBJECT_DRAFT_STORAGE_KEY } from '../features/subjects/useSubjectDraft'
@@ -1810,6 +1811,9 @@ describe('Subject Builder shared full-page shell', () => {
 
     // Composer is the shared builder composer in the chat pane.
     expect(screen.getByLabelText('Message Subject Builder')).toBeInTheDocument()
+    expect(
+      screen.getByText('One proposal is active at a time. Nothing becomes a live Subject until Create Subject.'),
+    ).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
 
     // Reload restores the same draft and chronological chat without starting another stream.
@@ -4289,6 +4293,89 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
       name: 'Resize Subject Draft panel — drag, or use left and right arrow keys; double-click resets',
     })
     expect(handle).toHaveAttribute('aria-valuenow', '544')
+  })
+
+  it('renders the New Subject start hero with prototype suggestions, JSON import entry, and composer note', async () => {
+    const server = createBuilderServer({
+      draft: makeDraftState({
+        messages: [],
+        conversation: [],
+        proposals: [],
+        pending_proposals: [],
+        latest_proposal: null,
+      }),
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    const heading = await screen.findByRole('heading', { name: 'What do you want to learn?' })
+    expect(heading).toBeInTheDocument()
+    expect(
+      screen.getByText(/Describe a Subject and the Builder will shape it with you/),
+    ).toBeInTheDocument()
+    const prompts = screen.getByRole('group', { name: 'Example prompts' })
+    expect(within(prompts).getByRole('button', { name: 'Distributed systems for interviews' })).toBeInTheDocument()
+    expect(within(prompts).getByRole('button', { name: 'Rust systems programming' })).toBeInTheDocument()
+    const suggestion = within(prompts).getByRole('button', { name: 'Linear algebra for ML' })
+    await user.click(suggestion)
+    const composer = screen.getByLabelText('Message Subject Builder')
+    expect(composer).toHaveValue(
+      'I want to learn linear algebra well enough to understand machine learning papers.',
+    )
+    await waitFor(() => expect(composer).toHaveFocus())
+
+    expect(
+      screen.getByText('Nothing becomes a live Subject until you approve Create Subject.'),
+    ).toBeInTheDocument()
+    expect(composer).toHaveAttribute('placeholder', 'Describe the Subject you want to learn…')
+    expect(screen.queryByText(/One decision at a time/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Import JSON instead' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('tab', { name: /json import/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+  })
+
+  it('keeps the Edit chat chrome identical to New Subject and removes the prototype-only chat header and empty card', async () => {
+    const server = createBuilderServer({
+      edit: makeEditState({
+        messages: [],
+        conversation: [],
+        proposals: [],
+        pending_proposals: [],
+        latest_proposal: null,
+      }),
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    render(<App />)
+
+    await screen.findByTestId('subject-draft-sidebar')
+    expect(screen.getByTestId('subject-edit-chat-pane')).toHaveAttribute(
+      'data-builder-chat',
+      'shared',
+    )
+    expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /Builder chat/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/One proposal at a time/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText('One proposal is active at a time. Nothing becomes a live Subject until you approve Apply changes.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Describe the change you want for this Subject/),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps D1 topic descriptions flush with the prototype instead of adding a 24px indent', () => {
+    const css = readFileSync('src/index.css', 'utf8')
+    expect(css).toMatch(/\.topic-desc\s*\{[^}]*\}/)
+    expect(css).not.toMatch(/\.topic-desc\s*\{[^}]*padding-left/)
+    expect(css).not.toMatch(/\.topic-line \.inplace-field,[^{]*padding-left:\s*24px/)
   })
 
 })

@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   FileText,
   History,
-  MessageSquare,
   RefreshCw,
   Settings,
   Sparkles,
@@ -501,20 +500,6 @@ export function SubjectEditPage({
                 ? 'Editing'
                 : 'Read-only'
 
-  const statusChipClass = !draft
-    ? 'bg-surface-muted text-ink-muted ring-line'
-    : isApplied
-      ? 'bg-success-soft text-success-text-strong ring-success-line'
-      : isDiscarded
-        ? 'bg-surface-muted text-ink-secondary ring-line'
-        : staleCount > 0
-          ? 'bg-danger-soft text-danger-text-strong ring-danger-line'
-          : pendingCount > 0 || hasStagedChanges
-            ? 'bg-warning-soft text-warning-text-darker ring-warning-line'
-            : isEditable
-              ? 'bg-primary-soft text-primary-deep ring-primary-line'
-              : 'bg-surface-muted text-ink-muted ring-line'
-
   const settingsAction = (errorCode?: string | null) => {
     if (!onOpenSettings || !errorCode) return undefined
     if (PROVIDER_ERROR_CODES.has(errorCode)) {
@@ -945,162 +930,152 @@ export function SubjectEditPage({
     }, 0)
   }
 
+  const leaveLabel = leaving
+    ? 'Leaving…'
+    : isApplied || isDiscarded
+      ? 'Back to Subject'
+      : 'Leave'
+
   const header = (
     <SubjectBuilderHeader
       testId="subject-edit-header"
       compactChrome={compactChrome}
       leading={
-      <div className="flex min-w-0 items-start gap-2 sm:gap-3">
-        <button
-          type="button"
-          onClick={() => void handleLeave()}
-          disabled={leaving}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          {leaving
-            ? 'Leaving…'
-            : isApplied || isDiscarded
-              ? 'Back to Subject'
-              : 'Leave'}
-        </button>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-            <h1
-              className={`inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-ink ${
-                compactChrome ? 'text-base' : 'text-lg'
-              }`}
-            >
-              <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-              Edit AI Builder
-            </h1>
-            {draft ? (
-              <>
-                <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-medium text-ink-muted ring-1 ring-line sm:text-[11px]">
-                  rev {draft.revision}
-                </span>
-                <span
-                  data-testid="subject-edit-status"
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 sm:text-[11px] ${statusChipClass}`}
-                >
-                  {statusLabel}
-                </span>
-              </>
-            ) : (
-              <span className="h-5 w-28 animate-pulse rounded-full bg-surface-muted" />
-            )}
-          </div>
-          <p
-            className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-muted ${
-              compactChrome ? 'text-[11px]' : 'text-xs'
+        <div className="flex min-w-[max-content] flex-1 items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            aria-label={leaveLabel}
+            title={leaveLabel}
+            onClick={() => void handleLeave()}
+            disabled={leaving}
+            className={`${compactChrome ? 'h-7 w-7' : 'h-8 w-8'} inline-flex shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50`}
+          >
+            <ArrowLeft className="h-[18px] w-[18px]" />
+            <span className="sr-only">{leaveLabel}</span>
+          </button>
+          <h1
+            className={`inline-flex shrink-0 items-center gap-[7px] font-semibold tracking-[-0.01em] whitespace-nowrap text-ink ${
+              compactChrome ? 'text-[13px]' : 'text-[15px] leading-[22px]'
             }`}
           >
-            <span className="min-w-0 break-words font-medium text-ink-secondary [overflow-wrap:anywhere]">
-              {subject.title}
-            </span>
-            <span aria-hidden="true" className="text-ink-ghost">
-              ·
-            </span>
-            <span className="min-w-0 break-all font-mono text-[11px] text-ink-faint [overflow-wrap:anywhere]">
-              {subject.id}
-            </span>
-            {draft && (
-              <>
-                <span aria-hidden="true" className="text-ink-ghost">
-                  ·
-                </span>
-                <span className="min-w-0 text-[11px] text-ink-subtle">
-                  Edit{' '}
-                  <span className="break-all font-mono [overflow-wrap:anywhere]">
+            <Sparkles className="h-4 w-4 shrink-0 text-primary" />
+            Edit AI Builder
+          </h1>
+          {draft ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {!compactChrome && (
+                <span className="truncate text-[11px] leading-4 text-ink-subtle">
+                  <span className="font-medium text-ink-secondary">{subject.title}</span>
+                  {' · '}
+                  <span className="font-mono text-ink-faint">{subject.id}</span>
+                  {' · '}Edit{' '}
+                  <span className="font-mono text-ink-faint">
                     {draft.edit_id || draft.draft_id}
                   </span>
                 </span>
-              </>
-            )}
-          </p>
+              )}
+              <span
+                data-testid="subject-edit-status"
+                className={`${
+                  compactChrome ? 'hidden' : 'inline-flex'
+                } shrink-0 items-center gap-1 rounded-full border border-transparent px-2 py-0.5 text-[11px] leading-4 font-semibold whitespace-nowrap ${
+                  statusLabel === 'Applied'
+                    ? 'border-success-line bg-success-soft text-success-text-strong'
+                    : statusLabel === 'Editing'
+                      ? 'border-warning-line-strong bg-warning-soft-hover text-warning-text-darkest'
+                      : 'border-line bg-surface-muted text-ink-muted'
+                }`}
+              >
+                {statusLabel}
+              </span>
+            </div>
+          ) : (
+            <span className="h-4 w-28 animate-pulse rounded-full bg-surface-muted" />
+          )}
         </div>
-      </div>
       }
       actions={
-      <div
-        className={`flex shrink-0 flex-wrap items-start gap-1.5 ${
-          compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
-        } lg:justify-end`}
-      >
-        {debugMode && (
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
+          {debugMode && (
+            <button
+              type="button"
+              onClick={() => setDebugOpen(true)}
+              aria-label="Open builder debug inspector"
+              title="Open builder debug inspector"
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+            >
+              <Bug className="h-3.5 w-3.5" />
+              <span className={compactChrome ? 'sr-only' : ''}>Debug</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setDebugOpen(true)}
-            aria-label="Open builder debug inspector"
-            title="Open builder debug inspector"
+            aria-label="Draft"
+            aria-pressed={draftOpen}
+            onClick={() => setDraftOpen((open) => !open)}
+            className={`${compactChrome ? 'min-h-7 px-2 text-[11px]' : 'min-h-8 px-2.5 text-xs'} inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface py-1.5 font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Draft
+            {hasBlockingProposal && (
+              <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
+                {pendingCount + staleCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Edit history"
+            title="Edit history"
+            onClick={() => setHistoryOpen(true)}
             className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
           >
-            <Bug className="h-3.5 w-3.5" />
-            Debug
+            <History className="h-3.5 w-3.5" />
+            <span className={compactChrome ? 'sr-only' : ''}>Edit history</span>
           </button>
-        )}
-        <button
-          type="button"
-          aria-label="Draft"
-          aria-pressed={draftOpen}
-          onClick={() => setDraftOpen((open) => !open)}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-        >
-          <FileText className="h-3.5 w-3.5" />
-          Draft
-          {hasBlockingProposal && (
-            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              {pendingCount + staleCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          aria-label="Edit history"
-          title="Edit history"
-          onClick={() => setHistoryOpen(true)}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-        >
-          <History className="h-3.5 w-3.5" />
-          <span className={compactChrome ? 'hidden sm:inline' : 'inline'}>Edit history</span>
-        </button>
-        {isEditable && (
-          <button
-            ref={discardTriggerRef}
-            type="button"
-            onClick={openDiscardDialog}
-            disabled={discarding || leaving}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Discard
-          </button>
-        )}
-        {!isReadOnly && (
-          <div className="flex min-w-0 max-w-[185px] flex-col items-end gap-1 sm:max-w-none">
+          {isEditable && (
             <button
-              ref={applyTriggerRef}
+              ref={discardTriggerRef}
               type="button"
-              onClick={() => void openApplyDialog()}
-              disabled={Boolean(applyBlockedReason) || applyChecking}
-              aria-describedby="subject-edit-apply-reason"
-              title={applyBlockedReason ?? 'Review the staged changes and apply them to the live Subject.'}
-              className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm"
+              aria-label="Discard"
+              title="Discard"
+              onClick={openDiscardDialog}
+              disabled={discarding || leaving}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <CheckCircle2 className="h-4 w-4" />
-              Apply changes
+              <Trash2 className="h-3.5 w-3.5" />
+              <span className={compactChrome ? 'sr-only' : ''}>Discard</span>
             </button>
-            <p
-              id="subject-edit-apply-reason"
-              className={`text-right leading-snug ${
-                compactChrome ? 'text-[10px]' : 'text-[11px] sm:max-w-[320px]'
-              } ${applyBlockedReason ? 'text-ink-muted' : 'text-success-text-strong'}`}
-            >
-              {applyBlockedReason ?? 'Ready for final review before applying.'}
-            </p>
-          </div>
-        )}
-      </div>
+          )}
+          {!isReadOnly && (
+            <div className="flex min-w-0 items-center gap-2">
+              {applyBlockedReason && (
+                <p
+                  id="subject-edit-apply-reason"
+                  className={`${
+                    compactChrome ? 'hidden' : 'block'
+                  } text-right text-[11px] leading-4 font-medium whitespace-nowrap text-warning-text-darkest`}
+                >
+                  {applyBlockedReason}
+                </p>
+              )}
+              <button
+                ref={applyTriggerRef}
+                type="button"
+                onClick={() => void openApplyDialog()}
+                disabled={Boolean(applyBlockedReason) || applyChecking}
+                aria-describedby={applyBlockedReason ? 'subject-edit-apply-reason' : undefined}
+                title={
+                  applyBlockedReason ?? 'Review the staged changes and apply them to the live Subject.'
+                }
+                className={`${compactChrome ? 'min-h-7 px-2.5 text-[11px]' : 'min-h-8 px-3.5 text-xs'} inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid py-1.5 font-medium whitespace-nowrap text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-default disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm`}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Apply changes
+              </button>
+            </div>
+          )}
+        </div>
       }
     />
   )
@@ -1363,24 +1338,6 @@ export function SubjectEditPage({
       </div>
     ) : null
 
-  const chatStatus = isApplied ? (
-    <span className="shrink-0 rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-semibold text-success-text-strong ring-1 ring-success-line sm:text-[11px]">
-      Read-only history
-    </span>
-  ) : isDiscarded ? (
-    <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-secondary ring-1 ring-line sm:text-[11px]">
-      Discarded
-    </span>
-  ) : staleCount > 0 ? (
-    <span className="shrink-0 rounded-full bg-danger-soft px-2 py-0.5 text-[10px] font-semibold text-danger-text-strong ring-1 ring-danger-line sm:text-[11px]">
-      {staleCount} stale
-    </span>
-  ) : pendingCount > 0 ? (
-    <span className="shrink-0 rounded-full bg-warning-soft-hover px-2 py-0.5 text-[10px] font-semibold text-warning-text-darker ring-1 ring-warning-line sm:text-[11px]">
-      {pendingCount} pending
-    </span>
-  ) : null
-
   const readOnlyNote = isReadOnly
     ? isApplied
       ? 'This edit is complete and read-only. The applied changes remain available in Changes, and resolved proposal decisions stay above.'
@@ -1405,22 +1362,14 @@ export function SubjectEditPage({
       message={message}
       onMessageChange={setMessage}
       onSubmit={() => void sendCurrentMessage()}
-      title="Builder chat"
-      subtitle="One proposal at a time. Keep asking questions while a proposal waits for your decision."
-      statusBadge={chatStatus}
+      composerNote="One proposal is active at a time. Nothing becomes a live Subject until you approve Apply changes."
       notice={validationNotice}
       readOnlyNote={readOnlyNote}
       emptyState={
-        <div className="mx-auto max-w-md rounded-xl border border-dashed border-line-strong bg-surface/90 px-4 py-6 text-center">
-          <MessageSquare className="mx-auto h-5 w-5 text-ink-faint" />
-          <p className="mt-2 text-sm font-medium text-ink">
-            Describe the change you want for this Subject.
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-ink-subtle">
-            The Builder proposes one change at a time for review. Nothing touches the live
-            Subject until you confirm Apply changes.
-          </p>
-        </div>
+        <p className="mx-auto max-w-md text-center text-sm leading-relaxed text-ink-subtle">
+          Describe the change you want for this Subject. The Builder proposes one change at a
+          time for review; nothing touches the live Subject until you confirm Apply changes.
+        </p>
       }
       compactChrome={compactChrome}
       paneRef={chatPaneRef}
