@@ -20,6 +20,7 @@ import {
   type P2TopicModel,
 } from './P2ProposalReceipt'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
+import { NEUTRAL_DRAFT_LABEL, isUntouchedNewSubjectDraft } from './subjectDraftGrounding'
 import { InlineFieldErrors, validationSectionForField } from './subjectDraftValidation'
 
 type AnyRecord = Record<string, any>
@@ -673,6 +674,7 @@ function SubjectHeroCard({
   readCount,
   cadence,
   locked,
+  neutralStart,
   onSaveDraft,
 }: {
   draft: SubjectDraftState
@@ -680,6 +682,7 @@ function SubjectHeroCard({
   readCount: number
   cadence: ReturnType<typeof normalizeStudyCadence>
   locked: boolean
+  neutralStart: boolean
   onSaveDraft: (next: SubjectDraftDocument) => Promise<void>
 }) {
   const subject = (localDoc.subject ?? {}) as AnyRecord
@@ -773,12 +776,16 @@ function SubjectHeroCard({
             </p>
           </div>
           <div className="meta" data-view-only>
-            <span
-              className={`pill ${grounded ? 'pill-success' : 'pill-soft'}`}
-            >
-              {grounded && <span className="dot-success" aria-hidden="true" />}
-              {grounded ? `Grounded · ${readCount} source${readCount === 1 ? '' : 's'} read` : 'Needs grounded sources'}
-            </span>
+            {neutralStart ? (
+              <span className="pill pill-soft">{NEUTRAL_DRAFT_LABEL}</span>
+            ) : (
+              <span className={`pill ${grounded ? 'pill-success' : 'pill-soft'}`}>
+                {grounded && <span className="dot-success" aria-hidden="true" />}
+                {grounded
+                  ? `Grounded · ${readCount} source${readCount === 1 ? '' : 's'} read`
+                  : 'Needs grounded sources'}
+              </span>
+            )}
             <span className="pill pill-soft">
               {sessions}×/week · {minutes} min
             </span>
@@ -1950,6 +1957,7 @@ function SourcesCard({
   rows,
   locked,
   busy,
+  neutralStart,
   onSaveDraft,
   errors,
 }: {
@@ -1959,6 +1967,7 @@ function SourcesCard({
   rows: SourceRow[]
   locked: boolean
   busy: boolean
+  neutralStart: boolean
   onSaveDraft: (next: SubjectDraftDocument) => Promise<void>
   errors: SubjectValidationError[]
 }) {
@@ -2058,14 +2067,25 @@ function SourcesCard({
           aria-label="Toggle grounded sources"
           onClick={toggle}
         >
-          <span className="sources-check" aria-hidden="true">
-            ✓
-          </span>
+          {!neutralStart && (
+            <span className="sources-check" aria-hidden="true">
+              ✓
+            </span>
+          )}
           <span className="sources-toggle-main">
-            <b>
-              Grounded in {readCount} read source{readCount === 1 ? '' : 's'}
-            </b>
-            {names && <span className="names">{names}</span>}
+            {neutralStart ? (
+              <>
+                <b>No read sources yet</b>
+                <span className="names">Start the conversation to research sources.</span>
+              </>
+            ) : (
+              <>
+                <b>
+                  Grounded in {readCount} read source{readCount === 1 ? '' : 's'}
+                </b>
+                {names && <span className="names">{names}</span>}
+              </>
+            )}
           </span>
           <ChevronRight className="chev h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -2333,6 +2353,7 @@ export function SubjectDraftSidebar({
     () => buildSourceRows(draft, localDoc),
     [draft, localDoc],
   )
+  const neutralStart = mode !== 'edit' && isUntouchedNewSubjectDraft(draft, localDoc)
   const readIds = readRows.map((row) => row.id).filter(Boolean)
   const subjectId = asText(subject.id) || asText(draft.subject_id) || '—'
   const formErrors = fieldErrors.filter(
@@ -2395,6 +2416,7 @@ export function SubjectDraftSidebar({
         readCount={readRows.length}
         cadence={cadence}
         locked={locked}
+        neutralStart={neutralStart}
         onSaveDraft={onSaveDraft}
       />
       <GoalCard
@@ -2433,6 +2455,7 @@ export function SubjectDraftSidebar({
         rows={rows}
         locked={locked}
         busy={busy}
+        neutralStart={neutralStart}
         onSaveDraft={onSaveDraft}
         errors={sectionErrors('sources')}
       />

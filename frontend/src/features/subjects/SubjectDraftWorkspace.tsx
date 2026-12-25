@@ -41,6 +41,11 @@ import {
 import { SubjectDraftSidebar } from './SubjectDraftSidebar'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import {
+  NEUTRAL_DRAFT_CREATE_REASON,
+  NEUTRAL_DRAFT_LABEL,
+  isUntouchedNewSubjectDraft,
+} from './subjectDraftGrounding'
+import {
   InPlaceEditProvider,
   useInPlaceEdit,
   useOptionalInPlaceEdit,
@@ -1880,18 +1885,22 @@ export function SubjectDraftWorkspace({
     : structuredUnmet
       ? structuredUnmet.length === 0
       : Boolean(draft.grounding_ready && draft.search_primary_ok)
-  const hasGroundingBlock = !creationReady && draft.status === 'draft' && !isEdit
+  const neutralStart = !isEdit && !creationReady && isUntouchedNewSubjectDraft(draft, localDoc)
+  const hasGroundingBlock =
+    !creationReady && draft.status === 'draft' && !isEdit && !neutralStart
   const readinessLabel = creationReady
     ? 'Grounded'
-    : unmetActive.length > 0
-      ? 'Needs citation review'
-      : unmetKeyed
-        ? 'Needs keyed search'
-        : structuredUnmet
-          ? 'Needs relevant read'
-          : draft.grounding_ready
-            ? 'Needs keyed search'
-            : 'Needs sourced research'
+    : neutralStart
+      ? NEUTRAL_DRAFT_LABEL
+      : unmetActive.length > 0
+        ? 'Needs citation review'
+        : unmetKeyed
+          ? 'Needs keyed search'
+          : structuredUnmet
+            ? 'Needs relevant read'
+            : draft.grounding_ready
+              ? 'Needs keyed search'
+              : 'Needs sourced research'
   const allowSearchSettings = !structuredUnmet || Boolean(unmetKeyed)
   const showPanelSettings =
     Boolean(onOpenSearchSettings) &&
@@ -2005,14 +2014,16 @@ export function SubjectDraftWorkspace({
 
   const groundingNotice = (
     <>
-      <SearchErrorBanner
-        errors={draft.search_errors ?? []}
-        onOpenSearchSettings={
-          onOpenSearchSettings && allowSearchSettings
-            ? () => onOpenSearchSettings('search')
-            : undefined
-        }
-      />
+      {!neutralStart && (
+        <SearchErrorBanner
+          errors={draft.search_errors ?? []}
+          onOpenSearchSettings={
+            onOpenSearchSettings && allowSearchSettings
+              ? () => onOpenSearchSettings('search')
+              : undefined
+          }
+        />
+      )}
       {hasGroundingBlock && (
         <GroundingBlockedAlert
           draft={draft}
@@ -2219,14 +2230,14 @@ export function SubjectDraftWorkspace({
         draftId={draft.draft_id}
         revision={draft.revision}
         statusLabel={readinessLabel}
-        statusTone={creationReady ? 'success' : 'warning'}
+        statusTone={creationReady ? 'success' : neutralStart ? 'neutral' : 'warning'}
         onClose={fullPage ? () => onDraftOpenChange?.(false) : () => setShowFullForm(false)}
       />
       <div className="draft-scroll">{sidebarNode}</div>
       <DraftPaneFooter
         editing={isEdit}
-        onRefresh={() => void onRetryResearch()}
-        refreshDisabled={busy || readOnly || mutationsDisabled}
+        onRefresh={neutralStart ? undefined : () => void onRetryResearch()}
+        refreshDisabled={neutralStart || busy || readOnly || mutationsDisabled}
         busy={busy}
       />
     </>
@@ -2315,7 +2326,9 @@ export function SubjectDraftWorkspace({
                   className={
                     creationReady
                       ? 'rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold text-success-text-strong'
-                      : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
+                      : neutralStart
+                        ? 'rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted'
+                        : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
                   }
                 >
                   {readinessLabel}
@@ -2342,12 +2355,20 @@ export function SubjectDraftWorkspace({
               ) : (
                 <>
                   {!creationReady && (
-                    <span className="text-[11px] text-warning-text-darker">
-                      {unmetActive.length > 0
-                        ? 'Resolve active citations before creation'
-                        : unmetRead && !unmetKeyed
-                          ? 'Read relevant source material before creation'
-                          : 'Keyed search grounding required before creation'}
+                    <span
+                      className={
+                        neutralStart
+                          ? 'text-[11px] text-ink-subtle'
+                          : 'text-[11px] text-warning-text-darker'
+                      }
+                    >
+                      {neutralStart
+                        ? NEUTRAL_DRAFT_CREATE_REASON
+                        : unmetActive.length > 0
+                          ? 'Resolve active citations before creation'
+                          : unmetRead && !unmetKeyed
+                            ? 'Read relevant source material before creation'
+                            : 'Keyed search grounding required before creation'}
                     </span>
                   )}
                   <button

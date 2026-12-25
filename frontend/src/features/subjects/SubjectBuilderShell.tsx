@@ -273,10 +273,12 @@ export function BuilderHeaderDraftToggle({
 
 export function BuilderHeaderReason({
   id,
+  tone = 'warning',
   compactChrome = false,
   children,
 }: {
   id: string
+  tone?: 'warning' | 'neutral'
   compactChrome?: boolean
   children: ReactNode
 }) {
@@ -285,7 +287,9 @@ export function BuilderHeaderReason({
       id={id}
       className={`${
         compactChrome ? 'hidden' : 'block'
-      } text-right text-[11px] leading-4 font-medium whitespace-nowrap text-warning-text-darkest`}
+      } text-right text-[11px] leading-4 font-medium whitespace-nowrap ${
+        tone === 'neutral' ? 'text-ink-subtle' : 'text-warning-text-darkest'
+      }`}
     >
       {children}
     </p>
