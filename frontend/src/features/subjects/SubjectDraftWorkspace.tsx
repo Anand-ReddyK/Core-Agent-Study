@@ -8,7 +8,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Send,
   Settings,
   Trash2,
   XCircle,
@@ -19,7 +18,6 @@ import type {
   OnboardingTopicDraft,
   ReadSourcePayload,
   SubjectDraftDocument,
-  SubjectDraftMessage,
   SubjectDraftProposal,
   SubjectDraftState,
   SubjectReadReplacement,
@@ -33,10 +31,10 @@ import {
   normalizeStudyCadence,
 } from './subjectCadence'
 import { safeHttpUrl, splitCommaList } from '../../lib/format'
-import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { SearchErrorBanner } from '../../components/SearchErrorBanner'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { GrowingTextarea } from '../live_study/GrowingTextarea'
+import { BuilderChat } from './BuilderChat'
 import { SubjectEditDiff } from './SubjectEditDiff'
 
 type AnyRecord = Record<string, any>
@@ -45,6 +43,9 @@ interface SubjectDraftWorkspaceProps {
   draft: SubjectDraftState
   localDoc: SubjectDraftDocument
   busy: boolean
+  fullPage?: boolean
+  showDraft?: boolean
+  compactChrome?: boolean
   mode?: 'create' | 'edit'
   error: string | null
   errorCode?: string | null
@@ -1688,6 +1689,9 @@ export function SubjectDraftWorkspace({
   draft,
   localDoc,
   busy,
+  fullPage = false,
+  showDraft = true,
+  compactChrome = false,
   mode = 'create',
   error,
   errorCode,
@@ -1843,8 +1847,7 @@ export function SubjectDraftWorkspace({
     onUpdateDraft(next)
   }
 
-  const submitMessage = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submitMessage = async () => {
     const trimmed = message.trim()
     if (!trimmed || busy) return
     setMessage('')
@@ -1975,7 +1978,14 @@ export function SubjectDraftWorkspace({
   }
 
   return (
-    <div className="space-y-4" data-testid="subject-draft-workspace">
+    <div
+      className={
+        fullPage
+          ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden'
+          : 'space-y-4'
+      }
+      data-testid="subject-draft-workspace"
+    >
       {error && (
         <FeedbackBanner
           tone="error"
@@ -2020,6 +2030,7 @@ export function SubjectDraftWorkspace({
         />
       )}
 
+      {!fullPage && (
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle/60 px-3 py-2 text-xs text-ink-muted">
         <span className="inline-flex items-center gap-1.5">
           <MessageSquare className="h-3.5 w-3.5 text-primary" />
@@ -2068,19 +2079,30 @@ export function SubjectDraftWorkspace({
           </button>
         </div>
       </div>
+      )}
 
       {isEdit && draft.diff && <SubjectEditDiff diff={draft.diff} mode="draft" />}
 
       <div
-        className={`grid gap-4 ${
-          showFullForm ? 'lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]' : 'grid-cols-1'
+        className={`${
+          fullPage
+            ? showDraft
+              ? 'grid min-h-0 flex-1 gap-3 overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(380px,1fr)]'
+              : 'grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden'
+            : `grid gap-4 ${
+                showFullForm ? 'lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]' : 'grid-cols-1'
+              }`
         }`}
       >
-        {showFullForm && (
+        {(fullPage ? showDraft : showFullForm) && (
           <section
             aria-label="Full draft panel"
             data-testid="subject-draft-full-form"
-            className="max-h-[64vh] space-y-4 overflow-y-auto rounded-xl border border-line bg-surface p-4 pr-3"
+            className={
+              fullPage
+                ? 'order-2 flex h-full min-h-0 min-w-0 flex-col space-y-4 overflow-y-auto rounded-xl border border-line bg-surface p-4 pr-3'
+                : 'max-h-[64vh] space-y-4 overflow-y-auto rounded-xl border border-line bg-surface p-4 pr-3'
+            }
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -2672,6 +2694,7 @@ export function SubjectDraftWorkspace({
                 <RefreshCw className="h-3.5 w-3.5" />
                 Refresh research
               </button>
+              {!fullPage && (
               <div className="flex items-center gap-2">
                 {isEdit ? (
                   <>
@@ -2711,143 +2734,84 @@ export function SubjectDraftWorkspace({
                   </>
                 )}
               </div>
+              )}
             </div>
           </section>
         )}
 
-        <section aria-label="Subject Builder conversation" className="flex max-h-[64vh] min-h-[360px] flex-col rounded-xl border border-line bg-surface">
-          <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-            <div>
-              <h4 className="text-sm font-semibold text-ink">Subject Builder</h4>
-              <p className="text-[11px] text-ink-subtle">
-                One decision at a time — ask freely or approve a proposed section.
-              </p>
-            </div>
-          </div>
-
-          <div
-            data-testid="subject-draft-conversation"
-            className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
-          >
-            {messages.length === 0 && !pendingUserMessage && !streamingText && (
-              <p className="text-xs text-ink-subtle">
-                Describe what you want to learn to start shaping the Subject Draft.
-              </p>
-            )}
-            {messages.map((m: SubjectDraftMessage, idx: number) => (
-              <div
-                key={m.id || idx}
-                data-testid={`subject-draft-message-${m.role}`}
-                className={`rounded-xl px-3 py-2 text-sm whitespace-pre-wrap ${
-                  m.role === 'user'
-                    ? 'ml-auto max-w-[88%] bg-primary-soft text-ink'
-                    : 'mr-auto max-w-[92%] border border-line bg-surface-subtle/70 text-ink'
-                }`}
-              >
-                <span className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
-                  {m.role === 'user' ? 'You' : 'Builder'}
-                </span>
-                {m.content}
+        <BuilderChat
+          messages={messages}
+          proposals={draft.proposals ?? []}
+          renderProposal={(proposal) => (
+            <ProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              draft={draft}
+              busy={busy}
+              readOnly={isEdit && draft.status !== 'editing' && draft.status !== 'draft'}
+              editedValue={proposalValue(proposal)}
+              fieldErrors={fieldErrorsForProposal(proposal)}
+              replacementChoices={replacementChoices[proposal.id] ?? {}}
+              onChooseReplacement={(sourceId, replacementId) => {
+                setReplacementChoices((prev) => ({
+                  ...prev,
+                  [proposal.id]: {
+                    ...(prev[proposal.id] ?? {}),
+                    [sourceId]: replacementId,
+                  },
+                }))
+              }}
+              onEditValue={(next) => {
+                setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
+                onEditProposalValue(proposal.id, next)
+              }}
+              onAccept={() => handleAcceptProposal(proposal)}
+              onDecline={() => {
+                setReplacementChoices((prev) => {
+                  const next = { ...prev }
+                  delete next[proposal.id]
+                  return next
+                })
+                void onDeclineProposal(proposal)
+              }}
+              onRegenerate={() => void onRegenerateProposal()}
+            />
+          )}
+          pendingUserMessage={pendingUserMessage}
+          streamingText={streamingText}
+          busy={busy}
+          stages={stages}
+          currentStage={currentStage}
+          startedAt={startedAt}
+          message={message}
+          onMessageChange={setMessage}
+          onSubmit={() => void submitMessage()}
+          title="Subject Builder"
+          subtitle="One decision at a time — ask freely or approve a proposed section."
+          emptyState={
+            <p className="text-xs text-ink-subtle">
+              Describe what you want to learn to start shaping the Subject Draft.
+            </p>
+          }
+          hero={
+            fullPage ? (
+              <div className="flex flex-col items-center px-2 pb-6 pt-3 text-center">
+                <h2 className="text-2xl font-semibold tracking-tight text-ink">
+                  What do you want to learn?
+                </h2>
+                <p className="mt-2 max-w-[56ch] text-sm leading-relaxed text-ink-subtle">
+                  Describe a Subject and the Builder will shape it with you — one decision at a
+                  time, grounded in sources you can review before anything goes live.
+                </p>
               </div>
-            ))}
-            {pendingUserMessage && (
-              <div
-                data-testid="subject-draft-message-user"
-                className="ml-auto max-w-[88%] whitespace-pre-wrap rounded-xl bg-primary-soft px-3 py-2 text-sm text-ink"
-              >
-                <span className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
-                  You
-                </span>
-                {pendingUserMessage}
-              </div>
-            )}
-            {busy && (
-              <div className="space-y-2">
-                <AgentWorkTrace
-                  active
-                  stages={stages}
-                  currentStage={currentStage}
-                  startedAt={startedAt}
-                />
-                {streamingText && (
-                  <div
-                    data-testid="subject-draft-message-assistant"
-                    className="mr-auto max-w-[92%] whitespace-pre-wrap rounded-xl border border-line bg-surface-subtle/70 px-3 py-2 text-sm text-ink"
-                  >
-                    <span className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
-                      Builder
-                    </span>
-                    {streamingText}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeProposals.map((proposal) => (
-              <ProposalCard
-                key={proposal.id}
-                proposal={proposal}
-                draft={draft}
-                busy={busy}
-                editedValue={proposalValue(proposal)}
-                fieldErrors={fieldErrorsForProposal(proposal)}
-                replacementChoices={replacementChoices[proposal.id] ?? {}}
-                onChooseReplacement={(sourceId, replacementId) => {
-                  setReplacementChoices((prev) => ({
-                    ...prev,
-                    [proposal.id]: {
-                      ...(prev[proposal.id] ?? {}),
-                      [sourceId]: replacementId,
-                    },
-                  }))
-                }}
-                onEditValue={(next) => {
-                  setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
-                  onEditProposalValue(proposal.id, next)
-                }}
-                onAccept={() => handleAcceptProposal(proposal)}
-                onDecline={() => {
-                  setReplacementChoices((prev) => {
-                    const next = { ...prev }
-                    delete next[proposal.id]
-                    return next
-                  })
-                  void onDeclineProposal(proposal)
-                }}
-                onRegenerate={() => void onRegenerateProposal()}
-              />
-            ))}
-          </div>
-
-          <form
-            onSubmit={(e) => void submitMessage(e)}
-            className="space-y-2 border-t border-line px-4 py-3"
-          >
-            <label className="block text-xs">
-              <span className="font-medium text-ink-secondary">Message Subject Builder</span>
-              <textarea
-                rows={2}
-                aria-label="Message Subject Builder"
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Ask a question or describe what to change…"
-                disabled={busy}
-                className="mt-1 w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:border-primary-focus focus:outline-none disabled:opacity-60"
-              />
-            </label>
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={busy || !message.trim()}
-                aria-label="Send message"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Send
-              </button>
-            </div>
-          </form>
-        </section>
+            ) : undefined
+          }
+          compactChrome={compactChrome}
+          paneTestId={fullPage ? 'subject-builder-chat-pane' : 'subject-draft-chat-pane'}
+          transcriptTestId="subject-draft-conversation"
+          composerTestId="subject-draft-composer"
+          className={fullPage ? 'order-1 h-full' : 'max-h-[64vh] min-h-[360px]'}
+        />
       </div>
     </div>
   )
