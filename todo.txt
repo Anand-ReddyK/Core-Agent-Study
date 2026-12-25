@@ -1,0 +1,91 @@
+- Remove the manual Form from new subject creation and the AI builder needs to be a chat window type of thing where the agent suggests is this okay every time and that choices needs to be editable so editing those values or the text that the agent that gives for creating this new subject form that should exist and confirming that will solidify that and the agent should come down one thing at a time what do you want to learn and talk about it with the user till they come to a common understanding about why they want to learn it till how much they should learn it and for milestone suggestions it should keep a suggest how this milestone milestones should be a comfortable one a base one a comfortable one a expert one this format but the user while talking to the user this can change how the user specifies it and also options about how many times a week that also the agent should ask and then give a suggestion how the discussion goes the agent should have a way to ask provide suggestions for each form of each part of the discussion and the user needs to be able to edit these options too and confirming each option they need to go front and they also need a way to have the previous options changeable so anything that they come from in the previous message is not concrete till that till the new AI builder agents session is completed and a new subject is created nothing is concrete only when things are created then it needs to be concrete and a web search should go on while this talking continues so that the AI builder gets a neat understanding about what the things are through real-world data not only its knowledge base
+
+- In a learn session the agent is waiting for me to give a message before starting the work that shouldn't happen the learn button that I pressed should be the starting point and the agent should go on to load the context or load the knowledge pack info and start the lesson
+
+- The sessions UI is not nice, the chart is too small. We needed to expand it a bit, and I don't also like the how the sessions integrate the chat into it. We need to think about how to design this a bit more, take out the current learning session out of the sessions tab. Maybe keep it for only the history sessions, not the current session that is going on, that should happen somewhere else for a bigger screen. It should take on a bigger information screen, bigger space on the screen
+
+- I want to have a debug mode in the project and currently this debug mode should show the system prompt or the starting prompt that is sent to the learn agent. I want to see that information like what is loaded into the age and preferably not only just text but a bit more rendered version like each section collapsible section of a glossary so the previous things that went into it before a first message is sent to the agent what is the starting prompt that is sent to the agent I want to know that
+
+- The text and input box is not expanding based on how much information goes into it. That is a problem. It needs to have a bit of legroom to expand at the top and then hold that maximum height instead of covering the whole page when text is too longer and I don't like the height of the page at all. We need the chat interface to be a bit more higher lengthwise
+
+- In a learning session I need an indicator that if the verifier agent is working in the background or not
+
+- Check if the verification agent is only running for the first response that the agent gives for or is it running for every response that the agent gives
+
+- Keep a specification for the length of the response that the learner or revise agent can provide because they can just throw text status it's need to be a certain amount of length so that the user feels like it is a conversation and not just a text dumper it is true that there needs to be a bigger para information when learning a new topic because that can't be chunked into a conversation but it would be nice if it had to so ask it to keep a plan to do for how to totally get this info and go as give the information or teach the user as a conversation one thing at a time how they talk to each other like building each point from the previous one as the topic moves forward that would be nice and if a topic can't be done like that then we can have it divide into chunks and ask the user to continue if the reading is completed then we can get additional information and maybe have a continue button inside when responses like this occur like having a small response having the agent send only capping the response that the agent gives we need to make it easier for the user to continue to the next block if nothing if everything is alright and if they don't have a doubter instead of letting them type continue every time
+
+- "Let me persist this mental model so you can reuse it in revision:### Step 3: So how does A actually get fast? Multiprocessing
+    If threads share one interpreter (one mic), the fix is: don't share the interpreter." The markdown is not rendering correctly in some places
+    for learn session sess-75983877a891 · python-interview-prep.concurrency-performance.gil-threading-multiprocessing
+
+- Keep a quote mechanism and a side question mechanism in the chart so that the user can quote a response or a part of a response and ask about it and maybe run a sub-agent in this idea. It should be like VS Code sub agent where the sidebar opens maybe yeah sidebar opens while right sidebar opens and the sub-agent information goes there only the chat that happened for that sub-agent stays there the sub-agents also gets context information from the main thread what happened till now and The main thread should have the sub-agents information too because this is a bit different from coding where the sub-agent information is also consists of the teachings and the learning process. It is just a cleaner way for talking about a topic at the side instead of cramping up the main agenda, and after sub-agent completes and completes, or after the user comes to the main thread and continues with the chat, there the sub-agent information should be appear in the chat UI like sub-agent chat, and this needs to be also be part of the same thread only. We just showed that information at the side. It's not like that there is a new thread occurred. This also stays in the context, but at the sidebar in this side question information, there is only we can only see this short conversation, and after the main thread continues, you can't talk to the sub-agent again. You need to spawn another sub-agent open to the side, and when that closes, and when we talk again to the main thread that information, as I said, will appear as a indicator of sub-agent text three or four turns, and the subjugation needs to be also be able to all of the operations that the main agent can do like get more information or create glossaries, notes, etc. Because the sub-agent part of it is just a representation presentation type, not a layered or different implementation
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+=====================================================================================================================================================================
+- The chat UI for edit AI builder is not nice at all. The suggested info is cut off in the input boxs and the UI of the left form and right side chat is too compact and it dosen't have room to breath
+
+- IN edit AI Builder after i accepted an edit it went away the suggestion and the decision should still appear in the chat as read only after a decision is taken on the suggestion. And maybe we shouldn't let the user move on till that take a decision on the given suggestion chnage.
+
+- Are we not storing the outcome and what the user need to learn or when to consider a topic and sutopic as done, where is the description is stored and if not stored are the learn, revise agent are teaching based on there own criteria for a subtopic.
+
+
+# session chat -----------------------------------------------------------------
+
+- the side question section needs to a bit more larger and the user should we able to move the section left or right. expand it or contract it based on there need.
+
+- """CPython (the standard Python you'll use in an interview) has a Global Interpreter Lock. Only the thread currently holding that lock executes Python bytecode. Four cores, four threads — still one microphone, so one thread's Python code runs at a time [C-1].
+
+Two details that make it interview-ready:
+
+It's a CPython implementation detail, not a rule of the Python language [C-2]. Say "CPython's GIL," not "Python's GIL."""" I think the AI is quoting the resouces but i don't think we have a way to render that, we need to add and tell the what it can do and what it can't
+
+- The continue Button is appearing even when the agent is asking a question for the user to answer. It should only appear when specific text is given by the agent and there won't be any answers from the user because the agent didn't ask any questions to the user. So only in that scenario continue should appear see if that mismatch is done by the agent by giving a continue go ahead continue button go ahead where it shouldn't have or was that application error sess-c2bcb81d699c after first turn
+
+- """## GIL, Threading, Multiprocessing
+
+**GIL (CPython):** only one thread executes Python bytecode at a time, even with multiple cores. It is a **CPython implementation detail**, not a Python language requirement."""
+Agent notes card in the session that appears when the agent creates one is still showing a non-rendered version. This needs to be rendered
+
+
+- """
+Note honestly: the pack asserts the GIL exists and what it prevents, but it does not spell out the reference-counting rationale — so treat that as general background, not a claim you need to defend word-for-word in an interview.
+
+The pack does tell you the decisive framing:
+"""
+The agent is talking about what is and what isn't mentioned in the knowledge packet that shouldn't occur. Maybe the agent needs additional information  That does not exist in the knowledge packer. The agent should have a means to go and search and find sources to give this information and also add those sources if necessary to the knowledge pack
+
+- The sessions debug Inspector also needs to show which model is being run by the verification and background agents too
+
+- Sessions context is becoming too last, and I expected this is just a simple message done. So, why is it becoming so large? We need to take a look into it. What is causing the and what is the each section contributing to the context length? And are we loading knowledge packs every turn? The agent comes forth. We don't need to do that. We are doing just at the start and the knowledge packs or information should the agent get it as it requires, or we just keep at the starter. We don't do both things at once. I think
+
+-  And the cash hit rate is also too low, find out why and also find out  How the verification agent is running
+
+# Setting
+- THe side question setting need to show the model dropdown instead of showing an input box
+
+----------------------------------------------------------- Current --------------------------------------------------------------------------------------
+
+# AI builder new subject
+
+- The suggested pices are too long, have to scroll down to accept
+- Create subject is not appearing if we hide the full draft panel
+- In input spaces enter should send the message and shift enter should create a new line
+- I can't see the debug info for the AI builder i want to see the whole info for that too same as a learn session
+- """Create Subject requires grounded source material for the current draft: Cited source 'WEB-GITHUB-TP-CODER-INNOVATION-HUB-R' has not been successfully read."""" Getting this error
+    there are offered links but not read. what to do in this scenario
+
+- """Page Fetch Warning
+
+auth_error
+fetch
+HTTP 403
+Page fetch failed (HTTP 403)
+Access denied fetching 'https://medium.com/@aarambhdevhub/master-rust-in-2026-100-problems-that-actually-prepare-you-for-technical-interviews-4c480364e308' (HTTP 403).""" What to do in this senarion the links are just left there, without them
+
+- """Create Subject blocked: source grounding required
+
+AI creation requires a working keyed search provider and successfully read relevant source material. Approved local material can ground research and factual edits, but live search must succeed for the latest scope before creating the Subject. Your draft is preserved; fix search settings and retry research before creating the Subject."""  The 3 errors look like each of them block the other and not let the user progress. We need to conssider what to do in each scenario
+
+- We need to really change this UI first
+
+----------------------------------------------------------- Current --------------------------------------------------------------------------------------
