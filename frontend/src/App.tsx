@@ -150,7 +150,7 @@ export default function App() {
             api.flashcards.list({ subject_id: subjectId }, signal),
             api.glossary.get(subjectId, signal),
             api.sources.list(subjectId, signal),
-            api.resources.list(subjectId, false, signal),
+            api.resources.list(subjectId, true, signal),
             api.resourceGaps.list(subjectId, signal),
             api.sessions.list({ subject_id: subjectId }, signal),
           ])

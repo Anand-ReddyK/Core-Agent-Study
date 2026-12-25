@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.resource_reads import invalidate_source_read_provenance
+from app.domain.sources import unlink_source_from_subject
 from app.routers.common import (
-    cleanup_orphan_sources,
     ensure_subject_exists,
     get_db_path,
     replace_list_rows,
@@ -316,9 +316,5 @@ def unlink_or_delete_source(
                 """,
                 (source_id, subject_id),
             )
-            con.execute(
-                "DELETE FROM source_subjects WHERE subject_id = ? AND source_id = ?",
-                (subject_id, source_id),
-            )
-            cleanup_orphan_sources(con)
+            unlink_source_from_subject(con, subject_id, source_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
