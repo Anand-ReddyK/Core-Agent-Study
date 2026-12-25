@@ -37,8 +37,8 @@ A self-contained interactive diagram or simulation with a unique ID and descript
 _Avoid_: static lesson file, HTML dump
 
 **Lesson Page**:
-A focused revision snapshot for a subtopic combining its **Agent Notes**, a concise subtopic explanation, sandboxed **Visual Artifacts**, and links to relevant **Teaching Anchors** without duplicated session takeaways or embedded anchor details, so the learner can review without starting a full relearning session.
-_Avoid_: dashboard page, transcript, copied takeaways, anchor dump
+A focused refresher and quick-reference page for a subtopic combining its **Agent Notes**, a concise subtopic explanation, sandboxed **Visual Artifacts**, source/citation links, and links to relevant **Teaching Anchors** without duplicated session takeaways or embedded anchor details, so that the learner can review without starting a full relearning session and agents can read a compact recap; refreshed after every completed Learn/Revise session.
+_Avoid_: dashboard page, transcript, copied takeaways, anchor dump, static lesson file
 
 **Study Timeline**:
 The durable chronological record of a study session's assessment proposals and decisions, generated **Visual Artifacts**, and generated **Lesson Pages**, shown alongside the **Session Summary** when revisiting history.
@@ -53,7 +53,7 @@ The learner's reason, urgency, target depth, and optional timeline for studying 
 _Avoid_: target theme, interview goal
 
 **Mission**:
-The learner's concrete reason (Why), observable success criteria (Success looks like), constraints, and out-of-scope (Out of scope) for studying a **Subject**; extends the **Subject Goal** while preserving its urgency, target depth, target date, coaching profile, **Study Cadence**, and **Mastery Milestones**.
+The learner's concrete reason (Why), observable success criteria (Success looks like), constraints, and out-of-scope (Out of scope) for studying a **Subject**; extends the **Subject Goal**, grounds every teaching decision, and preserves its urgency, target depth, target date, coaching profile, **Study Cadence**, and **Mastery Milestones**.
 _Avoid_: mission statement boilerplate, learning objective
 
 **Resource**:
@@ -78,6 +78,18 @@ Whether a **Resource** has a **Verified Read**: No verified read when it has non
 
 **Verified Read**:
 A successful read of a **Read Source** that gives its **Resource** the Read verified **Read State** and eligibility to retain a **Read Excerpt**. A **Resource** that lacks one shows No verified read; unread candidates, failed reads, and offered links never receive a **Read Excerpt** and unread candidates are never **Read Sources**.
+
+**Resource Agent**:
+A stateless on-demand information-lookup agent invoked with a structured teaching intent; it searches local **Subject** materials deterministically and lexically first, then seeks and reads web resources under provenance rules, returning a bounded cited packet and committing verified new material only within active target-subtopic scope.
+_Avoid_: general search chatbot, transcript reader
+
+**Learning Record**:
+A durable, subject-scoped, evidence-gated record of non-trivial demonstrated understanding, disclosed prior knowledge, corrected misconception, or **Mission** shift that changes future teaching; numbered and superseded rather than deleted.
+_Avoid_: session log, coverage summary, Agent Notes
+
+**Frozen Session Prefix**:
+The minimal leading teaching rules and session context built once on Learn or Revise open or resume, reused unchanged on every model call for cache stability while dynamic corrections, tool calls, and compacted summaries stay at or after the conversation tail.
+_Avoid_: Topic Context dump, per-turn prompt rebuild
 
 **Mastery Milestone**:
 A named progression bar tailored to a **Subject** and its **Subject Goal**, defining target levels across subtopics rather than assuming one fixed global standard.
@@ -107,8 +119,16 @@ The concise creation summary and bounded history of applied edit summaries and l
 _Avoid_: full decision log, audit history
 
 **Intended Outcome**:
-The concrete, observable performance a learner should be able to demonstrate for a subtopic, required for each new subtopic and distinct from the separately measurable levels of a **Mastery Milestone**.
+The concrete, observable performance a learner should be able to demonstrate for a subtopic, including both the skill to demonstrate and the supporting knowledge to explain, required for each new subtopic and distinct from the separately measurable levels of a **Mastery Milestone**.
 _Avoid_: learning objective, learning goal
+
+**Teaching Plan**:
+A session-scoped to-do list of ordered **Plan Chunks**, built from the target subtopic's **Intended Outcomes**, shown to the learner as the current session plan, and revised only when the teaching route changes.
+_Avoid_: lesson outline, agenda, knowledge pack plan
+
+**Plan Chunk**:
+One teachable step in a **Teaching Plan**, mapped to a single **Intended Outcome**, with one flow and one resolved status when its check is answered.
+_Avoid_: plan stage, section, slide
 
 **Recommendation Board**:
 The single active set of next-step suggestions maintained by the coach—split into urgent goal-driven priorities and gentle neglected-subject nudges—and updated in place when the learner chats with the coach.

@@ -197,6 +197,39 @@ function oldDraft(id = 'draft-1'): SubjectDraftState {
   }
 }
 
+function blankDraftResearch() {
+  return {
+    grounding_ready: false,
+    read_sources: [],
+    search_sources: [],
+    search_errors: [],
+    search_primary_ok: false,
+    local_paths: [],
+    use_web_search: true,
+    query: null,
+    scope_signature: null,
+  }
+}
+
+function blankDraftUnmetRequirements() {
+  return [
+    {
+      code: 'KEYED_SEARCH_REQUIRED',
+      requirement: 'keyed_search',
+      reasons: ['stale_scope', 'keyed_search_not_succeeded'],
+      message:
+        'Source grounding is stale for the current Subject scope; rerun research with keyed web search. AI creation requires a successful keyed web search for the current Subject scope; configure a search provider in Settings and rerun research.',
+    },
+    {
+      code: 'READ_SOURCE_REQUIRED',
+      requirement: 'read_source',
+      reasons: ['no_read_sources', 'grounding_not_ready'],
+      message:
+        'No successfully read source material is stored. Source grounding is not ready; rerun research and successfully read relevant source material.',
+    },
+  ]
+}
+
 function blankDraft(id: string): SubjectDraftState {
   const doc = emptyDoc()
   return {
@@ -214,11 +247,13 @@ function blankDraft(id: string): SubjectDraftState {
     latest_proposal: null,
     messages: [],
     conversation: [],
+    research: blankDraftResearch(),
     grounding_ready: false,
     search_primary_ok: false,
     read_sources: [],
     search_sources: [],
     search_errors: [],
+    unmet_requirements: blankDraftUnmetRequirements(),
     provider_id: 'openai',
     model_id: 'gpt-4o-mini',
     created_subject_id: null,
@@ -498,6 +533,30 @@ function createDraftCancelServer(options: {
   return server
 }
 
+function expectNeutralFreshDraft() {
+  const create = screen.getByRole('button', { name: /create subject/i })
+  expect(create).toBeDisabled()
+  expect(create).toHaveAttribute('aria-describedby', 'subject-builder-create-reason')
+  expect(screen.getByText('Start the conversation to ground this Subject')).toBeInTheDocument()
+  const status = screen.getByTestId('subject-builder-status')
+  expect(status).toHaveTextContent('Ready to start')
+  expect(status).toHaveClass('bg-surface-muted')
+  expect(screen.queryByText('Needs keyed search')).not.toBeInTheDocument()
+  expect(screen.queryByText('Needs relevant read')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('subject-draft-grounding-blocked')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('search-error-banner')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /retry research/i })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
+  const sidebar = screen.getByTestId('subject-draft-sidebar')
+  expect(within(sidebar).getByTestId('d1-subject-card')).toHaveTextContent('Ready to start')
+  expect(within(sidebar).getByTestId('d1-subject-card')).not.toHaveTextContent(
+    'Needs grounded sources',
+  )
+  const sourcesCard = screen.getByTestId('subject-draft-read-sources')
+  expect(sourcesCard).toHaveTextContent('No read sources yet')
+  expect(sourcesCard).not.toHaveTextContent('Grounded in 0 read sources')
+}
+
 function createEditCancelServer(options: {
   edit?: SubjectEditState
   discardFailure?: boolean
@@ -652,6 +711,61 @@ describe('Builder cancel and fresh-session lifecycle', () => {
     window.location.hash = '#/'
   })
 
+  it('presents a fresh untouched draft as a neutral start on the normal route and reload', async () => {
+    const server = createDraftCancelServer({ drafts: [] })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new'
+    const { unmount } = render(<App />)
+
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
+    expect(window.location.hash).toBe('#/subjects/new/draft-2')
+    expectNeutralFreshDraft()
+
+    unmount()
+    render(<App />)
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
+    expectNeutralFreshDraft()
+    expect(
+      server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/discard')),
+    ).toBe(false)
+    expect(
+      server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/create')),
+    ).toBe(false)
+  })
+
+  it('shows the neutral start after confirmed Cancel replaces an active draft and stays neutral after reload', async () => {
+    const user = userEvent.setup()
+    const server = createDraftCancelServer()
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    const { unmount } = render(<App />)
+
+    expect(await screen.findByText('Old Rust error chat reply.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: /discard and start fresh/i }),
+    )
+    await waitFor(() => expect(window.location.hash).toBe('#/subjects/new/draft-2'))
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
+    expectNeutralFreshDraft()
+
+    unmount()
+    render(<App />)
+    expect(
+      await screen.findByRole('heading', { name: 'What do you want to learn?' }),
+    ).toBeInTheDocument()
+    expectNeutralFreshDraft()
+    expect(window.location.hash).toBe('#/subjects/new/draft-2')
+    expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-2')
+  })
+
   it('cancels a New Subject only after confirmation, preserves work on dismiss, and reloads a new blank draft', async () => {
     const user = userEvent.setup()
     const server = createDraftCancelServer()
@@ -661,6 +775,11 @@ describe('Builder cancel and fresh-session lifecycle', () => {
 
     expect(await screen.findByText('Old Rust error chat reply.')).toBeInTheDocument()
     expect(screen.getByTestId('subject-draft-proposal-card')).toHaveTextContent('Set a Rust goal.')
+    expect(await screen.findByTestId('subject-draft-grounding-blocked')).toHaveTextContent(
+      /Create Subject blocked: source grounding required/i,
+    )
+    expect(screen.getByRole('button', { name: /retry research/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
     const cancel = screen.getByRole('button', { name: 'Cancel' })
     expect(cancel).toBeVisible()
 

@@ -1971,6 +1971,50 @@ describe('Subject Builder shared full-page shell', () => {
     expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
   })
 
+  it('keeps the grounded block for a manually staged draft without conversation activity', async () => {
+    const doc = draftDoc()
+    doc.subject.id = 'python-prep'
+    doc.subject.title = 'Python Prep'
+    const server = createBuilderServer({
+      draft: makeDraftState({
+        draft: doc,
+        subject: doc.subject,
+        messages: [],
+        conversation: [],
+        proposals: [],
+        pending_proposals: [],
+        latest_proposal: null,
+        grounding_ready: false,
+        search_primary_ok: false,
+        read_sources: [],
+        search_sources: [],
+        unmet_requirements: [
+          {
+            code: 'KEYED_SEARCH_REQUIRED',
+            requirement: 'keyed_search',
+            reasons: ['keyed_search_not_succeeded'],
+            message: 'AI creation requires a successful keyed web search.',
+          },
+          {
+            code: 'READ_SOURCE_REQUIRED',
+            requirement: 'read_source',
+            reasons: ['no_read_sources', 'grounding_not_ready'],
+            message: 'No successfully read source material is stored.',
+          },
+        ],
+      }),
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    const alert = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(alert).toHaveTextContent(/Keyed search grounding required|Fresh keyed search required/i)
+    expect(screen.getByRole('button', { name: /retry research/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.queryByText('Ready to start')).not.toBeInTheDocument()
+  })
+
   it('keeps shared builder headers shrinkable on one row with the Debug action', async () => {
     const server = createBuilderServer({
       draft: makeDraftState(),

@@ -27,6 +27,11 @@ import {
 } from './SubjectBuilderShell'
 import { SubjectCreatorModal } from './SubjectCreatorModal'
 import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
+import {
+  NEUTRAL_DRAFT_CREATE_REASON,
+  NEUTRAL_DRAFT_LABEL,
+  isUntouchedNewSubjectDraft,
+} from './subjectDraftGrounding'
 import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectBuilderPageProps {
@@ -83,19 +88,25 @@ export function SubjectBuilderPage({
       ? structuredUnmet.length === 0
       : Boolean(draft.grounding_ready && draft.search_primary_ok)
     : false
+  const neutralStart =
+    Boolean(draft) &&
+    !creationReady &&
+    isUntouchedNewSubjectDraft(draft, localDoc)
   const readinessLabel = !draft
     ? 'Preparing'
     : creationReady
       ? 'Grounded'
-      : unmetActive.length > 0
-        ? 'Needs citation review'
-        : unmetKeyed
-          ? 'Needs keyed search'
-          : structuredUnmet
-            ? 'Needs relevant read'
-            : draft.grounding_ready
-              ? 'Needs keyed search'
-              : 'Needs sourced research'
+      : neutralStart
+        ? NEUTRAL_DRAFT_LABEL
+        : unmetActive.length > 0
+          ? 'Needs citation review'
+          : unmetKeyed
+            ? 'Needs keyed search'
+            : structuredUnmet
+              ? 'Needs relevant read'
+              : draft.grounding_ready
+                ? 'Needs keyed search'
+                : 'Needs sourced research'
   const pendingCount = (draft?.proposals ?? []).filter(
     (proposal) => proposal.status === 'pending' || proposal.status === 'stale',
   ).length
@@ -107,13 +118,15 @@ export function SubjectBuilderPage({
         ? 'Wait for the Builder to finish before creating the Subject.'
         : draft.status !== 'draft'
           ? 'This draft has already been created.'
-          : unmetActive.length > 0
-            ? 'Resolve active citations before creation'
-            : unmetRead && !unmetKeyed
-              ? 'Read relevant source material before creation'
-              : !creationReady
-                ? 'Keyed search grounding required before creation'
-                : null
+          : neutralStart
+            ? NEUTRAL_DRAFT_CREATE_REASON
+            : unmetActive.length > 0
+              ? 'Resolve active citations before creation'
+              : unmetRead && !unmetKeyed
+                ? 'Read relevant source material before creation'
+                : !creationReady
+                  ? 'Keyed search grounding required before creation'
+                  : null
   const createDisabled = Boolean(createReason) || edit.busy
   const openCancelDialog = () => {
     if (!draft || draft.status !== 'draft' || cancelling || leaving) return
@@ -182,7 +195,7 @@ export function SubjectBuilderPage({
               <BuilderHeaderStatusChip
                 testId="subject-builder-status"
                 label={readinessLabel}
-                tone={creationReady ? 'success' : 'warning'}
+                tone={creationReady ? 'success' : neutralStart ? 'neutral' : 'warning'}
                 compactChrome={compactChrome}
                 showDot={creationReady}
               />
@@ -217,6 +230,7 @@ export function SubjectBuilderPage({
           {createReason && (
             <BuilderHeaderReason
               id="subject-builder-create-reason"
+              tone={neutralStart ? 'neutral' : 'warning'}
               compactChrome={compactChrome}
             >
               {createReason}
