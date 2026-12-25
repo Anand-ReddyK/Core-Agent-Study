@@ -6,7 +6,7 @@ import type {
   SubjectGoal,
 } from '../../api/types'
 import { DEFAULT_STUDY_CADENCE } from './subjectCadence'
-import { missionInputValue, parseMissionInput } from './subjectMission'
+import { missionTextareaValue, splitMissionTextarea } from './subjectMission'
 
 export function emptyMilestone(index: number): MasteryMilestoneDef {
   return {
@@ -173,11 +173,11 @@ export function SubjectConfigFields({
             <span className="font-medium text-ink-secondary">Success looks like</span>
             <textarea
               rows={3}
-              value={missionInputValue(goal.success_looks_like)}
+              value={missionTextareaValue(goal.success_looks_like)}
               onChange={(e) =>
                 onGoalChange({
                   ...goal,
-                  success_looks_like: parseMissionInput(e.target.value),
+                  success_looks_like: splitMissionTextarea(e.target.value),
                 })
               }
               placeholder="Observable outcomes, one per line"
@@ -188,11 +188,11 @@ export function SubjectConfigFields({
             <span className="font-medium text-ink-secondary">Constraints</span>
             <textarea
               rows={2}
-              value={missionInputValue(goal.constraints)}
+              value={missionTextareaValue(goal.constraints)}
               onChange={(e) =>
                 onGoalChange({
                   ...goal,
-                  constraints: parseMissionInput(e.target.value),
+                  constraints: splitMissionTextarea(e.target.value),
                 })
               }
               placeholder="Time, tools, or scope constraints, one per line"
@@ -203,11 +203,11 @@ export function SubjectConfigFields({
             <span className="font-medium text-ink-secondary">Out of scope</span>
             <textarea
               rows={2}
-              value={missionInputValue(goal.out_of_scope)}
+              value={missionTextareaValue(goal.out_of_scope)}
               onChange={(e) =>
                 onGoalChange({
                   ...goal,
-                  out_of_scope: parseMissionInput(e.target.value),
+                  out_of_scope: splitMissionTextarea(e.target.value),
                 })
               }
               placeholder="Explicitly excluded areas, one per line"

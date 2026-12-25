@@ -23,7 +23,7 @@ from app.domain.knowledge_packs import (
     list_subject_wisdom_source_ids,
     validate_pack_draft,
 )
-from app.domain.mission import mission_prompt_block
+from app.domain.mission import mission_is_defined, render_mission_markdown
 from app.errors import ApiProblem
 from app.runtime._llm_json import (
     dedupe_strs as _dedupe_strs,
@@ -473,7 +473,8 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id. "
         "Prefer sources marked [read] and cite them for grounded packs; offered links alone are not sufficient research material."
     )
-    mission_block = mission_prompt_block(state.get("subject_goal") or {})
+    subject_goal = state.get("subject_goal") or {}
+    mission_block = render_mission_markdown(subject_goal) if mission_is_defined(subject_goal) else ""
     user_parts = [
         f"Subject: {state.get('subject_title') or state.get('subject_id')}",
     ]

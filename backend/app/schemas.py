@@ -96,6 +96,19 @@ class SubjectGoal(BaseModel):
     def _clean_mission_lists(cls, value: Any) -> list[str]:
         return _clean_mission_bullet_list(value)
 
+    @field_validator("urgency", "target_depth", "coaching_profile", mode="before")
+    @classmethod
+    def _clean_legacy_goal_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("target_date", "legacy_default_target", mode="before")
+    @classmethod
+    def _clean_optional_legacy_goal_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            text = value.strip()
+            return text or None
+        return value
+
     @model_validator(mode="after")
     def _sync_mission_alias(self) -> "SubjectGoal":
         why = self.why or self.purpose
@@ -129,8 +142,31 @@ class SubjectMission(BaseModel):
         return _clean_mission_bullet_list(value)
 
 
+class SubjectMissionPatch(BaseModel):
+    why: str | None = None
+    success_looks_like: list[str] | None = None
+    constraints: list[str] | None = None
+    out_of_scope: list[str] | None = None
+
+    @field_validator("why", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Mission fields must be strings.")
+        return value.strip()
+
+    @field_validator("success_looks_like", "constraints", "out_of_scope", mode="before")
+    @classmethod
+    def _clean_optional_lists(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        return _clean_mission_bullet_list(value)
+
+
 class SubjectMissionUpdate(BaseModel):
-    mission: SubjectMission | None = None
+    mission: SubjectMissionPatch | None = None
     why: str | None = None
     purpose: str | None = None
     success_looks_like: list[str] | None = None

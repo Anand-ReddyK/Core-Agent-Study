@@ -14,7 +14,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
-from app.domain.mission import mission_prompt_block, normalize_goal
+from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
 from app.domain.topic_context import load_topic_context
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.chat_graph import ModelResolver
@@ -49,7 +49,7 @@ def _build_revise_system_prompt(
     purpose = str(normalized_goal.get("purpose") or "Retain and strengthen prior mastery").strip()
     urgency = str(normalized_goal.get("urgency") or "medium").strip()
     target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
-    mission_block = mission_prompt_block(goal)
+    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
     mission_section = f"{mission_block}\n\n" if mission_block else ""
     milestones_block = format_milestone_lines(milestones)
     stale_note = ""
