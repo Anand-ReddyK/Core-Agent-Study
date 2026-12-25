@@ -9,7 +9,7 @@ from typing import Any
 
 from app.db import load_json, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness, get_pack_detail
-from app.domain.mission import normalize_goal, render_mission_markdown
+from app.domain.mission import normalize_goal
 from app.errors import ApiProblem
 from app.runtime.session_summary import row_to_session_summary
 
@@ -106,10 +106,6 @@ class TopicContext:
         lines.append(f"## Subject: {self.subject['title']} ({self.subject['id']})")
         if self.subject.get("description"):
             lines.append(str(self.subject["description"]))
-        if self.subject.get("mission_markdown"):
-            lines.append(str(self.subject["mission_markdown"]))
-        elif self.subject.get("goal"):
-            lines.append(f"Goal: {self.subject['goal']}")
         if self.subject.get("cadence"):
             lines.append(f"Cadence: {self.subject['cadence']}")
         if self.subject.get("milestones"):
@@ -343,7 +339,6 @@ def load_topic_context(
         "title": str(subject_row["title"]),
         "description": str(subject_row["description"] or ""),
         "goal": normalized_goal,
-        "mission_markdown": render_mission_markdown(normalized_goal),
         "cadence": load_json(subject_row["cadence_json"], {}),
         "milestones": load_json(subject_row["milestones_json"], []),
     }
