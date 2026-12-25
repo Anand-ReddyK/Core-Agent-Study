@@ -22,7 +22,7 @@ import {
 } from './P2ProposalReceipt'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
 import { InlineFieldErrors, validationSectionForField } from './subjectDraftValidation'
-import { missionLines, normalizeMissionGoal, parseMissionLines } from './subjectMission'
+import { missionTextareaValue, normalizeMissionGoal, parseMissionLines } from './subjectMission'
 
 type AnyRecord = Record<string, any>
 
@@ -812,9 +812,9 @@ function GoalCard({
     locked,
     makeInitial: () => ({
       why: normalizedGoal.why || asText(goal.purpose),
-      successLooksLike: missionLines(normalizedGoal.success_looks_like),
-      constraints: missionLines(normalizedGoal.constraints),
-      outOfScope: missionLines(normalizedGoal.out_of_scope),
+      successLooksLike: missionTextareaValue(normalizedGoal.success_looks_like),
+      constraints: missionTextareaValue(normalizedGoal.constraints),
+      outOfScope: missionTextareaValue(normalizedGoal.out_of_scope),
       urgency: asText(goal.urgency) || 'medium',
       targetDepth: asText(goal.target_depth) || 'practical',
       targetDate: asText(goal.target_date),

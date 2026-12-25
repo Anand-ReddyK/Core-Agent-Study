@@ -15,7 +15,6 @@ import {
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { normalizeStudyCadence } from './subjectCadence'
 import {
-  cleanMissionGoal,
   normalizeMissionGoal,
   renderMissionMarkdown,
 } from './subjectMission'
@@ -83,7 +82,7 @@ export function SubjectSettingsDrawer({
         description: description.trim(),
         goal: {
           ...subject.goal,
-          ...cleanMissionGoal(goal),
+          ...normalizeMissionGoal(goal),
         },
         cadence: normalizeStudyCadence({
           ...subject.cadence,
