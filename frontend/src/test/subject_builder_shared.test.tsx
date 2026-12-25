@@ -333,6 +333,17 @@ function createBuilderServer(options: {
     if (parsed.pathname === '/api/subject-drafts' && method === 'GET') {
       return json(server.draft && server.draft.status === 'draft' ? [server.draft] : [])
     }
+    if (parsed.pathname === '/api/subject-drafts' && method === 'POST') {
+      const blank = makeDraftState({
+        messages: [],
+        conversation: [],
+        proposals: [],
+        pending_proposals: [],
+        latest_proposal: null,
+      })
+      server.draft = blank
+      return json(blank, 201)
+    }
     if (parsed.pathname === '/api/subject-drafts/stream' && method === 'POST') {
       return draftStreamResponse(String(body?.message ?? ''))
     }
@@ -360,7 +371,13 @@ function createBuilderServer(options: {
           message('draft-1', `msg-u-${next.messages.length}`, 'user', body.message, next.messages.length),
         ]
       }
-      const proposal = next.proposals[0]
+      const existingProposal = next.proposals[0]
+      const proposal = existingProposal ?? goalProposal('draft-1')
+      if (!existingProposal) {
+        next.proposals = [proposal]
+        next.pending_proposals = [proposal]
+        next.latest_proposal = proposal
+      }
       next.messages = [
         ...next.messages,
         message('draft-1', `msg-a-${next.messages.length}`, 'assistant', 'Here is my proposed change.', next.messages.length, proposal.id),
@@ -1771,18 +1788,32 @@ describe('Subject Builder shared full-page shell', () => {
       'aria-selected',
       'true',
     )
-    await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python for backend work')
-    await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+    await user.click(within(dialog).getByRole('button', { name: /open ai builder/i }))
 
     await waitFor(() => expect(window.location.hash).toBe('#/subjects/new/draft-1'))
     await screen.findByTestId('subject-draft-workspace')
     expect(screen.getByTestId('subject-builder-page')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /new subject/i })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'What do you want to learn?' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /leave new subject/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled()
+    expect(
+      server.requests.filter(
+        (request) => request.method === 'POST' && request.path === '/api/subject-drafts',
+      ),
+    ).toHaveLength(1)
+    expect(
+      server.requests.some((request) => request.path === '/api/subject-drafts/stream'),
+    ).toBe(false)
+    expect(
+      server.requests.some((request) => request.path === '/api/subject-drafts/draft-1/messages'),
+    ).toBe(false)
 
-    const userMessage = screen.getByTestId('subject-draft-message-user')
+    await user.type(screen.getByLabelText('Message Subject Builder'), 'Learn Python for backend work')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+
+    const userMessage = await screen.findByTestId('subject-draft-message-user')
     expect(userMessage).toHaveTextContent('Learn Python for backend work')
     const userBubble = userMessage.querySelector('[data-chat-bubble="user"]')
     expect(userBubble).not.toBeNull()
@@ -1790,8 +1821,8 @@ describe('Subject Builder shared full-page shell', () => {
     expect(userBubble?.className).toContain('bg-primary-solid')
     expect(userBubble?.className).toContain('rounded-[18px_18px_6px_18px]')
 
-    const assistant = screen.getByTestId('subject-draft-message-assistant')
-    expect(assistant).toHaveTextContent('Great starting point.')
+    const assistant = await screen.findByTestId('subject-draft-message-assistant')
+    expect(assistant).toHaveTextContent('Here is my proposed change.')
     expect(assistant.querySelector('[data-builder-avatar]')).not.toBeNull()
     expect(assistant).toHaveTextContent('Subject Builder')
     const prose = assistant.querySelector('[data-chat-bubble="assistant"]')
@@ -1821,9 +1852,16 @@ describe('Subject Builder shared full-page shell', () => {
     render(<App />)
     expect(await screen.findByText('Learn Python for backend work')).toBeInTheDocument()
     expect(screen.getByTestId('subject-builder-page')).toBeInTheDocument()
-    expect(screen.getByText('Great starting point.')).toBeInTheDocument()
+    expect(screen.getByText('Here is my proposed change.')).toBeInTheDocument()
     expect(screen.getByTestId('subject-draft-proposal-card')).toBeInTheDocument()
-    expect(server.streamRequested).toBe(1)
+    expect(server.streamRequested).toBe(0)
+    expect(
+      server.requests.filter(
+        (request) =>
+          request.method === 'POST' &&
+          request.path === '/api/subject-drafts/draft-1/messages',
+      ),
+    ).toHaveLength(1)
     expect(
       server.requests.some(
         (r) => r.method === 'GET' && r.path === '/api/subject-drafts/draft-1',
