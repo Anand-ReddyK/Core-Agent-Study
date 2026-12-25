@@ -56,14 +56,14 @@ The agent is talking about what is and what isn't mentioned in the knowledge pac
 
 - The sessions debug Inspector also needs to show which model is being run by the verification and background agents too
 
-- Sessions context is becoming too last, and I expected this is just a simple message done. So, why is it becoming so large? We need to take a look into it. What is causing the and what is the each section contributing to the context length? And are we loading knowledge packs every turn? The agent comes forth. We don't need to do that. We are doing just at the start and the knowledge packs or information should the agent get it as it requires, or we just keep at the starter. We don't do both things at once. I think
+- Sessions context is becoming too large, and I expected this is just a simple message done. So, why is it becoming so large? We need to take a look into it. What is causing the and what is the each section contributing to the context length? And are we loading knowledge packs every turn? The agent comes forth. We don't need to do that. We are doing just at the start and the knowledge packs or information should the agent get it as it requires, or we just keep at the starter. We don't do both things at once. I think
 
 -  And the cash hit rate is also too low, find out why and also find out  How the verification agent is running
 
 # Setting
 - THe side question setting need to show the model dropdown instead of showing an input box
 
------------------------------------------------------------ Current --------------------------------------------------------------------------------------
+----------------------------------------------------------- Current UI running and need to check the source errors --------------------------------------------------------------------------------------
 
 # AI builder new subject
 
@@ -87,5 +87,7 @@ Access denied fetching 'https://medium.com/@aarambhdevhub/master-rust-in-2026-10
 AI creation requires a working keyed search provider and successfully read relevant source material. Approved local material can ground research and factual edits, but live search must succeed for the latest scope before creating the Subject. Your draft is preserved; fix search settings and retry research before creating the Subject."""  The 3 errors look like each of them block the other and not let the user progress. We need to conssider what to do in each scenario
 
 - We need to really change this UI first
+
+- THe new subject creation or edit subject builder needs a cancel button which will descard the changes we are making and open a new builder
 
 ----------------------------------------------------------- Current --------------------------------------------------------------------------------------

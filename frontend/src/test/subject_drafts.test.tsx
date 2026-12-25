@@ -1108,6 +1108,138 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(screen.getByTestId('subject-builder-status')).toHaveTextContent('Grounded')
   })
 
+  it('keeps the first in-flight turn neutral, then restores blocked research recovery and keeps Create disabled', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: false })
+    const freshResearch = {
+      grounding_ready: false,
+      read_sources: [],
+      search_sources: [],
+      search_errors: [],
+      search_primary_ok: false,
+      local_paths: [],
+      use_web_search: true,
+      query: null,
+      scope_signature: null,
+    }
+    const failedSearchError = {
+      code: 'missing_key',
+      provider: 'tavily',
+      status_code: null,
+      message: 'No API key configured for search provider tavily.',
+      settings_url: '#/settings/search',
+    }
+    server.unmetRequirements = [
+      {
+        code: 'KEYED_SEARCH_REQUIRED',
+        requirement: 'keyed_search',
+        reasons: ['stale_scope', 'keyed_search_not_succeeded'],
+        message:
+          'Source grounding is stale for the current Subject scope; rerun research with keyed web search. AI creation requires a successful keyed web search for the current Subject scope; configure a search provider in Settings and rerun research.',
+      },
+      {
+        code: 'READ_SOURCE_REQUIRED',
+        requirement: 'read_source',
+        reasons: ['no_read_sources', 'grounding_not_ready'],
+        message:
+          'No successfully read source material is stored. Source grounding is not ready; rerun research and successfully read relevant source material.',
+      },
+    ]
+    const originalFetch = server.fetch
+    let releaseAttempt!: () => void
+    const attemptGate = new Promise<void>((resolve) => {
+      releaseAttempt = resolve
+    })
+    let markStreamStarted!: () => void
+    const streamStarted = new Promise<void>((resolve) => {
+      markStreamStarted = resolve
+    })
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts' && method === 'POST') {
+        const response = await originalFetch(input, init)
+        const created = await response.clone().json()
+        created.search_errors = []
+        created.research = freshResearch
+        if (server.state) {
+          server.state.search_errors = []
+          server.state.research = freshResearch
+        }
+        return json(created, 201)
+      }
+      if (parsed.pathname === '/api/subject-drafts/draft-1/messages' && method === 'POST') {
+        markStreamStarted()
+        await attemptGate
+        if (server.state) {
+          server.state.search_errors = [failedSearchError]
+          server.state.research = {
+            ...freshResearch,
+            query: 'Python iterators',
+            scope_signature:
+              '{"description":"","purpose":"","target_depth":"practical","title":""}',
+            search_errors: [failedSearchError],
+            fetched_at: '2026-01-01T00:00:00Z',
+          }
+        }
+      }
+      return originalFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    const onOpenSettings = vi.fn()
+    render(
+      <SubjectCreatorModal
+        open
+        onOpenChange={() => {}}
+        onCreated={() => {}}
+        onOpenSettings={onOpenSettings}
+      />,
+    )
+
+    await user.click(await screen.findByRole('button', { name: /open ai builder/i }))
+    await screen.findByRole('heading', { name: 'What do you want to learn?' })
+    expect(screen.getByTestId('subject-builder-status')).toHaveTextContent('Ready to start')
+    expect(screen.queryByTestId('subject-draft-grounding-blocked')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('search-error-banner')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry research/i })).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Message Subject Builder'), 'Python iterators')
+    await user.click(screen.getByRole('button', { name: /send message/i }))
+    await streamStarted
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.queryByTestId('subject-draft-grounding-blocked')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('search-error-banner')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry research/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
+
+    releaseAttempt()
+    const blocked = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(blocked).toHaveTextContent(/Create Subject blocked: source grounding required/i)
+    expect(blocked).toHaveTextContent(/Fresh keyed search required/i)
+    expect(blocked).toHaveTextContent(/Relevant Read Source required/i)
+    expect(screen.getByTestId('search-error-banner')).toHaveTextContent(/missing_key/i)
+    expect(screen.getByRole('button', { name: /retry research/i })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /open search settings/i }).length).toBeGreaterThan(
+      0,
+    )
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: /retry research/i }))
+    await waitFor(() =>
+      expect(server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/research'))).toBe(
+        true,
+      ),
+    )
+    expect(await screen.findByTestId('subject-draft-grounding-blocked')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+  })
+
   it('opens the full-page AI Builder from the modal, keeps manual form secondary, and starts chat without the legacy stream endpoint', async () => {
     const user = userEvent.setup()
     const server = createDraftServer({ groundedInitially: true })
