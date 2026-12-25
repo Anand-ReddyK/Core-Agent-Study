@@ -24,6 +24,7 @@ import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectCreatorModalProps {
   open: boolean
+  initialTab?: 'manual' | 'import' | 'ai'
   onOpenChange: (open: boolean) => void
   onCreated: (subject: SubjectResponse) => void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
@@ -39,11 +40,12 @@ const DEFAULT_GOAL: SubjectGoal = {
 
 export function SubjectCreatorModal({
   open,
+  initialTab = 'ai',
   onOpenChange,
   onCreated,
   onOpenSettings,
 }: SubjectCreatorModalProps) {
-  const [tab, setTab] = useState<'manual' | 'import' | 'ai'>('ai')
+  const [tab, setTab] = useState<'manual' | 'import' | 'ai'>(initialTab)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<string | null>(null)
@@ -74,8 +76,12 @@ export function SubjectCreatorModal({
     setTab('ai')
   }
 
+  useEffect(() => {
+    if (open) setTab(initialTab)
+  }, [open, initialTab])
+
   const subjectDraft = useSubjectDraft({
-    enabled: open,
+    enabled: open && tab === 'ai',
     onCreated: (createdSubject) => {
       onCreated(createdSubject as SubjectResponse)
       resetForm()
