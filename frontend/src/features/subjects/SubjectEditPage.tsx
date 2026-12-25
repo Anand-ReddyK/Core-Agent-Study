@@ -25,6 +25,7 @@ import type {
 import { buildHash, navigate, parseHash, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { BuilderChat } from './BuilderChat'
+import { InPlaceEditProvider } from './InPlaceEditController'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import { SubjectEditHistoryDialog } from './SubjectEditHistoryDialog'
@@ -1040,6 +1041,10 @@ export function SubjectEditPage({
         editedValue={proposalValue(proposal)}
         fieldErrors={proposalFieldErrors}
         onEditValue={(next) => handleEditProposalValue(proposal, next)}
+        onSaveValue={async (next) => {
+          await edit.saveProposalValue(proposal.id, next)
+          setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
+        }}
         onAccept={() => handleAcceptProposal(proposal)}
         onDecline={() => void edit.declineProposal(proposal)}
         onRegenerate={() => void edit.regenerateProposal()}
@@ -1673,7 +1678,7 @@ export function SubjectEditPage({
         </details>
       )}
 
-      {workspace}
+      <InPlaceEditProvider>{workspace}</InPlaceEditProvider>
 
       <Dialog.Root
         open={applyOpen}

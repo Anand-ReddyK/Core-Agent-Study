@@ -341,6 +341,7 @@ export interface UseSubjectDraftResult {
     options?: { persist?: boolean },
   ) => void
   editProposalValue: (proposalId: string, value: unknown) => void
+  saveProposalValue: (proposalId: string, value: unknown) => Promise<void>
   acceptProposal: (
     proposal: SubjectDraftProposal,
     value?: unknown,
@@ -753,6 +754,49 @@ export function useSubjectDraft({
       }, 350)
     },
     [clearError, flushProposalEdits],
+  )
+
+  const saveProposalValue = useCallback(
+    async (proposalId: string, value: unknown): Promise<void> => {
+      clearError()
+      if (proposalEditTimerRef.current) {
+        clearTimeout(proposalEditTimerRef.current)
+        proposalEditTimerRef.current = null
+      }
+      const active = draftRef.current
+      if (!active) return
+      if (proposalId in proposalEditsRef.current) {
+        const nextPending = { ...proposalEditsRef.current }
+        delete nextPending[proposalId]
+        proposalEditsRef.current = nextPending
+      }
+      try {
+        const updated = await activeApi.editProposal(active.draft_id, proposalId, {
+          revision: active.revision,
+          value,
+        })
+        syncFromServer(updated, { preserveLocal: true })
+      } catch (err) {
+        captureError(err)
+        if (err instanceof ApiError) {
+          const code = err.code ?? ''
+          if (
+            code === 'DRAFT_REVISION_CONFLICT' ||
+            code === 'EDIT_REVISION_CONFLICT' ||
+            code === 'PROPOSAL_STALE'
+          ) {
+            try {
+              const latest = await activeApi.get(active.draft_id)
+              syncFromServer(latest, { preserveLocal: true })
+            } catch {
+              // keep the inline edit error visible
+            }
+          }
+        }
+        throw err
+      }
+    },
+    [activeApi, captureError, clearError, syncFromServer],
   )
 
   const updateLocalDraft = useCallback(
@@ -1410,6 +1454,7 @@ export function useSubjectDraft({
     flushAll,
     replaceStateFromServer,
     editProposalValue,
+    saveProposalValue,
     acceptProposal,
     declineProposal,
     regenerateProposal,

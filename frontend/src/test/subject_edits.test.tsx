@@ -1393,19 +1393,13 @@ describe('Full-page Edit AI Builder', () => {
     )
 
     const card = await screen.findByTestId('subject-draft-proposal-card')
-    const outcomeOne = within(card).getByLabelText('Proposed Intended Outcome 1')
+    await user.click(within(card).getByRole('button', { name: /edit new subtopic/i }))
+    const outcomeOne = within(card).getByLabelText('Intended outcome 1')
     expect(outcomeOne).toHaveValue('Explain the BFS queue invariant.')
-    expect(within(card).getByText('interview_ready')).toBeInTheDocument()
-    expect(within(card).getByText('custom_check')).toBeInTheDocument()
+    expect(within(card).getByLabelText('Intended outcome 2')).toHaveValue('Trace layers.')
     await user.clear(outcomeOne)
     await user.type(outcomeOne, 'Explain why FIFO preserves BFS levels.')
-    await user.click(
-      within(card).getByRole('button', { name: /add proposed intended outcome/i }),
-    )
-    await user.type(
-      within(card).getByLabelText('Proposed Intended Outcome 3'),
-      'Choose BFS for unweighted shortest paths.',
-    )
+    await user.click(within(card).getByRole('button', { name: /save/i }))
     await waitFor(() =>
       expect(
         server.requests.some(
@@ -1413,7 +1407,13 @@ describe('Full-page Edit AI Builder', () => {
         ),
       ).toBe(true),
     )
-    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    const editRequest = server.requests.find((r) => r.path.endsWith('/proposals/prop-1/edit'))
+    expect(editRequest?.body.value.title).toBe('BFS')
+    expect(editRequest?.body.value.outcomes).toEqual({
+      interview_ready: 'Explain why FIFO preserves BFS levels.',
+      custom_check: 'Trace layers.',
+    })
+    await user.click(within(card).getByRole('button', { name: /accept addition/i }))
 
     await waitFor(() =>
       expect(
@@ -1426,7 +1426,6 @@ describe('Full-page Edit AI Builder', () => {
     expect(acceptRequest?.body.value.outcomes).toEqual({
       interview_ready: 'Explain why FIFO preserves BFS levels.',
       custom_check: 'Trace layers.',
-      o1: 'Choose BFS for unweighted shortest paths.',
     })
 
     await waitFor(() =>

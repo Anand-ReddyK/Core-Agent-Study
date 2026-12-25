@@ -363,6 +363,7 @@ export function SubjectBuilderPage({
         onUpdateDraft={edit.updateLocalDraft}
         onFlushEdits={() => void edit.flushEdits().catch(() => {})}
         onEditProposalValue={edit.editProposalValue}
+        onSaveProposalValue={edit.saveProposalValue}
         onSendMessage={edit.sendMessage}
         onAcceptProposal={edit.acceptProposal}
         onDeclineProposal={edit.declineProposal}
