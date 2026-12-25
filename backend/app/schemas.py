@@ -2,7 +2,15 @@
 
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
 from app.policy import DEFAULT_STUDY_CADENCE
@@ -71,6 +79,8 @@ def _clean_optional_glossary_text(value: Any) -> str | None:
 
 
 class SubjectGoal(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     why: str = ""
     purpose: str = ""
     success_looks_like: list[str] = Field(default_factory=list)

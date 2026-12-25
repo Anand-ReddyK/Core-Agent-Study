@@ -451,7 +451,8 @@ def test_v8_to_v9_migration_preserves_workspace_data_and_backfills_mission(
                 "Graph algorithms",
                 '{"purpose": "Pass interviews", "urgency": "high", "target_depth": "deep", '
                 '"target_date": "2027-02-01", "coaching_profile": "direct drills", '
-                '"legacy_default_target": "safe"}',
+                '"legacy_default_target": "safe", "custom_key": "keep", '
+                '"nested_extension": {"keep": true}}',
                 '{"frequency": "weekly", "target_session_minutes": 30}',
                 '[]',
                 now,
@@ -527,6 +528,8 @@ def test_v8_to_v9_migration_preserves_workspace_data_and_backfills_mission(
         assert goal["target_date"] == "2027-02-01"
         assert goal["coaching_profile"] == "direct drills"
         assert goal["legacy_default_target"] == "safe"
+        assert goal["custom_key"] == "keep"
+        assert goal["nested_extension"] == {"keep": True}
         assert con.execute("SELECT COUNT(*) FROM subjects WHERE id = 'algos'").fetchone()[0] == 1
         assert con.execute("SELECT title FROM sources WHERE id = 'SRC-CLRS'").fetchone()[0] == "CLRS"
         assert con.execute("SELECT subject_id FROM source_subjects WHERE source_id = 'SRC-CLRS'").fetchone()[0] == "algos"
