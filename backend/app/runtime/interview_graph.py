@@ -17,6 +17,7 @@ from langgraph.prebuilt import InjectedState, ToolNode, tools_condition
 
 from app.db import connect_db, load_json
 from app.domain.mission import mission_prompt_block, normalize_goal
+from app.domain.topic_context import format_glossary_prompt_line
 from app.domain.topic_context import TopicContext, load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
@@ -186,10 +187,9 @@ def _render_target_block(entry: dict[str, Any]) -> str:
         lines.append(f"Notes ({tc.note.get('title') or 'untitled'}):\n{tc.note['content_markdown']}")
 
     if tc.glossary_terms:
-        gloss_lines = []
-        for term in tc.glossary_terms:
-            aliases = f" [aliases: {', '.join(term['aliases'])}]" if term.get("aliases") else ""
-            gloss_lines.append(f"  - {term['term']}{aliases}: {term['definition']}")
+        gloss_lines = [
+            f"  {format_glossary_prompt_line(term)}" for term in tc.glossary_terms
+        ]
         lines.append("Glossary Terms:\n" + "\n".join(gloss_lines))
 
     return "\n".join(lines)

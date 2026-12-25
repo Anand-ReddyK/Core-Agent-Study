@@ -539,6 +539,14 @@ def test_v8_to_v9_migration_preserves_workspace_data_and_backfills_mission(
         assert con.execute("SELECT subtopic_id FROM glossary_used_in WHERE term_id = ?", (term_id,)).fetchone()[0] == "algos.graphs.bfs"
         term_cols = {row[1] for row in con.execute("PRAGMA table_info(glossary_terms)").fetchall()}
         assert {"cluster", "ambiguity_note"} <= term_cols
+        migrated_term = con.execute(
+            "SELECT cluster, ambiguity_note, introduced_subtopic_id, introduced_session_id FROM glossary_terms WHERE id = ?",
+            (term_id,),
+        ).fetchone()
+        assert migrated_term["cluster"] is None
+        assert migrated_term["ambiguity_note"] is None
+        assert migrated_term["introduced_subtopic_id"] == "algos.graphs.bfs"
+        assert migrated_term["introduced_session_id"] is None
         tables = {
             row[0]
             for row in con.execute(

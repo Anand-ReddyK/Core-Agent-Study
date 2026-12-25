@@ -291,8 +291,9 @@ def import_subject_tx(
                 """
                 INSERT INTO glossary_terms (
                     subject_id, position, term_key, term, definition, tier,
+                    cluster, ambiguity_note,
                     card_id, introduced_subtopic_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     subject_id,
@@ -301,6 +302,8 @@ def import_subject_tx(
                     term.term,
                     term.definition,
                     term.tier,
+                    term.cluster,
+                    term.ambiguity_note,
                     term.card_id,
                     term.introduced_subtopic_id,
                     ts,

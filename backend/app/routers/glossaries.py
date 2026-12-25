@@ -107,8 +107,12 @@ def _build_term_response(
         term=row["term"],
         definition=row["definition"],
         tier=row["tier"],
+        cluster=row["cluster"],
+        ambiguity_note=row["ambiguity_note"],
         card_id=row["card_id"],
         introduced_subtopic_id=row["introduced_subtopic_id"],
+        introduced_session_id=row["introduced_session_id"],
+        introduced_timestamp=row["introduced_timestamp"],
         archived=bool(row["archived"]),
         aliases=aliases.get(tid, []),
         avoid=avoid.get(tid, []),
@@ -185,8 +189,9 @@ def create_term(
                     """
                     INSERT INTO glossary_terms (
                         subject_id, position, term_key, term, definition, tier,
+                        cluster, ambiguity_note,
                         card_id, introduced_subtopic_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         subject_id,
@@ -195,6 +200,8 @@ def create_term(
                         payload.term,
                         payload.definition,
                         payload.tier,
+                        payload.cluster,
+                        payload.ambiguity_note,
                         payload.card_id,
                         payload.introduced_subtopic_id,
                         now_iso,
@@ -259,6 +266,7 @@ def update_term(
                     """
                     UPDATE glossary_terms
                     SET term_key = ?, term = ?, definition = ?, tier = ?,
+                        cluster = ?, ambiguity_note = ?,
                         card_id = ?, introduced_subtopic_id = ?, archived = ?, updated_at = ?
                     WHERE id = ? AND subject_id = ?
                     """,
@@ -267,6 +275,8 @@ def update_term(
                         updates.get("term", row["term"]),
                         updates.get("definition", row["definition"]),
                         updates.get("tier", row["tier"]),
+                        updates.get("cluster", row["cluster"]),
+                        updates.get("ambiguity_note", row["ambiguity_note"]),
                         card_id,
                         intro_id,
                         int(bool(updates["archived"])) if "archived" in updates else row["archived"],

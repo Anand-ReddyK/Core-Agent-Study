@@ -78,6 +78,8 @@ export function GlossarySourcesTab({
   const [termName, setTermName] = useState('')
   const [termDef, setTermDef] = useState('')
   const [termTier, setTermTier] = useState<GlossaryTier>('must-know')
+  const [termCluster, setTermCluster] = useState('')
+  const [termAmbiguity, setTermAmbiguity] = useState('')
   const [termAliases, setTermAliases] = useState('')
   const [termAvoid, setTermAvoid] = useState('')
   const [termSources, setTermSources] = useState('')
@@ -116,6 +118,8 @@ export function GlossarySourcesTab({
     setTermName('')
     setTermDef('')
     setTermTier('must-know')
+    setTermCluster('')
+    setTermAmbiguity('')
     setTermAliases('')
     setTermAvoid('')
     setTermSources('')
@@ -130,6 +134,8 @@ export function GlossarySourcesTab({
     setTermName(term.term)
     setTermDef(term.definition)
     setTermTier((term.tier as GlossaryTier) || 'must-know')
+    setTermCluster(term.cluster ?? '')
+    setTermAmbiguity(term.ambiguity_note ?? '')
     setTermAliases(term.aliases.join(', '))
     setTermAvoid(
       term.avoid.map((a) => (a.why ? `${a.term}: ${a.why}` : a.term)).join('\n'),
@@ -160,6 +166,8 @@ export function GlossarySourcesTab({
       term: termName.trim(),
       definition: termDef.trim(),
       tier: termTier,
+      cluster: termCluster.trim() || null,
+      ambiguity_note: termAmbiguity.trim() || null,
       aliases: splitCommaList(termAliases),
       avoid: parseAvoidLines(termAvoid),
       source_ids: splitCommaList(termSources),
@@ -422,6 +430,26 @@ export function GlossarySourcesTab({
                 />
               </label>
               <label className="block text-xs">
+                <span className="font-medium text-ink-secondary">Cluster</span>
+                <input
+                  type="text"
+                  value={termCluster}
+                  onChange={(e) => setTermCluster(e.target.value)}
+                  placeholder="Optional group, e.g., Isolation levels"
+                  className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="font-medium text-ink-secondary">Ambiguity note</span>
+                <input
+                  type="text"
+                  value={termAmbiguity}
+                  onChange={(e) => setTermAmbiguity(e.target.value)}
+                  placeholder="Optional disambiguation"
+                  className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs">
                 <span className="font-medium text-ink-secondary">Aliases (comma-separated)</span>
                 <input
                   type="text"
@@ -540,6 +568,16 @@ export function GlossarySourcesTab({
                     </div>
                   </div>
                   <p className="text-sm text-ink-muted">{term.definition}</p>
+                  {term.cluster && (
+                    <p className="text-xs text-ink-subtle">
+                      <span className="font-medium">Cluster:</span> {term.cluster}
+                    </p>
+                  )}
+                  {term.ambiguity_note && (
+                    <p className="text-xs text-ink-subtle">
+                      <span className="font-medium">Ambiguity:</span> {term.ambiguity_note}
+                    </p>
+                  )}
                   {term.aliases.length > 0 && (
                     <p className="text-xs text-ink-subtle">
                       <span className="font-medium">Aliases:</span> {term.aliases.join(', ')}
@@ -549,6 +587,25 @@ export function GlossarySourcesTab({
                     <p className="text-xs text-danger-text-strong">
                       <span className="font-medium">Avoid:</span>{' '}
                       {term.avoid.map((a) => (a.why ? `${a.term} (${a.why})` : a.term)).join('; ')}
+                    </p>
+                  )}
+                  {term.archived && (
+                    <span className="inline-flex rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                      archived
+                    </span>
+                  )}
+                  {(term.introduced_session_id ||
+                    term.introduced_subtopic_id ||
+                    term.introduced_timestamp) && (
+                    <p className="text-[11px] text-ink-subtle">
+                      <span className="font-medium">Introduced:</span>{' '}
+                      {[
+                        term.introduced_session_id,
+                        term.introduced_subtopic_id,
+                        term.introduced_timestamp,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   )}
                 </div>

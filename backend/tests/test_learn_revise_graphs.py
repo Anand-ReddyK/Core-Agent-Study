@@ -51,6 +51,7 @@ class FakeStudyModel(BaseChatModel):
         return "fake-study"
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeStudyModel":
+        self.bound_tools = list(tools)
         return self.model_copy(update={"bound_tools": list(tools)})
 
     def _build_reply(self, messages: list[BaseMessage]) -> AIMessage:
@@ -388,7 +389,12 @@ def test_learn_loads_topic_context_and_persists_study_tools_with_undo_metadata(t
                 "term": "Write Skew",
                 "definition": "Old brief definition.",
                 "tier": "recognise",
+                "cluster": "Concurrency control",
+                "ambiguity_note": "Not the same as lost update.",
                 "aliases": ["old alias"],
+                "avoid": [{"term": "dirty write", "why": "Dirty write overwrites uncommitted changes"}],
+                "source_ids": ["src-pg-docs"],
+                "used_in": ["db.mvcc"],
             },
         )
         client.post(
@@ -446,6 +452,12 @@ def test_learn_loads_topic_context_and_persists_study_tools_with_undo_metadata(t
         assert "Struggled to distinguish write skew from lost update." in sys_prompt
         assert "Original MVCC Note" in sys_prompt
         assert "Old brief definition." in sys_prompt
+        glossary_prompt = sys_prompt.split("### Subject Glossary", 1)[1]
+        assert "[cluster: Concurrency control]" in glossary_prompt
+        assert "[avoid: dirty write (Dirty write overwrites uncommitted changes)]" in glossary_prompt
+        assert "[sources: src-pg-docs]" in glossary_prompt
+        assert "[used in: db.mvcc]" in glossary_prompt
+        assert "[ambiguity: Not the same as lost update.]" in glossary_prompt
 
         tool_ends = {d["name"]: json.loads(d["output"]) for ev, d in events if ev == "tool:end"}
         assert set(tool_ends) >= {
@@ -497,6 +509,11 @@ def test_learn_loads_topic_context_and_persists_study_tools_with_undo_metadata(t
         assert ws["tier"] == "must-know"
         assert ws["aliases"] == ["disjoint write anomaly"]
         assert ws["avoid"] == [{"term": "dirty write", "why": "Dirty write overwrites uncommitted changes"}]
+        assert ws["cluster"] == "Concurrency control"
+        assert ws["ambiguity_note"] == "Not the same as lost update."
+        assert ws["introduced_subtopic_id"] == "db.mvcc"
+        assert ws["introduced_session_id"] == session_id
+        assert ws["introduced_timestamp"] is not None
 
 
 def test_learn_record_assessment_pauses_via_interrupt_and_commits_on_resume(temp_db_paths) -> None:
@@ -674,6 +691,159 @@ def test_learn_to_close_to_revise_preserves_anchor_and_summary_continuity(temp_d
         assert "What prevents write skew in Postgres?" in revise_prompt
         assert "Assumed REPEATABLE READ eliminates write skew." in revise_prompt
 
+
+
+def test_learn_and_revise_glossary_promotion_policy_and_session_provenance(
+    temp_db_paths,
+) -> None:
+    app = create_app()
+    learn_model = FakeStudyModel(
+        scripted_tool_calls=[
+            {
+                "id": "call-gloss-learn",
+                "name": "add_glossary_term",
+                "args": {
+                    "term": "Snapshot Isolation",
+                    "definition": "Transactions read from a consistent snapshot of committed data.",
+                    "tier": "must-know",
+                    "cluster": "Isolation levels",
+                    "ambiguity_note": "Distinct from serializable isolation.",
+                    "aliases": ["SI"],
+                    "avoid": [
+                        {
+                            "term": "snapshot lock",
+                            "why": "Snapshot isolation reads versions rather than taking locks.",
+                        }
+                    ],
+                    "subtopic_id": "db.mvcc",
+                },
+            }
+        ],
+        reply_text="Nice—you demonstrated understanding, so I promoted Snapshot Isolation.",
+    )
+    revise_model = FakeStudyModel(
+        scripted_tool_calls=[
+            {
+                "id": "call-gloss-revise",
+                "name": "add_glossary_term",
+                "args": {
+                    "term": "Snapshot Isolation",
+                    "definition": "Transactions read a consistent snapshot; first committer wins on write conflicts.",
+                    "tier": "must-know",
+                    "cluster": "Isolation levels",
+                    "ambiguity_note": "Distinct from serializable isolation and from read committed.",
+                    "subtopic_id": "db.mvcc",
+                },
+            }
+        ],
+        reply_text="You recalled it accurately, so I refined the existing term.",
+    )
+    current: dict[str, FakeStudyModel] = {"model": learn_model}
+    app.state.model_factory = lambda provider, model_id, session_id=None: current["model"]
+
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_curriculum(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+
+        def assert_promotion_policy(model: FakeStudyModel, prompt: str) -> None:
+            assert "plain, consistent wording first" in prompt
+            assert "after the learner demonstrates understanding" in prompt
+            assert "resolved check or synthesis" in prompt
+            assert "evidenced assessment" in prompt
+            assert "never promote a term on first mention" in prompt
+            glossary_tool = next(t for t in model.bound_tools if t.name == "add_glossary_term")
+            description = str(glossary_tool.description)
+            assert "plain, consistent wording first" in description
+            assert "after the learner demonstrates understanding" in description
+            assert "resolved check or synthesis" in description
+            assert "evidenced assessment" in description
+            assert "never promote a term on first mention" in description
+
+        learn_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "learn",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()
+        learn_res = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": learn_sess["id"],
+                "message": "Because SI reads a snapshot, I can explain why write skew still happens.",
+            },
+        )
+        assert learn_res.status_code == 200, learn_res.text
+        learn_prompt = _tutor_prompt(learn_model, "learn")
+        assert_promotion_policy(learn_model, learn_prompt)
+
+        learn_events = _parse_sse(learn_res.text)
+        learn_gloss = json.loads(
+            next(d["output"] for ev, d in learn_events if ev == "tool:end" and d["name"] == "add_glossary_term")
+        )
+        assert learn_gloss["entity_type"] == "glossary_term"
+        assert learn_gloss["action"] == "created"
+        assert learn_gloss["subtopic_id"] == "db.mvcc"
+        learn_state = learn_gloss["current_state"]
+        assert learn_state["cluster"] == "Isolation levels"
+        assert learn_state["ambiguity_note"] == "Distinct from serializable isolation."
+        assert learn_state["introduced_subtopic_id"] == "db.mvcc"
+        assert learn_state["introduced_session_id"] == learn_sess["id"]
+        assert learn_state["introduced_timestamp"]
+        introduced_timestamp = learn_state["introduced_timestamp"]
+
+        terms = client.get("/api/subjects/db/glossary").json()["terms"]
+        term = next(t for t in terms if t["id"] == learn_gloss["entity_id"])
+        assert term["cluster"] == "Isolation levels"
+        assert term["ambiguity_note"] == "Distinct from serializable isolation."
+        assert term["introduced_subtopic_id"] == "db.mvcc"
+        assert term["introduced_session_id"] == learn_sess["id"]
+        assert term["introduced_timestamp"] == introduced_timestamp
+
+        current["model"] = revise_model
+        revise_sess = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "db",
+                "mode": "revise",
+                "targets": ["db.mvcc"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()
+        revise_res = client.post(
+            "/api/chat/stream",
+            json={"session_id": revise_sess["id"], "message": "I can explain SI's first-committer-wins rule."},
+        )
+        assert revise_res.status_code == 200, revise_res.text
+        revise_prompt = _tutor_prompt(revise_model, "revise")
+        assert_promotion_policy(revise_model, revise_prompt)
+
+        revise_events = _parse_sse(revise_res.text)
+        revise_gloss = json.loads(
+            next(d["output"] for ev, d in revise_events if ev == "tool:end" and d["name"] == "add_glossary_term")
+        )
+        assert revise_gloss["action"] == "updated"
+        revise_state = revise_gloss["current_state"]
+        assert revise_gloss["previous_state"]["cluster"] == "Isolation levels"
+        assert revise_gloss["previous_state"]["introduced_session_id"] == learn_sess["id"]
+        assert revise_state["definition"].startswith("Transactions read a consistent snapshot")
+        assert revise_state["ambiguity_note"] == "Distinct from serializable isolation and from read committed."
+        # Introduction provenance stays with the Session that first promoted the term.
+        assert revise_state["introduced_subtopic_id"] == "db.mvcc"
+        assert revise_state["introduced_session_id"] == learn_sess["id"]
+        assert revise_state["introduced_timestamp"] == introduced_timestamp
+
+        terms_after = client.get("/api/subjects/db/glossary").json()["terms"]
+        term_after = next(t for t in terms_after if t["id"] == learn_gloss["entity_id"])
+        assert term_after["definition"].startswith("Transactions read a consistent snapshot")
+        assert term_after["introduced_subtopic_id"] == "db.mvcc"
+        assert term_after["introduced_session_id"] == learn_sess["id"]
+        assert term_after["introduced_timestamp"] == introduced_timestamp
 
 
 def test_revise_surfaces_stale_pack_status_and_learn_stays_blocked(temp_db_paths) -> None:

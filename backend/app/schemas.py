@@ -61,6 +61,15 @@ def _clean_mission_bullet_list(value: Any) -> list[str]:
     return cleaned
 
 
+def _clean_optional_glossary_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Glossary text fields must be strings.")
+    text = value.strip()
+    return text or None
+
+
 class SubjectGoal(BaseModel):
     why: str = ""
     purpose: str = ""
@@ -314,12 +323,19 @@ class ImportGlossaryTermItem(BaseModel):
     term_key: str | None = None
     definition: str = Field(min_length=1)
     tier: GlossaryTier = "must-know"
+    cluster: str | None = Field(default=None, max_length=200)
+    ambiguity_note: str | None = Field(default=None, max_length=2_000)
     aliases: list[str] = Field(default_factory=list)
     avoid: list[AvoidTerm] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
     used_in: list[str] = Field(default_factory=list)
     introduced_subtopic_id: str | None = None
     card_id: str | None = None
+
+    @field_validator("cluster", "ambiguity_note", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        return _clean_optional_glossary_text(value)
 
 
 class ImportNoteItem(BaseModel):
@@ -596,6 +612,8 @@ class GlossaryTermCreate(BaseModel):
     term_key: str | None = None
     definition: str = Field(min_length=1)
     tier: GlossaryTier = "must-know"
+    cluster: str | None = Field(default=None, max_length=200)
+    ambiguity_note: str | None = Field(default=None, max_length=2_000)
     aliases: list[str] = Field(default_factory=list)
     avoid: list[AvoidTerm] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
@@ -603,12 +621,19 @@ class GlossaryTermCreate(BaseModel):
     introduced_subtopic_id: str | None = None
     card_id: str | None = None
 
+    @field_validator("cluster", "ambiguity_note", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        return _clean_optional_glossary_text(value)
+
 
 class GlossaryTermUpdate(BaseModel):
     term: str | None = Field(default=None, min_length=1)
     term_key: str | None = None
     definition: str | None = Field(default=None, min_length=1)
     tier: GlossaryTier | None = None
+    cluster: str | None = Field(default=None, max_length=200)
+    ambiguity_note: str | None = Field(default=None, max_length=2_000)
     aliases: list[str] | None = None
     avoid: list[AvoidTerm] | None = None
     source_ids: list[str] | None = None
@@ -616,6 +641,11 @@ class GlossaryTermUpdate(BaseModel):
     introduced_subtopic_id: str | None = None
     card_id: str | None = None
     archived: bool | None = None
+
+    @field_validator("cluster", "ambiguity_note", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        return _clean_optional_glossary_text(value)
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "GlossaryTermUpdate":
@@ -642,8 +672,12 @@ class GlossaryTermResponse(BaseModel):
     term: str
     definition: str
     tier: str
+    cluster: str | None
+    ambiguity_note: str | None
     card_id: str | None
     introduced_subtopic_id: str | None
+    introduced_session_id: str | None
+    introduced_timestamp: str | None
     archived: bool
     aliases: list[str]
     avoid: list[AvoidTerm]

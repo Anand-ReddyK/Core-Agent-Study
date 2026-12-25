@@ -468,6 +468,56 @@ describe('Core Study Workbench UI', () => {
     ).toBe(true)
   })
 
+  it('renders and edits glossary cluster, ambiguity, avoid reasons, sources, used-in, and provenance', async () => {
+    const server = installMockFetch()
+    const term = server.state.glossaries['algorithms-lab'].terms[0]
+    term.cluster = 'Shortest Paths'
+    term.ambiguity_note = 'Not the same as greedy edge selection.'
+    term.introduced_subtopic_id = 'algo-dijkstra'
+    term.introduced_session_id = 'sess-gloss-1'
+    term.introduced_timestamp = '2026-12-21T12:00:00Z'
+    term.avoid = [{ term: 'softening', why: 'Not standard graph terminology.' }]
+    term.source_ids = ['clrs-book']
+    term.used_in = ['algo-dijkstra']
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/glossary'
+
+    render(<App />)
+    expect(await screen.findByText('Edge Relaxation')).toBeInTheDocument()
+    expect(screen.getByText(/Shortest Paths/)).toBeInTheDocument()
+    expect(screen.getByText(/Not the same as greedy edge selection\./)).toBeInTheDocument()
+    expect(screen.getByText(/softening \(Not standard graph terminology\.\)/)).toBeInTheDocument()
+    expect(screen.getByText(/src:clrs-book/)).toBeInTheDocument()
+    expect(screen.getAllByText(/algo-dijkstra/).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/sess-gloss-1/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /edit term edge relaxation/i }))
+    const clusterInput = screen.getByLabelText(/cluster/i)
+    expect(clusterInput).toHaveValue('Shortest Paths')
+    await user.clear(clusterInput)
+    await user.type(clusterInput, 'Path Algorithms')
+    const ambiguityInput = screen.getByLabelText(/ambiguity note/i)
+    expect(ambiguityInput).toHaveValue('Not the same as greedy edge selection.')
+    await user.clear(ambiguityInput)
+    await user.type(ambiguityInput, 'Clarify relaxation versus greedy selection.')
+    await user.click(screen.getByRole('button', { name: /save term/i }))
+
+    expect(await screen.findByText(/Path Algorithms/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Clarify relaxation versus greedy selection\./),
+    ).toBeInTheDocument()
+    const patchCall = server.calls.find(
+      (c) =>
+        c.method === 'PATCH' &&
+        c.url === '/api/subjects/algorithms-lab/glossary/terms/1',
+    )
+    expect(patchCall?.body).toMatchObject({
+      cluster: 'Path Algorithms',
+      ambiguity_note: 'Clarify relaxation versus greedy selection.',
+    })
+  })
+
   it('keeps active Sessions history read-only and links to the live workspace', async () => {
     const server = installMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
