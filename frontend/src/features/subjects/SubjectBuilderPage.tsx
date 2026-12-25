@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bug,
   CheckCircle2,
   FileText,
   RefreshCw,
@@ -10,12 +11,14 @@ import {
 } from 'lucide-react'
 import type { SubjectResponse } from '../../api/types'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
+import { BuilderDebugInspector } from './BuilderDebugInspector'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
 import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectBuilderPageProps {
   draftId?: string
+  debugMode?: boolean
   onLeave: () => void
   onCreated: (subject: SubjectResponse) => void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
@@ -67,6 +70,7 @@ function useViewportHeight(): number {
 
 export function SubjectBuilderPage({
   draftId,
+  debugMode = false,
   onLeave,
   onCreated,
   onOpenSettings,
@@ -75,7 +79,12 @@ export function SubjectBuilderPage({
   const viewportHeight = useViewportHeight()
   const compactChrome = !isWide || viewportHeight < 720
   const [draftOpen, setDraftOpen] = useState(true)
+  const [debugOpen, setDebugOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
+
+  useEffect(() => {
+    if (!debugMode) setDebugOpen(false)
+  }, [debugMode])
 
   const edit = useSubjectDraft({
     enabled: true,
@@ -221,6 +230,18 @@ export function SubjectBuilderPage({
             compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
           } lg:justify-end`}
         >
+          {debugMode && (
+            <button
+              type="button"
+              onClick={() => setDebugOpen(true)}
+              aria-label="Open builder debug inspector"
+              title="Open builder debug inspector"
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+            >
+              <Bug className="h-3.5 w-3.5" />
+              Debug
+            </button>
+          )}
           <button
             type="button"
             aria-pressed={draftOpen}
@@ -261,11 +282,44 @@ export function SubjectBuilderPage({
     />
   )
 
+  const debugInspector = debugMode ? (
+    <BuilderDebugInspector
+      open={debugOpen}
+      onClose={() => setDebugOpen(false)}
+      mode="create"
+      recordId={draft?.draft_id ?? draftId ?? null}
+      validation={{
+        draft,
+        isEditable: draft?.status === 'draft',
+        clientValidationErrors: edit.validationErrors,
+        error: edit.error,
+        errorCode: edit.errorCode,
+        errorField: edit.errorField,
+        errorAt: edit.errorAt,
+        applyGate: {
+          stage: 'client-create-gate',
+          blockedReason: createReason,
+          passedMessage: 'Create preconditions passed for the grounded draft.',
+          blockedCode: 'CREATE_BLOCKED',
+          readyCode: 'CREATE_READY',
+          code: edit.errorCode,
+          field: edit.errorField,
+          details: structuredUnmet
+            ? structuredUnmet.map((req) =>
+                [req.requirement, req.message || req.code].filter(Boolean).join(': '),
+              )
+            : undefined,
+        },
+      }}
+    />
+  ) : null
+
   if (!draft || !localDoc) {
     return (
-      <SubjectBuilderShell compactChrome={compactChrome}>
-        {header}
-        {edit.error && (
+      <>
+        <SubjectBuilderShell compactChrome={compactChrome}>
+          {header}
+          {edit.error && (
           <FeedbackBanner
             tone="error"
             message={edit.error}
@@ -333,45 +387,50 @@ export function SubjectBuilderPage({
             </div>
           </div>
         )}
-      </SubjectBuilderShell>
+        </SubjectBuilderShell>
+        {debugInspector}
+      </>
     )
   }
 
   return (
-    <SubjectBuilderShell compactChrome={compactChrome}>
-      {header}
-      <SubjectDraftWorkspace
-        draft={draft}
-        localDoc={localDoc}
-        busy={edit.busy}
-        fullPage
-        showDraft={draftOpen}
-        compactChrome={compactChrome}
-        error={edit.error}
-        errorCode={edit.errorCode}
-        validationErrors={edit.validationErrors}
-        statusNote={edit.statusNote}
-        stages={edit.stages}
-        currentStage={edit.currentStage}
-        startedAt={edit.startedAt}
-        streamingText={edit.streamingText}
-        thinking={edit.thinking}
-        toolCalls={edit.toolCalls}
-        pendingUserMessage={edit.pendingUserMessage}
-        onDismissError={edit.clearError}
-        onDismissStatus={edit.clearStatusNote}
-        onUpdateDraft={edit.updateLocalDraft}
-        onFlushEdits={() => void edit.flushEdits().catch(() => {})}
-        onEditProposalValue={edit.editProposalValue}
-        onSaveProposalValue={edit.saveProposalValue}
-        onSendMessage={edit.sendMessage}
-        onAcceptProposal={edit.acceptProposal}
-        onDeclineProposal={edit.declineProposal}
-        onRegenerateProposal={edit.regenerateProposal}
-        onRetryResearch={edit.retryResearch}
-        onCreateSubject={edit.createSubject}
-        onOpenSearchSettings={onOpenSettings}
-      />
-    </SubjectBuilderShell>
+    <>
+      <SubjectBuilderShell compactChrome={compactChrome}>
+        {header}
+        <SubjectDraftWorkspace
+          draft={draft}
+          localDoc={localDoc}
+          busy={edit.busy}
+          fullPage
+          showDraft={draftOpen}
+          compactChrome={compactChrome}
+          error={edit.error}
+          errorCode={edit.errorCode}
+          validationErrors={edit.validationErrors}
+          statusNote={edit.statusNote}
+          stages={edit.stages}
+          currentStage={edit.currentStage}
+          startedAt={edit.startedAt}
+          streamingText={edit.streamingText}
+          thinking={edit.thinking}
+          toolCalls={edit.toolCalls}
+          pendingUserMessage={edit.pendingUserMessage}
+          onDismissError={edit.clearError}
+          onDismissStatus={edit.clearStatusNote}
+          onUpdateDraft={edit.updateLocalDraft}
+          onFlushEdits={() => void edit.flushEdits().catch(() => {})}
+          onEditProposalValue={edit.editProposalValue}
+          onSaveProposalValue={edit.saveProposalValue}
+          onSendMessage={edit.sendMessage}
+          onAcceptProposal={edit.acceptProposal}
+          onDeclineProposal={edit.declineProposal}
+          onRegenerateProposal={edit.regenerateProposal}
+          onRetryResearch={edit.retryResearch}
+          onCreateSubject={edit.createSubject}
+          onOpenSearchSettings={onOpenSettings}
+        />
+      </SubjectBuilderShell>
+      {debugInspector}
+    </>
   )
 }

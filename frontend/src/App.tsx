@@ -367,6 +367,7 @@ export default function App() {
         <SubjectBuilderPage
           key={route.draftId ?? 'new-subject-builder'}
           draftId={route.draftId}
+          debugMode={diagnostics.debug_mode}
           onLeave={() => navigate({ view: 'home' })}
           onCreated={(created) => {
             setSubjects((prev) =>
