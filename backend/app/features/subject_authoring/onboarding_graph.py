@@ -40,7 +40,7 @@ _MAX_BUILDER_FETCH_URLS = 3
 _EXCERPT_CHAR_LIMIT = 4_000
 
 _QUESTION_MAP: dict[str, str] = {
-    "goal": "What is your Subject Goal (why are you learning this, urgency, and target depth)?",
+    "goal": "What is your Subject Mission (why, observable success looks like, constraints, out of scope, urgency, and target depth)?",
     "milestones": "What Mastery Milestones define success for this Subject?",
     "cadence": "What Study Cadence fits your schedule (frequency, session length, and sessions per week)?",
 }
@@ -52,7 +52,7 @@ Draft an isolated Subject curriculum as a single JSON object (no prose outside J
     "id": "lowercase-slug",
     "title": "Human Title",
     "description": "Concise scope summary",
-    "goal": {"purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null},
+    "goal": {"why": "...", "success_looks_like": ["Observable outcome"], "constraints": [], "out_of_scope": [], "purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null},
     "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "sessions_per_week": __SESSIONS_PER_WEEK__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__},
     "milestones": [{"id": "slug", "label": "Label", "description": "...", "default_level": 2.0}]
   },
@@ -129,7 +129,7 @@ def _has_goal(value: Any) -> bool:
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, Mapping):
-        purpose = value.get("purpose") or value.get("summary")
+        purpose = value.get("purpose") or value.get("why") or value.get("summary")
         return isinstance(purpose, str) and bool(purpose.strip())
     return False
 
@@ -176,7 +176,7 @@ def _build_search_query(prompt: str, goal: Any) -> str:
     if isinstance(goal, str):
         purpose = goal.strip()
     elif isinstance(goal, Mapping):
-        purpose = str(goal.get("purpose") or "").strip()
+        purpose = str(goal.get("purpose") or goal.get("why") or "").strip()
     parts = [prompt.strip()]
     if purpose and purpose.lower() not in prompt.lower():
         parts.append(purpose)

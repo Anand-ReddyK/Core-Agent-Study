@@ -166,7 +166,11 @@ const FIELD_LABELS: Record<string, string> = {
   title: 'Title',
   description: 'Description',
   label: 'Label',
+  why: 'Why',
   purpose: 'Purpose',
+  success_looks_like: 'Success looks like',
+  constraints: 'Constraints',
+  out_of_scope: 'Out of scope',
   urgency: 'Urgency',
   frequency: 'Frequency',
   tier: 'Tier',
@@ -971,6 +975,16 @@ function diffPresence(
     ]
     for (const key of keys) {
       if (depth === 0 && ctx.ignoreKeys?.has(key)) continue
+      // Mission Why mirrors legacy purpose; show one row when both stayed synced.
+      if (
+        key === 'purpose' &&
+        hasOwn(before, 'why') &&
+        hasOwn(after, 'why') &&
+        sameValue(before.why, before.purpose) &&
+        sameValue(after.why, after.purpose)
+      ) {
+        continue
+      }
       const childHasBefore = hasOwn(before, key) && before[key] !== undefined
       const childHasAfter = hasOwn(after, key) && after[key] !== undefined
       if (!childHasBefore && !childHasAfter) continue

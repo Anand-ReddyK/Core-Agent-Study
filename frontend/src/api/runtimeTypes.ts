@@ -244,7 +244,11 @@ export interface OnboardingSubjectDraft {
   title?: string
   description?: string
   goal?: {
+    why?: string
     purpose?: string
+    success_looks_like?: string[]
+    constraints?: string[]
+    out_of_scope?: string[]
     urgency?: string
     target_depth?: string
     target_date?: string | null

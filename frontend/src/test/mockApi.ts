@@ -12,6 +12,7 @@ import type {
   TopicNode,
 } from '../api/types'
 import { jsonResponse } from './fixtures'
+import { missionChanged, normalizeMissionGoal, renderMissionMarkdown } from '../features/subjects/subjectMission'
 
 export interface MockState {
   health: HealthResponse
@@ -42,7 +43,11 @@ export function createSeedState(): MockState {
     description: 'Core graph and dynamic programming foundations.',
     order_index: 0,
     goal: {
+      why: 'Prepare for systems coding rounds',
       purpose: 'Prepare for systems coding rounds',
+      success_looks_like: ['Explain graph traversals and complexity trade-offs'],
+      constraints: [],
+      out_of_scope: [],
       urgency: 'high',
       target_depth: 'strong-practical',
       target_date: '2027-02-01',
@@ -73,6 +78,10 @@ export function createSeedState(): MockState {
       has_active_session: true,
       latest_activity_at: now,
     },
+    mission_markdown: renderMissionMarkdown({
+      why: 'Prepare for systems coding rounds',
+      success_looks_like: ['Explain graph traversals and complexity trade-offs'],
+    }),
     created_at: now,
     updated_at: now,
   }
@@ -83,7 +92,11 @@ export function createSeedState(): MockState {
     description: 'CFOP lookahead and last-layer algorithms.',
     order_index: 1,
     goal: {
+      why: 'Average sub-20 seconds',
       purpose: 'Average sub-20 seconds',
+      success_looks_like: ['Complete a timed solve under 20 seconds'],
+      constraints: [],
+      out_of_scope: [],
       urgency: 'low',
       target_depth: 'hobby',
       target_date: null,
@@ -114,6 +127,10 @@ export function createSeedState(): MockState {
       has_active_session: false,
       latest_activity_at: '2026-12-18T10:00:00Z',
     },
+    mission_markdown: renderMissionMarkdown({
+      why: 'Average sub-20 seconds',
+      success_looks_like: ['Complete a timed solve under 20 seconds'],
+    }),
     created_at: now,
     updated_at: now,
   }
@@ -460,6 +477,40 @@ export function installMockFetch(initial: MockState = createSeedState()) {
     }
   }
 
+  const missionConflict = (
+    subjectId: string,
+    existing: SubjectResponse['goal'],
+    proposed: SubjectResponse['goal'],
+  ) => {
+    const existingMission = {
+      why: existing.why || existing.purpose || '',
+      success_looks_like: existing.success_looks_like ?? [],
+      constraints: existing.constraints ?? [],
+      out_of_scope: existing.out_of_scope ?? [],
+    }
+    const proposedMission = {
+      why: proposed.why || proposed.purpose || '',
+      success_looks_like: proposed.success_looks_like ?? [],
+      constraints: proposed.constraints ?? [],
+      out_of_scope: proposed.out_of_scope ?? [],
+    }
+    return jsonResponse(
+      {
+        detail: 'Confirm the Mission change before overwriting the existing Mission.',
+        error: {
+          code: 'MISSION_CONFIRMATION_REQUIRED',
+          message: 'Confirm the Mission change before overwriting the existing Mission.',
+        },
+        subject_id: subjectId,
+        confirmation_required: true,
+        existing_mission: existingMission,
+        proposed_mission: proposedMission,
+        preview_markdown: renderMissionMarkdown(proposedMission),
+      },
+      409,
+    )
+  }
+
   const findSubtopic = (subtopicId: string): SubtopicNode | undefined => {
     for (const tree of Object.values(state.curriculum)) {
       for (const topic of tree.topics) {
@@ -557,13 +608,19 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         title: payload.title,
         description: payload.description ?? '',
         order_index: payload.order_index ?? state.subjects.length,
-        goal: payload.goal ?? {
-          purpose: '',
-          urgency: 'medium',
-          target_depth: 'practical',
-          target_date: null,
-          coaching_profile: '',
-        },
+        goal: normalizeMissionGoal(
+          payload.goal ?? {
+            why: '',
+            purpose: '',
+            success_looks_like: [],
+            constraints: [],
+            out_of_scope: [],
+            urgency: 'medium',
+            target_depth: 'practical',
+            target_date: null,
+            coaching_profile: '',
+          },
+        ),
         cadence: payload.cadence ?? {
           frequency: 'weekly',
           target_session_minutes: 30,
@@ -580,6 +637,9 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           has_active_session: false,
           latest_activity_at: null,
         },
+        mission_markdown: renderMissionMarkdown(
+          normalizeMissionGoal(payload.goal ?? { why: '', success_looks_like: [] }),
+        ),
         created_at: now,
         updated_at: now,
       }
@@ -606,7 +666,11 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         description: '',
         order_index: state.subjects.length,
         goal: {
+          why: '',
           purpose: '',
+          success_looks_like: [],
+          constraints: [],
+          out_of_scope: [],
           urgency: 'medium',
           target_depth: 'practical',
           target_date: null,
@@ -628,6 +692,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           has_active_session: false,
           latest_activity_at: null,
         },
+        mission_markdown: renderMissionMarkdown({ why: '', success_looks_like: [] }),
         created_at: now,
         updated_at: now,
       }
@@ -644,6 +709,68 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       return jsonResponse(created, 201)
     }
 
+    const missionMatch = path.match(/^\/api\/subjects\/([^/]+)\/mission$/)
+    if (missionMatch) {
+      const subjectId = decodeURIComponent(missionMatch[1])
+      const idx = state.subjects.findIndex((s) => s.id === subjectId)
+      if (idx === -1) {
+        return jsonResponse(
+          {
+            detail: `Subject '${subjectId}' not found`,
+            error: { code: 'SUBJECT_NOT_FOUND', message: 'Not found' },
+          },
+          404,
+        )
+      }
+      const current = state.subjects[idx]
+      if (method === 'GET') {
+        const mission = normalizeMissionGoal(current.goal)
+        if (parsedUrl.searchParams.get('format') === 'markdown') {
+          return new Response(renderMissionMarkdown(mission), {
+            status: 200,
+            headers: { 'Content-Type': 'text/markdown' },
+          })
+        }
+        return jsonResponse({
+          subject_id: subjectId,
+          mission,
+          goal: mission,
+          markdown: renderMissionMarkdown(mission),
+          mission_markdown: renderMissionMarkdown(mission),
+          updated_at: current.updated_at,
+        })
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const incoming = (body ?? {}) as Record<string, any>
+        const missionInput =
+          incoming.mission && typeof incoming.mission === 'object'
+            ? (incoming.mission as Record<string, any>)
+            : incoming
+        const merged = normalizeMissionGoal({ ...current.goal, ...missionInput })
+        const confirmed = Boolean(
+          incoming.confirm || incoming.confirm_mission_change || incoming.confirmed,
+        )
+        if (missionChanged(current.goal, merged) && !confirmed) {
+          return missionConflict(subjectId, current.goal, merged)
+        }
+        const updated = {
+          ...current,
+          goal: merged,
+          mission_markdown: renderMissionMarkdown(merged),
+          updated_at: now,
+        }
+        state.subjects[idx] = updated
+        return jsonResponse({
+          subject_id: subjectId,
+          mission: merged,
+          goal: merged,
+          markdown: updated.mission_markdown,
+          mission_markdown: updated.mission_markdown,
+          updated_at: updated.updated_at,
+        })
+      }
+    }
+
     const subjectMatch = path.match(/^\/api\/subjects\/([^/]+)$/)
     if (subjectMatch) {
       const subjectId = decodeURIComponent(subjectMatch[1])
@@ -651,8 +778,30 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       if (idx === -1) return jsonResponse({ detail: `Subject '${subjectId}' not found` }, 404)
       if (method === 'GET') return jsonResponse(state.subjects[idx])
       if (method === 'PATCH') {
-        const patch = body as Partial<SubjectResponse>
-        state.subjects[idx] = { ...state.subjects[idx], ...patch, updated_at: now }
+        const patch = body as Partial<SubjectResponse> & {
+          confirm?: boolean
+          confirm_mission_change?: boolean
+        }
+        const current = state.subjects[idx]
+        let nextGoal = current.goal
+        if (patch.goal) {
+          nextGoal = normalizeMissionGoal({ ...current.goal, ...patch.goal })
+          const confirmed = Boolean(patch.confirm || patch.confirm_mission_change)
+          const currentNormalized = normalizeMissionGoal(current.goal)
+          const existingDefined =
+            Boolean(currentNormalized.why) || currentNormalized.success_looks_like.length > 0
+          if (existingDefined && missionChanged(current.goal, nextGoal) && !confirmed) {
+            return missionConflict(subjectId, current.goal, nextGoal)
+          }
+        }
+        const { confirm: _confirm, confirm_mission_change: _confirmMission, ...visiblePatch } = patch
+        state.subjects[idx] = {
+          ...current,
+          ...visiblePatch,
+          goal: nextGoal,
+          mission_markdown: renderMissionMarkdown(nextGoal),
+          updated_at: now,
+        }
         return jsonResponse(state.subjects[idx])
       }
       if (method === 'DELETE') {

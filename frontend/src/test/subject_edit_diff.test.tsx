@@ -472,3 +472,46 @@ describe('SubjectEditDiff', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 })
+
+describe('SubjectEditDiff Mission fields', () => {
+  it('labels Mission Why, Success looks like, Constraints, and Out of scope changes', () => {
+    const diff = diffWith(
+      [
+        {
+          kind: 'subject',
+          action: 'updated',
+          path: 'subject.goal',
+          label: 'Subject Goal',
+          before: {
+            why: 'Old why',
+            purpose: 'Old why',
+            success_looks_like: ['Old outcome'],
+            constraints: [],
+            out_of_scope: ['Old exclusion'],
+          },
+          after: {
+            why: 'New why',
+            purpose: 'New why',
+            success_looks_like: ['New outcome'],
+            constraints: ['Time-boxed'],
+            out_of_scope: ['New exclusion'],
+          },
+        },
+      ],
+      { subject: 1 },
+    )
+    render(<SubjectEditDiff diff={diff} />)
+    const fields = Array.from(document.querySelectorAll('[data-diff-field]')).map((element) =>
+      element.getAttribute('data-diff-field'),
+    )
+    expect(fields).toContain('Subject Goal · Why')
+    expect(fields).not.toContain('Subject Goal · Purpose')
+    expect(fields).toContain('Subject Goal · Success looks like')
+    expect(fields).toContain('Subject Goal · Constraints')
+    expect(fields).toContain('Subject Goal · Out of scope')
+    expect(screen.getByText('Old why')).toBeInTheDocument()
+    expect(screen.getByText('New outcome')).toBeInTheDocument()
+    expect(screen.getByText('Time-boxed')).toBeInTheDocument()
+    expect(screen.getByText('New exclusion')).toBeInTheDocument()
+  })
+})

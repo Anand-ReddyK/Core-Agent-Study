@@ -2048,3 +2048,72 @@ def test_discard_edit_failure_rolls_back_and_preserves_editable_work_for_retry(
         assert retried.status_code == 200, retried.text
         assert retried.json()["status"] == "discarded"
         assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+
+
+def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        _seed_read_source_handoff(temp_db_paths["workbench_db"])
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert page["draft"]["subject"]["goal"]["why"] == "Pass interviews"
+        assert page["grounding_ready"] is True
+
+        doc = json.loads(json.dumps(page["draft"]))
+        goal = doc["subject"]["goal"]
+        goal["success_looks_like"] = ["Explain graph traversal trade-offs"]
+        goal["constraints"] = ["Study in the evening"]
+        goal["out_of_scope"] = ["Rust compiler internals"]
+        goal["urgency"] = "low"
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        saved_goal = state["draft"]["subject"]["goal"]
+        assert saved_goal["why"] == "Pass interviews"
+        assert saved_goal["purpose"] == "Pass interviews"
+        assert saved_goal["success_looks_like"] == ["Explain graph traversal trade-offs"]
+        assert saved_goal["constraints"] == ["Study in the evening"]
+        assert saved_goal["out_of_scope"] == ["Rust compiler internals"]
+        assert saved_goal["urgency"] == "low"
+        # Mission bullets and scheduling fields are not keyed-search scope inputs.
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        live = client.get("/api/subjects/algo").json()
+        assert live["goal"]["why"] == "Pass interviews"
+        assert live["goal"]["success_looks_like"] == ["Explain graph traversal trade-offs"]
+        assert live["goal"]["constraints"] == ["Study in the evening"]
+        assert live["goal"]["out_of_scope"] == ["Rust compiler internals"]
+        assert live["goal"]["urgency"] == "low"
+        assert live["goal"]["target_depth"] == "deep"
+
+        # Changing Mission Why is a scope input and must invalidate keyed proof.
+        edit2 = _start_edit(client)
+        page2 = client.get(f"/api/subject-edits/{edit2['edit_id']}").json()
+        doc2 = json.loads(json.dumps(page2["draft"]))
+        doc2["subject"]["goal"]["why"] = "Lead backend architecture"
+        doc2["subject"]["goal"]["purpose"] = "Lead backend architecture"
+        changed = client.patch(
+            f"/api/subject-edits/{edit2['edit_id']}",
+            json={"revision": page2["revision"], "draft": doc2},
+        )
+        assert changed.status_code == 200, changed.text
+        changed_state = changed.json()
+        assert changed_state["draft"]["subject"]["goal"]["why"] == "Lead backend architecture"
+        assert changed_state["draft"]["subject"]["goal"]["purpose"] == "Lead backend architecture"
+        assert changed_state["grounding_ready"] is False
+        assert changed_state["search_primary_ok"] is False

@@ -252,6 +252,7 @@ def test_prompt_capture_is_opt_in_exact_and_diagnostics_persist_independently(
         assert "Topic Context" in sections
         assert "Ground every claim strictly in the active **Knowledge Pack**" in sections["Agent Rules"]
         assert "Subject Goal: Backend engineering interviews" in sections["Subject Goal & Mastery Milestones"]
+        assert "# Mission" in sections["Subject Goal & Mastery Milestones"]
         assert "Interview Ready" in sections["Subject Goal & Mastery Milestones"]
         assert "MVCC keeps row versions with transaction IDs" in sections["Topic Context"]
         assert "Sources: src-pg-docs" in sections["Topic Context"]

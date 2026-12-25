@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
 from app.policy import DEFAULT_STUDY_CADENCE
@@ -41,13 +41,126 @@ def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...
     return model
 
 
+def _clean_mission_bullet_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("Mission bullets must be an array of strings.")
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Mission bullet entries must be strings.")
+        text = item.strip()
+        if not text:
+            raise ValueError("Mission bullet entries must be non-empty.")
+        if len(text) > 1_000:
+            raise ValueError("Mission bullet entries must be at most 1000 characters.")
+        cleaned.append(text)
+    if len(cleaned) > 50:
+        raise ValueError("Mission sections may contain at most 50 bullets.")
+    return cleaned
+
+
 class SubjectGoal(BaseModel):
+    why: str = ""
     purpose: str = ""
+    success_looks_like: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
     urgency: str = "medium"
     target_depth: str = "practical"
     target_date: str | None = None
     coaching_profile: str = ""
     legacy_default_target: str | None = None
+
+    @field_validator("why", "purpose", mode="before")
+    @classmethod
+    def _clean_mission_text(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Mission fields must be strings.")
+        return value.strip()
+
+    @field_validator("success_looks_like", "constraints", "out_of_scope", mode="before")
+    @classmethod
+    def _clean_mission_lists(cls, value: Any) -> list[str]:
+        return _clean_mission_bullet_list(value)
+
+    @model_validator(mode="after")
+    def _sync_mission_alias(self) -> "SubjectGoal":
+        why = self.why or self.purpose
+        if len(why) > 4_000:
+            raise ValueError("Mission why must be at most 4000 characters.")
+        # Keep the compatibility alias in sync without marking omitted fields as provided.
+        self.__dict__["why"] = why
+        self.__dict__["purpose"] = why
+        return self
+
+
+class SubjectMission(BaseModel):
+    why: str = Field(min_length=1, max_length=4_000)
+    success_looks_like: list[str] = Field(min_length=1)
+    constraints: list[str] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
+
+    @field_validator("why", mode="before")
+    @classmethod
+    def _clean_why(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Mission why must be a string.")
+        text = value.strip()
+        if not text:
+            raise ValueError("Mission why is required.")
+        return text
+
+    @field_validator("success_looks_like", "constraints", "out_of_scope", mode="before")
+    @classmethod
+    def _clean_lists(cls, value: Any) -> list[str]:
+        return _clean_mission_bullet_list(value)
+
+
+class SubjectMissionUpdate(BaseModel):
+    mission: SubjectMission | None = None
+    why: str | None = None
+    purpose: str | None = None
+    success_looks_like: list[str] | None = None
+    constraints: list[str] | None = None
+    out_of_scope: list[str] | None = None
+    urgency: str | None = None
+    target_depth: str | None = None
+    target_date: str | None = None
+    coaching_profile: str | None = None
+    legacy_default_target: str | None = None
+    confirm: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("confirm", "confirm_mission_change", "confirmed"),
+    )
+
+    @field_validator("why", "purpose", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Mission fields must be strings.")
+        return value.strip()
+
+    @field_validator("success_looks_like", "constraints", "out_of_scope", mode="before")
+    @classmethod
+    def _clean_optional_lists(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        return _clean_mission_bullet_list(value)
+
+
+class SubjectMissionResponse(BaseModel):
+    subject_id: str
+    mission: SubjectGoal
+    goal: SubjectGoal
+    markdown: str
+    mission_markdown: str
+    updated_at: str
 
 
 class StudyCadence(BaseModel):
@@ -113,6 +226,10 @@ class SubjectUpdate(BaseModel):
     goal: SubjectGoal | None = None
     cadence: StudyCadence | None = None
     milestones: list[MasteryMilestoneDef] | None = None
+    confirm: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("confirm", "confirm_mission_change", "confirmed"),
+    )
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "SubjectUpdate":
@@ -130,6 +247,7 @@ class SubjectResponse(BaseModel):
     cadence: StudyCadence
     milestones: list[MasteryMilestoneDef]
     stats: SubjectStats
+    mission_markdown: str = ""
     created_at: str
     updated_at: str
 

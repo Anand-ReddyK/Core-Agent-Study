@@ -19,6 +19,7 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.mission import normalize_goal
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
@@ -86,7 +87,7 @@ def _load_subject_snapshot(con: sqlite3.Connection, subject_id: str) -> tuple[di
         "title": subject_row["title"],
         "description": subject_row["description"],
         "order_index": int(subject_row["order_index"]),
-        "goal": load_json(subject_row["goal_json"], {}),
+        "goal": normalize_goal(load_json(subject_row["goal_json"], {})),
         "cadence": load_json(subject_row["cadence_json"], {}),
         "milestones": load_json(subject_row["milestones_json"], []),
     }

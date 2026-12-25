@@ -11,6 +11,7 @@ import uuid
 from app.db import dump_json, load_json, parse_iso_utc, session_is_non_empty_sql, utc_now_iso
 from app.domain.evidence import DEFAULT_TARGET_THRESHOLD, threshold_for_subtopic
 from app.domain.knowledge_packs import is_pack_expired
+from app.domain.mission import normalize_goal
 from app.policy import DEFAULT_STUDY_CADENCE
 
 PRIORITY_URGENCIES = frozenset({"critical", "urgent", "high"})
@@ -167,12 +168,12 @@ def compute_coach_signals(
 
     for subj in subjects:
         sid = str(subj["id"])
-        goal_raw = load_json(subj["goal_json"], {})
+        goal_raw = normalize_goal(load_json(subj["goal_json"], {}))
         cadence_raw = load_json(subj["cadence_json"], {})
         milestones_raw = load_json(subj["milestones_json"], [])
 
         goal = {
-            "purpose": str(goal_raw.get("purpose") or ""),
+            "purpose": str(goal_raw.get("purpose") or goal_raw.get("why") or ""),
             "urgency": str(goal_raw.get("urgency") or "medium").strip().lower(),
             "target_depth": str(goal_raw.get("target_depth") or "practical"),
             "target_date": goal_raw.get("target_date") or None,

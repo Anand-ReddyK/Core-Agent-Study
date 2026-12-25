@@ -42,7 +42,11 @@ export interface HealthResponse {
 }
 
 export interface SubjectGoal {
+  why: string
   purpose: string
+  success_looks_like: string[]
+  constraints: string[]
+  out_of_scope: string[]
   urgency: string
   target_depth: string
   target_date: string | null
@@ -102,6 +106,37 @@ export interface SubjectUpdate {
   goal?: SubjectGoal
   cadence?: StudyCadence
   milestones?: MasteryMilestoneDef[]
+  confirm?: boolean
+  confirm_mission_change?: boolean
+}
+
+export interface SubjectMissionUpdate {
+  mission?: {
+    why: string
+    success_looks_like: string[]
+    constraints?: string[]
+    out_of_scope?: string[]
+  }
+  why?: string
+  purpose?: string
+  success_looks_like?: string[]
+  constraints?: string[]
+  out_of_scope?: string[]
+  urgency?: string
+  target_depth?: string
+  target_date?: string | null
+  coaching_profile?: string
+  confirm?: boolean
+  confirm_mission_change?: boolean
+}
+
+export interface SubjectMissionResponse {
+  subject_id: string
+  mission: SubjectGoal
+  goal: SubjectGoal
+  markdown: string
+  mission_markdown: string
+  updated_at: string
 }
 
 export interface SubjectResponse {
@@ -113,6 +148,7 @@ export interface SubjectResponse {
   cadence: StudyCadence
   milestones: MasteryMilestoneDef[]
   stats: SubjectStats
+  mission_markdown: string
   created_at: string
   updated_at: string
 }

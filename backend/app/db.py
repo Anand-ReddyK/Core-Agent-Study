@@ -17,6 +17,7 @@ from app.schema import (
     SCHEMA_V6_SQL,
     SCHEMA_V7_SQL,
     SCHEMA_V8_SQL,
+    SCHEMA_V9_SQL,
     SCHEMA_VERSION,
 )
 
@@ -29,6 +30,7 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (6, "session_study_events", SCHEMA_V6_SQL),
     (7, "subject_draft_reviewed_citations", SCHEMA_V7_SQL),
     (8, "builder_run_trace_and_usage_attribution", SCHEMA_V8_SQL),
+    (9, "teach_aligned_workspace_model_foundation", SCHEMA_V9_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"

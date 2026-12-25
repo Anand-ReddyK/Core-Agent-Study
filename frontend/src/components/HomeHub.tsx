@@ -182,7 +182,7 @@ export function HomeHub({
                     <div className="flex items-start gap-1.5">
                       <Target className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-faint" />
                       <span className="line-clamp-2">
-                        {subject.goal.purpose || 'No goal specified yet'}
+                        {subject.goal.purpose || subject.goal.why || 'No goal specified yet'}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-ink-subtle">

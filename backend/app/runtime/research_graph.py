@@ -22,6 +22,7 @@ from app.domain.knowledge_packs import (
     list_subject_source_ids,
     validate_pack_draft,
 )
+from app.domain.mission import mission_prompt_block
 from app.errors import ApiProblem
 from app.runtime._llm_json import (
     dedupe_strs as _dedupe_strs,
@@ -469,12 +470,19 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id. "
         "Prefer sources marked [read] and cite them for grounded packs; offered links alone are not sufficient research material."
     )
+    mission_block = mission_prompt_block(state.get("subject_goal") or {})
     user_parts = [
         f"Subject: {state.get('subject_title') or state.get('subject_id')}",
-        f"Topic: {state.get('topic_title') or state.get('topic_id') or '(custom batch)'}",
-        "Target subtopics:\n" + ("\n".join(target_lines) or "(none)"),
-        "Available sources:\n" + ("\n".join(source_lines) or "(none)"),
     ]
+    if mission_block:
+        user_parts.append(mission_block)
+    user_parts.extend(
+        [
+            f"Topic: {state.get('topic_title') or state.get('topic_id') or '(custom batch)'}",
+            "Target subtopics:\n" + ("\n".join(target_lines) or "(none)"),
+            "Available sources:\n" + ("\n".join(source_lines) or "(none)"),
+        ]
+    )
     if state.get("instructions"):
         user_parts.append(f"Learner instructions: {state['instructions']}")
     if state.get("gathered_context"):

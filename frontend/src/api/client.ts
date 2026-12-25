@@ -75,7 +75,10 @@ import type {
   SourceResponse,
   SourceUpdate,
   SubjectCreate,
+  SubjectGoal,
   SubjectImportRequest,
+  SubjectMissionResponse,
+  SubjectMissionUpdate,
   SubjectResponse,
   SubjectUpdate,
   SubtopicCreate,
@@ -99,6 +102,10 @@ export class ApiError extends Error {
   readonly validationErrors?: string[]
   readonly fieldErrors?: SubjectValidationError[]
   readonly unmetRequirements?: SubjectUnmetRequirement[]
+  readonly confirmationRequired?: boolean
+  readonly existingMission?: SubjectGoal
+  readonly proposedMission?: SubjectGoal
+  readonly previewMarkdown?: string
 
   constructor(
     status: number,
@@ -111,6 +118,10 @@ export class ApiError extends Error {
       validationErrors?: string[]
       fieldErrors?: SubjectValidationError[]
       unmetRequirements?: SubjectUnmetRequirement[]
+      confirmationRequired?: boolean
+      existingMission?: SubjectGoal
+      proposedMission?: SubjectGoal
+      previewMarkdown?: string
     } = {},
   ) {
     super(detail)
@@ -124,6 +135,10 @@ export class ApiError extends Error {
     this.validationErrors = meta.validationErrors
     this.fieldErrors = meta.fieldErrors
     this.unmetRequirements = meta.unmetRequirements
+    this.confirmationRequired = meta.confirmationRequired
+    this.existingMission = meta.existingMission
+    this.proposedMission = meta.proposedMission
+    this.previewMarkdown = meta.previewMarkdown
   }
 }
 
@@ -167,6 +182,10 @@ function extractErrorMeta(body: unknown): {
   validationErrors?: string[]
   fieldErrors?: SubjectValidationError[]
   unmetRequirements?: SubjectUnmetRequirement[]
+  confirmationRequired?: boolean
+  existingMission?: SubjectGoal
+  proposedMission?: SubjectGoal
+  previewMarkdown?: string
 } {
   if (!body || typeof body !== 'object') return {}
   const top = body as Record<string, unknown>
@@ -197,6 +216,20 @@ function extractErrorMeta(body: unknown): {
     validationErrors: rawValidationErrors,
     fieldErrors,
     unmetRequirements,
+    confirmationRequired:
+      typeof top.confirmation_required === 'boolean'
+        ? top.confirmation_required
+        : undefined,
+    existingMission:
+      top.existing_mission && typeof top.existing_mission === 'object'
+        ? (top.existing_mission as SubjectGoal)
+        : undefined,
+    proposedMission:
+      top.proposed_mission && typeof top.proposed_mission === 'object'
+        ? (top.proposed_mission as SubjectGoal)
+        : undefined,
+    previewMarkdown:
+      typeof top.preview_markdown === 'string' ? top.preview_markdown : undefined,
   }
 }
 
@@ -299,6 +332,24 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       })
+    },
+    getMission(subjectId: string, signal?: AbortSignal): Promise<SubjectMissionResponse> {
+      return request<SubjectMissionResponse>(
+        `/api/subjects/${enc(subjectId)}/mission`,
+        { signal },
+      )
+    },
+    updateMission(
+      subjectId: string,
+      payload: SubjectMissionUpdate,
+    ): Promise<SubjectMissionResponse> {
+      return request<SubjectMissionResponse>(
+        `/api/subjects/${enc(subjectId)}/mission`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
     },
     delete(subjectId: string): Promise<void> {
       return request<void>(`/api/subjects/${enc(subjectId)}`, {

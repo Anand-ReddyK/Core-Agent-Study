@@ -6,6 +6,7 @@ import type {
   SubjectGoal,
 } from '../../api/types'
 import { DEFAULT_STUDY_CADENCE } from './subjectCadence'
+import { missionInputValue, parseMissionInput } from './subjectMission'
 
 export function emptyMilestone(index: number): MasteryMilestoneDef {
   return {
@@ -46,6 +47,10 @@ export function validateAndCleanMilestones(
     })
   }
   return { cleaned }
+}
+
+function missionWhy(goal: SubjectGoal): string {
+  return goal.why || goal.purpose || ''
 }
 
 interface SubjectConfigFieldsProps {
@@ -146,19 +151,66 @@ export function SubjectConfigFields({
         </datalist>
       )}
 
-      {/* Subject Goal */}
+      {/* Subject Mission */}
       <fieldset className="rounded-lg border border-line bg-surface-subtle/70 p-3.5">
         <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
-          Subject Goal
+          Subject Mission
         </legend>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm sm:col-span-2">
-            <span className="font-medium text-ink-secondary">Goal Purpose</span>
-            <input
-              type="text"
-              value={goal.purpose}
-              onChange={(e) => onGoalChange({ ...goal, purpose: e.target.value })}
+            <span className="font-medium text-ink-secondary">Goal Purpose (Why)</span>
+            <textarea
+              rows={2}
+              value={missionWhy(goal)}
+              onChange={(e) =>
+                onGoalChange({ ...goal, why: e.target.value, purpose: e.target.value })
+              }
               placeholder="Why are you studying this Subject?"
+              className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm text-ink focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
+            />
+          </label>
+          <label className="block text-sm sm:col-span-2">
+            <span className="font-medium text-ink-secondary">Success looks like</span>
+            <textarea
+              rows={3}
+              value={missionInputValue(goal.success_looks_like)}
+              onChange={(e) =>
+                onGoalChange({
+                  ...goal,
+                  success_looks_like: parseMissionInput(e.target.value),
+                })
+              }
+              placeholder="Observable outcomes, one per line"
+              className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm text-ink focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="font-medium text-ink-secondary">Constraints</span>
+            <textarea
+              rows={2}
+              value={missionInputValue(goal.constraints)}
+              onChange={(e) =>
+                onGoalChange({
+                  ...goal,
+                  constraints: parseMissionInput(e.target.value),
+                })
+              }
+              placeholder="Time, tools, or scope constraints, one per line"
+              className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm text-ink focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="font-medium text-ink-secondary">Out of scope</span>
+            <textarea
+              rows={2}
+              value={missionInputValue(goal.out_of_scope)}
+              onChange={(e) =>
+                onGoalChange({
+                  ...goal,
+                  out_of_scope: parseMissionInput(e.target.value),
+                })
+              }
+              placeholder="Explicitly excluded areas, one per line"
               className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm text-ink focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none"
             />
           </label>

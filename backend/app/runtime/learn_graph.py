@@ -17,6 +17,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
 from app.domain.knowledge_packs import check_learn_readiness
+from app.domain.mission import mission_prompt_block, normalize_goal
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
@@ -88,14 +89,18 @@ def _build_learn_system_prompt(
     verification_pointers: list[dict[str, Any]] | None = None,
     db_path: Path | None = None,
 ) -> str:
-    purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
-    urgency = str(goal.get("urgency") or "medium").strip()
-    target_depth = str(goal.get("target_depth") or "practical").strip()
+    normalized_goal = normalize_goal(goal)
+    purpose = str(normalized_goal.get("purpose") or "Master the target subtopic").strip()
+    urgency = str(normalized_goal.get("urgency") or "medium").strip()
+    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
+    mission_block = mission_prompt_block(goal)
+    mission_section = f"{mission_block}\n\n" if mission_block else ""
     milestones_block = format_milestone_lines(milestones)
 
     return (
         f"You are the `learn` interactive teaching agent for the Subject **{subject_title}**.\n"
         f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
+        f"{mission_section}"
         "Mastery Milestones:\n"
         f"{milestones_block}\n\n"
         "## Teaching Rules\n"

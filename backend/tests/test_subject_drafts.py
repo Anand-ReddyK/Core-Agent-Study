@@ -4496,3 +4496,161 @@ def test_cancelled_legacy_draft_cannot_be_created_but_remains_readable(
         assert retry.json()["status"] == "cancelled"
         assert client.post(f"/api/subject-drafts/{draft_id}/create").json()["error"]["code"] == "DRAFT_CANCELLED"
         assert client.get("/api/subject-drafts", params={"status": "draft"}).json() == []
+
+
+def test_mission_fields_do_not_change_builder_scope_proof_or_silently_widen(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert final["search_primary_ok"] is True
+        original_scope = client.get(f"/api/subject-drafts/{draft_id}").json()["research"][
+            "scope_signature"
+        ]
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            # Unrelated Mission tokens must not widen keyed-search scope or stale the proof.
+            doc["subject"]["goal"].update(
+                {
+                    "success_looks_like": ["Deploy Kubernetes clusters"],
+                    "constraints": ["Obsidian study notes only"],
+                    "out_of_scope": ["Rust compiler internals"],
+                }
+            )
+
+        patched = _patch_doc(client, draft_id, mutate)
+        goal = patched["draft"]["subject"]["goal"]
+        assert goal["why"] == "Backend interviews"
+        assert goal["purpose"] == "Backend interviews"
+        assert goal["success_looks_like"] == ["Deploy Kubernetes clusters"]
+        assert goal["constraints"] == ["Obsidian study notes only"]
+        assert goal["out_of_scope"] == ["Rust compiler internals"]
+        assert patched["research"]["scope_signature"] == original_scope
+        assert patched["search_primary_ok"] is True
+        assert patched["grounding_ready"] is True
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        subject_goal = created.json()["subject"]["goal"]
+        assert subject_goal["why"] == "Backend interviews"
+        assert subject_goal["success_looks_like"] == ["Deploy Kubernetes clusters"]
+        assert subject_goal["out_of_scope"] == ["Rust compiler internals"]
+        assert subject_goal["urgency"] == "high"
+        assert subject_goal["target_depth"] == "deep"
+
+
+def test_mission_why_drives_scope_signature_like_legacy_purpose(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+
+        def mutate(doc: dict[str, Any]) -> None:
+            doc["subject"]["id"] = "python-prep"
+            doc["subject"]["goal"]["why"] = "Data platform backend"
+
+        patched = _patch_doc(client, draft_id, mutate)
+        assert patched["draft"]["subject"]["goal"]["why"] == "Data platform backend"
+        assert patched["draft"]["subject"]["goal"]["purpose"] == "Data platform backend"
+        assert patched["search_primary_ok"] is False
+        assert patched["grounding_ready"] is False
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+
+
+def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    mission_response = json.dumps(
+        {
+            "message": "Here is your Mission for review.",
+            "proposal": {
+                "section": "goal",
+                "summary": "Record why, observable outcomes, constraints, and out-of-scope areas.",
+                "value": {
+                    "why": "Pass backend systems interviews",
+                    "success_looks_like": [
+                        "Explain MVCC isolation and write skew",
+                        "Implement a working B-tree page split",
+                    ],
+                    "constraints": ["Study 30 minutes on weekdays"],
+                    "out_of_scope": ["Distributed consensus internals"],
+                    "urgency": "high",
+                    "target_depth": "deep",
+                },
+            },
+        }
+    )
+    model = SequenceBuilderModel(responses=[mission_response, _topic_proposal_response()])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        proposal = final["proposal"]
+        assert proposal["section"] == "goal"
+        assert proposal["status"] == "pending"
+        # Mission content is not applied until the learner confirms the proposal.
+        assert final["draft"]["subject"]["goal"]["why"] == "Backend interviews"
+
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["id"] = "python-prep"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        goal = accepted_state["draft"]["subject"]["goal"]
+        assert goal["why"] == "Pass backend systems interviews"
+        assert goal["purpose"] == "Pass backend systems interviews"
+        assert goal["success_looks_like"] == [
+            "Explain MVCC isolation and write skew",
+            "Implement a working B-tree page split",
+        ]
+        assert goal["constraints"] == ["Study 30 minutes on weekdays"]
+        assert goal["out_of_scope"] == ["Distributed consensus internals"]
+
+        # The Mission changes the scope input just like legacy purpose, so the
+        # Builder requires a fresh keyed search before Subject creation.
+        assert accepted_state["search_primary_ok"] is False
+        assert accepted_state["grounding_ready"] is False
+        refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["grounding_ready"] is True
+
+        topic_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Propose a topic with a subtopic."},
+        )
+        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
+        accepted_topic = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
+        )
+        assert accepted_topic.status_code == 200, accepted_topic.text
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        subject = client.get("/api/subjects/python-prep").json()
+        assert subject["goal"]["why"] == "Pass backend systems interviews"
+        assert subject["goal"]["success_looks_like"] == [
+            "Explain MVCC isolation and write skew",
+            "Implement a working B-tree page split",
+        ]
+        assert subject["goal"]["urgency"] == "high"
+        assert subject["goal"]["target_depth"] == "deep"
+        assert "# Mission" in subject["mission_markdown"]

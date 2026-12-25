@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Pencil } from 'lucide-react'
+import type { SubjectGoal } from '../../api/types'
 import type {
   CandidateSource,
   OnboardingSubtopicDraft,
@@ -21,6 +22,7 @@ import {
 } from './P2ProposalReceipt'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
 import { InlineFieldErrors, validationSectionForField } from './subjectDraftValidation'
+import { missionLines, normalizeMissionGoal, parseMissionLines } from './subjectMission'
 
 type AnyRecord = Record<string, any>
 
@@ -158,7 +160,7 @@ function proposalTitle(proposal: SubjectDraftProposal, value: unknown): string {
   }
   const title = asText(item.title).trim()
   if (title) return title
-  const purpose = asText(item.purpose).trim()
+  const purpose = asText(item.why || item.purpose).trim()
   if (purpose) return purpose
   if (Array.isArray(value) && value.length > 0) {
     const first = asRecord(value[0])
@@ -802,13 +804,17 @@ function GoalCard({
 }) {
   const subject = (localDoc.subject ?? {}) as AnyRecord
   const goal = (subject.goal ?? {}) as AnyRecord
+  const normalizedGoal = normalizeMissionGoal(goal as SubjectGoal)
   const key = 'draft:goal'
   const editor = useCardEditor({
     key,
     target: { key, kind: 'draft', card: 'goal', container: 'goal' },
     locked,
     makeInitial: () => ({
-      purpose: asText(goal.purpose),
+      why: normalizedGoal.why || asText(goal.purpose),
+      successLooksLike: missionLines(normalizedGoal.success_looks_like),
+      constraints: missionLines(normalizedGoal.constraints),
+      outOfScope: missionLines(normalizedGoal.out_of_scope),
       urgency: asText(goal.urgency) || 'medium',
       targetDepth: asText(goal.target_depth) || 'practical',
       targetDate: asText(goal.target_date),
@@ -817,11 +823,16 @@ function GoalCard({
       const next = cloneDoc(localDoc)
       const nextSubject = (next.subject ?? {}) as AnyRecord
       const currentGoal = (nextSubject.goal ?? {}) as AnyRecord
+      const why = form.why.trim()
       next.subject = {
         ...nextSubject,
         goal: {
           ...currentGoal,
-          purpose: form.purpose.trim(),
+          why,
+          purpose: why,
+          success_looks_like: parseMissionLines(form.successLooksLike),
+          constraints: parseMissionLines(form.constraints),
+          out_of_scope: parseMissionLines(form.outOfScope),
           urgency: form.urgency,
           target_depth: form.targetDepth,
           target_date: form.targetDate ? form.targetDate : null,
@@ -834,6 +845,9 @@ function GoalCard({
   const urgency = asText(goal.urgency) || 'medium'
   const depth = asText(goal.target_depth) || 'practical'
   const targetDate = asText(goal.target_date).trim()
+  const successLooksLike = normalizedGoal.success_looks_like
+  const constraints = normalizedGoal.constraints
+  const outOfScope = normalizedGoal.out_of_scope
   const cap = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
   return (
     <div
@@ -856,18 +870,63 @@ function GoalCard({
       {editing && form ? (
         <div className="d1-edit-block" data-edit-only>
           <label className="inplace-field">
-            <span className="inplace-field-head">Goal purpose</span>
+            <span className="inplace-field-head">Goal purpose (Why)</span>
             <textarea
               ref={firstInputRef as React.RefObject<HTMLTextAreaElement>}
               className="inplace-input"
               rows={2}
               aria-label="Goal purpose"
-              value={form.purpose}
+              value={form.why}
               disabled={controller.saving || locked}
               onChange={(event) => {
                 controller.clearError()
                 const value = event.target.value
-                setForm((prev) => (prev ? { ...prev, purpose: value } : prev))
+                setForm((prev) => (prev ? { ...prev, why: value } : prev))
+              }}
+            />
+          </label>
+          <label className="inplace-field">
+            <span className="inplace-field-head">Success looks like</span>
+            <textarea
+              className="inplace-input"
+              rows={3}
+              aria-label="Success looks like"
+              value={form.successLooksLike}
+              disabled={controller.saving || locked}
+              onChange={(event) => {
+                controller.clearError()
+                const value = event.target.value
+                setForm((prev) => (prev ? { ...prev, successLooksLike: value } : prev))
+              }}
+            />
+          </label>
+          <label className="inplace-field">
+            <span className="inplace-field-head">Constraints</span>
+            <textarea
+              className="inplace-input"
+              rows={2}
+              aria-label="Constraints"
+              value={form.constraints}
+              disabled={controller.saving || locked}
+              onChange={(event) => {
+                controller.clearError()
+                const value = event.target.value
+                setForm((prev) => (prev ? { ...prev, constraints: value } : prev))
+              }}
+            />
+          </label>
+          <label className="inplace-field">
+            <span className="inplace-field-head">Out of scope</span>
+            <textarea
+              className="inplace-input"
+              rows={2}
+              aria-label="Out of scope"
+              value={form.outOfScope}
+              disabled={controller.saving || locked}
+              onChange={(event) => {
+                controller.clearError()
+                const value = event.target.value
+                setForm((prev) => (prev ? { ...prev, outOfScope: value } : prev))
               }}
             />
           </label>
@@ -935,8 +994,44 @@ function GoalCard({
       ) : (
         <div data-view-only>
           <p className="d-purpose" data-field="goal-purpose">
-            {asText(goal.purpose).trim() || 'No goal purpose set yet.'}
+            {asText(goal.why || goal.purpose).trim() || 'No goal purpose set yet.'}
           </p>
+          {(successLooksLike.length > 0 ||
+            constraints.length > 0 ||
+            outOfScope.length > 0) && (
+            <div className="mt-2 space-y-1 text-xs text-ink-muted">
+              {successLooksLike.length > 0 && (
+                <div data-field="goal-success-looks-like">
+                  <span className="font-medium text-ink-secondary">Success looks like</span>
+                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                    {successLooksLike.map((item, index) => (
+                      <li key={`success:${index}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {constraints.length > 0 && (
+                <div data-field="goal-constraints">
+                  <span className="font-medium text-ink-secondary">Constraints</span>
+                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                    {constraints.map((item, index) => (
+                      <li key={`constraint:${index}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {outOfScope.length > 0 && (
+                <div data-field="goal-out-of-scope">
+                  <span className="font-medium text-ink-secondary">Out of scope</span>
+                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                    {outOfScope.map((item, index) => (
+                      <li key={`out-of-scope:${index}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           <div className="chips">
             <span className="chip-tag warn">
               <span data-field="goal-urgency" data-format="cap">
