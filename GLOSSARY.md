@@ -52,6 +52,33 @@ _Avoid_: category, CS track
 The learner's reason, urgency, target depth, and optional timeline for studying a **Subject**, shaping both **Mastery Milestones** and **Recommendation Board** priority.
 _Avoid_: target theme, interview goal
 
+**Mission**:
+The learner's concrete reason (Why), observable success criteria (Success looks like), constraints, and out-of-scope (Out of scope) for studying a **Subject**; extends the **Subject Goal** while preserving its urgency, target depth, target date, coaching profile, **Study Cadence**, and **Mastery Milestones**.
+_Avoid_: mission statement boilerplate, learning objective
+
+**Resource**:
+A curated, high-trust entry for a **Subject** linked to an existing **Source** record, annotated with what it covers and when to use it, and categorized as Knowledge or Wisdom/Community. Not every **Source** must be a **Resource**, and unread candidates or bare links are never **Read Sources**.
+_Avoid_: source candidate, bare link, RAG document
+
+**Knowledge Resource**:
+A **Resource** that provides factual grounding and may back **Knowledge Pack** claims.
+
+**Wisdom Resource**:
+A **Resource** offering practitioner or community guidance, with an optional Community opt-out note, that never grounds factual **Knowledge Pack** claims.
+
+**Resource Gap**:
+An explicit gap recorded for a **Subject** when no trustworthy source covers a needed area, tracked as open or covered with an optional resolving **Resource**.
+
+**Read Excerpt**:
+A bounded excerpt persisted from a successful read of a **Read Source** so that later lookups can reuse local evidence and citations without storing a full-page mirror.
+_Avoid_: cached page, full source dump
+
+**Read State**:
+Whether a **Resource** has a **Verified Read**: Unread when it has none, and Read verified when it has one. Unread is a state of a **Resource**, never a synonym for an unread **Read Source**.
+
+**Verified Read**:
+A successful read of a **Read Source** that gives its **Resource** the Read verified **Read State** and eligibility to retain a **Read Excerpt**. A **Resource** that lacks one is Unread; unread candidates, failed reads, and offered links never receive a **Read Excerpt** and unread candidates are never **Read Sources**.
+
 **Mastery Milestone**:
 A named progression bar tailored to a **Subject** and its **Subject Goal**, defining target levels across subtopics rather than assuming one fixed global standard.
 _Avoid_: Safe Target, interview level
@@ -63,6 +90,9 @@ _Avoid_: global schedule
 **Subject Draft**:
 The working version of a new **Subject**'s **Subject Goal**, **Mastery Milestones**, **Study Cadence**, and curriculum, shaped with the AI Builder and revisable until the learner creates the **Subject**.
 _Avoid_: Subject template, draft subject
+
+**Source**:
+The canonical registry record for a piece of learning material, holding its URL or local path, authority, evidence quality, and provenance. A **Resource** is a Subject-scoped curated entry linked to a **Source**, but not every **Source** must be a **Resource**; a **Read Source** is a **Source** with a successful read provenance.
 
 **Read Source**:
 Relevant, usable material with a successful read provenance. Research candidates are never interchangeable with Read Sources.
