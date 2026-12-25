@@ -6,70 +6,79 @@ export const MISSION_LIST_FIELDS = [
   'out_of_scope',
 ] as const
 
-export function missionLines(value: unknown): string {
-  if (!Array.isArray(value)) return ''
+type UnknownRecord = Record<string, unknown>
+
+function cleanText(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  return String(value).trim()
+}
+
+function cleanNullableText(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+function cleanList(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return value
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+  if (!Array.isArray(value)) return []
   return value
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter(Boolean)
-    .join('\n')
 }
 
-export function missionInputValue(value: unknown): string {
+export function missionTextareaValue(value: unknown): string {
   if (!Array.isArray(value)) return ''
   return value.map((item) => (typeof item === 'string' ? item : '')).join('\n')
 }
 
-export function parseMissionInput(value: string): string[] {
+export function splitMissionTextarea(value: string): string[] {
   return value.split('\n')
 }
 
 export function parseMissionLines(value: string): string[] {
-  return value
-    .split('\n')
+  return splitMissionTextarea(value)
     .map((line) => line.trim())
     .filter(Boolean)
 }
 
-export function normalizeMissionGoal(goal: Partial<SubjectGoal> | null | undefined): SubjectGoal {
-  const source = goal ?? {}
-  const why = String(source.why ?? '').trim()
-  const purpose = String(source.purpose ?? '').trim()
-  const effectiveWhy = why || purpose
+export function normalizeMissionGoal(
+  goal: Partial<SubjectGoal> | string | null | undefined,
+): SubjectGoal {
+  const raw: UnknownRecord =
+    typeof goal === 'string'
+      ? { purpose: goal }
+      : goal && typeof goal === 'object'
+        ? (goal as UnknownRecord)
+        : {}
+  const hasWhy = 'why' in raw
+  const hasPurpose = 'purpose' in raw
+  const summaryText = cleanText(raw.summary)
+  const source: UnknownRecord = { ...raw }
+  delete source.summary
+
+  const effectiveWhy =
+    cleanText(source.why) ||
+    cleanText(source.purpose) ||
+    (!hasWhy && !hasPurpose ? summaryText : '')
+
   return {
-    ...source,
+    ...(source as unknown as SubjectGoal),
     why: effectiveWhy,
     purpose: effectiveWhy,
-    success_looks_like: Array.isArray(source.success_looks_like)
-      ? source.success_looks_like
-          .map((item) => (typeof item === 'string' ? item.trim() : ''))
-          .filter(Boolean)
-      : [],
-    constraints: Array.isArray(source.constraints)
-      ? source.constraints
-          .map((item) => (typeof item === 'string' ? item.trim() : ''))
-          .filter(Boolean)
-      : [],
-    out_of_scope: Array.isArray(source.out_of_scope)
-      ? source.out_of_scope
-          .map((item) => (typeof item === 'string' ? item.trim() : ''))
-          .filter(Boolean)
-      : [],
-    urgency: String(source.urgency || 'medium'),
-    target_depth: String(source.target_depth || 'practical'),
-    target_date: source.target_date ?? null,
-    coaching_profile: String(source.coaching_profile ?? ''),
-  }
-}
-
-export function cleanMissionGoal(goal: SubjectGoal): SubjectGoal {
-  const normalized = normalizeMissionGoal(goal)
-  const why = normalized.why.trim()
-  return {
-    ...normalized,
-    why,
-    purpose: why,
-    target_depth: normalized.target_depth.trim() || 'practical',
-    coaching_profile: normalized.coaching_profile.trim(),
+    success_looks_like: cleanList(source.success_looks_like),
+    constraints: cleanList(source.constraints),
+    out_of_scope: cleanList(source.out_of_scope),
+    urgency: cleanText(source.urgency) || 'medium',
+    target_depth: cleanText(source.target_depth) || 'practical',
+    target_date: cleanNullableText(source.target_date),
+    coaching_profile: cleanText(source.coaching_profile),
+    legacy_default_target: cleanNullableText(source.legacy_default_target),
   }
 }
 

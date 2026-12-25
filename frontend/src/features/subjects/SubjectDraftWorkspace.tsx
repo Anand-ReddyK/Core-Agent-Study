@@ -39,7 +39,7 @@ import {
   useBuilderWideViewport,
 } from './BuilderDraftLayout'
 import { SubjectDraftSidebar } from './SubjectDraftSidebar'
-import { missionInputValue, parseMissionInput } from './subjectMission'
+import { missionTextareaValue, splitMissionTextarea } from './subjectMission'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import {
   InPlaceEditProvider,
@@ -523,9 +523,9 @@ function ProposalValueEditor({
             rows={3}
             maxHeightPx={220}
             aria-label="Proposed Success looks like"
-            value={missionInputValue(goal.success_looks_like)}
+            value={missionTextareaValue(goal.success_looks_like)}
             onChange={(e) =>
-              updateObject({ success_looks_like: parseMissionInput(e.target.value) })
+              updateObject({ success_looks_like: splitMissionTextarea(e.target.value) })
             }
             className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
           />
@@ -537,9 +537,9 @@ function ProposalValueEditor({
               rows={2}
               maxHeightPx={180}
               aria-label="Proposed Constraints"
-              value={missionInputValue(goal.constraints)}
+              value={missionTextareaValue(goal.constraints)}
               onChange={(e) =>
-                updateObject({ constraints: parseMissionInput(e.target.value) })
+                updateObject({ constraints: splitMissionTextarea(e.target.value) })
               }
               className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
             />
@@ -550,9 +550,9 @@ function ProposalValueEditor({
               rows={2}
               maxHeightPx={180}
               aria-label="Proposed Out of scope"
-              value={missionInputValue(goal.out_of_scope)}
+              value={missionTextareaValue(goal.out_of_scope)}
               onChange={(e) =>
-                updateObject({ out_of_scope: parseMissionInput(e.target.value) })
+                updateObject({ out_of_scope: splitMissionTextarea(e.target.value) })
               }
               className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
             />

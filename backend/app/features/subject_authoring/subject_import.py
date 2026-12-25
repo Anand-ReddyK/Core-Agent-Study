@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app.db import connect_db, dump_json, utc_now_iso
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
+from app.domain.mission import normalize_goal, reconcile_goal_aliases
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.routers.common import canonical_term_key, dedupe_preserve_order, replace_list_rows
 from app.runtime._llm_json import slugify as _slugify
@@ -373,28 +374,15 @@ def _normalize_goal(
     *,
     previous_goal: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if isinstance(raw, str):
-        return SubjectGoal(purpose=raw.strip()).model_dump()
     if isinstance(raw, Mapping):
-        data = dict(raw)
-        if "purpose" not in data and "why" not in data and "summary" in data:
-            data["purpose"] = data.pop("summary")
-        else:
-            data.pop("summary", None)
-        if "why" in data and "purpose" in data and data.get("why") != data.get("purpose"):
-            prev = previous_goal if isinstance(previous_goal, Mapping) else {}
-            purpose_changed = data.get("purpose") != prev.get("purpose")
-            why_changed = data.get("why") != prev.get("why")
-            if purpose_changed and not why_changed:
-                data["why"] = data.get("purpose")
-            else:
-                data["purpose"] = data.get("why")
+        data = reconcile_goal_aliases(raw, previous_goal=previous_goal)
         try:
-            return SubjectGoal.model_validate(data).model_dump()
+            validated = SubjectGoal.model_validate(data)
         except ValidationError:
             # Preserve malformed values so downstream draft/import validation reports them.
             return data
-    return SubjectGoal().model_dump()
+        return normalize_goal(validated.model_dump())
+    return normalize_goal(raw)
 
 
 def _normalize_cadence(raw: Any) -> dict[str, Any]:

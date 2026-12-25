@@ -21,6 +21,7 @@ from app.routers.common import (
 from app.domain.mission import (
     LEGACY_GOAL_FIELDS,
     MISSION_FIELDS,
+    MISSION_LIST_FIELDS,
     mission_changed,
     mission_fields,
     mission_is_defined,
@@ -317,7 +318,6 @@ def get_subject(subject_id: str, db_path: Path = Depends(get_db_path)) -> Subjec
 def update_subject(
     subject_id: str,
     payload: SubjectUpdate,
-    confirm: bool = Query(default=False),
     db_path: Path = Depends(get_db_path),
 ) -> SubjectResponse:
     now_iso = utc_now_iso()
@@ -334,7 +334,7 @@ def update_subject(
                 if (
                     mission_is_defined(existing_goal.model_dump())
                     and mission_changed(existing_goal.model_dump(), proposed_goal.model_dump())
-                    and not (payload.confirm or confirm)
+                    and not payload.confirm
                 ):
                     raise _mission_conflict(subject_id, existing_goal, proposed_goal)
                 goal_json = dump_json(proposed_goal.model_dump())
@@ -379,8 +379,12 @@ def _proposed_goal_from_mission_update(
     provided = payload.model_fields_set
     merged = existing.model_dump()
     if payload.mission is not None:
-        for field in MISSION_FIELDS:
-            merged[field] = getattr(payload.mission, field)
+        nested_provided = payload.mission.model_fields_set
+        if "why" in nested_provided and payload.mission.why is not None:
+            merged["why"] = payload.mission.why
+        for field in MISSION_LIST_FIELDS:
+            if field in nested_provided and getattr(payload.mission, field) is not None:
+                merged[field] = getattr(payload.mission, field)
     for field in MISSION_FIELDS:
         if field == "why":
             continue
@@ -450,7 +454,6 @@ def get_subject_mission(
 def _update_subject_mission(
     subject_id: str,
     payload: SubjectMissionUpdate,
-    confirm: bool,
     db_path: Path,
 ) -> SubjectMissionResponse:
     now_iso = utc_now_iso()
@@ -462,7 +465,7 @@ def _update_subject_mission(
             if (
                 mission_is_defined(existing.model_dump())
                 and mission_changed(existing.model_dump(), proposed.model_dump())
-                and not (payload.confirm or confirm)
+                and not payload.confirm
             ):
                 raise _mission_conflict(subject_id, existing, proposed)
             con.execute(
@@ -476,20 +479,18 @@ def _update_subject_mission(
 def patch_subject_mission(
     subject_id: str,
     payload: SubjectMissionUpdate,
-    confirm: bool = Query(default=False),
     db_path: Path = Depends(get_db_path),
 ) -> SubjectMissionResponse:
-    return _update_subject_mission(subject_id, payload, confirm, db_path)
+    return _update_subject_mission(subject_id, payload, db_path)
 
 
 @router.put("/{subject_id}/mission", response_model=SubjectMissionResponse)
 def put_subject_mission(
     subject_id: str,
     payload: SubjectMissionUpdate,
-    confirm: bool = Query(default=False),
     db_path: Path = Depends(get_db_path),
 ) -> SubjectMissionResponse:
-    return _update_subject_mission(subject_id, payload, confirm, db_path)
+    return _update_subject_mission(subject_id, payload, db_path)
 
 
 @router.delete("/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)

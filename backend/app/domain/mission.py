@@ -41,6 +41,46 @@ def _clean_bullets(value: Any) -> list[str]:
     return []
 
 
+def _clean_text_value(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def reconcile_goal_aliases(
+    raw: Any,
+    *,
+    previous_goal: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reconcile legacy Goal aliases (summary/purpose/why) without inventing content."""
+    if isinstance(raw, str):
+        return {"purpose": raw.strip()}
+    if not isinstance(raw, Mapping):
+        return {}
+
+    data = dict(raw)
+    if "purpose" not in data and "why" not in data and "summary" in data:
+        data["purpose"] = data.pop("summary")
+    else:
+        data.pop("summary", None)
+
+    if "why" in data and "purpose" in data:
+        why_text = _clean_text_value(data.get("why"))
+        purpose_text = _clean_text_value(data.get("purpose"))
+        if why_text != purpose_text:
+            if not why_text:
+                data["why"] = data.get("purpose")
+            else:
+                prev = previous_goal if isinstance(previous_goal, Mapping) else {}
+                purpose_changed = purpose_text != _clean_text_value(prev.get("purpose"))
+                why_changed = why_text != _clean_text_value(prev.get("why"))
+                if purpose_changed and not why_changed:
+                    data["why"] = data.get("purpose")
+                else:
+                    data["purpose"] = data.get("why")
+    return data
+
+
 def normalize_goal(raw: Any) -> dict[str, Any]:
     """Normalize a legacy Subject Goal or Mission payload without inventing content.
 
@@ -48,38 +88,19 @@ def normalize_goal(raw: Any) -> dict[str, Any]:
     compatibility alias for existing clients and source-scope signatures.
     Unknown extension keys are preserved so stored goal data is not discarded.
     """
-    if isinstance(raw, str):
-        base: dict[str, Any] = {"purpose": raw}
-    elif isinstance(raw, Mapping):
-        base = dict(raw)
-    else:
-        base = {}
-
-    if "summary" in base and "purpose" not in base and "why" not in base:
-        base["purpose"] = base.pop("summary")
-    else:
-        base.pop("summary", None)
-
-    why_source = base.get("why")
-    purpose_source = base.get("purpose")
-    why = str(why_source if why_source not in (None, "") else purpose_source or "").strip()
-    purpose = why
+    base = reconcile_goal_aliases(raw)
+    why = _clean_text_value(base.get("why")) or _clean_text_value(base.get("purpose"))
 
     out = dict(base)
     out["why"] = why
-    out["purpose"] = purpose
+    out["purpose"] = why
     for field in MISSION_LIST_FIELDS:
         out[field] = _clean_bullets(base.get(field))
-    out["urgency"] = str(base.get("urgency") or "medium").strip() or "medium"
-    out["target_depth"] = str(base.get("target_depth") or "practical").strip() or "practical"
-    target_date = base.get("target_date")
-    out["target_date"] = str(target_date).strip() if target_date not in (None, "") else None
-    out["coaching_profile"] = str(base.get("coaching_profile") or "").strip()
-    if "legacy_default_target" in base:
-        legacy_target = base.get("legacy_default_target")
-        out["legacy_default_target"] = (
-            str(legacy_target).strip() if legacy_target not in (None, "") else None
-        )
+    out["urgency"] = _clean_text_value(base.get("urgency")) or "medium"
+    out["target_depth"] = _clean_text_value(base.get("target_depth")) or "practical"
+    out["target_date"] = _clean_text_value(base.get("target_date")) or None
+    out["coaching_profile"] = _clean_text_value(base.get("coaching_profile"))
+    out["legacy_default_target"] = _clean_text_value(base.get("legacy_default_target")) or None
     return out
 
 
@@ -95,13 +116,6 @@ def mission_is_defined(raw: Any) -> bool:
 
 def mission_changed(existing: Any, proposed: Any) -> bool:
     return mission_fields(existing) != mission_fields(proposed)
-
-
-def mission_prompt_block(raw: Any) -> str:
-    """Return the canonical Mission Markdown block when the Subject has a Mission."""
-    if not mission_is_defined(raw):
-        return ""
-    return render_mission_markdown(raw)
 
 
 def render_mission_markdown(raw: Any) -> str:
@@ -138,7 +152,7 @@ __all__ = [
     "mission_changed",
     "mission_fields",
     "mission_is_defined",
-    "mission_prompt_block",
     "normalize_goal",
+    "reconcile_goal_aliases",
     "render_mission_markdown",
 ]

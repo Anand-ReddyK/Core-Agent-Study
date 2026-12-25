@@ -106,6 +106,164 @@ def test_mission_fields_render_canonical_markdown_and_export(temp_db_paths: dict
         assert subject["milestones"][0]["label"] == "Interview Ready"
 
 
+def test_nested_mission_patch_preserves_omitted_fields_and_explicit_clear(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        _seed_subject(client)
+        created = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {
+                    "why": "Design reliable transactional storage",
+                    "success_looks_like": ["Explain MVCC isolation"],
+                    "constraints": ["Study 30 minutes on weekdays"],
+                    "out_of_scope": ["Distributed consensus internals"],
+                },
+                "confirm": True,
+            },
+        )
+        assert created.status_code == 200, created.text
+
+        # Nested changes use the same confirmation gate and preserve omitted fields.
+        unconfirmed = client.patch(
+            "/api/subjects/db/mission",
+            json={"mission": {"why": "Ship a storage engine", "success_looks_like": ["Deploy WAL"]}},
+        )
+        assert unconfirmed.status_code == 409, unconfirmed.text
+        assert unconfirmed.json()["error"]["code"] == "MISSION_CONFIRMATION_REQUIRED"
+        unchanged = client.get("/api/subjects/db/mission").json()["mission"]
+        assert unchanged["constraints"] == ["Study 30 minutes on weekdays"]
+        assert unchanged["out_of_scope"] == ["Distributed consensus internals"]
+
+        partial = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {
+                    "why": "Ship a storage engine",
+                    "success_looks_like": ["Deploy WAL"],
+                },
+                "confirm_mission_change": True,
+            },
+        )
+        assert partial.status_code == 200, partial.text
+        mission = partial.json()["mission"]
+        assert mission["why"] == "Ship a storage engine"
+        assert mission["success_looks_like"] == ["Deploy WAL"]
+        assert mission["constraints"] == ["Study 30 minutes on weekdays"]
+        assert mission["out_of_scope"] == ["Distributed consensus internals"]
+
+        # Nested single-field PATCH also preserves every other Mission field.
+        updated_constraints = client.patch(
+            "/api/subjects/db/mission",
+            json={"mission": {"constraints": ["Evening study only"]}, "confirm": True},
+        )
+        assert updated_constraints.status_code == 200, updated_constraints.text
+        single_field = updated_constraints.json()["mission"]
+        assert single_field["constraints"] == ["Evening study only"]
+        assert single_field["why"] == "Ship a storage engine"
+        assert single_field["success_looks_like"] == ["Deploy WAL"]
+        assert single_field["out_of_scope"] == ["Distributed consensus internals"]
+
+        explicit_clear = client.put(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {"constraints": [], "out_of_scope": []},
+                "confirm": True,
+            },
+        )
+        assert explicit_clear.status_code == 200, explicit_clear.text
+        cleared = explicit_clear.json()["mission"]
+        assert cleared["why"] == "Ship a storage engine"
+        assert cleared["success_looks_like"] == ["Deploy WAL"]
+        assert cleared["constraints"] == []
+        assert cleared["out_of_scope"] == []
+
+        # PUT preserves omitted fields too, matching PATCH partial updates.
+        put_partial = client.put(
+            "/api/subjects/db/mission",
+            json={"mission": {"constraints": ["Weekend study"]}, "confirm": True},
+        )
+        assert put_partial.status_code == 200, put_partial.text
+        put_mission = put_partial.json()["mission"]
+        assert put_mission["constraints"] == ["Weekend study"]
+        assert put_mission["why"] == "Ship a storage engine"
+        assert put_mission["success_looks_like"] == ["Deploy WAL"]
+
+
+def test_mission_query_confirm_parameter_does_not_bypass_confirmation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        _seed_subject(client)
+        first = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Pass backend interviews",
+                "success_looks_like": ["Explain ACID trade-offs"],
+                "confirm": True,
+            },
+        )
+        assert first.status_code == 200, first.text
+
+        mission_bypass = client.patch(
+            "/api/subjects/db/mission?confirm=true",
+            json={"why": "Bypass Mission", "success_looks_like": ["Bypass outcome"]},
+        )
+        assert mission_bypass.status_code == 409, mission_bypass.text
+        assert (
+            client.put(
+                "/api/subjects/db/mission?confirm=true",
+                json={"why": "Bypass PUT", "success_looks_like": ["Bypass outcome"]},
+            ).status_code
+            == 409
+        )
+        subject_bypass = client.patch(
+            "/api/subjects/db?confirm=true",
+            json={"goal": {"why": "Bypass Subject", "success_looks_like": ["Bypass outcome"]}},
+        )
+        assert subject_bypass.status_code == 409, subject_bypass.text
+        assert client.get("/api/subjects/db/mission").json()["mission"]["why"] == (
+            "Pass backend interviews"
+        )
+
+
+def test_subject_import_normalizes_mission_aliases_and_whitespace(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        imported = client.post(
+            "/api/subjects/import",
+            json={
+                "subject": {
+                    "id": "normalized-import",
+                    "title": "Normalized Import",
+                    "goal": {
+                        "why": "   ",
+                        "purpose": "  Legacy reason  ",
+                        "success_looks_like": ["  Explain indexes  "],
+                        "constraints": ["  Weekday study  "],
+                        "out_of_scope": [],
+                        "urgency": " high ",
+                        "target_depth": " deep ",
+                        "target_date": " 2027-02-01 ",
+                        "coaching_profile": "  direct  ",
+                    },
+                }
+            },
+        )
+        assert imported.status_code == 201, imported.text
+        goal = imported.json()["goal"]
+        assert goal["why"] == "Legacy reason"
+        assert goal["purpose"] == "Legacy reason"
+        assert goal["success_looks_like"] == ["Explain indexes"]
+        assert goal["constraints"] == ["Weekday study"]
+        assert goal["urgency"] == "high"
+        assert goal["target_depth"] == "deep"
+        assert goal["target_date"] == "2027-02-01"
+        assert goal["coaching_profile"] == "direct"
+
+
 def test_mission_edit_requires_confirmation_before_overwriting(temp_db_paths: dict[str, Path]) -> None:
     with _client() as client:
         _seed_subject(client)
