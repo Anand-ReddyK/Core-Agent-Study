@@ -4,13 +4,14 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  ChevronRight,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings,
   Trash2,
-  XCircle,
 } from 'lucide-react'
 import type {
   CandidateSource,
@@ -36,6 +37,12 @@ import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { GrowingTextarea } from '../live_study/GrowingTextarea'
 import { BuilderChat } from './BuilderChat'
 import { SubjectEditDiff } from './SubjectEditDiff'
+import {
+  InPlaceEditProvider,
+  useInPlaceEdit,
+  useOptionalInPlaceEdit,
+} from './InPlaceEditController'
+import { P2ProposalBody, isP2Proposal } from './P2ProposalReceipt'
 
 type AnyRecord = Record<string, any>
 
@@ -61,6 +68,7 @@ interface SubjectDraftWorkspaceProps {
   onUpdateDraft: (next: SubjectDraftDocument) => void
   onFlushEdits: () => void
   onEditProposalValue: (proposalId: string, value: unknown) => void
+  onSaveProposalValue?: (proposalId: string, value: unknown) => Promise<void>
   onSendMessage: (message: string, options?: { action?: string }) => Promise<void>
   onAcceptProposal: (
     proposal: SubjectDraftProposal,
@@ -982,20 +990,7 @@ function ProposalValueEditor({
   )
 }
 
-export function ProposalCard({
-  proposal,
-  draft,
-  busy,
-  editedValue,
-  readOnly = false,
-  fieldErrors = [],
-  replacementChoices = {},
-  onEditValue,
-  onChooseReplacement,
-  onAccept,
-  onDecline,
-  onRegenerate,
-}: {
+type ProposalCardProps = {
   proposal: SubjectDraftProposal
   draft: SubjectDraftState
   busy: boolean
@@ -1004,16 +999,48 @@ export function ProposalCard({
   fieldErrors?: SubjectValidationError[]
   replacementChoices?: Record<string, string>
   onEditValue: (next: unknown) => void
+  onSaveValue?: (next: unknown) => Promise<void>
   onChooseReplacement?: (sourceId: string, replacementId: string) => void
   onAccept: () => void
   onDecline: () => void
   onRegenerate: () => void
-}) {
+}
+
+export function ProposalCard(props: ProposalCardProps) {
+  const context = useOptionalInPlaceEdit()
+  if (context) return <ProposalCardBody {...props} />
+  return (
+    <InPlaceEditProvider>
+      <ProposalCardBody {...props} />
+    </InPlaceEditProvider>
+  )
+}
+
+function ProposalCardBody({
+  proposal,
+  draft,
+  busy,
+  editedValue,
+  readOnly = false,
+  fieldErrors = [],
+  replacementChoices = {},
+  onEditValue,
+  onSaveValue,
+  onChooseReplacement,
+  onAccept,
+  onDecline,
+  onRegenerate,
+}: ProposalCardProps) {
+  const { activeEdit } = useInPlaceEdit()
   const pending = proposal.status === 'pending'
   const stale = proposal.status === 'stale'
   const accepted = proposal.status === 'accepted'
+  const declined = proposal.status === 'declined'
+  const superseded = proposal.status === 'superseded'
   const interactive = !readOnly && (pending || stale)
   const resolved = !interactive
+  const p2 = isP2Proposal(proposal)
+  const p2Kind = proposal.section.toLowerCase() === 'subtopic' ? 'subtopic' : 'topic'
   const editMode = isEditMode(draft)
   const hasPendingProposal =
     (draft.pending_proposals ?? []).some((item) => item.status === 'pending') ||
@@ -1031,6 +1058,7 @@ export function ProposalCard({
       return { sid, source, read }
     })
     .filter((item) => item.source || item.read)
+  const readSourceCount = sourceProvenance.filter((item) => Boolean(item.read)).length
 
   const statusLabel =
     proposal.status === 'pending'
@@ -1045,6 +1073,15 @@ export function ProposalCard({
               ? 'Superseded'
               : proposal.status
 
+  const headerPillText =
+    pending && busy
+      ? 'Regenerating…'
+      : pending && p2
+        ? p2Kind === 'topic'
+          ? '1 new topic · Awaiting approval'
+          : '1 addition · Awaiting approval'
+        : statusLabel
+
   const badgeClass = stale
     ? 'bg-danger-soft text-danger-text-strong ring-danger-line'
     : pending
@@ -1053,332 +1090,423 @@ export function ProposalCard({
         ? 'bg-success-soft text-success-text-strong ring-success-line'
         : 'bg-surface-muted text-ink-muted ring-line'
 
-  const wrapperClass = stale
-    ? 'border-danger-line-strong bg-danger-soft/50'
-    : pending
-      ? 'border-warning-line-strong bg-warning-soft/35'
-      : accepted
-        ? 'border-success-line bg-success-soft/25'
-        : 'border-line bg-surface-subtle/60'
+  const stateAttr = pending
+    ? 'pending'
+    : accepted
+      ? 'accepted'
+      : declined || superseded
+        ? 'declined'
+        : stale
+          ? 'pending'
+          : 'declined'
 
-  const finalValue =
-    accepted
-      ? proposal.accepted_value ?? proposal.value
-      : proposal.user_value !== null && proposal.user_value !== undefined
-        ? proposal.user_value
-        : proposal.value
+  const finalValue = accepted
+    ? proposal.accepted_value ?? proposal.value
+    : proposal.user_value !== null && proposal.user_value !== undefined
+      ? proposal.user_value
+      : proposal.value
+
+  const displayValue = interactive ? editedValue : finalValue
+  const editingProposal = activeEdit?.target.proposalId === proposal.id
+  const editable = pending && !readOnly && !busy
+  const effectiveSaveValue: (next: unknown) => Promise<void> =
+    onSaveValue ??
+    ((next) => {
+      onEditValue(next)
+      return Promise.resolve()
+    })
+
+  const inlineFieldErrors =
+    fieldErrors.length > 0 ? (
+      <InlineFieldErrors
+        errors={fieldErrors}
+        testId="proposal-validation-errors"
+        marker="proposal"
+      />
+    ) : null
+
+  const citationReview =
+    citationErrors.length > 0 ? (
+      <div
+        data-testid="subject-draft-citation-review"
+        className="space-y-2 rounded-lg border border-warning-line-strong bg-warning-soft/50 p-2.5 text-xs text-warning-text-darkest"
+      >
+        <p className="font-semibold">
+          Review a specific read replacement before accepting
+        </p>
+        {citationErrors.map((error, errorIndex) => {
+          const sourceId = String(error.source_id ?? '').trim()
+          const replacements = Array.isArray(error.read_replacements)
+            ? error.read_replacements
+            : []
+          const selected = sourceId ? replacementChoices[sourceId] : undefined
+          return (
+            <fieldset
+              key={`${sourceId || 'citation'}-${errorIndex}`}
+              data-testid={`subject-draft-citation-replacements-${sourceId || errorIndex}`}
+              className="space-y-1.5 rounded-md border border-warning-line bg-surface p-2"
+            >
+              <legend className="px-1 text-[11px] font-semibold text-warning-text-darker">
+                Replacement for {sourceId || 'active citation'}
+              </legend>
+              <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-warning-text-deep [overflow-wrap:anywhere]">
+                {error.message}
+              </p>
+              {replacements.length > 0 ? (
+                <div className="space-y-1.5">
+                  {replacements.map((replacement: SubjectReadReplacement) => {
+                    const href = safeHttpUrl(replacement.url)
+                    const rid = String(replacement.source_id || '').trim()
+                    const checked = selected === rid
+                    return (
+                      <label
+                        key={rid}
+                        className={`block cursor-pointer rounded-md border px-2 py-1.5 transition ${
+                          checked
+                            ? 'border-primary-line-strong bg-primary-soft/50'
+                            : 'border-line bg-surface hover:border-primary-line'
+                        }`}
+                      >
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="radio"
+                            name={`citation-replacement-${proposal.id}-${sourceId}`}
+                            value={rid}
+                            checked={checked}
+                            disabled={busy || !rid}
+                            aria-label={`Use ${replacement.title || rid} (${rid}) as replacement for ${sourceId}`}
+                            onChange={() => {
+                              if (rid) onChooseReplacement?.(sourceId, rid)
+                            }}
+                          />
+                          <span className="font-medium text-ink-secondary">
+                            {replacement.title || rid}
+                          </span>
+                          <span className="font-mono text-[10px] text-ink-faint">
+                            {rid}
+                          </span>
+                          {checked && (
+                            <span className="rounded bg-primary-solid px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">
+                              Selected
+                            </span>
+                          )}
+                        </span>
+                        {href && (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(event) => event.stopPropagation()}
+                            className="mt-0.5 block break-all font-mono text-[10px] text-primary [overflow-wrap:anywhere] hover:underline"
+                          >
+                            {href}
+                          </a>
+                        )}
+                        {replacement.excerpt && (
+                          <span className="mt-1 block whitespace-pre-wrap break-words text-[10px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
+                            {String(replacement.excerpt)}
+                          </span>
+                        )}
+                      </label>
+                    )
+                  })}
+                  {!selected && (
+                    <p className="text-[11px] text-warning-text-deep">
+                      Choose one of the read sources above to apply on acceptance.
+                      Selecting a source does not change the draft until you accept.
+                    </p>
+                  )}
+                  {selected && (
+                    <p className="text-[11px] text-ink-secondary">
+                      Selected replacement: <span className="font-mono">{selected}</span>.
+                      It will be applied only when you accept this proposal.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11px] text-warning-text-deep">
+                  No relevant supporting read replacement is available. Read this source
+                  or edit the proposed content so it no longer depends on the citation.
+                </p>
+              )}
+            </fieldset>
+          )
+        })}
+      </div>
+    ) : null
+
+  const staleAlert = stale && !readOnly ? (
+    <div
+      role="alert"
+      className="rounded-lg border border-danger-line bg-surface px-3 py-2.5 text-xs text-danger-text-deep"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="min-w-0 space-y-1.5">
+          <p className="font-semibold">This proposal is stale because the draft changed.</p>
+          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {proposal.stale_reason || 'Review the latest draft or regenerate this proposal.'}
+          </p>
+          <button
+            type="button"
+            disabled={busy || pendingBlocksRegenerate}
+            title={
+              pendingBlocksRegenerate
+                ? 'Resolve the pending proposal before regenerating.'
+                : undefined
+            }
+            onClick={onRegenerate}
+            className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Regenerate proposal
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null
+
+  const resolvedFooter =
+    accepted || declined || superseded ? (
+      <div className="p2-actions p2-footer">
+        <div className="p2-resolved-note">
+          {accepted ? (
+            <>
+              <span className="p2-pill p2-pill-success">✓ Accepted</span>
+              <span>Decision recorded · read-only in history</span>
+            </>
+          ) : (
+            <>
+              <span className="p2-pill p2-pill-soft">Declined</span>
+              <span>Decision recorded · draft unchanged</span>
+            </>
+          )}
+        </div>
+      </div>
+    ) : null
+
+  const regenerateDisabled =
+    busy || (pending && editMode) || pendingBlocksRegenerate
+  const acceptLabel = p2Kind === 'topic' ? 'Accept topic' : 'Accept addition'
+  const acceptText = p2Kind === 'topic' ? '✓ Accept topic' : '✓ Accept addition'
 
   return (
     <section
       data-testid="subject-draft-proposal-card"
+      data-proposal-card
       data-proposal-status={proposal.status}
       data-proposal-id={proposal.id}
+      data-proposal-kind={p2 ? p2Kind : proposal.section.toLowerCase()}
+      data-state={stateAttr}
+      data-busy={busy && pending ? 'true' : undefined}
+      aria-busy={busy && pending ? true : undefined}
       tabIndex={-1}
       aria-label={`${statusLabel} proposal for ${sectionTitle(proposal.section)}`}
       aria-live={pending || stale ? 'polite' : undefined}
-      className={`min-w-0 space-y-3 rounded-xl border p-4 shadow-xs outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${wrapperClass}`}
+      className={`p2-receipt${editingProposal ? ' editing-in-place' : ''}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <h4 className="text-sm font-semibold text-ink">
-            Proposed {sectionTitle(proposal.section)}
-          </h4>
-          <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
-            {proposal.summary}
-          </p>
-          {proposal.rationale && (
-            <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary [overflow-wrap:anywhere]">
-              <span className="font-semibold">Reason given:</span> {proposal.rationale}
-            </p>
-          )}
+      <h4 className="sr-only">Proposed {sectionTitle(proposal.section)}</h4>
+      <div className="p2-head">
+        <div className="p2-head-l">
+          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Proposed change to Subject Draft</span>
         </div>
         <span
-          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${badgeClass}`}
+          data-testid="proposal-status-pill"
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ring-1 sm:text-[11px] ${
+            busy && pending
+              ? 'bg-surface-muted text-ink-muted ring-line'
+              : badgeClass
+          }`}
         >
-          {statusLabel}
+          {headerPillText}
         </span>
       </div>
 
-      {stale && !readOnly && (
-        <div
-          role="alert"
-          className="rounded-lg border border-danger-line bg-surface px-3 py-2.5 text-xs text-danger-text-deep"
-        >
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="min-w-0 space-y-1.5">
-              <p className="font-semibold">This proposal is stale because the draft changed.</p>
-              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {proposal.stale_reason || 'Review the latest draft or regenerate this proposal.'}
-              </p>
-              <button
-                type="button"
-                disabled={busy || pendingBlocksRegenerate}
-                title={
-                  pendingBlocksRegenerate
-                    ? 'Resolve the pending proposal before regenerating.'
-                    : undefined
-                }
-                onClick={onRegenerate}
-                className="inline-flex items-center gap-1 rounded-md bg-primary-solid px-2.5 py-1 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Regenerate proposal
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {p2 && staleAlert && <div className="p2-stale">{staleAlert}</div>}
 
-      {pending && !readOnly && (
-        <div className="space-y-2.5 border-t border-warning-line/80 pt-3">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
-            Edit proposed value before approval
-          </p>
-          <ProposalValueEditor
+      {p2 ? (
+        <>
+          <P2ProposalBody
             proposal={proposal}
-            value={editedValue}
-            onChange={onEditValue}
-            lockSubjectId={editMode}
+            value={displayValue}
+            draft={draft}
+            busy={busy && pending}
+            editable={editable}
+            onSaveValue={effectiveSaveValue}
           />
-          {fieldErrors.length > 0 && (
-            <InlineFieldErrors
-              errors={fieldErrors}
-              testId="proposal-validation-errors"
-              marker="proposal"
-            />
-          )}
-          {citationErrors.length > 0 && (
-            <div
-              data-testid="subject-draft-citation-review"
-              className="space-y-2 rounded-lg border border-warning-line-strong bg-warning-soft/50 p-2.5 text-xs text-warning-text-darkest"
-            >
-              <p className="font-semibold">
-                Review a specific read replacement before accepting
-              </p>
-              {citationErrors.map((error, errorIndex) => {
-                const sourceId = String(error.source_id ?? '').trim()
-                const replacements = Array.isArray(error.read_replacements)
-                  ? error.read_replacements
-                  : []
-                const selected = sourceId ? replacementChoices[sourceId] : undefined
-                return (
-                  <fieldset
-                    key={`${sourceId || 'citation'}-${errorIndex}`}
-                    data-testid={`subject-draft-citation-replacements-${sourceId || errorIndex}`}
-                    className="space-y-1.5 rounded-md border border-warning-line bg-surface p-2"
-                  >
-                    <legend className="px-1 text-[11px] font-semibold text-warning-text-darker">
-                      Replacement for {sourceId || 'active citation'}
-                    </legend>
-                    <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-warning-text-deep [overflow-wrap:anywhere]">
-                      {error.message}
-                    </p>
-                    {replacements.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {replacements.map((replacement: SubjectReadReplacement) => {
-                          const href = safeHttpUrl(replacement.url)
-                          const rid = String(replacement.source_id || '').trim()
-                          const checked = selected === rid
-                          return (
-                            <label
-                              key={rid}
-                              className={`block cursor-pointer rounded-md border px-2 py-1.5 transition ${
-                                checked
-                                  ? 'border-primary-line-strong bg-primary-soft/50'
-                                  : 'border-line bg-surface hover:border-primary-line'
-                              }`}
-                            >
-                              <span className="flex flex-wrap items-center gap-1.5">
-                                <input
-                                  type="radio"
-                                  name={`citation-replacement-${proposal.id}-${sourceId}`}
-                                  value={rid}
-                                  checked={checked}
-                                  disabled={busy || !rid}
-                                  aria-label={`Use ${replacement.title || rid} (${rid}) as replacement for ${sourceId}`}
-                                  onChange={() => {
-                                    if (rid) onChooseReplacement?.(sourceId, rid)
-                                  }}
-                                />
-                                <span className="font-medium text-ink-secondary">
-                                  {replacement.title || rid}
-                                </span>
-                                <span className="font-mono text-[10px] text-ink-faint">
-                                  {rid}
-                                </span>
-                                {checked && (
-                                  <span className="rounded bg-primary-solid px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">
-                                    Selected
-                                  </span>
-                                )}
-                              </span>
-                              {href && (
-                                <a
-                                  href={href}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(event) => event.stopPropagation()}
-                                  className="mt-0.5 block break-all font-mono text-[10px] text-primary [overflow-wrap:anywhere] hover:underline"
-                                >
-                                  {href}
-                                </a>
-                              )}
-                              {replacement.excerpt && (
-                                <span className="mt-1 block whitespace-pre-wrap break-words text-[10px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
-                                  {String(replacement.excerpt)}
-                                </span>
-                              )}
-                            </label>
-                          )
-                        })}
-                        {!selected && (
-                          <p className="text-[11px] text-warning-text-deep">
-                            Choose one of the read sources above to apply on acceptance.
-                            Selecting a source does not change the draft until you accept.
-                          </p>
-                        )}
-                        {selected && (
-                          <p className="text-[11px] text-ink-secondary">
-                            Selected replacement: <span className="font-mono">{selected}</span>.
-                            It will be applied only when you accept this proposal.
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-warning-text-deep">
-                        No relevant supporting read replacement is available. Read this source
-                        or edit the proposed content so it no longer depends on the citation.
-                      </p>
-                    )}
-                  </fieldset>
-                )
-              })}
+          {pending && !readOnly && (inlineFieldErrors || citationReview) && (
+            <div className="p2-legacy-body !pt-0">
+              {inlineFieldErrors}
+              {citationReview}
             </div>
           )}
-        </div>
-      )}
+          {resolved && (
+            <div className="sr-only" data-testid="subject-draft-proposal-final">
+              <span>Final wording</span>
+              <ProposalReadOnlyValue value={finalValue} />
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="p2-legacy-body">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h4 className="text-sm font-semibold text-ink">
+                Proposed {sectionTitle(proposal.section)}
+              </h4>
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
+                {proposal.summary}
+              </p>
+              {proposal.rationale && (
+                <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-secondary [overflow-wrap:anywhere]">
+                  <span className="font-semibold">Reason given:</span> {proposal.rationale}
+                </p>
+              )}
+            </div>
+          </div>
 
-      {resolved && (
-        <div className="space-y-2 border-t border-line pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
-              {accepted ? 'Final wording' : 'Proposed wording'}
-            </p>
-            <span className="text-[11px] font-medium text-ink-muted">
-              Decision: {statusLabel}
-            </span>
-          </div>
-          <div
-            data-testid="subject-draft-proposal-final"
-            className="rounded-lg border border-line bg-surface px-3 py-2.5"
-          >
-            <ProposalReadOnlyValue value={finalValue} />
-          </div>
-          {proposal.needs_review && proposal.review_reason && (
-            <p className="rounded-md border border-warning-line-strong bg-warning-soft px-2.5 py-1.5 text-[11px] text-warning-text-darkest">
-              Needs re-review: {proposal.review_reason}
-            </p>
+          {staleAlert}
+
+          {pending && !readOnly && (
+            <div className="space-y-2.5 border-t border-warning-line/80 pt-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
+                Edit proposed value before approval
+              </p>
+              <ProposalValueEditor
+                proposal={proposal}
+                value={editedValue}
+                onChange={onEditValue}
+                lockSubjectId={editMode}
+              />
+              {inlineFieldErrors}
+              {citationReview}
+            </div>
+          )}
+
+          {resolved && (
+            <div className="space-y-2 border-t border-line pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
+                  {accepted ? 'Final wording' : 'Proposed wording'}
+                </p>
+                <span className="text-[11px] font-medium text-ink-muted">
+                  Decision: {statusLabel}
+                </span>
+              </div>
+              <div
+                data-testid="subject-draft-proposal-final"
+                className="rounded-lg border border-line bg-surface px-3 py-2.5"
+              >
+                <ProposalReadOnlyValue value={finalValue} />
+              </div>
+              {proposal.needs_review && proposal.review_reason && (
+                <p className="rounded-md border border-warning-line-strong bg-warning-soft px-2.5 py-1.5 text-[11px] text-warning-text-darkest">
+                  Needs re-review: {proposal.review_reason}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}
 
       {sourceProvenance.length > 0 && (
-        <div
-          data-testid="subject-draft-proposal-sources"
-          className="space-y-1.5 border-t border-line-subtle pt-3"
-        >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
-            Sources behind this proposal
-          </p>
-          <ul className="space-y-2">
-            {sourceProvenance.map(({ sid, source, read }) => {
-              const href = safeHttpUrl(source?.url ?? read?.url)
-              const excerpt = read?.excerpt
-              return (
-                <li
-                  key={sid}
-                  className="min-w-0 rounded-lg border border-line bg-surface px-3 py-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        read
-                          ? 'bg-success-soft text-success-text-strong'
-                          : 'bg-surface-muted text-ink-muted'
-                      }`}
-                    >
-                      {read ? 'Read' : 'Offered link'}
-                    </span>
-                    <span className="min-w-0 break-words font-medium text-ink-secondary [overflow-wrap:anywhere]">
-                      {source?.title || read?.title || sid}
-                    </span>
-                    <span className="font-mono text-[10px] text-ink-faint">{sid}</span>
+        <div className="p2-src" data-testid="subject-draft-proposal-sources">
+          <details className="p2-source-details">
+            <summary>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-success-text-strong" aria-hidden="true">
+                  ✓
+                </span>
+                Grounded in {readSourceCount} read source
+                {readSourceCount === 1 ? '' : 's'}
+              </span>
+              <span className="p2-src-link">
+                Details
+                <ChevronRight className="p2-chev h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </summary>
+            <div className="p2-source-list">
+              {sourceProvenance.map(({ sid, source, read }) => {
+                const href = safeHttpUrl(source?.url ?? read?.url)
+                const excerpt = read?.excerpt
+                return (
+                  <div key={sid} className="p2-source-chip">
+                    <div className="p2-source-row">
+                      <span
+                        className="p2-source-read"
+                        data-read={read ? 'true' : 'false'}
+                      >
+                        {read ? 'Read' : 'Offered link'}
+                      </span>
+                      <span className="p2-source-title">
+                        {source?.title || read?.title || sid}
+                      </span>
+                      <span className="font-mono text-[10px] text-ink-faint">{sid}</span>
+                    </div>
+                    {href && (
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="p2-source-url"
+                      >
+                        {href}
+                      </a>
+                    )}
+                    {excerpt && (
+                      <p className="p2-source-excerpt">{String(excerpt)}</p>
+                    )}
                   </div>
-                  {href && (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-1 block break-all font-mono text-[11px] text-primary [overflow-wrap:anywhere] hover:underline"
-                    >
-                      {href}
-                    </a>
-                  )}
-                  {excerpt && (
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
-                      {String(excerpt)}
-                    </p>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
+                )
+              })}
+            </div>
+          </details>
         </div>
       )}
 
-      {(pending || stale) && !readOnly && (
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line/70 pt-3">
-          {pending && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onDecline}
-                aria-label="Decline proposal"
-                className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle disabled:opacity-50"
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                Decline
-              </button>
-              <button
-                type="button"
-                disabled={busy || (pending && editMode) || pendingBlocksRegenerate}
-                title={
-                  pendingBlocksRegenerate
-                    ? 'Accept, edit the value, or decline this proposal before regenerating.'
-                    : undefined
-                }
-                onClick={onRegenerate}
-                className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Regenerate proposal
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onAccept}
-                aria-label="Approve and accept proposal"
-                className="inline-flex items-center gap-1 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Accept proposal
-              </button>
-            </>
-          )}
+      {pending && !readOnly && !editingProposal && (
+        <div className="p2-actions p2-footer">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDecline}
+            aria-label="Decline proposal"
+            className="p2-btn p2-btn-ghost p2-btn-xs"
+          >
+            Decline
+          </button>
+          <button
+            type="button"
+            disabled={regenerateDisabled}
+            title={
+              pending && editMode
+                ? 'Accept, edit the value, or decline this proposal before regenerating.'
+                : pendingBlocksRegenerate
+                  ? 'Accept, edit the value, or decline this proposal before regenerating.'
+                  : undefined
+            }
+            onClick={onRegenerate}
+            aria-label="Regenerate proposal"
+            className="p2-btn p2-btn-outline p2-btn-xs"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            Regenerate
+          </button>
+          <span className="p2-spacer" />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onAccept}
+            aria-label={p2 ? acceptLabel : 'Approve and accept proposal'}
+            className="p2-btn p2-btn-primary p2-btn-xs"
+          >
+            {p2 ? acceptText : '✓ Accept'}
+          </button>
         </div>
       )}
+
+      {resolvedFooter}
     </section>
   )
 }
@@ -1707,6 +1835,7 @@ export function SubjectDraftWorkspace({
   onUpdateDraft,
   onFlushEdits,
   onEditProposalValue,
+  onSaveProposalValue,
   onSendMessage,
   onAcceptProposal,
   onDeclineProposal,
@@ -1978,14 +2107,15 @@ export function SubjectDraftWorkspace({
   }
 
   return (
-    <div
-      className={
-        fullPage
-          ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden'
-          : 'space-y-4'
-      }
-      data-testid="subject-draft-workspace"
-    >
+    <InPlaceEditProvider>
+      <div
+        className={
+          fullPage
+            ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden'
+            : 'space-y-4'
+        }
+        data-testid="subject-draft-workspace"
+      >
       {error && (
         <FeedbackBanner
           tone="error"
@@ -2765,6 +2895,14 @@ export function SubjectDraftWorkspace({
                 setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
                 onEditProposalValue(proposal.id, next)
               }}
+              onSaveValue={
+                onSaveProposalValue
+                  ? async (next) => {
+                      await onSaveProposalValue(proposal.id, next)
+                      setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
+                    }
+                  : undefined
+              }
               onAccept={() => handleAcceptProposal(proposal)}
               onDecline={() => {
                 setReplacementChoices((prev) => {
@@ -2813,7 +2951,8 @@ export function SubjectDraftWorkspace({
           className={fullPage ? 'order-1 h-full' : 'max-h-[64vh] min-h-[360px]'}
         />
       </div>
-    </div>
+      </div>
+    </InPlaceEditProvider>
   )
 }
 
