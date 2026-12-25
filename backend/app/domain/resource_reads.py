@@ -48,20 +48,6 @@ def source_location_from_row(
     }
 
 
-def source_location_from_mapping(source: Mapping[str, Any]) -> dict[str, str | None]:
-    local_path = source.get("local_path")
-    if local_path is None and isinstance(source.get("data"), Mapping):
-        local_path = source["data"].get("local_path")
-    if local_path is None and "data_json" in source:
-        data = load_json(source["data_json"], {})
-        if isinstance(data, Mapping):
-            local_path = data.get("local_path")
-    return {
-        "url": _clean_text(source.get("url")),
-        "local_path": _clean_text(local_path),
-    }
-
-
 def _record_location(record: Mapping[str, Any]) -> dict[str, str | None]:
     return {
         "url": _clean_text(record.get("url")),
@@ -399,9 +385,13 @@ def persist_builder_read_provenance_tx(
                     con, subject_id, source_id, provenance, now_iso=now_iso
                 )
                 continue
-        # Stored provenance no longer matches a verified read for this Source
-        # identity (for example after an edit changed its location).
-        if _raw_source_provenance(source_row) is not None:
+        # Preserve stored provenance when this Builder task has no matching read.
+        # Only a stored provenance whose recorded location differs from the
+        # Source's current URL/local-path is stale and must be invalidated.
+        raw_provenance = _raw_source_provenance(source_row)
+        if isinstance(raw_provenance, Mapping) and not _location_matches_current(
+            location, raw_provenance
+        ):
             invalidate_source_read_provenance(con, source_id, now_iso=now_iso)
 
 

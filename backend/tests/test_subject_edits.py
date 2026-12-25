@@ -1870,6 +1870,171 @@ def test_edit_source_id_rename_preserves_references_read_evidence_and_reloads(
         assert resource_body["read_excerpt_fetched_at"]
 
 
+def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subjects_and_tasks(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response(
+                "subject",
+                {"title": "Other Renamed"},
+                summary="Rename the other Subject.",
+            ),
+            _proposal_response(
+                "subject",
+                {"title": "Algorithms II"},
+                summary="Rename Algorithms.",
+            ),
+        ]
+    )
+    app = _app_with_model(
+        model,
+        _grounded_transport("Graphs store edges and vertices."),
+    )
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        assert client.post(
+            "/api/subjects",
+            json={"id": "other", "title": "Other", "description": "Other subject"},
+        ).status_code == 201
+        attached = client.post(
+            "/api/subjects/other/sources",
+            json={"id": "SRC-GRAPHS", "attach_existing": True},
+        )
+        assert attached.status_code == 201, attached.text
+
+        resource_a = client.post(
+            "/api/subjects/algo/resources",
+            json={
+                "source_id": "SRC-GRAPHS",
+                "kind": "knowledge",
+                "annotation": "Graph notes.",
+            },
+        )
+        assert resource_a.status_code == 201, resource_a.text
+        resource_a_id = resource_a.json()["id"]
+        read = client.post(f"/api/subjects/algo/resources/{resource_a_id}/read")
+        assert read.status_code == 200, read.text
+        excerpt = read.json()["read_excerpt"]
+        assert "Graphs store edges and vertices." in excerpt
+        fetched_at = read.json()["read_excerpt_fetched_at"]
+        checksum = read.json()["read_excerpt_checksum"]
+
+        resource_b = client.post(
+            "/api/subjects/other/resources",
+            json={
+                "source_id": "SRC-GRAPHS",
+                "kind": "knowledge",
+                "annotation": "Other notes.",
+            },
+        )
+        assert resource_b.status_code == 201, resource_b.text
+        resource_b_id = resource_b.json()["id"]
+        assert resource_b.json()["read_excerpt"] == excerpt
+        assert resource_b.json()["read_excerpt_fetched_at"] == fetched_at
+        assert resource_b.json()["read_excerpt_checksum"] == checksum
+
+        # An unrelated edit in the other Subject has no read record for SRC-GRAPHS.
+        edit_b = _start_edit(client, subject_id="other")
+        final_b = _send_edit_message(
+            client, edit_b["edit_id"], "Rename this Subject to Other Renamed."
+        )
+        accepted_b = client.post(
+            f"/api/subject-edits/{edit_b['edit_id']}/proposals/"
+            f"{final_b['proposal']['id']}/accept"
+        )
+        assert accepted_b.status_code == 200, accepted_b.text
+        applied_b = client.post(
+            f"/api/subject-edits/{edit_b['edit_id']}/apply",
+            json={"revision": accepted_b.json()["revision"]},
+        )
+        assert applied_b.status_code == 200, applied_b.text
+        for subject_id, resource_id in (("algo", resource_a_id), ("other", resource_b_id)):
+            preserved = client.get(
+                f"/api/subjects/{subject_id}/resources/{resource_id}"
+            ).json()
+            assert preserved["read_excerpt"] == excerpt
+            assert preserved["read_excerpt_fetched_at"] == fetched_at
+            assert preserved["read_excerpt_checksum"] == checksum
+
+        # An unrelated edit in the originating Subject also preserves both excerpts.
+        edit_a = _start_edit(client, subject_id="algo")
+        final_a = _send_edit_message(
+            client, edit_a["edit_id"], "Rename this Subject to Algorithms II."
+        )
+        accepted_a = client.post(
+            f"/api/subject-edits/{edit_a['edit_id']}/proposals/"
+            f"{final_a['proposal']['id']}/accept"
+        )
+        assert accepted_a.status_code == 200, accepted_a.text
+        applied_a = client.post(
+            f"/api/subject-edits/{edit_a['edit_id']}/apply",
+            json={"revision": accepted_a.json()["revision"]},
+        )
+        assert applied_a.status_code == 200, applied_a.text
+        for subject_id, resource_id in (("algo", resource_a_id), ("other", resource_b_id)):
+            preserved = client.get(
+                f"/api/subjects/{subject_id}/resources/{resource_id}"
+            ).json()
+            assert preserved["read_excerpt"] == excerpt
+            assert preserved["read_excerpt_fetched_at"] == fetched_at
+            assert preserved["read_excerpt_checksum"] == checksum
+
+
+def test_edit_changed_source_location_still_invalidates_verified_resource_excerpt(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = _app_with_model(
+        SequenceBuilderModel(responses=["{}"]),
+        _grounded_transport("Graphs store edges and vertices."),
+    )
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        resource = client.post(
+            "/api/subjects/algo/resources",
+            json={
+                "source_id": "SRC-GRAPHS",
+                "kind": "knowledge",
+                "annotation": "Graph notes.",
+            },
+        )
+        assert resource.status_code == 201, resource.text
+        resource_id = resource.json()["id"]
+        read = client.post(f"/api/subjects/algo/resources/{resource_id}/read")
+        assert read.status_code == 200, read.text
+        assert read.json()["read_excerpt"]
+
+        edit = _start_edit(client)
+        page = client.get(f"/api/subject-edits/{edit['edit_id']}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        source = next(src for src in doc["sources"] if src["id"] == "SRC-GRAPHS")
+        source["url"] = "https://example.com/graphs-moved"
+        patched = client.patch(
+            f"/api/subject-edits/{edit['edit_id']}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        applied = client.post(
+            f"/api/subject-edits/{edit['edit_id']}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+
+        live_source = next(
+            src
+            for src in client.get("/api/subjects/algo/sources").json()
+            if src["id"] == "SRC-GRAPHS"
+        )
+        assert live_source["url"] == "https://example.com/graphs-moved"
+        stale = client.get(f"/api/subjects/algo/resources/{resource_id}").json()
+        assert stale["read_excerpt"] is None
+        assert stale["read_excerpt_fetched_at"] is None
+        assert stale["read_excerpt_checksum"] is None
+
+
 def test_edit_patch_rejects_invalid_and_duplicate_source_ids_without_mutation(
     temp_db_paths: dict[str, Path],
 ) -> None:
