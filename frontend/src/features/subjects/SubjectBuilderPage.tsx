@@ -288,6 +288,7 @@ export function SubjectBuilderPage({
       onClose={() => setDebugOpen(false)}
       mode="create"
       recordId={draft?.draft_id ?? draftId ?? null}
+      liveDebugEvents={edit.liveDebugEvents}
       validation={{
         draft,
         isEditable: draft?.status === 'draft',

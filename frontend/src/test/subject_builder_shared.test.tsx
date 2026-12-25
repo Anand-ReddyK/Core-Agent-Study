@@ -1350,6 +1350,389 @@ function makeEditDebugRunDetail(): BuilderDebugRunDetail {
   }
 }
 
+function actionChainDetail(
+  options: {
+    mode?: 'create' | 'edit'
+    recordId?: string
+    runId?: string
+    skeleton?: boolean
+    status?: 'completed' | 'failed' | 'aborted'
+  } = {},
+): BuilderDebugRunDetail {
+  const mode = options.mode ?? 'create'
+  const recordId = options.recordId ?? (mode === 'edit' ? 'edit-1' : 'draft-1')
+  const runId =
+    options.runId ??
+    (mode === 'edit' ? 'brun-edit-chain' : 'brun-create-chain')
+  const skeleton = Boolean(options.skeleton)
+  const status = options.status ?? (skeleton ? 'completed' : 'completed')
+  const subjectId = mode === 'edit' ? 'algo' : null
+  const payloadUnavailable = 'payload not captured — Debug Mode was off'
+  const run = debugRunSummary({
+    run_id: runId,
+    record_id: recordId,
+    mode,
+    subject_id: subjectId,
+    status,
+    debug_captured: !skeleton,
+    aborted: status === 'aborted',
+    interrupted: false,
+    error_code: status === 'failed' ? 'STREAM_ERROR' : null,
+    error_message: status === 'failed' ? 'ACTION_RUN_ERROR_MARKER' : null,
+    metadata:
+      status === 'failed' || status === 'aborted'
+        ? { status, aborted: status === 'aborted', interrupted: false }
+        : { status, aborted: false, interrupted: false },
+  })
+  const event = (
+    seq: number,
+    suffix: string,
+    kind: string,
+    name: string,
+    overrides: Partial<BuilderDebugEvent> = {},
+  ): BuilderDebugEvent =>
+    debugEvent({
+      id: `${runId}-ev-${suffix}`,
+      run_id: runId,
+      seq,
+      kind,
+      name,
+      ...overrides,
+    })
+
+  if (skeleton) {
+    const skeletonMeta = (metadata: Record<string, unknown> = {}) => ({
+      payload_captured: false,
+      payload_unavailable_reason: payloadUnavailable,
+      mode,
+      record_id: recordId,
+      ...metadata,
+    })
+    const baseSkeleton = {
+      payload_captured: false,
+      input: null,
+      action: null,
+      output: null,
+    }
+    return {
+      run,
+      events: [
+        event(1, 'user', 'user_message', 'send', {
+          ...baseSkeleton,
+          metadata: skeletonMeta({ action: 'send', provider_id: 'openai', model_id: 'gpt-4o-mini' }),
+        }),
+        event(2, 'val', 'validation', 'Proposal validation', {
+          ...baseSkeleton,
+          metadata: skeletonMeta({
+            check: 'proposal_validation',
+            outcome: 'captured skeleton',
+            error_codes: ['SKELETON_CODE_MARKER'],
+            retry_decision: 'retry_validation_feedback',
+          }),
+        }),
+        event(3, 'end', 'run_end', 'Run ended', {
+          ...baseSkeleton,
+          metadata: skeletonMeta({ status, aborted: false, interrupted: false }),
+        }),
+      ],
+      usage: { calls: [], groups: [], totals: debugAgg({ call_count: 0 }) },
+      prompts: [],
+      validation: [],
+    }
+  }
+
+  const nodeId = `${runId}-ev-node`
+  const events: BuilderDebugEvent[] = [
+    event(1, 'user', 'user_message', 'send', {
+      input: {
+        message: 'ACTION_LEARNER_MARKER',
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      action: {
+        action: 'send',
+        use_web_search: true,
+        local_paths: ['/docs/notes.md'],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      metadata: {
+        action: 'send',
+        mode,
+        record_id: recordId,
+        subject_id: subjectId,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+    }),
+    event(2, 'node', 'graph_node', 'builder_turn', {
+      id: nodeId,
+      duration_ms: 1500,
+      input: {
+        draft_id: recordId,
+        message: 'ACTION_LEARNER_MARKER',
+        action: 'send',
+      },
+      output: {
+        result: {
+          assistant_message: 'NODE_OUTPUT_MARKER',
+          draft_id: recordId,
+        },
+      },
+      metadata: { node: 'builder_turn', stream_run_id: 'stream-run-1' },
+    }),
+    event(3, 'research', 'tool', 'research', {
+      parent_id: nodeId,
+      duration_ms: 420,
+      input: {
+        query_hint: 'ACTION_LEARNER_MARKER',
+        use_web_search: true,
+        local_paths: ['/docs/notes.md'],
+      },
+      action: { operation: 'research', tool: 'research_sources' },
+      output: {
+        query: 'ACTION_SEARCH_QUERY_MARKER',
+        provider: 'tavily',
+        search_primary_ok: true,
+        grounding_ready: true,
+        search_errors: [
+          { provider: 'tavily', message: 'ACTION_SEARCH_ERROR_MARKER' },
+        ],
+        read_sources: [
+          {
+            source_id: 'SRC-1',
+            title: 'ACTION_READ_SOURCE_TITLE',
+            url: 'https://docs.example.test/guide?api_key=[REDACTED]',
+            excerpt: 'ACTION_READ_EXCERPT_MARKER',
+          },
+        ],
+        urls: ['https://docs.example.test/guide?api_key=[REDACTED]'],
+      },
+      metadata: { operation: 'research', tool_name: 'research_sources' },
+    }),
+    event(4, 'search', 'tool', 'search', {
+      parent_id: nodeId,
+      status: 'error',
+      duration_ms: 90,
+      input: { query: 'ACTION_SEARCH_QUERY_MARKER' },
+      action: { operation: 'search', tool: 'search_web' },
+      output: {
+        error: 'ACTION_TOOL_ERROR_MARKER',
+        error_code: 'SEARCH_TIMEOUT',
+      },
+      metadata: {
+        operation: 'search',
+        tool_name: 'search_web',
+        error_code: 'SEARCH_TIMEOUT',
+      },
+    }),
+    event(5, 'llm', 'llm_attempt', 'LLM attempt 1', {
+      parent_id: nodeId,
+      duration_ms: 280,
+      input: {
+        attempt: 1,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: 'ACTION_SYSTEM_MARKER' },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              learner_message: 'ACTION_PROMPT_LEARNER_MARKER',
+            }),
+          },
+        ],
+      },
+      action: {
+        attempt: 1,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      output: {
+        raw_text: 'ACTION_RAW_REPLY_MARKER',
+        reasoning: 'ACTION_REASONING_MARKER',
+        reply: 'ACTION_REPLY_MARKER',
+        proposal: {
+          section: 'goal',
+          summary: 'ACTION_PROPOSAL_SUMMARY_MARKER',
+        },
+        parse_issues: [],
+        validation_errors: [
+          {
+            code: 'VALIDATION_CODE_MARKER',
+            field: 'proposal.value',
+            message: 'ACTION_LLM_VALIDATION_MARKER',
+          },
+        ],
+        usage: {
+          input_tokens: 120,
+          output_tokens: 24,
+          total_tokens: 144,
+          cached_input_tokens: 30,
+        },
+        retry_decision: 'retry_validation_feedback',
+      },
+      metadata: {
+        attempt: 1,
+        max_attempts: 3,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        retry_decision: 'retry_validation_feedback',
+        outcome: 'invalid',
+        error_codes: ['VALIDATION_CODE_MARKER'],
+      },
+      truncation: {
+        output: {
+          truncated: true,
+          original_chars: 9200,
+          stored_chars: 1000,
+          original_bytes: 9200,
+          stored_bytes: 1000,
+        },
+      },
+      truncated: true,
+      truncated_fields: ['output'],
+    }),
+    event(6, 'val', 'validation', 'Proposal validation', {
+      parent_id: nodeId,
+      status: 'error',
+      input: {
+        attempt: 1,
+        proposal_section: 'goal',
+        has_proposal: true,
+      },
+      action: {
+        check: 'validate_proposal_against_draft',
+        decision: 'invalid',
+        retry_decision: 'retry_validation_feedback',
+      },
+      output: {
+        attempt: 1,
+        max_attempts: 3,
+        valid: false,
+        errors: [
+          {
+            code: 'VALIDATION_CODE_MARKER',
+            field: 'proposal.value',
+            message: 'ACTION_VALIDATION_ERROR_MARKER',
+          },
+        ],
+      },
+      metadata: {
+        check: 'proposal_validation',
+        attempt: 1,
+        outcome: 'invalid',
+        retry_decision: 'retry_validation_feedback',
+        error_codes: ['VALIDATION_CODE_MARKER'],
+      },
+    }),
+    event(7, 'saved', 'proposal_saved', 'Proposal saved', {
+      parent_id: nodeId,
+      duration_ms: 12,
+      input: {
+        candidate_section: 'goal',
+        candidate_summary: 'ACTION_PROPOSAL_CANDIDATE_MARKER',
+        had_candidate: true,
+      },
+      action: { decision: 'saved' },
+      output: {
+        saved: true,
+        proposal_id: 'prop-action-1',
+        section: 'goal',
+        status: 'pending',
+        summary: 'ACTION_SAVED_PROPOSAL_MARKER',
+        revision: 2,
+      },
+      metadata: {
+        saved: true,
+        section: 'goal',
+        proposal_id: 'prop-action-1',
+        outcome: 'saved',
+      },
+    }),
+  ]
+
+  if (status === 'failed' || status === 'aborted') {
+    events.push(
+      ...(status === 'failed'
+        ? [
+            event(8, 'err', 'error', 'STREAM_ERROR', {
+              status: 'error',
+              duration_ms: 0,
+              action: {
+                code: 'STREAM_ERROR',
+                message: 'ACTION_RUN_ERROR_MARKER',
+                detail: 'ACTION_RUN_ERROR_DETAIL_MARKER',
+              },
+              output: {
+                code: 'STREAM_ERROR',
+                message: 'ACTION_RUN_ERROR_MARKER',
+                detail: 'ACTION_RUN_ERROR_DETAIL_MARKER',
+              },
+              metadata: {
+                error_code: 'STREAM_ERROR',
+                error_message: 'ACTION_RUN_ERROR_MARKER',
+              },
+            }),
+          ]
+        : []),
+      event(status === 'failed' ? 9 : 8, 'end', 'run_end', 'Run ended', {
+        status: status === 'aborted' ? 'aborted' : 'error',
+        duration_ms: 900,
+        input: { run_id: runId, record_id: recordId, mode, subject_id: subjectId },
+        action: {
+          status,
+          aborted: status === 'aborted',
+          interrupted: false,
+        },
+        output: {
+          status,
+          duration_ms: 900,
+          event_count: status === 'failed' ? 9 : 8,
+          error_code: status === 'failed' ? 'STREAM_ERROR' : null,
+          error_message: status === 'failed' ? 'ACTION_RUN_ERROR_MARKER' : null,
+        },
+        metadata: {
+          aborted: status === 'aborted',
+          interrupted: false,
+          status,
+          ...(status === 'failed'
+            ? { error_code: 'STREAM_ERROR', error_message: 'ACTION_RUN_ERROR_MARKER' }
+            : {}),
+        },
+      }),
+    )
+  } else {
+    events.push(
+      event(8, 'end', 'run_end', 'Run ended', {
+        duration_ms: 2000,
+        input: { run_id: runId, record_id: recordId, mode, subject_id: subjectId },
+        action: { status: 'completed', aborted: false, interrupted: false },
+        output: {
+          status: 'completed',
+          duration_ms: 2000,
+          event_count: 8,
+          error_code: null,
+          error_message: null,
+        },
+        metadata: { aborted: false, interrupted: false, status: 'completed' },
+      }),
+    )
+  }
+
+  return {
+    run,
+    events,
+    usage: makeDebugUsage(
+      mode,
+      recordId,
+      runId,
+    ),
+    prompts: [],
+    validation: events.filter((item) => item.kind === 'validation'),
+  }
+}
+
 describe('Subject Builder shared full-page shell', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -2203,6 +2586,921 @@ describe('Subject Builder shared full-page shell', () => {
     expect(
       await within(inspector).findByTestId('builder-prompt-meta'),
     ).toHaveTextContent('openai')
+  })
+
+  it('renders the Action chain timeline with ordered nested events, structured details, truncation/redaction, and debug-off history', async () => {
+    const detail = actionChainDetail()
+    const skeleton = actionChainDetail({
+      runId: 'brun-create-skeleton',
+      skeleton: true,
+    })
+    const server = createBuilderServer({
+      draft: makeDraftState(),
+      debugMode: true,
+      debugRuns: [skeleton.run, detail.run],
+      debugDetails: {
+        [skeleton.run.run_id]: skeleton,
+        [detail.run.run_id]: detail,
+      },
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/new/draft-1'
+    const { unmount } = render(<App />)
+
+    await screen.findByText('Great starting point.')
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
+    )
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    const runSelect = await within(inspector).findByLabelText('Select builder run')
+    await waitFor(() => expect(runSelect).toHaveValue('brun-create-chain'))
+    await user.click(within(inspector).getByRole('tab', { name: 'Action chain' }))
+
+    const panel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(panel).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'completed',
+    )
+    expect(panel).toHaveTextContent('#1')
+    const events = within(panel).getAllByTestId('builder-action-event')
+    expect(events).toHaveLength(8)
+    expect(events.map((item) => item.getAttribute('data-seq'))).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+    ])
+    expect(events.map((item) => item.getAttribute('data-kind'))).toEqual([
+      'user_message',
+      'graph_node',
+      'tool',
+      'tool',
+      'llm_attempt',
+      'validation',
+      'proposal_saved',
+      'run_end',
+    ])
+    for (const item of events) {
+      expect(item.tagName).toBe('DETAILS')
+      expect(item).not.toHaveAttribute('open')
+    }
+
+    const node = events[1]
+    const nodeItem = node.closest('li')
+    const firstChild = events[2]
+    expect(nodeItem).not.toBeNull()
+    expect(nodeItem?.contains(firstChild)).toBe(true)
+    expect(node).toHaveAttribute('data-depth', '0')
+    expect(firstChild).toHaveAttribute('data-depth', '1')
+    expect(firstChild).toHaveAttribute('data-parent-id', node.getAttribute('data-id'))
+
+    const expand = async (element: HTMLElement) => {
+      await user.click(within(element).getByTestId('builder-action-event-summary'))
+      await waitFor(() => expect(element).toHaveAttribute('open'))
+    }
+
+    await expand(events[0])
+    expect(
+      within(events[0]).getByTestId('builder-action-event-input'),
+    ).toHaveTextContent('ACTION_LEARNER_MARKER')
+    const userAction = within(events[0]).getByTestId('builder-action-event-action')
+    expect(userAction).toHaveTextContent('send')
+    expect(userAction).toHaveTextContent('/docs/notes.md')
+    await user.click(within(events[0]).getByTestId('builder-action-event-summary'))
+    await waitFor(() => expect(events[0]).not.toHaveAttribute('open'))
+
+    await expand(node)
+    expect(
+      within(node).getByTestId('builder-action-event-input'),
+    ).toHaveTextContent('ACTION_LEARNER_MARKER')
+    expect(
+      within(node).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('NODE_OUTPUT_MARKER')
+
+    const research = events[2]
+    await expand(research)
+    const researchOutput = within(research).getByTestId('builder-action-event-output')
+    expect(within(research).getByTestId('builder-action-event-input')).toHaveTextContent(
+      'ACTION_LEARNER_MARKER',
+    )
+    expect(researchOutput).toHaveTextContent('ACTION_SEARCH_QUERY_MARKER')
+    expect(researchOutput).toHaveTextContent('ACTION_SEARCH_ERROR_MARKER')
+    expect(researchOutput).toHaveTextContent('ACTION_READ_EXCERPT_MARKER')
+    expect(researchOutput).toHaveTextContent('[REDACTED]')
+    expect(
+      within(research).getByTestId('builder-action-event-action'),
+    ).toHaveTextContent('research_sources')
+    expect(
+      within(research).getByTestId('builder-action-event-redacted'),
+    ).toHaveTextContent(/redacted/i)
+    expect(research).not.toHaveTextContent('sk-test')
+
+    const searchError = events[3]
+    await expand(searchError)
+    expect(searchError).toHaveTextContent('search')
+    expect(
+      within(searchError).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('ACTION_TOOL_ERROR_MARKER')
+
+    const llm = events[4]
+    await expand(llm)
+    const llmInput = within(llm).getByTestId('builder-action-event-input')
+    expect(llmInput).toHaveTextContent('ACTION_SYSTEM_MARKER')
+    expect(llmInput).toHaveTextContent('ACTION_PROMPT_LEARNER_MARKER')
+    const llmOutput = within(llm).getByTestId('builder-action-event-output')
+    expect(llmOutput).toHaveTextContent('ACTION_RAW_REPLY_MARKER')
+    expect(llmOutput).toHaveTextContent('ACTION_REASONING_MARKER')
+    expect(llmOutput).toHaveTextContent('ACTION_REPLY_MARKER')
+    expect(llmOutput).toHaveTextContent('ACTION_LLM_VALIDATION_MARKER')
+    expect(llmOutput).toHaveTextContent('ACTION_PROPOSAL_SUMMARY_MARKER')
+    expect(llmOutput).toHaveTextContent('input_tokens')
+    expect(llmOutput).toHaveTextContent('retry_validation_feedback')
+    expect(
+      within(llm).getByTestId('builder-action-event-truncated'),
+    ).toHaveTextContent(/output/i)
+
+    const validation = events[5]
+    await expand(validation)
+    expect(
+      within(validation).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('ACTION_VALIDATION_ERROR_MARKER')
+
+    const saved = events[6]
+    await expand(saved)
+    expect(
+      within(saved).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('ACTION_SAVED_PROPOSAL_MARKER')
+
+    const end = events[7]
+    await expand(end)
+    expect(
+      within(end).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('completed')
+
+    // Older Debug-off run keeps skeleton metadata and an explicit not-captured state.
+    await user.selectOptions(runSelect, 'brun-create-skeleton')
+    await waitFor(() =>
+      expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3),
+    )
+    const skeletonPanel = await within(inspector).findByTestId('builder-action-chain')
+    const skeletonEvents = within(skeletonPanel).getAllByTestId('builder-action-event')
+    expect(within(skeletonPanel).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'completed',
+    )
+    await expand(skeletonEvents[0])
+    expect(
+      within(skeletonEvents[0]).getByTestId('builder-action-event-not-captured'),
+    ).toHaveTextContent('payload not captured — Debug Mode was off')
+    expect(
+      within(skeletonEvents[0]).queryByTestId('builder-action-event-input'),
+    ).not.toBeInTheDocument()
+    await expand(skeletonEvents[1])
+    expect(skeletonEvents[1]).toHaveTextContent('SKELETON_CODE_MARKER')
+
+    // Refreshing keeps the manually selected older run and reloads its detail.
+    await user.click(within(inspector).getByRole('button', { name: 'Refresh inspector data' }))
+    await waitFor(() => expect(runSelect).toHaveValue('brun-create-skeleton'))
+    await waitFor(() =>
+      expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3),
+    )
+    expect(within(inspector).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'completed',
+    )
+    expect(
+      server.requests.some(
+        (request) =>
+          request.method === 'GET' &&
+          request.path === '/api/subject-drafts/draft-1/debug/runs/brun-create-skeleton',
+      ),
+    ).toBe(true)
+
+    // Reloading the app restores the persisted run history and newest-run default.
+    unmount()
+    render(<App />)
+    await screen.findByText('Great starting point.')
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
+    )
+    const reloadedInspector = await screen.findByTestId('builder-debug-inspector')
+    const reloadedSelect = await within(reloadedInspector).findByLabelText(
+      'Select builder run',
+    )
+    await waitFor(() => expect(reloadedSelect).toHaveValue('brun-create-chain'))
+    await user.click(within(reloadedInspector).getByRole('tab', { name: 'Action chain' }))
+    await waitFor(() =>
+      expect(within(reloadedInspector).getAllByTestId('builder-action-event')).toHaveLength(8),
+    )
+    expect(
+      within(reloadedInspector).getByTestId('builder-action-run-status'),
+    ).toHaveTextContent('completed')
+  })
+
+  it('shares the Action chain timeline in Edit Subject and closes failed and aborted runs with partial trace', async () => {
+    const completed = actionChainDetail({ mode: 'edit' })
+    const failed = actionChainDetail({
+      mode: 'edit',
+      runId: 'brun-edit-failed',
+      status: 'failed',
+    })
+    const aborted = actionChainDetail({
+      mode: 'edit',
+      runId: 'brun-edit-aborted',
+      status: 'aborted',
+    })
+    const server = createBuilderServer({
+      edit: makeEditState(),
+      debugMode: true,
+      debugRuns: [completed.run, failed.run, aborted.run],
+      debugDetails: {
+        [completed.run.run_id]: completed,
+        [failed.run.run_id]: failed,
+        [aborted.run.run_id]: aborted,
+      },
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    render(<App />)
+
+    await screen.findByRole('heading', { name: /edit ai builder/i })
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
+    )
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    const runSelect = await within(inspector).findByLabelText('Select builder run')
+    await waitFor(() => expect(runSelect).toHaveValue('brun-edit-aborted'))
+    await user.click(within(inspector).getByRole('tab', { name: 'Action chain' }))
+
+    const panel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(panel).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'aborted',
+    )
+    expect(within(panel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      'Closed by run_end as aborted',
+    )
+    expect(within(panel).getByTestId('builder-action-run-flags')).toHaveTextContent(
+      'aborted',
+    )
+    const abortedEvents = within(panel).getAllByTestId('builder-action-event')
+    expect(abortedEvents).toHaveLength(8)
+    expect(abortedEvents[0]).toHaveAttribute('data-kind', 'user_message')
+    const abortedEnd = abortedEvents.at(-1)!
+    expect(abortedEnd).toHaveAttribute('data-kind', 'run_end')
+    expect(abortedEnd).toHaveAttribute('data-status', 'aborted')
+    await user.click(within(abortedEnd).getByTestId('builder-action-event-summary'))
+    expect(within(abortedEnd).getByTestId('builder-action-event-output')).toHaveTextContent(
+      'aborted',
+    )
+
+    await user.selectOptions(runSelect, 'brun-edit-failed')
+    await waitFor(() =>
+      expect(
+        within(inspector).getByTestId('builder-action-run-status'),
+      ).toHaveTextContent('failed'),
+    )
+    const failedPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(failedPanel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      'Closed by run_end as failed',
+    )
+    expect(within(failedPanel).getByTestId('builder-action-run-error')).toHaveTextContent(
+      'ACTION_RUN_ERROR_MARKER',
+    )
+    const failedEvents = within(failedPanel).getAllByTestId('builder-action-event')
+    expect(failedEvents).toHaveLength(9)
+    expect(failedEvents[0]).toHaveTextContent('send')
+    const failedError = failedEvents.find(
+      (item) => item.getAttribute('data-kind') === 'error',
+    )!
+    expect(failedError).toBeInTheDocument()
+    await user.click(within(failedError).getByTestId('builder-action-event-summary'))
+    expect(within(failedError).getByTestId('builder-action-event-error')).toHaveTextContent(
+      'ACTION_RUN_ERROR_MARKER',
+    )
+    const failedEnd = failedEvents.at(-1)!
+    expect(failedEnd).toHaveAttribute('data-status', 'error')
+    await user.click(within(failedEnd).getByTestId('builder-action-event-summary'))
+    expect(within(failedEnd).getByTestId('builder-action-event-output')).toHaveTextContent(
+      'failed',
+    )
+
+    await user.selectOptions(runSelect, 'brun-edit-chain')
+    await waitFor(() =>
+      expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(8),
+    )
+    const completedPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(completedPanel).toHaveTextContent('edit · edit-1')
+    expect(
+      server.requests.some(
+        (request) =>
+          request.method === 'GET' &&
+          request.path === '/api/subject-edits/edit-1/debug/runs/brun-edit-chain',
+      ),
+    ).toBe(true)
+    expect(
+      server.requests.some((request) =>
+        request.path.includes('/api/subject-drafts/edit-1/debug'),
+      ),
+    ).toBe(false)
+  })
+
+  it('appends live debug frames with upsert and run closing semantics while preserving a manually selected older run', async () => {
+    const old = actionChainDetail({ runId: 'brun-create-old', skeleton: true })
+    const server = createBuilderServer({
+      draft: makeDraftState(),
+      debugMode: true,
+      debugRuns: [old.run],
+      debugDetails: { [old.run.run_id]: old },
+    })
+    const baseFetch = server.fetch
+    const controlledStreams: ReturnType<typeof createControlledSseResponse>[] = []
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts/draft-1/messages' && method === 'POST') {
+        const stream = createControlledSseResponse(init?.signal ?? undefined)
+        controlledStreams.push(stream)
+        return stream.response
+      }
+      return baseFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    await screen.findByText('Great starting point.')
+    const composer = await screen.findByLabelText('Message Subject Builder')
+    const sendButton = await screen.findByRole('button', { name: 'Send message' })
+    await user.type(composer, 'First live turn')
+    await user.click(sendButton)
+    await waitFor(() => expect(controlledStreams).toHaveLength(1))
+    const firstStream = controlledStreams[0]
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
+    )
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    const runSelect = await within(inspector).findByLabelText('Select builder run')
+    await waitFor(() => expect(runSelect).toHaveValue('brun-create-old'))
+    await user.click(within(inspector).getByRole('tab', { name: 'Action chain' }))
+    await waitFor(() =>
+      expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3),
+    )
+
+    const live1Prefix = 'brun-live-1'
+    const live1User = debugEvent({
+      id: 'live1-user',
+      run_id: live1Prefix,
+      seq: 1,
+      kind: 'user_message',
+      name: 'send',
+      ts: '2026-01-01T00:00:10Z',
+      input: {
+        message: 'LIVE_ONE_MESSAGE',
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      action: {
+        action: 'send',
+        use_web_search: true,
+        local_paths: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      metadata: {
+        action: 'send',
+        mode: 'create',
+        record_id: 'draft-1',
+        subject_id: null,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+    })
+    const live1NodeRunning = debugEvent({
+      id: 'live1-node',
+      run_id: live1Prefix,
+      seq: 2,
+      kind: 'graph_node',
+      name: 'builder_turn',
+      status: 'running',
+      duration_ms: null,
+      ts: '2026-01-01T00:00:11Z',
+      input: { draft_id: 'draft-1', message: 'LIVE_ONE_MESSAGE' },
+      output: null,
+      metadata: { node: 'builder_turn', stream_run_id: 'live-stream-1' },
+    })
+    const live1ToolRunning = debugEvent({
+      id: 'live1-tool',
+      run_id: live1Prefix,
+      seq: 3,
+      kind: 'tool',
+      name: 'research',
+      parent_id: 'live1-node',
+      status: 'running',
+      duration_ms: null,
+      ts: '2026-01-01T00:00:12Z',
+      input: { query_hint: 'LIVE_ONE_MESSAGE' },
+      action: { operation: 'research', tool: 'research_sources' },
+      output: null,
+      metadata: { operation: 'research', tool_name: 'research_sources' },
+    })
+
+    await act(async () => {
+      firstStream.push(sseEvent('debug', live1User))
+      firstStream.push(sseEvent('debug', live1NodeRunning))
+      firstStream.push(sseEvent('debug', live1ToolRunning))
+    })
+    await waitFor(() => expect(runSelect).toHaveValue('brun-live-1'))
+    const runningPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(runningPanel).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'running',
+    )
+    expect(within(runningPanel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      /Run in progress/,
+    )
+    const runningEvents = within(runningPanel).getAllByTestId('builder-action-event')
+    expect(runningEvents).toHaveLength(3)
+    expect(runningEvents[1]).toHaveAttribute('data-status', 'running')
+    expect(runningEvents[2]).toHaveAttribute('data-status', 'running')
+    expect(runningEvents[2]).toHaveAttribute('data-depth', '1')
+
+    const live1ToolDone = {
+      ...live1ToolRunning,
+      status: 'ok',
+      duration_ms: 120,
+      output: {
+        read_sources: [{ title: 'LIVE_TOOL_SOURCE_MARKER', excerpt: 'LIVE_TOOL_EXCERPT' }],
+      },
+    }
+    const live1NodeDone = {
+      ...live1NodeRunning,
+      status: 'ok',
+      duration_ms: 500,
+      output: { result: { assistant_message: 'LIVE_NODE_OUTPUT_MARKER' } },
+    }
+    const live1Saved = debugEvent({
+      id: 'live1-saved',
+      run_id: live1Prefix,
+      seq: 4,
+      kind: 'proposal_saved',
+      name: 'Proposal saved',
+      parent_id: 'live1-node',
+      ts: '2026-01-01T00:00:13Z',
+      output: { saved: true, proposal_id: 'prop-live-1', summary: 'LIVE_SAVED_MARKER' },
+      metadata: { saved: true, outcome: 'saved' },
+    })
+    const live1End = debugEvent({
+      id: 'live1-end',
+      run_id: live1Prefix,
+      seq: 5,
+      kind: 'run_end',
+      name: 'Run ended',
+      ts: '2026-01-01T00:00:14Z',
+      duration_ms: 600,
+      input: { run_id: live1Prefix, record_id: 'draft-1', mode: 'create', subject_id: null },
+      action: { status: 'completed', aborted: false, interrupted: false },
+      output: { status: 'completed', duration_ms: 600, event_count: 5 },
+      metadata: { status: 'completed', aborted: false, interrupted: false },
+    })
+
+    await act(async () => {
+      firstStream.push(sseEvent('debug', live1ToolDone))
+      firstStream.push(sseEvent('debug', live1NodeDone))
+      firstStream.push(sseEvent('debug', live1Saved))
+      firstStream.push(sseEvent('debug', live1End))
+      firstStream.push(
+        sseEvent('token', { text: 'Live reply.', thread_id: 'draft-1' }),
+      )
+      firstStream.push(
+        sseEvent('final', {
+          ...server.draft,
+          assistant_message: 'Live reply.',
+          proposal: null,
+        }),
+      )
+      firstStream.push(
+        sseEvent('done', {
+          thread_id: 'draft-1',
+          draft_id: 'draft-1',
+          interrupted: false,
+          aborted: false,
+          created_subject_id: null,
+        }),
+      )
+      firstStream.close()
+    })
+    await waitFor(() =>
+      expect(
+        within(inspector).getByTestId('builder-action-run-status'),
+      ).toHaveTextContent('completed'),
+    )
+    const finishedPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(finishedPanel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      'Closed by run_end as completed',
+    )
+    const finishedEvents = within(finishedPanel).getAllByTestId('builder-action-event')
+    expect(finishedEvents).toHaveLength(5)
+    expect(finishedEvents.map((item) => item.getAttribute('data-seq'))).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+    ])
+    expect(
+      finishedEvents.filter((item) => item.getAttribute('data-id') === 'live1-tool'),
+    ).toHaveLength(1)
+    expect(
+      finishedEvents.filter((item) => item.getAttribute('data-id') === 'live1-node'),
+    ).toHaveLength(1)
+    expect(finishedEvents[2]).toHaveAttribute('data-status', 'ok')
+    await user.click(within(finishedEvents[2]).getByTestId('builder-action-event-summary'))
+    expect(
+      within(finishedEvents[2]).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('LIVE_TOOL_SOURCE_MARKER')
+    expect(finishedEvents[1]).toHaveAttribute('data-status', 'ok')
+
+    // Selecting an older run manually; a later live run must not steal it.
+    await user.selectOptions(runSelect, 'brun-create-old')
+    await waitFor(() =>
+      expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3),
+    )
+    await user.clear(composer)
+    await user.type(composer, 'Second live turn')
+    await user.click(sendButton)
+    await waitFor(() => expect(controlledStreams).toHaveLength(2))
+    const secondStream = controlledStreams[1]
+    const live2Prefix = 'brun-live-2'
+    const live2User = debugEvent({
+      id: 'live2-user',
+      run_id: live2Prefix,
+      seq: 1,
+      kind: 'user_message',
+      name: 'send',
+      ts: '2026-01-01T00:01:00Z',
+      input: { message: 'LIVE_TWO_MESSAGE', provider_id: 'openai', model_id: 'gpt-4o-mini' },
+      action: { action: 'send', use_web_search: true, local_paths: [] },
+      metadata: {
+        action: 'send',
+        mode: 'create',
+        record_id: 'draft-1',
+        subject_id: null,
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+    })
+    const live2NodeRunning = debugEvent({
+      id: 'live2-node',
+      run_id: live2Prefix,
+      seq: 2,
+      kind: 'graph_node',
+      name: 'builder_turn',
+      status: 'running',
+      duration_ms: null,
+      ts: '2026-01-01T00:01:01Z',
+      input: { draft_id: 'draft-1', message: 'LIVE_TWO_MESSAGE' },
+      output: null,
+      metadata: { node: 'builder_turn', stream_run_id: 'live-stream-2' },
+    })
+    await act(async () => {
+      secondStream.push(sseEvent('debug', live2User))
+      secondStream.push(sseEvent('debug', live2NodeRunning))
+    })
+    await waitFor(() =>
+      expect(
+        within(runSelect).getByRole('option', { name: /brun-live-2/ }),
+      ).toBeInTheDocument(),
+    )
+    expect(runSelect).toHaveValue('brun-create-old')
+    expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3)
+
+    const live2NodeFailed = {
+      ...live2NodeRunning,
+      status: 'error',
+      duration_ms: 80,
+      output: { error: 'LIVE_GRAPH_FAILURE_MARKER' },
+    }
+    const live2Error = debugEvent({
+      id: 'live2-error',
+      run_id: live2Prefix,
+      seq: 3,
+      kind: 'error',
+      name: 'STREAM_ERROR',
+      status: 'error',
+      ts: '2026-01-01T00:01:02Z',
+      duration_ms: 10,
+      action: {
+        code: 'STREAM_ERROR',
+        message: 'LIVE_RUN_ERROR_MARKER',
+        detail: 'LIVE_RUN_ERROR_DETAIL_MARKER',
+      },
+      output: {
+        code: 'STREAM_ERROR',
+        message: 'LIVE_RUN_ERROR_MARKER',
+        detail: 'LIVE_RUN_ERROR_DETAIL_MARKER',
+      },
+      metadata: {
+        error_code: 'STREAM_ERROR',
+        error_message: 'LIVE_RUN_ERROR_MARKER',
+      },
+    })
+    const live2End = debugEvent({
+      id: 'live2-end',
+      run_id: live2Prefix,
+      seq: 4,
+      kind: 'run_end',
+      name: 'Run ended',
+      status: 'error',
+      ts: '2026-01-01T00:01:03Z',
+      duration_ms: 140,
+      input: { run_id: live2Prefix, record_id: 'draft-1', mode: 'create', subject_id: null },
+      action: { status: 'failed', aborted: false, interrupted: false },
+      output: {
+        status: 'failed',
+        duration_ms: 140,
+        event_count: 4,
+        error_code: 'STREAM_ERROR',
+        error_message: 'LIVE_RUN_ERROR_MARKER',
+      },
+      metadata: {
+        status: 'failed',
+        aborted: false,
+        interrupted: false,
+        error_code: 'STREAM_ERROR',
+        error_message: 'LIVE_RUN_ERROR_MARKER',
+      },
+    })
+    await act(async () => {
+      secondStream.push(sseEvent('debug', live2NodeFailed))
+      secondStream.push(sseEvent('debug', live2Error))
+      secondStream.push(sseEvent('debug', live2End))
+      secondStream.push(sseEvent('token', { text: 'Second reply.', thread_id: 'draft-1' }))
+      secondStream.push(
+        sseEvent('final', {
+          ...server.draft,
+          assistant_message: 'Second reply.',
+          proposal: null,
+        }),
+      )
+      secondStream.push(
+        sseEvent('done', {
+          thread_id: 'draft-1',
+          draft_id: 'draft-1',
+          interrupted: false,
+          aborted: false,
+          created_subject_id: null,
+        }),
+      )
+      secondStream.close()
+    })
+    await waitFor(() =>
+      expect(
+        within(runSelect).getByRole('option', { name: /brun-live-2/ }),
+      ).toHaveTextContent(/failed/),
+    )
+    expect(runSelect).toHaveValue('brun-create-old')
+    expect(within(inspector).getAllByTestId('builder-action-event')).toHaveLength(3)
+
+    await user.selectOptions(runSelect, 'brun-live-2')
+    await waitFor(() =>
+      expect(
+        within(inspector).getByTestId('builder-action-run-status'),
+      ).toHaveTextContent('failed'),
+    )
+    const failedPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(failedPanel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      'Closed by run_end as failed',
+    )
+    expect(within(failedPanel).getByTestId('builder-action-run-error')).toHaveTextContent(
+      'LIVE_RUN_ERROR_MARKER',
+    )
+    const liveFailedEvents = within(failedPanel).getAllByTestId('builder-action-event')
+    expect(liveFailedEvents).toHaveLength(4)
+    expect(liveFailedEvents.map((item) => item.getAttribute('data-kind'))).toEqual([
+      'user_message',
+      'graph_node',
+      'error',
+      'run_end',
+    ])
+    await user.click(within(liveFailedEvents[2]).getByTestId('builder-action-event-summary'))
+    expect(
+      within(liveFailedEvents[2]).getByTestId('builder-action-event-error'),
+    ).toHaveTextContent('LIVE_RUN_ERROR_MARKER')
+  })
+
+  it('appends live Action chain events on the Edit Subject route from shared debug frames', async () => {
+    const server = createBuilderServer({
+      edit: makeEditState(),
+      debugMode: true,
+      debugRuns: [],
+      debugDetails: {},
+    })
+    const baseFetch = server.fetch
+    const controlledStreams: ReturnType<typeof createControlledSseResponse>[] = []
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-edits/edit-1/messages' && method === 'POST') {
+        const stream = createControlledSseResponse(init?.signal ?? undefined)
+        controlledStreams.push(stream)
+        return stream.response
+      }
+      return baseFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    render(<App />)
+
+    await screen.findByRole('heading', { name: /edit ai builder/i })
+    const composer = await screen.findByLabelText('Message Subject Builder')
+    const sendButton = await screen.findByRole('button', { name: 'Send message' })
+    await user.type(composer, 'Live edit trace')
+    await user.click(sendButton)
+    await waitFor(() => expect(controlledStreams).toHaveLength(1))
+    const stream = controlledStreams[0]
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
+    )
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    await user.click(within(inspector).getByRole('tab', { name: 'Action chain' }))
+    await within(inspector).findByTestId('builder-debug-empty')
+
+    const prefix = 'brun-edit-live'
+    const editUserTrace = debugEvent({
+      id: 'edit-live-user',
+      run_id: prefix,
+      seq: 1,
+      kind: 'user_message',
+      name: 'send',
+      ts: '2026-01-01T00:02:00Z',
+      input: {
+        message: 'EDIT_LIVE_MESSAGE',
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      action: {
+        action: 'send',
+        use_web_search: true,
+        local_paths: ['/docs/edit-notes.md'],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+      metadata: {
+        action: 'send',
+        mode: 'edit',
+        record_id: 'edit-1',
+        subject_id: 'algo',
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+      },
+    })
+    const nodeRunning = debugEvent({
+      id: 'edit-live-node',
+      run_id: prefix,
+      seq: 2,
+      kind: 'graph_node',
+      name: 'builder_turn',
+      status: 'running',
+      duration_ms: null,
+      ts: '2026-01-01T00:02:01Z',
+      input: { draft_id: 'edit-1', message: 'EDIT_LIVE_MESSAGE' },
+      output: null,
+      metadata: { node: 'builder_turn', stream_run_id: 'edit-stream-1' },
+    })
+    await act(async () => {
+      stream.push(sseEvent('debug', editUserTrace))
+      stream.push(sseEvent('debug', nodeRunning))
+    })
+    const runSelect = await within(inspector).findByLabelText('Select builder run')
+    await waitFor(() => expect(runSelect).toHaveValue('brun-edit-live'))
+    const runningPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(runningPanel).getByTestId('builder-action-run-status')).toHaveTextContent(
+      'running',
+    )
+    expect(runningPanel).toHaveTextContent('edit · edit-1 · run brun-edit-live')
+    expect(within(runningPanel).getAllByTestId('builder-action-event')).toHaveLength(2)
+
+    const nodeDone = {
+      ...nodeRunning,
+      status: 'ok',
+      duration_ms: 240,
+      output: { result: { assistant_message: 'EDIT_LIVE_NODE_MARKER' } },
+    }
+    const validation = debugEvent({
+      id: 'edit-live-validation',
+      run_id: prefix,
+      seq: 3,
+      kind: 'validation',
+      name: 'Proposal validation',
+      parent_id: 'edit-live-node',
+      ts: '2026-01-01T00:02:02Z',
+      input: { attempt: 1, proposal_section: 'goal', has_proposal: true },
+      action: {
+        check: 'validate_proposal_against_draft',
+        decision: 'accepted',
+        retry_decision: 'accept',
+      },
+      output: {
+        attempt: 1,
+        valid: true,
+        errors: [],
+        summary: 'EDIT_LIVE_VALIDATION_MARKER',
+      },
+      metadata: { check: 'proposal_validation', outcome: 'accepted' },
+    })
+    const runEnd = debugEvent({
+      id: 'edit-live-end',
+      run_id: prefix,
+      seq: 4,
+      kind: 'run_end',
+      name: 'Run ended',
+      ts: '2026-01-01T00:02:03Z',
+      duration_ms: 500,
+      input: {
+        run_id: prefix,
+        record_id: 'edit-1',
+        mode: 'edit',
+        subject_id: 'algo',
+      },
+      action: { status: 'completed', aborted: false, interrupted: false },
+      output: { status: 'completed', duration_ms: 500, event_count: 4 },
+      metadata: { status: 'completed', aborted: false, interrupted: false },
+    })
+    await act(async () => {
+      stream.push(sseEvent('debug', nodeDone))
+      stream.push(sseEvent('debug', validation))
+      stream.push(sseEvent('debug', runEnd))
+      stream.push(sseEvent('token', { text: 'Edit reply.', thread_id: 'edit-1' }))
+      stream.push(
+        sseEvent('final', {
+          ...server.edit,
+          assistant_message: 'Edit reply.',
+          proposal: null,
+        }),
+      )
+      stream.push(
+        sseEvent('done', {
+          thread_id: 'edit-1',
+          draft_id: 'edit-1',
+          interrupted: false,
+          aborted: false,
+          created_subject_id: null,
+        }),
+      )
+      stream.close()
+    })
+    await waitFor(() =>
+      expect(
+        within(inspector).getByTestId('builder-action-run-status'),
+      ).toHaveTextContent('completed'),
+    )
+    const finishedPanel = await within(inspector).findByTestId('builder-action-chain')
+    expect(within(finishedPanel).getByTestId('builder-action-run-closing')).toHaveTextContent(
+      'Closed by run_end as completed',
+    )
+    const finishedEvents = within(finishedPanel).getAllByTestId('builder-action-event')
+    expect(finishedEvents).toHaveLength(4)
+    expect(finishedEvents.map((item) => item.getAttribute('data-kind'))).toEqual([
+      'user_message',
+      'graph_node',
+      'validation',
+      'run_end',
+    ])
+    expect(finishedEvents[1]).toHaveAttribute('data-status', 'ok')
+    expect(finishedEvents[2]).toHaveAttribute('data-depth', '1')
+    await user.click(within(finishedEvents[2]).getByTestId('builder-action-event-summary'))
+    expect(
+      within(finishedEvents[2]).getByTestId('builder-action-event-output'),
+    ).toHaveTextContent('EDIT_LIVE_VALIDATION_MARKER')
+    expect(
+      server.requests.some(
+        (request) =>
+          request.method === 'GET' &&
+          request.path === '/api/subject-edits/edit-1/debug',
+      ),
+    ).toBe(true)
+    expect(
+      server.requests.some(
+        (request) =>
+          request.method === 'GET' &&
+          request.path === '/api/subject-edits/edit-1/debug/runs/brun-edit-live',
+      ),
+    ).toBe(true)
+    expect(
+      server.requests.some((request) =>
+        request.path.includes('/api/subject-drafts/edit-1/debug'),
+      ),
+    ).toBe(false)
   })
 
 })

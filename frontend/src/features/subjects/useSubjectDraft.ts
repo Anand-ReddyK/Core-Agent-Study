@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, getErrorMessage } from '../../api/client'
 import type {
+  BuilderDebugEvent,
   SubjectDraftDocument,
   SubjectDraftFinalEventData,
   SubjectDraftProposal,
@@ -19,6 +20,7 @@ import {
   streamSubjectEditMessage,
 } from '../../api/sse'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
+import { mergeBuilderDebugEvents } from './builderActionChain'
 
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
 export const SUBJECT_EDIT_STORAGE_KEY = 'workbench.subject-edit-id'
@@ -327,6 +329,7 @@ export interface UseSubjectDraftResult {
   streamingText: string
   thinking: string
   toolCalls: ToolCallSummary[]
+  liveDebugEvents: BuilderDebugEvent[]
   pendingUserMessage: string | null
   clearError: () => void
   clearStatusNote: () => void
@@ -389,6 +392,7 @@ export function useSubjectDraft({
   const [streamingText, setStreamingText] = useState('')
   const [thinking, setThinking] = useState('')
   const [toolCalls, setToolCalls] = useState<ToolCallSummary[]>([])
+  const [liveDebugEvents, setLiveDebugEvents] = useState<BuilderDebugEvent[]>([])
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null)
 
   const draftRef = useRef<SubjectDraftState | null>(null)
@@ -497,6 +501,7 @@ export function useSubjectDraft({
       setStreamingText('')
       setThinking('')
       setToolCalls([])
+      setLiveDebugEvents([])
       setPendingUserMessage(null)
     }
   }, [setBusy, storageKey])
@@ -911,6 +916,19 @@ export function useSubjectDraft({
         if (next) {
           context.finalState.value = next
           syncFromServer(next, { preserveLocal: true })
+        }
+        return
+      }
+      if (event.type === 'debug') {
+        const incoming = event.data
+        if (
+          incoming &&
+          typeof incoming === 'object' &&
+          typeof incoming.id === 'string' &&
+          typeof incoming.run_id === 'string' &&
+          typeof incoming.seq === 'number'
+        ) {
+          setLiveDebugEvents((prev) => mergeBuilderDebugEvents(prev, [incoming]))
         }
         return
       }
@@ -1443,6 +1461,7 @@ export function useSubjectDraft({
     streamingText,
     thinking,
     toolCalls,
+    liveDebugEvents,
     pendingUserMessage,
     clearError,
     clearStatusNote,

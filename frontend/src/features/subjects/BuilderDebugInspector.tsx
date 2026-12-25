@@ -7,9 +7,10 @@ import {
   type ReactNode,
 } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { BarChart3, Bug, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { Activity, BarChart3, Bug, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { api, getErrorMessage } from '../../api/client'
 import type {
+  BuilderDebugEvent,
   BuilderDebugPrompt,
   BuilderDebugPromptMessage,
   BuilderDebugRunDetail,
@@ -37,6 +38,13 @@ import {
   type ApplyGateDiagnostic,
   type ValidationLogEntry,
 } from './builderDebugValidation'
+import { BuilderActionChainPanel } from './BuilderActionChainPanel'
+import {
+  mergeBuilderDebugEvents,
+  mergeBuilderDebugRuns,
+} from './builderActionChain'
+
+const NO_LIVE_DEBUG_EVENTS: BuilderDebugEvent[] = []
 
 export interface BuilderValidationContext {
   draft?: SubjectDraftState | null
@@ -73,6 +81,7 @@ export interface BuilderDebugInspectorProps {
   recordId?: string | null
   validation?: BuilderValidationContext
   extensions?: BuilderDebugInspectorExtension[]
+  liveDebugEvents?: BuilderDebugEvent[]
   refreshKey?: string | number
 }
 
@@ -523,6 +532,7 @@ export function BuilderDebugInspector({
   recordId,
   validation,
   extensions = [],
+  liveDebugEvents = NO_LIVE_DEBUG_EVENTS,
   refreshKey,
 }: BuilderDebugInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>('prompt')
@@ -538,11 +548,35 @@ export function BuilderDebugInspector({
   const [promptView, setPromptView] = useState<PromptView>('rendered')
   const [promptIndex, setPromptIndex] = useState(-1)
   const lastRefreshKeyRef = useRef<string | number | undefined>(undefined)
+  const manualSelectionRef = useRef(false)
+  const liveDebugEventsRef = useRef<BuilderDebugEvent[]>(liveDebugEvents)
+  liveDebugEventsRef.current = liveDebugEvents
+
+  const combinedRuns = useMemo(
+    () =>
+      mergeBuilderDebugRuns(runs, liveDebugEvents, {
+        mode,
+        recordId: recordId ?? null,
+      }),
+    [runs, liveDebugEvents, mode, recordId],
+  )
+  const selectedRun = combinedRuns.find((run) => run.run_id === selectedRunId) ?? null
+  const liveEventsForSelected = useMemo(
+    () => liveDebugEvents.filter((event) => event.run_id === selectedRunId),
+    [liveDebugEvents, selectedRunId],
+  )
+  const selectedDetail =
+    detail && detail.run.run_id === selectedRunId ? detail : null
+  const selectedTimelineEvents = useMemo(
+    () => mergeBuilderDebugEvents(selectedDetail?.events ?? [], liveEventsForSelected),
+    [selectedDetail, liveEventsForSelected],
+  )
 
   const reload = () => setReloadToken((value) => value + 1)
 
   useEffect(() => {
     if (!open || !recordId) {
+      manualSelectionRef.current = false
       setRuns([])
       setSelectedRunId(null)
       setListError(null)
@@ -563,26 +597,11 @@ export function BuilderDebugInspector({
       .then((payload) => {
         if (cancelled) return
         setRuns(payload.runs)
-        setSelectedRunId((current) => {
-          if (current && payload.runs.some((run) => run.run_id === current)) {
-            return current
-          }
-          if (
-            payload.latest_run_id &&
-            payload.runs.some((run) => run.run_id === payload.latest_run_id)
-          ) {
-            return payload.latest_run_id
-          }
-          return payload.runs.length > 0
-            ? payload.runs[payload.runs.length - 1].run_id
-            : null
-        })
       })
       .catch((err) => {
         if (cancelled || controller.signal.aborted) return
         setListError(getErrorMessage(err))
         setRuns([])
-        setSelectedRunId(null)
         setDetail(null)
       })
       .finally(() => {
@@ -596,6 +615,22 @@ export function BuilderDebugInspector({
       controller.abort()
     }
   }, [open, mode, recordId, reloadToken])
+
+  useEffect(() => {
+    const newestRunId =
+      combinedRuns.length > 0 ? combinedRuns[combinedRuns.length - 1].run_id : null
+    setSelectedRunId((current) => {
+      if (!newestRunId) {
+        manualSelectionRef.current = false
+        return null
+      }
+      if (current && combinedRuns.some((run) => run.run_id === current)) {
+        return manualSelectionRef.current ? current : newestRunId
+      }
+      manualSelectionRef.current = false
+      return newestRunId
+    })
+  }, [combinedRuns])
 
   useEffect(() => {
     if (refreshKey === undefined) return
@@ -637,6 +672,13 @@ export function BuilderDebugInspector({
       .catch((err) => {
         if (cancelled || controller.signal.aborted) return
         setDetail(null)
+        if (
+          liveDebugEventsRef.current.some(
+            (event) => event.run_id === selectedRunId,
+          )
+        ) {
+          return
+        }
         setDetailError(getErrorMessage(err))
       })
       .finally(() => {
@@ -652,7 +694,6 @@ export function BuilderDebugInspector({
     if (!open) setActiveTab('prompt')
   }, [open])
 
-  const selectedRun = runs.find((run) => run.run_id === selectedRunId) ?? null
   const prompts = detail?.prompts ?? []
   const activePromptIndex =
     promptIndex >= 0 && promptIndex < prompts.length
@@ -707,6 +748,7 @@ export function BuilderDebugInspector({
     { id: 'prompt', label: 'Prompt', icon: Bug },
     { id: 'usage', label: 'Usage', icon: BarChart3 },
     { id: 'validation', label: 'Validation', icon: ShieldCheck },
+    { id: 'action_chain', label: 'Action chain', icon: Activity },
     ...extensions.map((extension) => ({
       id: extension.id,
       label: extension.label,
@@ -716,11 +758,19 @@ export function BuilderDebugInspector({
   const activeExtension = extensions.find((extension) => extension.id === activeTab)
   const showRunEmpty =
     !recordId ||
-    (listLoaded && !listLoading && !listError && runs.length === 0)
+    (listLoaded && !listLoading && !listError && combinedRuns.length === 0)
   const showRunLoading =
-    Boolean(recordId) && !showRunEmpty && !listError && (!listLoaded || (listLoading && runs.length === 0))
+    Boolean(recordId) &&
+    combinedRuns.length === 0 &&
+    !listError &&
+    (!listLoaded || listLoading)
   const showDetailLoading =
-    Boolean(selectedRunId) && !detail && !detailError && !showRunLoading && !showRunEmpty
+    Boolean(selectedRunId) &&
+    !selectedDetail &&
+    !detailError &&
+    !showRunLoading &&
+    !showRunEmpty &&
+    liveEventsForSelected.length === 0
 
   return (
     <Dialog.Root
@@ -776,14 +826,17 @@ export function BuilderDebugInspector({
                   aria-label="Select builder run"
                   data-testid="builder-run-select"
                   value={selectedRunId ?? ''}
-                  disabled={runs.length === 0}
-                  onChange={(event) => setSelectedRunId(event.target.value || null)}
+                  disabled={combinedRuns.length === 0}
+                  onChange={(event) => {
+                    manualSelectionRef.current = true
+                    setSelectedRunId(event.target.value || null)
+                  }}
                   className="min-w-0 flex-1 rounded-md border border-line-strong bg-surface px-2 py-1 font-mono text-[11px] text-ink focus:border-primary-focus focus:outline-none disabled:opacity-50"
                 >
-                  {runs.length === 0 ? (
+                  {combinedRuns.length === 0 ? (
                     <option value="">No runs recorded</option>
                   ) : (
-                    runs.map((run) => (
+                    combinedRuns.map((run) => (
                       <option key={run.run_id} value={run.run_id}>
                         {runLabel(run)}
                       </option>
@@ -1113,6 +1166,13 @@ export function BuilderDebugInspector({
                     )}
                   </section>
                 </div>
+              ) : activeTab === 'action_chain' ? (
+                <BuilderActionChainPanel
+                  mode={mode}
+                  recordId={recordId ?? null}
+                  run={selectedRun}
+                  events={selectedTimelineEvents}
+                />
               ) : detail ? (
                 <div className="rounded-xl border border-dashed border-line-strong bg-surface-subtle/70 p-5 text-xs text-ink-faint">
                   No inspector content available for this tab.

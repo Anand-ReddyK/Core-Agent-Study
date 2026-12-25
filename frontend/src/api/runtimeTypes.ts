@@ -515,6 +515,7 @@ export type SubjectDraftStreamEvent =
       }
     }
   | { type: 'final'; data: SubjectDraftFinalEventData }
+  | { type: 'debug'; data: BuilderDebugEvent }
   | {
       type: 'done'
       data: {
