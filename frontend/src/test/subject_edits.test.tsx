@@ -2095,6 +2095,9 @@ describe('Full-page Edit AI Builder', () => {
       ) {
         return json([activeEdit])
       }
+      if (parsed.pathname === '/api/subject-edits/edit-2' && method === 'GET') {
+        return json(activeEdit)
+      }
       return originalFetch(input, init)
     }
     vi.stubGlobal('fetch', server.fetch)

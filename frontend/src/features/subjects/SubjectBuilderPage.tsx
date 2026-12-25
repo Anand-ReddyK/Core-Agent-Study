@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { SubjectResponse } from '../../api/types'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { useBuilderWideViewport } from './BuilderDraftLayout'
+import { BuilderCancelDialog } from './BuilderCancelDialog'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
 import {
   BuilderHeaderActions,
   BuilderHeaderBackButton,
+  BuilderHeaderCancelButton,
   BuilderHeaderDebugButton,
   BuilderHeaderDraftDetails,
   BuilderHeaderDraftToggle,
@@ -49,6 +51,10 @@ export function SubjectBuilderPage({
   const [debugOpen, setDebugOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const [cancelOpen, setCancelOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const cancelTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     if (!debugMode) setDebugOpen(false)
@@ -57,6 +63,7 @@ export function SubjectBuilderPage({
   const edit = useSubjectDraft({
     enabled: true,
     draftId,
+    restoreCreatesFresh: true,
     onCreated: (subject) => {
       onCreated(subject as SubjectResponse)
     },
@@ -108,6 +115,35 @@ export function SubjectBuilderPage({
                 ? 'Keyed search grounding required before creation'
                 : null
   const createDisabled = Boolean(createReason) || edit.busy
+  const openCancelDialog = () => {
+    if (!draft || draft.status !== 'draft' || cancelling || leaving) return
+    setCancelError(null)
+    setCancelOpen(true)
+  }
+
+  const closeCancelDialog = () => {
+    if (cancelling) return
+    setCancelOpen(false)
+    setCancelError(null)
+  }
+
+  const handleConfirmCancel = async () => {
+    if (cancelling || !draft || draft.status !== 'draft') return
+    setCancelling(true)
+    setCancelError(null)
+    const result = await edit.cancelAndRestart()
+    setCancelling(false)
+    if (result.ok || result.discarded) {
+      setCancelOpen(false)
+      setCancelError(null)
+      return
+    }
+    setCancelError(
+      result.error ||
+        'This Subject Draft could not be cancelled. Your work is unchanged; review the error and try again.',
+    )
+  }
+
   const handleLeave = async () => {
     if (leaving) return
     setLeaving(true)
@@ -170,6 +206,14 @@ export function SubjectBuilderPage({
             badgeCount={pendingCount}
             compactChrome={compactChrome}
           />
+          {draft?.status === 'draft' && (
+            <BuilderHeaderCancelButton
+              buttonRef={cancelTriggerRef}
+              onClick={openCancelDialog}
+              disabled={cancelling || leaving}
+              compactChrome={compactChrome}
+            />
+          )}
           {createReason && (
             <BuilderHeaderReason
               id="subject-builder-create-reason"
@@ -320,6 +364,21 @@ export function SubjectBuilderPage({
         onCreated={(created) => {
           setImportOpen(false)
           onCreated(created)
+        }}
+      />
+      <BuilderCancelDialog
+        open={cancelOpen}
+        mode="create"
+        busy={cancelling}
+        error={cancelError}
+        triggerRef={cancelTriggerRef}
+        onOpenChange={(next) => {
+          if (!next) closeCancelDialog()
+        }}
+        onConfirm={handleConfirmCancel}
+        onDismissError={() => {
+          setCancelError(null)
+          edit.clearError()
         }}
       />
     </>

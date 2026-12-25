@@ -1937,3 +1937,114 @@ def test_edit_patch_rejects_source_id_linked_to_another_subject_without_mutation
             for err in patched.json()["validation_errors"]
         )
         assert client.get(f"/api/subject-edits/{edit_id}").json() == before
+
+
+def test_discard_edit_then_fresh_edit_starts_from_latest_live_subject_with_blank_chat(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response("subject", {"title": "Staged Title"}, summary="Rename.")
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        final = _send_edit_message(client, edit_id, "Rename this subject to Staged Title.")
+        staged = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{final['proposal']['id']}/accept"
+        ).json()
+        assert staged["draft"]["subject"]["title"] == "Staged Title"
+        assert staged["messages"]
+
+        # The live Subject changes elsewhere; discard preserves it and fresh edit seeds that state.
+        changed = client.patch("/api/subjects/algo", json={"title": "Live Renamed"})
+        assert changed.status_code == 200, changed.text
+        discarded = client.post(f"/api/subject-edits/{edit_id}/discard")
+        assert discarded.status_code == 200, discarded.text
+        assert discarded.json()["status"] == "discarded"
+        assert discarded.json()["pending_proposals"] == []
+        assert client.get("/api/subjects/algo").json()["title"] == "Live Renamed"
+        refused = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": staged["revision"]},
+        )
+        assert refused.status_code == 409, refused.text
+        assert client.get("/api/subjects/algo").json()["title"] == "Live Renamed"
+        assert client.post(f"/api/subject-edits/{edit_id}/discard").status_code == 200
+        assert any(
+            item["edit_id"] == edit_id
+            and item["status"] == "discarded"
+            for item in client.get(
+                "/api/subject-edits",
+                params={"subject_id": "algo", "status": "completed"},
+            ).json()
+        )
+
+        fresh = client.post("/api/subject-edits", json={"subject_id": "algo"})
+        assert fresh.status_code == 201, fresh.text
+        fresh_body = fresh.json()
+        assert fresh_body["edit_id"] != edit_id
+        assert fresh_body["status"] == "editing"
+        assert fresh_body["draft"]["subject"]["title"] == "Live Renamed"
+        assert fresh_body["messages"] == []
+        assert fresh_body["proposals"] == []
+        assert fresh_body["diff"]["has_changes"] is False
+        active = client.get(
+            "/api/subject-edits",
+            params={"subject_id": "algo", "status": "editing"},
+        ).json()
+        assert [item["edit_id"] for item in active] == [fresh_body["edit_id"]]
+
+
+def test_discard_edit_failure_rolls_back_and_preserves_editable_work_for_retry(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response("subject", {"title": "Staged Title"}, summary="Rename.")
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        final = _send_edit_message(client, edit_id, "Rename this subject to Staged Title.")
+        staged = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{final['proposal']['id']}/accept"
+        ).json()
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_edit_discard
+                    BEFORE UPDATE OF status ON subject_drafts
+                    WHEN NEW.status = 'discarded'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'edit discard exploded');
+                    END
+                    """
+                )
+        failed = client.post(f"/api/subject-edits/{edit_id}/discard")
+        assert failed.status_code == 500, failed.text
+        assert failed.json()["error"]["code"] == "EDIT_DISCARD_FAILED"
+        retained = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert retained["status"] == "editing"
+        assert retained["revision"] == staged["revision"]
+        assert retained["pending_proposals"] == []
+        assert len(retained["proposals"]) == 1
+        assert retained["proposals"][0]["status"] == "accepted"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute("DROP TRIGGER fail_edit_discard")
+        retried = client.post(f"/api/subject-edits/{edit_id}/discard")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["status"] == "discarded"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"

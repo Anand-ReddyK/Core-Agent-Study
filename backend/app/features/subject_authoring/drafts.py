@@ -1635,6 +1635,67 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     return state
 
 
+def discard_subject_draft(db_path: Path, draft_id: str) -> dict[str, Any]:
+    """Explicitly discard an uncreated Subject Draft without touching Subjects.
+
+    The cancelled draft, messages, and proposals remain stored for audit/history;
+    pending proposals become superseded and the draft can never be created or
+    edited again. Retrying a completed discard is idempotent.
+    """
+    ts = utc_now_iso()
+    try:
+        with closing(connect_db(db_path)) as con:
+            with con:
+                con.execute("BEGIN IMMEDIATE")
+                row = _fetch_draft_row(con, draft_id)
+                if row is None:
+                    raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+                if row["status"] == "cancelled":
+                    pass
+                elif row["status"] != "draft":
+                    raise ApiProblem(
+                        409,
+                        "DRAFT_NOT_EDITABLE",
+                        "Only an in-progress Subject Draft can be cancelled.",
+                    )
+                else:
+                    updated = con.execute(
+                        """
+                        UPDATE subject_drafts
+                        SET status = 'cancelled', updated_at = ?
+                        WHERE id = ? AND status = 'draft'
+                        """,
+                        (ts, draft_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise ApiProblem(
+                            409,
+                            "DRAFT_NOT_EDITABLE",
+                            "This Subject Draft is no longer editable.",
+                        )
+                    con.execute(
+                        """
+                        UPDATE subject_draft_proposals
+                        SET status = 'superseded', stale_reason = ?, resolved_at = ?
+                        WHERE draft_id = ? AND status = 'pending'
+                        """,
+                        (
+                            "Subject Draft was cancelled; proposal is no longer pending.",
+                            ts,
+                            draft_id,
+                        ),
+                    )
+    except sqlite3.Error as exc:
+        raise ApiProblem(
+            500,
+            "DRAFT_DISCARD_FAILED",
+            "The Subject Draft could not be cancelled. Nothing was changed; retry.",
+        ) from exc
+    state = load_draft_state(db_path, draft_id)
+    assert state is not None
+    return state
+
+
 def list_draft_states(
     db_path: Path,
     *,
@@ -1777,8 +1838,11 @@ def append_draft_message(
     ts = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
-            if _fetch_draft_row(con, draft_id) is None:
+            row = _fetch_draft_row(con, draft_id)
+            if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             return _append_message_tx(con, draft_id, role, content, metadata, ts)
 
 
@@ -2219,6 +2283,8 @@ def apply_research_result(
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             old_doc = _load_draft_document(row)
             old_research = load_json(row["research_json"], {})
             if not isinstance(old_research, dict):
@@ -2452,7 +2518,7 @@ def update_draft_research_metadata(
     with closing(connect_db(db_path)) as con:
         with con:
             row = _fetch_draft_row(con, draft_id)
-            if row is None:
+            if row is None or row["status"] not in {"draft", "editing"}:
                 return
             research = load_json(row["research_json"], {})
             if not isinstance(research, dict):
@@ -2474,7 +2540,7 @@ def update_draft_research_edit_meta(
     with closing(connect_db(db_path)) as con:
         with con:
             row = _fetch_draft_row(con, draft_id)
-            if row is None:
+            if row is None or row["status"] not in {"draft", "editing"}:
                 return None
             research = load_json(row["research_json"], {})
             if not isinstance(research, dict):
@@ -2529,6 +2595,8 @@ def save_edit_repair_state(
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             research = load_json(row["research_json"], {})
             if not isinstance(research, dict):
                 research = {}
@@ -2592,6 +2660,8 @@ def save_assistant_proposal(
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+            if row["status"] not in {"draft", "editing"}:
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             current_doc = _load_draft_document(row)
             current_revision = int(row["revision"])
             proposal_entry: dict[str, Any] | None = None
@@ -4075,6 +4145,7 @@ def create_subject_from_draft(
     ts = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -4095,6 +4166,12 @@ def create_subject_from_draft(
                 }
             if row["status"] == "cancelled":
                 raise ApiProblem(409, "DRAFT_CANCELLED", "This Subject Draft was cancelled.")
+            if row["status"] != "draft":
+                raise ApiProblem(
+                    409,
+                    "DRAFT_NOT_EDITABLE",
+                    "Only an active Subject Draft can be created as a Subject.",
+                )
             current_revision = int(row["revision"])
             if expected_revision is not None and expected_revision != current_revision:
                 raise ApiProblem(
@@ -4160,15 +4237,21 @@ def create_subject_from_draft(
                 created_id = import_subject_tx(con, import_req, now_iso=ts)
             except SubjectImportError as exc:
                 raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
-            con.execute(
+            promoted = con.execute(
                 """
                 UPDATE subject_drafts
                 SET status = 'created', created_subject_id = ?, created_subject_at = ?,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'draft'
                 """,
                 (created_id, ts, ts, draft_id),
             )
+            if promoted.rowcount != 1:
+                raise ApiProblem(
+                    409,
+                    "DRAFT_NOT_EDITABLE",
+                    "This Subject Draft is no longer active.",
+                )
             con.execute(
                 """
                 UPDATE subject_draft_proposals

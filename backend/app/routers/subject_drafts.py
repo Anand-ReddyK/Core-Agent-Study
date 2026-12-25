@@ -31,6 +31,7 @@ from app.features.subject_authoring.drafts import (
     apply_research_result,
     create_draft,
     create_subject_from_draft,
+    discard_subject_draft,
     list_draft_states,
     load_draft_state,
     resolve_proposal,
@@ -383,6 +384,8 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             state = load_draft_state(db_path, body.draft_id)
             if state is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{body.draft_id}' not found.")
+            if state["status"] != "draft":
+                raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
             draft_id = body.draft_id
         else:
             if body.message_text is None and not body.action:
@@ -648,6 +651,13 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
                 status_code=exc.status_code,
                 content=validation_error_payload(exc),
             )
+
+    @router.post("/{draft_id}/discard")
+    def discard_subject_draft_endpoint(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        return discard_subject_draft(db_path, draft_id)
 
     @router.post("/{draft_id}/create")
     def create_subject_from_subject_draft(

@@ -16,8 +16,9 @@ import type {
   SubjectEditState,
   SubjectValidationError,
 } from '../../api/runtimeTypes'
-import { buildHash, navigate, parseHash, type EditPane } from '../../lib/router'
+import { navigate, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
+import { BuilderCancelDialog } from './BuilderCancelDialog'
 import { BuilderChat } from './BuilderChat'
 import {
   BuilderDraftSplit,
@@ -30,6 +31,7 @@ import { InPlaceEditProvider } from './InPlaceEditController'
 import {
   BuilderHeaderActions,
   BuilderHeaderBackButton,
+  BuilderHeaderCancelButton,
   BuilderHeaderDebugButton,
   BuilderHeaderDraftDetails,
   BuilderHeaderDraftToggle,
@@ -208,6 +210,9 @@ export function SubjectEditPage({
   const [discardOpen, setDiscardOpen] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [discardError, setDiscardError] = useState<string | null>(null)
+  const [cancelOpen, setCancelOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
   const [applyOpen, setApplyOpen] = useState(false)
   const [applyChecking, setApplyChecking] = useState(false)
   const [applyApplying, setApplyApplying] = useState(false)
@@ -225,6 +230,7 @@ export function SubjectEditPage({
   const applyTriggerRef = useRef<HTMLButtonElement | null>(null)
   const discardTriggerRef = useRef<HTMLButtonElement | null>(null)
   const cancelDiscardRef = useRef<HTMLButtonElement | null>(null)
+  const cancelTriggerRef = useRef<HTMLButtonElement | null>(null)
   const prevAcceptedCountRef = useRef<number | null>(null)
   const transcriptInitialScrollDoneRef = useRef(false)
   const lastTranscriptActivityRef = useRef<string | null>(null)
@@ -272,6 +278,9 @@ export function SubjectEditPage({
     setDiscardOpen(false)
     setDiscarding(false)
     setDiscardError(null)
+    setCancelOpen(false)
+    setCancelling(false)
+    setCancelError(null)
     setHistoryOpen(false)
     transcriptInitialScrollDoneRef.current = false
     lastTranscriptActivityRef.current = null
@@ -304,20 +313,6 @@ export function SubjectEditPage({
     }
     prevAcceptedCountRef.current = acceptedCount
   }, [draft, draft?.proposals])
-
-  useEffect(() => {
-    if (!draft || typeof window === 'undefined') return
-    const current = parseHash(window.location.hash)
-    if (current.view !== 'edit' || current.subjectId !== subject.id || current.editId) return
-    if (current.pane) return
-    const id = draft.edit_id || draft.draft_id
-    if (!id) return
-    window.history.replaceState(
-      null,
-      '',
-      buildHash({ view: 'edit', subjectId: subject.id, editId: id }),
-    )
-  }, [draft?.draft_id, draft?.edit_id, subject.id])
 
   useEffect(() => {
     if (isApplied) {
@@ -549,6 +544,35 @@ export function SubjectEditPage({
     if (discarding) return
     setDiscardOpen(false)
     setDiscardError(null)
+  }
+
+  const openCancelDialog = () => {
+    if (!isEditable || cancelling || discarding) return
+    setCancelError(null)
+    setCancelOpen(true)
+  }
+
+  const closeCancelDialog = () => {
+    if (cancelling) return
+    setCancelOpen(false)
+    setCancelError(null)
+  }
+
+  const handleConfirmCancel = async () => {
+    if (cancelling || !isEditable) return
+    setCancelling(true)
+    setCancelError(null)
+    const result = await edit.cancelAndRestart()
+    setCancelling(false)
+    if (result.ok || result.discarded) {
+      setCancelOpen(false)
+      setCancelError(null)
+      return
+    }
+    setCancelError(
+      result.error ||
+        'This edit could not be cancelled. Nothing in the live Subject was changed; review the error and try again, or close this dialog to keep editing.',
+    )
   }
 
   const handleConfirmDiscard = async () => {
@@ -917,13 +941,21 @@ export function SubjectEditPage({
             <span className={compactChrome ? 'sr-only' : ''}>Edit history</span>
           </button>
           {isEditable && (
+            <BuilderHeaderCancelButton
+              buttonRef={cancelTriggerRef}
+              onClick={openCancelDialog}
+              disabled={cancelling || discarding || leaving}
+              compactChrome={compactChrome}
+            />
+          )}
+          {isEditable && (
             <button
               ref={discardTriggerRef}
               type="button"
               aria-label="Discard"
               title="Discard"
               onClick={openDiscardDialog}
-              disabled={discarding || leaving}
+              disabled={discarding || cancelling || leaving}
               className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -1523,6 +1555,22 @@ export function SubjectEditPage({
           </Dialog.Viewport>
         </Dialog.Portal>
       </Dialog.Root>
+
+      <BuilderCancelDialog
+        open={cancelOpen}
+        mode="edit"
+        busy={cancelling}
+        error={cancelError}
+        triggerRef={cancelTriggerRef}
+        onOpenChange={(next) => {
+          if (!next) closeCancelDialog()
+        }}
+        onConfirm={handleConfirmCancel}
+        onDismissError={() => {
+          setCancelError(null)
+          edit.clearError()
+        }}
+      />
 
       <SubjectEditHistoryDialog
         open={historyOpen}

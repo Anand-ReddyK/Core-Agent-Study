@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Settings,
   Sparkles,
+  X,
 } from 'lucide-react'
 
 const PROVIDER_ERROR_CODES = new Set([
@@ -288,6 +289,35 @@ export function BuilderHeaderReason({
     >
       {children}
     </p>
+  )
+}
+
+export function BuilderHeaderCancelButton({
+  onClick,
+  disabled = false,
+  compactChrome = false,
+  buttonRef,
+}: {
+  onClick: () => void
+  disabled?: boolean
+  compactChrome?: boolean
+  buttonRef?: RefObject<HTMLButtonElement | null>
+}) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label="Cancel"
+      title="Cancel"
+      onClick={onClick}
+      disabled={disabled}
+      className={`${
+        compactChrome ? 'min-h-7 px-2 text-[11px]' : 'min-h-8 px-2.5 text-xs'
+      } inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface py-1.5 font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50`}
+    >
+      <X className="h-3.5 w-3.5" />
+      <span className={compactChrome ? 'sr-only' : ''}>Cancel</span>
+    </button>
   )
 }
 

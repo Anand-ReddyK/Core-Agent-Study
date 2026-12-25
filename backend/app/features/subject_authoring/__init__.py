@@ -12,6 +12,7 @@ from app.features.subject_authoring.drafts import (
     build_creation_handoff,
     create_draft,
     create_subject_from_draft,
+    discard_subject_draft,
     load_draft_state,
     resolve_proposal,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "create_draft",
     "create_edit_draft",
     "create_subject_from_draft",
+    "discard_subject_draft",
     "discard_subject_edit",
     "import_subject_atomic",
     "import_subject_tx",
