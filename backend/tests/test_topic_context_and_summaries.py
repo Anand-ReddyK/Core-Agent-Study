@@ -320,6 +320,8 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
 
         assert ctx.subject["id"] == "cn"
         assert ctx.subject["goal"]["urgency"] == "high"
+        assert "mission_markdown" not in ctx.subject
+        assert "mission_markdown" not in ctx.to_dict()["subject"]
         assert ctx.subject["milestones"] == [{"name": "core_ready", "target_mastery": 3.0}]
 
         assert ctx.subtopic["id"] == "cn.transport.tcp"
@@ -366,6 +368,8 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         assert [c["id"] for c in ctx.due_flashcards] == ["fc-1"]
 
         prompt_text = ctx.to_prompt_text()
+        assert "# Mission" not in prompt_text
+        assert "Backend interviews" not in prompt_text
         assert "### Intended Outcomes" in prompt_text
         assert "- interview_ready: Trace handshake and loss recovery" in prompt_text
         assert "Pack outcomes:\n- interview_ready: Explain cumulative ACKs" in prompt_text
@@ -377,6 +381,7 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         assert "Harmonic resolution." not in prompt_text
         glossary_slice = prompt_text.split("### Subject Glossary", 1)[1]
         assert "[cluster: TCP reliability]" in glossary_slice
+        assert "[aliases: cACK]" in glossary_slice
         assert "packet receipt (TCP ACKs byte offsets, not packets)" in glossary_slice
         assert "[sources: RFC9293]" in glossary_slice
         assert "[used in: cn.transport.tcp]" in glossary_slice
@@ -625,6 +630,7 @@ def test_continuity_context_anchors_and_summaries_http_api(
         resp = client.get("/api/subjects/cn/subtopics/cn.transport.tcp/context?summary_limit=2")
         assert resp.status_code == 200, resp.text
         body = resp.json()
+        assert "mission_markdown" not in body["subject"]
         assert body["subtopic"]["id"] == "cn.transport.tcp"
         assert body["knowledge_pack"]["pack_id"] == "cn.transport.tcp"
         assert [a["id"] for a in body["teaching_anchors"]] == ["anc-1"]
