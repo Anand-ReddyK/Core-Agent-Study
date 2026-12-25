@@ -152,8 +152,6 @@ export function BuilderChat({
       data-builder-chat="shared"
       className={`flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface ${className}`}
     >
-      {notice}
-
       <div
         ref={transcriptRef}
         data-testid={transcriptTestId}
@@ -162,6 +160,7 @@ export function BuilderChat({
         }`}
       >
         <div
+          data-testid="subject-builder-chat-column"
           className={`mx-auto flex w-full flex-col gap-[22px] ${
             !hasTimelineContent
               ? hero
@@ -170,25 +169,15 @@ export function BuilderChat({
               : 'max-w-[768px]'
           }`}
         >
+          {notice ? (
+            <div className="mx-auto w-full min-w-0 max-w-[768px]">{notice}</div>
+          ) : null}
+
           {!hasTimelineContent && (hero || emptyState)}
 
           {timeline.map((entry) =>
             entry.kind === 'user' ? (
-              <div
-                key={entry.key}
-                data-testid="subject-draft-message-user"
-                data-chat-turn="user"
-                className="flex min-w-0 flex-col"
-              >
-                <div className="flex justify-end">
-                  <div
-                    data-chat-bubble="user"
-                    className="max-w-[82%] whitespace-pre-wrap break-words rounded-[18px_18px_6px_18px] bg-primary-solid px-[15px] py-[10px] text-sm leading-[1.55] text-on-accent shadow-xs [overflow-wrap:anywhere]"
-                  >
-                    {entry.message.content}
-                  </div>
-                </div>
-              </div>
+              <UserTurn key={entry.key}>{entry.message.content}</UserTurn>
             ) : (
               <AssistantTurn
                 key={entry.key}
@@ -199,22 +188,7 @@ export function BuilderChat({
             ),
           )}
 
-          {pendingUserMessage && (
-            <div
-              data-testid="subject-draft-message-user"
-              data-chat-turn="user"
-              className="flex min-w-0 flex-col"
-            >
-              <div className="flex justify-end">
-                <div
-                  data-chat-bubble="user"
-                  className="max-w-[82%] whitespace-pre-wrap break-words rounded-[18px_18px_6px_18px] bg-primary-solid px-[15px] py-[10px] text-sm leading-[1.55] text-on-accent shadow-xs [overflow-wrap:anywhere]"
-                >
-                  {pendingUserMessage}
-                </div>
-              </div>
-            </div>
-          )}
+          {pendingUserMessage && <UserTurn>{pendingUserMessage}</UserTurn>}
 
           {busy && (
             <AssistantTurn
@@ -300,6 +274,25 @@ export function BuilderChat({
       )}
       <UsageFooter usage={latestUsage} ariaLabel="Latest Builder reply usage" />
     </section>
+  )
+}
+
+function UserTurn({ children }: { children: ReactNode }) {
+  return (
+    <div
+      data-testid="subject-draft-message-user"
+      data-chat-turn="user"
+      className="flex min-w-0 flex-col"
+    >
+      <div className="flex justify-end">
+        <div
+          data-chat-bubble="user"
+          className="max-w-[82%] whitespace-pre-wrap break-words rounded-[18px_18px_6px_18px] bg-primary-solid px-[15px] py-[10px] text-sm leading-[1.55] text-on-accent shadow-xs [overflow-wrap:anywhere]"
+        >
+          {children}
+        </div>
+      </div>
+    </div>
   )
 }
 

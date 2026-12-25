@@ -1932,6 +1932,108 @@ describe('Subject Builder shared full-page shell', () => {
     expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
   })
 
+  it('centers the blocked-create grounding warning inside the shared chat column', async () => {
+    const server = createBuilderServer({
+      draft: makeDraftState({
+        grounding_ready: false,
+        search_primary_ok: false,
+        unmet_requirements: [
+          {
+            code: 'KEYED_SEARCH_REQUIRED',
+            requirement: 'keyed_search',
+            message:
+              'Keyed search must succeed for the latest scope before creating the Subject.',
+            reasons: ['keyed_search_not_succeeded'],
+          },
+        ],
+      }),
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    const alert = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(screen.getByTestId('subject-draft-conversation').contains(alert)).toBe(true)
+    const column = screen.getByTestId('subject-builder-chat-column')
+    expect(column.contains(alert)).toBe(true)
+    expect(column.className).toContain('max-w-[768px]')
+    expect(column.className).toContain('mx-auto')
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+  })
+
+  it('keeps shared builder headers shrinkable on one row with the Debug action', async () => {
+    const server = createBuilderServer({
+      draft: makeDraftState(),
+      edit: makeEditState(),
+      debugMode: true,
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    const { unmount } = render(<App />)
+
+    const createHeader = await screen.findByTestId('subject-builder-header')
+    expect(
+      within(createHeader).getByRole('button', { name: 'Open builder debug inspector' }),
+    ).toBeInTheDocument()
+    const createLeading = createHeader.children[0] as HTMLElement
+    expect(createLeading.className).toContain('min-w-0')
+    expect(createLeading.className).not.toContain('min-w-[max-content]')
+
+    unmount()
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    render(<App />)
+    const editHeader = await screen.findByTestId('subject-edit-header')
+    expect(
+      within(editHeader).getByRole('button', { name: 'Open builder debug inspector' }),
+    ).toBeInTheDocument()
+    const editLeading = editHeader.children[0] as HTMLElement
+    expect(editLeading.className).toContain('min-w-0')
+    expect(editLeading.className).not.toContain('min-w-[max-content]')
+  })
+
+  it('disables Apply changes with an accessible reason when the staged edit cannot be applied', async () => {
+    const server = createBuilderServer({
+      edit: makeEditState({
+        proposals: [],
+        pending_proposals: [],
+        latest_proposal: null,
+        messages: [],
+        conversation: [],
+        diff: {
+          changes: [
+            {
+              kind: 'subject',
+              action: 'updated',
+              path: 'subject.description',
+              label: 'Description',
+              before: 'Old description',
+              after: 'Graph algorithms',
+            },
+          ],
+          has_changes: true,
+          counts: { subject: 1 },
+        },
+        has_changes: true,
+        can_apply: false,
+        grounding_ready: false,
+        search_primary_ok: false,
+      }),
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    render(<App />)
+
+    const applyButton = await screen.findByRole('button', { name: /apply changes/i })
+    expect(applyButton).toBeDisabled()
+    expect(applyButton).toHaveAttribute('aria-describedby', 'subject-edit-apply-reason')
+    expect(
+      screen.getByText('Review the staged changes before applying.'),
+    ).toBeInTheDocument()
+    await user.click(applyButton)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('streams live Builder trace, renders archived reasoning/tool/usage footer, and restores it on New Subject reload', async () => {
     const baseDraft = makeDraftState({
       messages: [],
@@ -3827,6 +3929,46 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     await waitFor(() =>
       expect(pendingNoticeText('subtopics')).toContain('BFS revised'),
     )
+  })
+
+  it('hides outcome tick marks while editing a P2 subtopic card and restores them on cancel', async () => {
+    const doc = receiptDoc()
+    const proposal = subtopicProposal()
+    const state = makeDraftState({
+      draft: doc,
+      subject: doc.subject,
+      topics: doc.topics,
+      sources: doc.sources,
+      proposals: [proposal],
+      pending_proposals: [proposal],
+      latest_proposal: proposal,
+      messages: [
+        message('draft-1', 'msg-a-1', 'assistant', 'Here is the proposed Subtopic.', 0, proposal.id),
+      ],
+      conversation: [
+        message('draft-1', 'msg-a-1', 'assistant', 'Here is the proposed Subtopic.', 0, proposal.id),
+      ],
+    })
+    const server = createBuilderServer({ draft: state })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    const subtopicCard = within(card).getByTestId('p2-subtopic-card')
+    expect(within(subtopicCard).getAllByText('✓')).toHaveLength(2)
+
+    await user.click(within(subtopicCard).getByRole('button', { name: 'Edit new subtopic' }))
+    expect(within(subtopicCard).getByText('Editing')).toBeInTheDocument()
+    expect(within(subtopicCard).queryByText('✓')).not.toBeInTheDocument()
+    expect(within(subtopicCard).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(subtopicCard).getByLabelText('Intended outcome 1')).toHaveValue(
+      'Explain BFS queue order',
+    )
+
+    await user.click(within(subtopicCard).getByRole('button', { name: 'Cancel' }))
+    expect(within(subtopicCard).getAllByText('✓')).toHaveLength(2)
   })
 
   it('renders a whole Topic receipt as a New Topic card plus separate nested New Subtopic cards, switches edits, and saves whole-topic values atomically', async () => {

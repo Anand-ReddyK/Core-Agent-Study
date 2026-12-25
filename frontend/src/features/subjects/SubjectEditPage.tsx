@@ -3,14 +3,8 @@ import { Dialog } from '@base-ui/react/dialog'
 import { Tabs } from '@base-ui/react/tabs'
 import {
   AlertTriangle,
-  ArrowLeft,
-  Bug,
-  CheckCircle2,
-  FileText,
   History,
   RefreshCw,
-  Settings,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -33,7 +27,26 @@ import {
 } from './BuilderDraftLayout'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
 import { InPlaceEditProvider } from './InPlaceEditController'
-import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
+import {
+  BuilderHeaderActions,
+  BuilderHeaderBackButton,
+  BuilderHeaderDebugButton,
+  BuilderHeaderDraftDetails,
+  BuilderHeaderDraftToggle,
+  BuilderHeaderLeading,
+  BuilderHeaderPrimaryAction,
+  BuilderHeaderReason,
+  BuilderHeaderSkeleton,
+  BuilderHeaderStatusChip,
+  BuilderHeaderTitle,
+  BuilderLoadError,
+  ProviderSettingsAction,
+  SubjectBuilderHeader,
+  SubjectBuilderShell,
+  builderSettingsAction,
+  isProviderErrorCode,
+  useViewportHeight,
+} from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import { SubjectEditHistoryDialog } from './SubjectEditHistoryDialog'
 import {
@@ -57,14 +70,6 @@ interface SubjectEditPageProps {
   onSelectEdit?: (editId: string) => void
 }
 
-const PROVIDER_ERROR_CODES = new Set([
-  'MODEL_NOT_SPECIFIED',
-  'PROVIDER_NOT_FOUND',
-  'PROVIDER_DISABLED',
-  'MISSING_API_KEY',
-  'INVALID_API_KEY',
-])
-
 const APPLY_CONFLICT_CODES = new Set([
   'EDIT_REVISION_CONFLICT',
   'DRAFT_REVISION_CONFLICT',
@@ -72,21 +77,6 @@ const APPLY_CONFLICT_CODES = new Set([
 ])
 
 type ReviewNotice = { id: number; message: string }
-
-function useViewportHeight(): number {
-  const [height, setHeight] = useState(() => {
-    if (typeof window === 'undefined') return 900
-    return window.innerHeight || 900
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onResize = () => setHeight(window.innerHeight || 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-  return height
-}
 
 function dedupeValidationErrors(errors: SubjectValidationError[]): SubjectValidationError[] {
   const seen = new Set<string>()
@@ -449,35 +439,6 @@ export function SubjectEditPage({
                 ? 'Editing'
                 : 'Read-only'
 
-  const settingsAction = (errorCode?: string | null) => {
-    if (!onOpenSettings || !errorCode) return undefined
-    if (PROVIDER_ERROR_CODES.has(errorCode)) {
-      return (
-        <button
-          type="button"
-          onClick={() => onOpenSettings('providers')}
-          className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-        >
-          <Settings className="h-3.5 w-3.5" />
-          Open Settings
-        </button>
-      )
-    }
-    if (errorCode === 'GROUNDING_REQUIRED' || errorCode.startsWith('SEARCH_')) {
-      return (
-        <button
-          type="button"
-          onClick={() => onOpenSettings('search')}
-          className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-        >
-          <Settings className="h-3.5 w-3.5" />
-          Open Search Settings
-        </button>
-      )
-    }
-    return undefined
-  }
-
   const focusValidationError = (error: SubjectValidationError) => {
     const focusWithDelay = (selectors: string[]) => {
       setTimeout(() => {
@@ -514,7 +475,9 @@ export function SubjectEditPage({
   const validationSummaryAction = () => {
     const primary = allValidationErrors[0]
     if (!primary) return undefined
-    const settings = settingsAction(primary.code) ?? settingsAction(edit.errorCode)
+    const settings =
+      builderSettingsAction(primary.code, onOpenSettings) ??
+      builderSettingsAction(edit.errorCode, onOpenSettings)
     if (settings) return settings
     if (isProposalValidationError(primary)) {
       return (
@@ -890,30 +853,18 @@ export function SubjectEditPage({
       testId="subject-edit-header"
       compactChrome={compactChrome}
       leading={
-        <div className="flex min-w-[max-content] flex-1 items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            aria-label={leaveLabel}
-            title={leaveLabel}
+        <BuilderHeaderLeading compactChrome={compactChrome}>
+          <BuilderHeaderBackButton
+            label={leaveLabel}
             onClick={() => void handleLeave()}
             disabled={leaving}
-            className={`${compactChrome ? 'h-7 w-7' : 'h-8 w-8'} inline-flex shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50`}
-          >
-            <ArrowLeft className="h-[18px] w-[18px]" />
-            <span className="sr-only">{leaveLabel}</span>
-          </button>
-          <h1
-            className={`inline-flex shrink-0 items-center gap-[7px] font-semibold tracking-[-0.01em] whitespace-nowrap text-ink ${
-              compactChrome ? 'text-[13px]' : 'text-[15px] leading-[22px]'
-            }`}
-          >
-            <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-            Edit AI Builder
-          </h1>
+            compactChrome={compactChrome}
+          />
+          <BuilderHeaderTitle title="Edit AI Builder" compactChrome={compactChrome} />
           {draft ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <BuilderHeaderDraftDetails>
               {!compactChrome && (
-                <span className="truncate text-[11px] leading-4 text-ink-subtle">
+                <span className="min-w-0 truncate text-[11px] leading-4 text-ink-subtle">
                   <span className="font-medium text-ink-secondary">{subject.title}</span>
                   {' · '}
                   <span className="font-mono text-ink-faint">{subject.id}</span>
@@ -923,55 +874,38 @@ export function SubjectEditPage({
                   </span>
                 </span>
               )}
-              <span
-                data-testid="subject-edit-status"
-                className={`${
-                  compactChrome ? 'hidden' : 'inline-flex'
-                } shrink-0 items-center gap-1 rounded-full border border-transparent px-2 py-0.5 text-[11px] leading-4 font-semibold whitespace-nowrap ${
+              <BuilderHeaderStatusChip
+                testId="subject-edit-status"
+                label={statusLabel}
+                tone={
                   statusLabel === 'Applied'
-                    ? 'border-success-line bg-success-soft text-success-text-strong'
+                    ? 'success'
                     : statusLabel === 'Editing'
-                      ? 'border-warning-line-strong bg-warning-soft-hover text-warning-text-darkest'
-                      : 'border-line bg-surface-muted text-ink-muted'
-                }`}
-              >
-                {statusLabel}
-              </span>
-            </div>
+                      ? 'warning'
+                      : 'neutral'
+                }
+                compactChrome={compactChrome}
+              />
+            </BuilderHeaderDraftDetails>
           ) : (
-            <span className="h-4 w-28 animate-pulse rounded-full bg-surface-muted" />
+            <BuilderHeaderSkeleton />
           )}
-        </div>
+        </BuilderHeaderLeading>
       }
       actions={
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
+        <BuilderHeaderActions>
           {debugMode && (
-            <button
-              type="button"
-              onClick={() => setDebugOpen(true)}
-              aria-label="Open builder debug inspector"
-              title="Open builder debug inspector"
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-            >
-              <Bug className="h-3.5 w-3.5" />
-              <span className={compactChrome ? 'sr-only' : ''}>Debug</span>
-            </button>
+            <BuilderHeaderDebugButton
+              onOpen={() => setDebugOpen(true)}
+              compactChrome={compactChrome}
+            />
           )}
-          <button
-            type="button"
-            aria-label="Draft"
-            aria-pressed={draftOpen}
-            onClick={() => setDraftOpen((open) => !open)}
-            className={`${compactChrome ? 'min-h-7 px-2 text-[11px]' : 'min-h-8 px-2.5 text-xs'} inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface py-1.5 font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Draft
-            {hasBlockingProposal && (
-              <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-                {pendingCount + staleCount}
-              </span>
-            )}
-          </button>
+          <BuilderHeaderDraftToggle
+            pressed={draftOpen}
+            onToggle={() => setDraftOpen((open) => !open)}
+            badgeCount={hasBlockingProposal ? pendingCount + staleCount : 0}
+            compactChrome={compactChrome}
+          />
           <button
             type="button"
             aria-label="Edit history"
@@ -999,32 +933,29 @@ export function SubjectEditPage({
           {!isReadOnly && (
             <div className="flex min-w-0 items-center gap-2">
               {applyBlockedReason && (
-                <p
+                <BuilderHeaderReason
                   id="subject-edit-apply-reason"
-                  className={`${
-                    compactChrome ? 'hidden' : 'block'
-                  } text-right text-[11px] leading-4 font-medium whitespace-nowrap text-warning-text-darkest`}
+                  compactChrome={compactChrome}
                 >
                   {applyBlockedReason}
-                </p>
+                </BuilderHeaderReason>
               )}
-              <button
-                ref={applyTriggerRef}
-                type="button"
+              <BuilderHeaderPrimaryAction
+                buttonRef={applyTriggerRef}
                 onClick={() => void openApplyDialog()}
                 disabled={Boolean(applyBlockedReason) || applyChecking}
-                aria-describedby={applyBlockedReason ? 'subject-edit-apply-reason' : undefined}
+                describedBy={applyBlockedReason ? 'subject-edit-apply-reason' : undefined}
                 title={
-                  applyBlockedReason ?? 'Review the staged changes and apply them to the live Subject.'
+                  applyBlockedReason ??
+                  'Review the staged changes and apply them to the live Subject.'
                 }
-                className={`${compactChrome ? 'min-h-7 px-2.5 text-[11px]' : 'min-h-8 px-3.5 text-xs'} inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid py-1.5 font-medium whitespace-nowrap text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-default disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm`}
+                compactChrome={compactChrome}
               >
-                <CheckCircle2 className="h-4 w-4" />
                 Apply changes
-              </button>
+              </BuilderHeaderPrimaryAction>
             </div>
           )}
-        </div>
+        </BuilderHeaderActions>
       }
     />
   )
@@ -1060,7 +991,7 @@ export function SubjectEditPage({
   if (!draft) {
     return (
       <>
-        <SubjectBuilderShell editRoot compactChrome={compactChrome}>
+        <SubjectBuilderShell editRoot>
           {header}
           {edit.error && (
           <FeedbackBanner
@@ -1068,52 +999,21 @@ export function SubjectEditPage({
             message={edit.error}
             onDismiss={edit.clearError}
             action={
-              onOpenSettings &&
-              edit.errorCode &&
-              PROVIDER_ERROR_CODES.has(edit.errorCode) ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenSettings('providers')}
-                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Open Settings
-                </button>
+              onOpenSettings && isProviderErrorCode(edit.errorCode) ? (
+                <ProviderSettingsAction onOpenSettings={onOpenSettings} />
               ) : undefined
             }
           />
         )}
         {edit.error ? (
-          <div
-            data-testid="subject-edit-load-error"
-            className="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-line bg-surface p-6"
-          >
-            <div className="max-w-md space-y-3 text-center">
-              <p className="text-sm font-medium text-ink">The edit session could not be opened.</p>
-              <p className="text-xs leading-relaxed text-ink-subtle">
-                Nothing in the live Subject was changed. Retry loading the edit, or go back to the
-                Subject and start again.
-              </p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void edit.restore()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Try again
-                </button>
-                <button
-                  type="button"
-                  onClick={onLeave}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back to Subject
-                </button>
-              </div>
-            </div>
-          </div>
+          <BuilderLoadError
+            testId="subject-edit-load-error"
+            title="The edit session could not be opened."
+            description="Nothing in the live Subject was changed. Retry loading the edit, or go back to the Subject and start again."
+            backLabel="Back to Subject"
+            onRetry={() => void edit.restore()}
+            onLeave={onLeave}
+          />
         ) : (
           <div
             aria-label="Loading edit session"
@@ -1344,7 +1244,7 @@ export function SubjectEditPage({
 
   return (
     <>
-    <SubjectBuilderShell editRoot compactChrome={compactChrome}>
+    <SubjectBuilderShell editRoot>
       {header}
 
       <p aria-live="polite" data-testid="subject-edit-announcement" className="sr-only">
@@ -1391,7 +1291,7 @@ export function SubjectEditPage({
           tone="error"
           message={edit.error}
           onDismiss={edit.clearError}
-          action={settingsAction(edit.errorCode)}
+          action={builderSettingsAction(edit.errorCode, onOpenSettings)}
         />
       )}
 
@@ -1505,9 +1405,12 @@ export function SubjectEditPage({
                                 Retry check
                               </button>
                             )}
-                            {settingsAction(
-                              applyErrorCode ?? edit.errorCode,
-                            )}
+                            {
+                              builderSettingsAction(
+                                applyErrorCode ?? edit.errorCode,
+                                onOpenSettings,
+                              )
+                            }
                           </div>
                         }
                       />

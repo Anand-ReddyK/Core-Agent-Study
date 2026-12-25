@@ -736,9 +736,6 @@ function P2SubtopicCard({
           <ul className="p2-outcome-list">
             {form.outcomes.map((outcome, index) => (
               <li key={outcome.key} className="p2-outcome">
-                <span className="p2-tick" aria-hidden="true">
-                  ✓
-                </span>
                 <div className="p2-outcome-main">
                   <label className="p2-ifield p2-outcome-edit">
                     <span className="p2-ifield-head">Intended outcome {index + 1}</span>

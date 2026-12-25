@@ -1,19 +1,28 @@
 import { useEffect, useState } from 'react'
-import {
-  AlertTriangle,
-  ArrowLeft,
-  Bug,
-  CheckCircle2,
-  FileText,
-  RefreshCw,
-  Settings,
-  Sparkles,
-} from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import type { SubjectResponse } from '../../api/types'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { useBuilderWideViewport } from './BuilderDraftLayout'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
-import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
+import {
+  BuilderHeaderActions,
+  BuilderHeaderBackButton,
+  BuilderHeaderDebugButton,
+  BuilderHeaderDraftDetails,
+  BuilderHeaderDraftToggle,
+  BuilderHeaderLeading,
+  BuilderHeaderPrimaryAction,
+  BuilderHeaderReason,
+  BuilderHeaderSkeleton,
+  BuilderHeaderStatusChip,
+  BuilderHeaderTitle,
+  BuilderLoadError,
+  ProviderSettingsAction,
+  SubjectBuilderHeader,
+  SubjectBuilderShell,
+  isProviderErrorCode,
+  useViewportHeight,
+} from './SubjectBuilderShell'
 import { SubjectCreatorModal } from './SubjectCreatorModal'
 import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
 import { useSubjectDraft } from './useSubjectDraft'
@@ -24,29 +33,6 @@ interface SubjectBuilderPageProps {
   onLeave: () => void
   onCreated: (subject: SubjectResponse) => void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
-}
-
-const PROVIDER_ERROR_CODES = new Set([
-  'MODEL_NOT_SPECIFIED',
-  'PROVIDER_NOT_FOUND',
-  'PROVIDER_DISABLED',
-  'MISSING_API_KEY',
-  'INVALID_API_KEY',
-])
-
-function useViewportHeight(): number {
-  const [height, setHeight] = useState(() => {
-    if (typeof window === 'undefined') return 900
-    return window.innerHeight || 900
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onResize = () => setHeight(window.innerHeight || 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-  return height
 }
 
 export function SubjectBuilderPage({
@@ -140,109 +126,68 @@ export function SubjectBuilderPage({
       testId="subject-builder-header"
       compactChrome={compactChrome}
       leading={
-        <div className={`${compactChrome ? 'gap-1.5' : 'gap-2 sm:gap-3'} flex min-w-[max-content] flex-1 items-center`}>
-          <button
-            type="button"
-            aria-label="Leave New Subject"
-            title="Leave New Subject"
+        <BuilderHeaderLeading compactChrome={compactChrome}>
+          <BuilderHeaderBackButton
+            label="Leave New Subject"
             onClick={() => void handleLeave()}
             disabled={leaving}
-            className={`${compactChrome ? 'h-7 w-7' : 'h-8 w-8'} inline-flex shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50`}
-          >
-            <ArrowLeft className="h-[18px] w-[18px]" />
-          </button>
-          <h1
-            className={`inline-flex shrink-0 items-center gap-[7px] font-semibold tracking-[-0.01em] whitespace-nowrap text-ink ${
-              compactChrome ? 'text-[13px]' : 'text-[15px] leading-[22px]'
-            }`}
-          >
-            <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-            New Subject
-          </h1>
+            compactChrome={compactChrome}
+          />
+          <BuilderHeaderTitle title="New Subject" compactChrome={compactChrome} />
           {draft ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <BuilderHeaderDraftDetails>
               {!compactChrome && (
-                <span className="truncate text-[11px] leading-4 text-ink-subtle">
+                <span className="min-w-0 truncate text-[11px] leading-4 text-ink-subtle">
                   Subject Draft{' '}
                   <span className="font-mono text-ink-faint">{draft.draft_id}</span> · rev{' '}
                   {draft.revision}
                 </span>
               )}
-              <span
-                data-testid="subject-builder-status"
-                className={`${
-                  compactChrome ? 'hidden' : 'inline-flex'
-                } shrink-0 items-center gap-1 rounded-full border border-transparent px-2 py-0.5 text-[11px] leading-4 font-semibold whitespace-nowrap ${
-                  creationReady
-                    ? 'border-success-line bg-success-soft text-success-text-strong'
-                    : 'border-warning-line-strong bg-warning-soft-hover text-warning-text-darkest'
-                }`}
-              >
-                {creationReady && (
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-success-text-strong"
-                  />
-                )}
-                {readinessLabel}
-              </span>
-            </div>
+              <BuilderHeaderStatusChip
+                testId="subject-builder-status"
+                label={readinessLabel}
+                tone={creationReady ? 'success' : 'warning'}
+                compactChrome={compactChrome}
+                showDot={creationReady}
+              />
+            </BuilderHeaderDraftDetails>
           ) : (
-            <span className="h-4 w-28 animate-pulse rounded-full bg-surface-muted" />
+            <BuilderHeaderSkeleton />
           )}
-        </div>
+        </BuilderHeaderLeading>
       }
       actions={
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
+        <BuilderHeaderActions>
           {debugMode && (
-            <button
-              type="button"
-              onClick={() => setDebugOpen(true)}
-              aria-label="Open builder debug inspector"
-              title="Open builder debug inspector"
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-            >
-              <Bug className="h-3.5 w-3.5" />
-              <span className={compactChrome ? 'sr-only' : ''}>Debug</span>
-            </button>
+            <BuilderHeaderDebugButton
+              onOpen={() => setDebugOpen(true)}
+              compactChrome={compactChrome}
+            />
           )}
-          <button
-            type="button"
-            aria-label="Draft"
-            aria-pressed={draftOpen}
-            onClick={() => setDraftOpen((open) => !open)}
-            className={`${compactChrome ? 'min-h-7 px-2 text-[11px]' : 'min-h-8 px-2.5 text-xs'} inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface py-1.5 font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Draft
-            {pendingCount > 0 && (
-              <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-                {pendingCount}
-              </span>
-            )}
-          </button>
+          <BuilderHeaderDraftToggle
+            pressed={draftOpen}
+            onToggle={() => setDraftOpen((open) => !open)}
+            badgeCount={pendingCount}
+            compactChrome={compactChrome}
+          />
           {createReason && (
-            <p
+            <BuilderHeaderReason
               id="subject-builder-create-reason"
-              className={`${
-                compactChrome ? 'hidden' : 'block'
-              } text-right text-[11px] leading-4 font-medium whitespace-nowrap text-warning-text-darkest`}
+              compactChrome={compactChrome}
             >
               {createReason}
-            </p>
+            </BuilderHeaderReason>
           )}
-          <button
-            type="button"
+          <BuilderHeaderPrimaryAction
             onClick={() => void edit.createSubject()}
             disabled={createDisabled}
-            aria-describedby={createReason ? 'subject-builder-create-reason' : undefined}
+            describedBy={createReason ? 'subject-builder-create-reason' : undefined}
             title={createReason ?? 'Create the Subject from this grounded draft.'}
-            className={`${compactChrome ? 'min-h-7 px-2.5 text-[11px]' : 'min-h-8 px-3.5 text-xs'} inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid py-1.5 font-medium whitespace-nowrap text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-default disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm`}
+            compactChrome={compactChrome}
           >
-            <CheckCircle2 className="h-4 w-4" />
             Create Subject
-          </button>
-        </div>
+          </BuilderHeaderPrimaryAction>
+        </BuilderHeaderActions>
       }
     />
   )
@@ -283,7 +228,7 @@ export function SubjectBuilderPage({
   if (!draft || !localDoc) {
     return (
       <>
-        <SubjectBuilderShell compactChrome={compactChrome}>
+        <SubjectBuilderShell>
           {header}
           {edit.error && (
           <FeedbackBanner
@@ -291,52 +236,21 @@ export function SubjectBuilderPage({
             message={edit.error}
             onDismiss={edit.clearError}
             action={
-              onOpenSettings &&
-              edit.errorCode &&
-              PROVIDER_ERROR_CODES.has(edit.errorCode) ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenSettings('providers')}
-                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Open Settings
-                </button>
+              onOpenSettings && isProviderErrorCode(edit.errorCode) ? (
+                <ProviderSettingsAction onOpenSettings={onOpenSettings} />
               ) : undefined
             }
           />
         )}
         {edit.error ? (
-          <div
-            data-testid="subject-builder-load-error"
-            className="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-line bg-surface p-6"
-          >
-            <div className="max-w-md space-y-3 text-center">
-              <p className="text-sm font-medium text-ink">The Subject Draft could not be opened.</p>
-              <p className="text-xs leading-relaxed text-ink-subtle">
-                Your workbench data was not changed. Retry loading the draft, or go back to the
-                Home Hub and start again.
-              </p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void edit.restore()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Try again
-                </button>
-                <button
-                  type="button"
-                  onClick={onLeave}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back to Home
-                </button>
-              </div>
-            </div>
-          </div>
+          <BuilderLoadError
+            testId="subject-builder-load-error"
+            title="The Subject Draft could not be opened."
+            description="Your workbench data was not changed. Retry loading the draft, or go back to the Home Hub and start again."
+            backLabel="Back to Home"
+            onRetry={() => void edit.restore()}
+            onLeave={onLeave}
+          />
         ) : (
           <div
             aria-label="Loading Subject Draft"
@@ -361,7 +275,7 @@ export function SubjectBuilderPage({
 
   return (
     <>
-      <SubjectBuilderShell compactChrome={compactChrome}>
+      <SubjectBuilderShell>
         {header}
         <SubjectDraftWorkspace
           draft={draft}
