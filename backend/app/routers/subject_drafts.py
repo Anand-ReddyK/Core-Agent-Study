@@ -13,7 +13,11 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder import (
+    attempt_proposal_citation_reads,
+    builder_research_priority_ids,
+    research_builder_sources,
+)
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
@@ -71,6 +75,35 @@ def _resolve_model(
         )
     except ApiProblem:
         raise
+
+
+def _resolve_request_choice(
+    payload: SubjectDraftProposalResolveRequest,
+) -> tuple[Any, bool, list[str] | None, bool]:
+    value, has_value = payload.resolved_value()
+    source_ids, has_source_ids = payload.resolved_source_ids()
+    return value, has_value, source_ids, has_source_ids
+
+
+def _research_request_options(
+    state: dict[str, Any],
+    payload: SubjectDraftResearchRequest,
+) -> tuple[str, bool, list[str]]:
+    research = state.get("research") or {}
+    use_web = payload.use_web_search
+    if use_web is None:
+        use_web = bool(research.get("use_web_search", True))
+    paths = (
+        payload.local_paths
+        if payload.local_paths is not None
+        else list(research.get("local_paths") or [])
+    )
+    hint = ""
+    for item in reversed(state.get("messages") or []):
+        if item.get("role") == "user" and item.get("content"):
+            hint = str(item["content"])
+            break
+    return hint, bool(use_web), paths
 
 
 def _final_payload(
@@ -428,41 +461,45 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
                     "DRAFT_REVISION_CONFLICT",
                     f"Subject Draft '{draft_id}' is at revision {state['revision']}; reload before refreshing research.",
                 )
-        research = state.get("research") or {}
-        use_web = payload.use_web_search
-        if use_web is None:
-            use_web = bool(research.get("use_web_search", True))
-        paths = (
-            payload.local_paths
-            if payload.local_paths is not None
-            else list(research.get("local_paths") or [])
-        )
-        hint = ""
-        for item in reversed(state.get("messages") or []):
-            if item.get("role") == "user" and item.get("content"):
-                hint = str(item["content"])
-                break
+        hint, use_web, paths = _research_request_options(state, payload)
         result = await research_builder_sources(
             state.get("draft") or {},
             db_path=db_path,
             query_hint=hint,
-            use_web_search=bool(use_web),
+            use_web_search=use_web,
             local_paths=paths,
+            candidate_sources=list(
+                (state.get("research") or {}).get("search_sources") or []
+            ),
+            priority_source_ids=builder_research_priority_ids(state),
             http_transport=getattr(request.app.state, "http_transport", None) if request else None,
             allowed_roots=(get_allowed_doc_roots(request) or None) if request else None,
         )
         return apply_research_result(db_path, draft_id, result)
 
     @router.post("/{draft_id}/proposals/{proposal_id}/accept")
-    def accept_subject_draft_proposal(
+    async def accept_subject_draft_proposal(
         draft_id: str,
         proposal_id: str,
+        request: Request,
         body: SubjectDraftProposalResolveRequest | None = None,
         db_path: Path = Depends(get_db_path),
     ) -> Any:
         payload = body or SubjectDraftProposalResolveRequest()
-        value, has_value = payload.resolved_value()
+        value, has_value, source_ids, has_source_ids = _resolve_request_choice(payload)
         try:
+            read_result = await attempt_proposal_citation_reads(
+                db_path,
+                draft_id,
+                proposal_id,
+                expected_revision=payload.expected_rev,
+                value=value,
+                has_value=has_value,
+                source_ids=source_ids,
+                has_source_ids=has_source_ids,
+                http_transport=getattr(request.app.state, "http_transport", None),
+                allowed_roots=get_allowed_doc_roots(request) or None,
+            )
             return resolve_proposal(
                 db_path,
                 draft_id,
@@ -471,6 +508,9 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
                 expected_revision=payload.expected_rev,
                 value=value,
                 has_value=has_value,
+                source_ids=source_ids,
+                has_source_ids=has_source_ids,
+                read_result=read_result,
             )
         except ValidationFailure as exc:
             return JSONResponse(
@@ -501,7 +541,7 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         body: SubjectDraftProposalResolveRequest,
         db_path: Path = Depends(get_db_path),
     ) -> Any:
-        value, _ = body.resolved_value()
+        value, has_value, source_ids, has_source_ids = _resolve_request_choice(body)
         try:
             return resolve_proposal(
                 db_path,
@@ -510,7 +550,9 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
                 decision="edit",
                 expected_revision=body.expected_rev,
                 value=value,
-                has_value=True,
+                has_value=has_value,
+                source_ids=source_ids,
+                has_source_ids=has_source_ids,
             )
         except ValidationFailure as exc:
             return JSONResponse(

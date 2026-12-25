@@ -42,6 +42,7 @@ import type {
   SubjectEditApplyResponse,
   SubjectEditCreateRequest,
   SubjectEditState,
+  SubjectUnmetRequirement,
   SubjectValidationError,
   SubjectMilestoneProgress,
   TeachingAnchorCreate,
@@ -94,6 +95,7 @@ export class ApiError extends Error {
   readonly readiness?: ReadinessResult
   readonly validationErrors?: string[]
   readonly fieldErrors?: SubjectValidationError[]
+  readonly unmetRequirements?: SubjectUnmetRequirement[]
 
   constructor(
     status: number,
@@ -105,6 +107,7 @@ export class ApiError extends Error {
       readiness?: ReadinessResult
       validationErrors?: string[]
       fieldErrors?: SubjectValidationError[]
+      unmetRequirements?: SubjectUnmetRequirement[]
     } = {},
   ) {
     super(detail)
@@ -117,6 +120,7 @@ export class ApiError extends Error {
     this.readiness = meta.readiness
     this.validationErrors = meta.validationErrors
     this.fieldErrors = meta.fieldErrors
+    this.unmetRequirements = meta.unmetRequirements
   }
 }
 
@@ -159,6 +163,7 @@ function extractErrorMeta(body: unknown): {
   readiness?: ReadinessResult
   validationErrors?: string[]
   fieldErrors?: SubjectValidationError[]
+  unmetRequirements?: SubjectUnmetRequirement[]
 } {
   if (!body || typeof body !== 'object') return {}
   const top = body as Record<string, unknown>
@@ -170,6 +175,9 @@ function extractErrorMeta(body: unknown): {
   const { validationErrors: rawValidationErrors, fieldErrors } = normalizeValidationErrors(
     top.validation_errors,
   )
+  const unmetRequirements = Array.isArray(top.unmet_requirements)
+    ? (top.unmet_requirements as SubjectUnmetRequirement[])
+    : undefined
   const errorField =
     err && (typeof err.field === 'string' || err.field === null)
       ? (err.field as string | null)
@@ -185,6 +193,7 @@ function extractErrorMeta(body: unknown): {
     readiness,
     validationErrors: rawValidationErrors,
     fieldErrors,
+    unmetRequirements,
   }
 }
 

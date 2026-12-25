@@ -8,6 +8,7 @@ import type {
   SubjectDraftStreamEvent,
   SubjectEditApplyActionResult,
   SubjectEditApplyResponse,
+  SubjectUnmetRequirement,
   SubjectValidationError,
   StageEvent,
 } from '../../api/runtimeTypes'
@@ -98,6 +99,9 @@ function normalizeDraftState(
       (incoming.search_errors as SubjectDraftState['search_errors'] | undefined) ??
       previous?.search_errors ??
       [],
+    unmet_requirements: Array.isArray(incoming.unmet_requirements)
+      ? (incoming.unmet_requirements as SubjectUnmetRequirement[])
+      : previous?.unmet_requirements,
     validation_errors: Array.isArray(incoming.validation_errors)
       ? (incoming.validation_errors as SubjectValidationError[])
       : previous?.validation_errors ?? [],
@@ -314,7 +318,13 @@ export interface UseSubjectDraftResult {
     options?: { persist?: boolean },
   ) => void
   editProposalValue: (proposalId: string, value: unknown) => void
-  acceptProposal: (proposal: SubjectDraftProposal, value?: unknown, hasValue?: boolean) => Promise<void>
+  acceptProposal: (
+    proposal: SubjectDraftProposal,
+    value?: unknown,
+    hasValue?: boolean,
+    sourceIds?: string[],
+    hasSourceIds?: boolean,
+  ) => Promise<void>
   declineProposal: (proposal: SubjectDraftProposal) => Promise<void>
   regenerateProposal: () => Promise<void>
   retryResearch: () => Promise<void>
@@ -1018,7 +1028,13 @@ export function useSubjectDraft({
   )
 
   const acceptProposal = useCallback(
-    async (proposal: SubjectDraftProposal, value?: unknown, hasValue = false) => {
+    async (
+      proposal: SubjectDraftProposal,
+      value?: unknown,
+      hasValue = false,
+      sourceIds?: string[],
+      hasSourceIds = false,
+    ) => {
       const active = draftRef.current
       if (!active) return
       if (isEdit) {
@@ -1033,6 +1049,7 @@ export function useSubjectDraft({
           const current = draftRef.current ?? active
           const payload: Record<string, unknown> = { revision: current.revision }
           if (hasValue) payload.value = value
+          if (hasSourceIds) payload.source_ids = sourceIds ?? []
           return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
         },
         { flushBefore: !isEdit },
@@ -1124,11 +1141,25 @@ export function useSubjectDraft({
       return true
     } catch (err) {
       captureError(err)
+      if (
+        err instanceof ApiError &&
+        err.code === 'GROUNDING_REQUIRED' &&
+        err.unmetRequirements &&
+        draftRef.current
+      ) {
+        syncFromServer(
+          {
+            ...draftRef.current,
+            unmet_requirements: err.unmetRequirements,
+          },
+          { preserveLocal: true, persist: false },
+        )
+      }
       return false
     } finally {
       setBusy(false)
     }
-  }, [captureError, clearError, flushEdits, onCreated, resetDraft, setBusy])
+  }, [captureError, clearError, flushEdits, onCreated, resetDraft, setBusy, syncFromServer])
 
   const applyChangesResult = useCallback(
     async (expectedRevision?: number): Promise<SubjectEditApplyActionResult> => {

@@ -20,13 +20,16 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from app.db import connect_db, load_json, utc_now_iso
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
+    active_citation_source_ids,
     append_draft_message,
     apply_research_result,
     apply_section_value,
     load_draft_state,
+    proposal_effective_citation_ids,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
+    unread_citations_for_acceptance,
     update_draft_research_metadata,
     _canonical_json,
 )
@@ -39,6 +42,10 @@ from app.features.subject_authoring.subject_import import (
 )
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
+from app.features.subject_authoring.grounding import (
+    read_provenance_maps,
+    read_record_for_source,
+)
 from app.runtime.acquisition import acquire_sources
 from app.runtime.chat_graph import ModelResolver
 
@@ -111,31 +118,10 @@ If the payload carries `validation_feedback`, fix every structured field error a
 """
 
 
-def _proposal_cited_source_ids(proposal: Mapping[str, Any]) -> set[str]:
-    ids: set[str] = set()
-    for sid in proposal.get("source_ids") or []:
-        if isinstance(sid, str) and sid.strip():
-            ids.add(sid.strip())
-    value = proposal.get("value")
-    items = value if isinstance(value, list) else [value]
-    for item in items:
-        if not isinstance(item, Mapping):
-            continue
-        for sid in item.get("source_ids") or []:
-            if isinstance(sid, str) and sid.strip():
-                ids.add(sid.strip())
-        for sub in item.get("subtopics") or []:
-            if isinstance(sub, Mapping):
-                for sid in sub.get("source_ids") or []:
-                    if isinstance(sid, str) and sid.strip():
-                        ids.add(sid.strip())
-    return ids
-
-
 def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any]) -> bool:
     if not bool(state.get("grounding_ready")):
         return False
-    cited = _proposal_cited_source_ids(proposal)
+    cited = set(proposal_effective_citation_ids(proposal))
     if not cited:
         return bool(state.get("read_sources"))
     draft = state.get("draft") or {}
@@ -144,25 +130,15 @@ def _proposal_is_grounded(proposal: Mapping[str, Any], state: Mapping[str, Any])
         for src in draft.get("sources") or []
         if isinstance(src, Mapping) and src.get("id")
     }
-    read_ids: set[str] = set()
-    read_urls: set[str] = set()
-    for item in state.get("read_sources") or []:
-        if not isinstance(item, Mapping):
-            continue
-        sid = str(item.get("source_id") or item.get("id") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if sid:
-            read_ids.add(sid)
-        if url:
-            read_urls.add(url)
+    read_by_id, read_by_url = read_provenance_maps(state.get("read_sources") or [])
     for sid in cited:
         source = sources_by_id.get(sid)
-        source_url = str((source or {}).get("url") or "").strip()
-        if sid in read_ids:
+        if source is not None:
+            if read_record_for_source(source, read_by_id, read_by_url) is None:
+                return False
             continue
-        if source_url and source_url in read_urls:
-            continue
-        return False
+        if sid not in read_by_id:
+            return False
     return True
 
 
@@ -275,6 +251,77 @@ def _source_slug(title: str, idx: int) -> str:
     return f"WEB-{slugify(title, str(idx + 1), max_len=32).upper()}"
 
 
+def _dedupe_research_sources(
+    *groups: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+    for group in groups:
+        for raw in group or []:
+            if not isinstance(raw, Mapping):
+                continue
+            source = dict(raw)
+            sid = str(source.get("id") or "").strip()
+            url = str(source.get("url") or "").strip()
+            if (sid and sid in seen_ids) or (url and url in seen_urls):
+                continue
+            merged.append(source)
+            if sid:
+                seen_ids.add(sid)
+            if url:
+                seen_urls.add(url)
+    return merged
+
+
+def builder_research_seed_sources(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Combine current draft sources with internal research candidates for retries."""
+    draft = state.get("draft") or {}
+    research = state.get("research") or {}
+    return _dedupe_research_sources(
+        draft.get("sources") if isinstance(draft, Mapping) else [],
+        research.get("search_sources") if isinstance(research, Mapping) else [],
+    )
+
+
+def builder_research_priority_ids(state: Mapping[str, Any]) -> list[str]:
+    """Order unresolved active citations first, then other unread retry candidates."""
+    research = state.get("research") or {}
+    seed_sources = builder_research_seed_sources(state)
+    seed_by_id = {
+        str(src.get("id") or "").strip(): src
+        for src in seed_sources
+        if str(src.get("id") or "").strip()
+    }
+    read_by_id, read_by_url = read_provenance_maps(research.get("read_sources") or [])
+
+    def is_read(source: Mapping[str, Any]) -> bool:
+        return read_record_for_source(source, read_by_id, read_by_url) is not None
+
+    draft = state.get("draft") or {}
+    cited_ids = active_citation_source_ids(
+        draft, state.get("proposals") or []
+    )
+
+    priority: list[str] = []
+    seen: set[str] = set()
+
+    def consider(sid: str) -> None:
+        source = seed_by_id.get(sid)
+        if source is None or sid in seen or is_read(source):
+            return
+        seen.add(sid)
+        priority.append(sid)
+
+    for sid in cited_ids:
+        consider(sid)
+    for source in seed_sources:
+        sid = str(source.get("id") or "").strip()
+        if sid:
+            consider(sid)
+    return priority
+
+
 async def research_builder_sources(
     draft: Mapping[str, Any],
     *,
@@ -282,6 +329,8 @@ async def research_builder_sources(
     query_hint: str = "",
     use_web_search: bool = True,
     local_paths: Sequence[str] | None = None,
+    candidate_sources: Sequence[Mapping[str, Any]] | None = None,
+    priority_source_ids: Sequence[str] | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> dict[str, Any]:
@@ -292,12 +341,14 @@ async def research_builder_sources(
         for src in (draft.get("sources") or [])
         if isinstance(src, Mapping) and str(src.get("id") or "").strip()
     ]
+    seed_sources = _dedupe_research_sources(draft_sources, candidate_sources)
     acquired = await acquire_sources(
         db_path=db_path,
         query=query,
         use_web_search=use_web_search,
         local_paths=local_paths,
-        seed_sources=draft_sources,
+        seed_sources=seed_sources,
+        priority_source_ids=priority_source_ids or (),
         source_id_prefix="WEB-",
         max_search_results=5,
         max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
@@ -319,6 +370,53 @@ async def research_builder_sources(
         "provider": acquired["provider"],
         "used_fallback": acquired["used_fallback"],
     }
+
+
+async def attempt_proposal_citation_reads(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    *,
+    expected_revision: int | None = None,
+    value: Any = None,
+    has_value: bool = False,
+    source_ids: Sequence[str] | None = None,
+    has_source_ids: bool = False,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> dict[str, Any] | None:
+    """Attempt real reads for unresolved active citations before proposal acceptance."""
+    unread = unread_citations_for_acceptance(
+        db_path,
+        draft_id,
+        proposal_id,
+        expected_revision=expected_revision,
+        value=value,
+        has_value=has_value,
+        source_ids=source_ids,
+        has_source_ids=has_source_ids,
+    )
+    if not unread:
+        return None
+    acquired = await acquire_sources(
+        db_path=db_path,
+        query=None,
+        use_web_search=False,
+        local_paths=[],
+        seed_sources=unread,
+        priority_source_ids=[
+            str(src.get("id") or "").strip() for src in unread if src.get("id")
+        ],
+        source_id_prefix="WEB-",
+        max_search_results=1,
+        max_fetch_urls=_MAX_BUILDER_FETCH_URLS,
+        excerpt_chars=_EXCERPT_CHAR_LIMIT,
+        http_transport=http_transport,
+        allowed_roots=allowed_roots,
+    )
+    if not acquired.get("read_sources"):
+        return None
+    return acquired
 
 
 def _without_archived_subtopics(doc: Mapping[str, Any]) -> dict[str, Any]:
@@ -822,6 +920,16 @@ async def run_builder_turn(
             query_hint=hint,
             use_web_search=effective_use_web,
             local_paths=effective_local,
+            candidate_sources=(
+                []
+                if is_edit
+                else list(
+                    (state.get("research") or {}).get("search_sources") or []
+                )
+            ),
+            priority_source_ids=(
+                [] if is_edit else builder_research_priority_ids(state)
+            ),
             http_transport=http_transport,
             allowed_roots=allowed_roots,
         )
@@ -1051,7 +1159,7 @@ async def run_builder_turn(
         break
 
     if is_edit and proposal_for_save is not None:
-        has_citations = bool(_proposal_cited_source_ids(proposal_for_save))
+        has_citations = bool(proposal_effective_citation_ids(proposal_for_save))
         if proposal_requires_material_research(proposal_for_save, state.get("draft") or {}) or has_citations:
             if not _proposal_is_grounded(proposal_for_save, state):
                 proposal_for_save = None

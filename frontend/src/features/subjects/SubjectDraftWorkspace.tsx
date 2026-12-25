@@ -22,6 +22,8 @@ import type {
   SubjectDraftMessage,
   SubjectDraftProposal,
   SubjectDraftState,
+  SubjectReadReplacement,
+  SubjectUnmetRequirement,
   SubjectValidationError,
   StageEvent,
 } from '../../api/runtimeTypes'
@@ -46,6 +48,7 @@ interface SubjectDraftWorkspaceProps {
   mode?: 'create' | 'edit'
   error: string | null
   errorCode?: string | null
+  validationErrors?: SubjectValidationError[]
   statusNote: string | null
   stages: StageEvent[]
   currentStage: StageEvent | null
@@ -62,6 +65,8 @@ interface SubjectDraftWorkspaceProps {
     proposal: SubjectDraftProposal,
     value?: unknown,
     hasValue?: boolean,
+    sourceIds?: string[],
+    hasSourceIds?: boolean,
   ) => Promise<void>
   onDeclineProposal: (proposal: SubjectDraftProposal) => Promise<void>
   onRegenerateProposal: () => Promise<void>
@@ -73,6 +78,60 @@ interface SubjectDraftWorkspaceProps {
 
 function cloneDoc(doc: SubjectDraftDocument): SubjectDraftDocument {
   return JSON.parse(JSON.stringify(doc)) as SubjectDraftDocument
+}
+
+function applyCitationReplacementsToValue(
+  value: unknown,
+  replacements: Record<string, string>,
+): { value: unknown; changed: boolean } {
+  let changed = false
+  const cloned = JSON.parse(JSON.stringify(value ?? null)) as unknown
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit)
+    if (!node || typeof node !== 'object') return node
+    const record = node as AnyRecord
+    for (const key of Object.keys(record)) {
+      if (key === 'source_ids' && Array.isArray(record[key])) {
+        const next: string[] = []
+        for (const raw of record[key]) {
+          if (typeof raw !== 'string') continue
+          const sid = raw.trim()
+          if (!sid) continue
+          const mapped = replacements[sid] ?? sid
+          if (mapped !== sid) changed = true
+          if (!next.includes(mapped)) next.push(mapped)
+        }
+        record[key] = next
+      } else {
+        record[key] = visit(record[key])
+      }
+    }
+    return record
+  }
+  return { value: visit(cloned), changed }
+}
+
+function applyCitationReplacementsToIds(
+  ids: string[],
+  replacements: Record<string, string>,
+): { ids: string[]; changed: boolean } {
+  let changed = false
+  const next: string[] = []
+  for (const raw of ids) {
+    const sid = typeof raw === 'string' ? raw.trim() : ''
+    if (!sid) continue
+    const mapped = replacements[sid] ?? sid
+    if (mapped !== sid) changed = true
+    if (!next.includes(mapped)) next.push(mapped)
+  }
+  return { ids: next, changed }
+}
+
+function isCitationError(error: SubjectValidationError): boolean {
+  return (
+    error.code === 'UNREAD_CITATION' ||
+    error.code === 'UNREVIEWED_CITATION_REMOVAL'
+  )
 }
 
 function sectionTitle(section: string): string {
@@ -929,7 +988,9 @@ export function ProposalCard({
   editedValue,
   readOnly = false,
   fieldErrors = [],
+  replacementChoices = {},
   onEditValue,
+  onChooseReplacement,
   onAccept,
   onDecline,
   onRegenerate,
@@ -940,7 +1001,9 @@ export function ProposalCard({
   editedValue: unknown
   readOnly?: boolean
   fieldErrors?: SubjectValidationError[]
+  replacementChoices?: Record<string, string>
   onEditValue: (next: unknown) => void
+  onChooseReplacement?: (sourceId: string, replacementId: string) => void
   onAccept: () => void
   onDecline: () => void
   onRegenerate: () => void
@@ -956,7 +1019,11 @@ export function ProposalCard({
     (draft.proposals ?? []).some((item) => item.status === 'pending')
   const pendingBlocksRegenerate = hasPendingProposal && editMode
   const readSources = draft.read_sources ?? []
-  const sourceProvenance = (proposal.source_ids ?? [])
+  const citationErrors = fieldErrors.filter(isCitationError)
+  const effectiveCitationIds = Array.isArray(proposal.effective_source_ids)
+    ? proposal.effective_source_ids
+    : proposal.source_ids ?? []
+  const sourceProvenance = effectiveCitationIds
     .map((sid) => {
       const source = (draft.sources ?? []).find((s) => s.id === sid)
       const read = readSources.find((r) => (r.source_id || r.id) === sid)
@@ -1079,6 +1146,114 @@ export function ProposalCard({
               testId="proposal-validation-errors"
               marker="proposal"
             />
+          )}
+          {citationErrors.length > 0 && (
+            <div
+              data-testid="subject-draft-citation-review"
+              className="space-y-2 rounded-lg border border-warning-line-strong bg-warning-soft/50 p-2.5 text-xs text-warning-text-darkest"
+            >
+              <p className="font-semibold">
+                Review a specific read replacement before accepting
+              </p>
+              {citationErrors.map((error, errorIndex) => {
+                const sourceId = String(error.source_id ?? '').trim()
+                const replacements = Array.isArray(error.read_replacements)
+                  ? error.read_replacements
+                  : []
+                const selected = sourceId ? replacementChoices[sourceId] : undefined
+                return (
+                  <fieldset
+                    key={`${sourceId || 'citation'}-${errorIndex}`}
+                    data-testid={`subject-draft-citation-replacements-${sourceId || errorIndex}`}
+                    className="space-y-1.5 rounded-md border border-warning-line bg-surface p-2"
+                  >
+                    <legend className="px-1 text-[11px] font-semibold text-warning-text-darker">
+                      Replacement for {sourceId || 'active citation'}
+                    </legend>
+                    <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-warning-text-deep [overflow-wrap:anywhere]">
+                      {error.message}
+                    </p>
+                    {replacements.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {replacements.map((replacement: SubjectReadReplacement) => {
+                          const href = safeHttpUrl(replacement.url)
+                          const rid = String(replacement.source_id || '').trim()
+                          const checked = selected === rid
+                          return (
+                            <label
+                              key={rid}
+                              className={`block cursor-pointer rounded-md border px-2 py-1.5 transition ${
+                                checked
+                                  ? 'border-primary-line-strong bg-primary-soft/50'
+                                  : 'border-line bg-surface hover:border-primary-line'
+                              }`}
+                            >
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="radio"
+                                  name={`citation-replacement-${proposal.id}-${sourceId}`}
+                                  value={rid}
+                                  checked={checked}
+                                  disabled={busy || !rid}
+                                  aria-label={`Use ${replacement.title || rid} (${rid}) as replacement for ${sourceId}`}
+                                  onChange={() => {
+                                    if (rid) onChooseReplacement?.(sourceId, rid)
+                                  }}
+                                />
+                                <span className="font-medium text-ink-secondary">
+                                  {replacement.title || rid}
+                                </span>
+                                <span className="font-mono text-[10px] text-ink-faint">
+                                  {rid}
+                                </span>
+                                {checked && (
+                                  <span className="rounded bg-primary-solid px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">
+                                    Selected
+                                  </span>
+                                )}
+                              </span>
+                              {href && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={(event) => event.stopPropagation()}
+                                  className="mt-0.5 block break-all font-mono text-[10px] text-primary [overflow-wrap:anywhere] hover:underline"
+                                >
+                                  {href}
+                                </a>
+                              )}
+                              {replacement.excerpt && (
+                                <span className="mt-1 block whitespace-pre-wrap break-words text-[10px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
+                                  {String(replacement.excerpt)}
+                                </span>
+                              )}
+                            </label>
+                          )
+                        })}
+                        {!selected && (
+                          <p className="text-[11px] text-warning-text-deep">
+                            Choose one of the read sources above to apply on acceptance.
+                            Selecting a source does not change the draft until you accept.
+                          </p>
+                        )}
+                        {selected && (
+                          <p className="text-[11px] text-ink-secondary">
+                            Selected replacement: <span className="font-mono">{selected}</span>.
+                            It will be applied only when you accept this proposal.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-warning-text-deep">
+                        No relevant supporting read replacement is available. Read this source
+                        or edit the proposed content so it no longer depends on the citation.
+                      </p>
+                    )}
+                  </fieldset>
+                )
+              })}
+            </div>
           )}
         </div>
       )}
@@ -1516,6 +1691,7 @@ export function SubjectDraftWorkspace({
   mode = 'create',
   error,
   errorCode,
+  validationErrors = [],
   statusNote,
   stages,
   currentStage,
@@ -1538,6 +1714,9 @@ export function SubjectDraftWorkspace({
 }: SubjectDraftWorkspaceProps) {
   const [message, setMessage] = useState('')
   const [proposalEdits, setProposalEdits] = useState<Record<string, unknown>>({})
+  const [replacementChoices, setReplacementChoices] = useState<
+    Record<string, Record<string, string>>
+  >({})
   const [showFullForm, setShowFullForm] = useState(true)
   const isEdit = mode === 'edit' || draft.mode === 'edit' || Boolean(draft.edit_id)
 
@@ -1561,6 +1740,18 @@ export function SubjectDraftWorkspace({
         if (p.id in prev) next[p.id] = prev[p.id]
       }
       return next
+    })
+    setReplacementChoices((prev) => {
+      const pendingIds = new Set(
+        (draft.proposals ?? []).filter((p) => p.status === 'pending').map((p) => p.id),
+      )
+      let changed = false
+      const next: Record<string, Record<string, string>> = {}
+      for (const [proposalId, choices] of Object.entries(prev)) {
+        if (pendingIds.has(proposalId)) next[proposalId] = choices
+        else changed = true
+      }
+      return changed ? next : prev
     })
   }, [draft.proposals])
 
@@ -1661,8 +1852,127 @@ export function SubjectDraftWorkspace({
   }
 
   const messages = draft.messages ?? []
-  const creationReady = Boolean(draft.grounding_ready && draft.search_primary_ok)
+  const structuredUnmet = Array.isArray(draft.unmet_requirements)
+    ? draft.unmet_requirements
+    : undefined
+  const unmetKeyed = structuredUnmet?.find((req) => req.requirement === 'keyed_search')
+  const unmetRead = structuredUnmet?.find((req) => req.requirement === 'read_source')
+  const unmetActive =
+    structuredUnmet?.filter((req) => req.requirement === 'active_citation') ?? []
+  const searchProviderErrors = (draft.search_errors ?? []).some(
+    (err) => err.settings_url !== null && err.provider !== 'fetch',
+  )
+  const creationReady = isEdit
+    ? Boolean(draft.grounding_ready && draft.search_primary_ok)
+    : structuredUnmet
+      ? structuredUnmet.length === 0
+      : Boolean(draft.grounding_ready && draft.search_primary_ok)
   const hasGroundingBlock = !creationReady && draft.status === 'draft' && !isEdit
+  const readinessLabel = creationReady
+    ? 'Grounded'
+    : unmetActive.length > 0
+      ? 'Needs citation review'
+      : unmetKeyed
+        ? 'Needs keyed search'
+        : structuredUnmet
+          ? 'Needs relevant read'
+          : draft.grounding_ready
+            ? 'Needs keyed search'
+            : 'Needs sourced research'
+  const allowSearchSettings = !structuredUnmet || Boolean(unmetKeyed)
+  const showPanelSettings =
+    Boolean(onOpenSearchSettings) &&
+    allowSearchSettings &&
+    (structuredUnmet === undefined
+      ? (draft.search_errors ?? []).length === 0
+      : Boolean(unmetKeyed) &&
+        (unmetKeyed?.reasons ?? []).includes('keyed_search_not_succeeded'))
+  const showErrorBannerSettings =
+    Boolean(onOpenSearchSettings) &&
+    allowSearchSettings &&
+    (structuredUnmet === undefined
+      ? true
+      : Boolean(unmetKeyed) &&
+        ((unmetKeyed?.reasons ?? []).includes('keyed_search_not_succeeded') ||
+          searchProviderErrors))
+
+  const fieldErrorsForProposal = (proposal: SubjectDraftProposal) => {
+    return validationErrors.filter((err) => {
+      if (err.field && !err.field.startsWith('proposal')) return false
+      const proposalOrigins = (err.origins ?? []).filter((origin) =>
+        origin.startsWith('proposal:'),
+      )
+      if (proposalOrigins.length > 0) {
+        return proposalOrigins.includes(`proposal:${proposal.id}`)
+      }
+      const pending = (draft.proposals ?? []).filter((p) => p.status === 'pending')
+      return pending.length === 1 && pending[0].id === proposal.id
+    })
+  }
+
+  const handleAcceptProposal = (proposal: SubjectDraftProposal) => {
+    const errors = fieldErrorsForProposal(proposal)
+    const citationErrors = errors.filter(isCitationError)
+    const choices = replacementChoices[proposal.id] ?? {}
+    const erroredIds = new Set(
+      citationErrors
+        .map((err) => String(err.source_id ?? '').trim())
+        .filter(Boolean),
+    )
+    const relevantChoices: Record<string, string> = {}
+    for (const [oldId, replacementId] of Object.entries(choices)) {
+      if (erroredIds.has(oldId) && replacementId) {
+        relevantChoices[oldId] = replacementId
+      }
+    }
+    const baseValue = proposalValue(proposal)
+    const edited =
+      proposal.id in proposalEdits ||
+      (proposal.user_value !== null && proposal.user_value !== undefined)
+    let nextValue: unknown = baseValue
+    let hasValue = edited
+    let nextSourceIds: string[] | undefined
+    let hasSourceIds = false
+    if (Object.keys(relevantChoices).length > 0) {
+      const replacedValue = applyCitationReplacementsToValue(baseValue, relevantChoices)
+      if (replacedValue.changed) {
+        nextValue = replacedValue.value
+        hasValue = true
+      }
+      const replacedTop = applyCitationReplacementsToIds(
+        proposal.source_ids ?? [],
+        relevantChoices,
+      )
+      const proposalOriginReplaced = citationErrors.some((err) => {
+        const sid = String(err.source_id ?? '').trim()
+        return (
+          Boolean(sid) &&
+          Boolean(relevantChoices[sid]) &&
+          (err.origins ?? []).includes(`proposal:${proposal.id}`)
+        )
+      })
+      if (replacedTop.changed) {
+        nextSourceIds = replacedTop.ids
+        hasSourceIds = true
+      } else if (proposalOriginReplaced) {
+        const topIds = [...(proposal.source_ids ?? [])]
+        for (const [oldId, replacementId] of Object.entries(relevantChoices)) {
+          if (!topIds.includes(oldId) && !topIds.includes(replacementId)) {
+            topIds.push(replacementId)
+          }
+        }
+        nextSourceIds = topIds
+        hasSourceIds = true
+      }
+    }
+    void onAcceptProposal(
+      proposal,
+      nextValue,
+      hasValue,
+      nextSourceIds,
+      hasSourceIds,
+    )
+  }
 
   return (
     <div className="space-y-4" data-testid="subject-draft-workspace">
@@ -1689,10 +1999,10 @@ export function SubjectDraftWorkspace({
                 <Settings className="h-3.5 w-3.5" />
                 Open Settings
               </button>
-            ) : onOpenSearchSettings && errorCode === 'GROUNDING_REQUIRED' ? (
+            ) : errorCode === 'GROUNDING_REQUIRED' && showErrorBannerSettings ? (
               <button
                 type="button"
-                onClick={() => onOpenSearchSettings('search')}
+                onClick={() => onOpenSearchSettings?.('search')}
                 className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
               >
                 <Settings className="h-3.5 w-3.5" />
@@ -1745,11 +2055,7 @@ export function SubjectDraftWorkspace({
                   : 'rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darker'
               }
             >
-              {creationReady
-                ? 'Grounded'
-                : draft.grounding_ready
-                  ? 'Needs keyed search'
-                  : 'Needs sourced research'}
+              {readinessLabel}
             </span>
           )}
           <button
@@ -2093,7 +2399,9 @@ export function SubjectDraftWorkspace({
               <SearchErrorBanner
                 errors={draft.search_errors ?? []}
                 onOpenSearchSettings={
-                  onOpenSearchSettings ? () => onOpenSearchSettings('search') : undefined
+                  onOpenSearchSettings && allowSearchSettings
+                    ? () => onOpenSearchSettings('search')
+                    : undefined
                 }
               />
               {sources.length === 0 ? (
@@ -2234,13 +2542,100 @@ export function SubjectDraftWorkspace({
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
                   <div className="space-y-1">
                     <p className="font-semibold">Create Subject blocked: source grounding required</p>
-                    <p className="text-warning-text-deep">
-                      AI creation requires a working keyed search provider and successfully read
-                      relevant source material. Approved local material can ground research and
-                      factual edits, but live search must succeed for the latest scope before
-                      creating the Subject. Your draft is preserved; fix search settings and retry
-                      research before creating the Subject.
-                    </p>
+                    {structuredUnmet ? (
+                      <div className="space-y-2 text-warning-text-deep">
+                        <ul
+                          data-testid="subject-draft-unmet-requirements"
+                          className="space-y-1.5"
+                        >
+                          {structuredUnmet.map((req: SubjectUnmetRequirement, idx: number) => {
+                            const label =
+                              req.requirement === 'keyed_search'
+                                ? 'Fresh keyed search required'
+                                : req.requirement === 'read_source'
+                                  ? 'Relevant Read Source required'
+                                  : req.requirement === 'active_citation'
+                                    ? 'Active citation review required'
+                                    : req.code
+                            return (
+                              <li
+                                key={`${req.code}-${req.source_id ?? req.field ?? idx}`}
+                                data-requirement={req.requirement}
+                                className="rounded-md border border-warning-line bg-surface/70 px-2 py-1.5"
+                              >
+                                <span className="font-semibold">{label}.</span>{' '}
+                                {req.message ||
+                                  (req.requirement === 'keyed_search'
+                                    ? 'Rerun research with keyed web search for the current Subject scope.'
+                                    : req.requirement === 'read_source'
+                                      ? 'Successfully read relevant source material for the current scope.'
+                                      : 'Correct the active citation by reading it or changing the content it supports.')}
+                                {req.requirement === 'keyed_search' &&
+                                  !(req.reasons ?? []).includes('stale_scope') && (
+                                    <span>
+                                      {' '}
+                                      Your draft is preserved; rerun research after fixing keyed
+                                      search availability.
+                                    </span>
+                                  )}
+                                {req.requirement === 'active_citation' && (
+                                  <div
+                                    data-testid="subject-draft-active-citation-blocker"
+                                    className="mt-1 space-y-1 text-[11px]"
+                                  >
+                                    <span className="font-mono">{req.source_id}</span>
+                                    {(() => {
+                                      const source = sources.find(
+                                        (src) => src.id === req.source_id,
+                                      )
+                                      const href = safeHttpUrl(source?.url)
+                                      return href ? (
+                                        <a
+                                          href={href}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="block break-all font-mono text-primary [overflow-wrap:anywhere] hover:underline"
+                                        >
+                                          {href}
+                                        </a>
+                                      ) : null
+                                    })()}
+                                    {(req.read_replacements ?? []).length > 0 && (
+                                      <p>
+                                        Read replacements available for explicit review:{' '}
+                                        {(req.read_replacements ?? [])
+                                          .map(
+                                            (item) =>
+                                              `${item.title || item.source_id} (${item.source_id})`,
+                                          )
+                                          .join(', ')}
+                                        . Retry research to read this source, or edit the draft
+                                        citation or content explicitly.
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                        {unmetRead && !unmetKeyed && !unmetActive.length && (
+                          <p>
+                            Your draft is preserved. Read relevant source material for the current
+                            scope and rerun research; approved local material can satisfy this
+                            requirement but not keyed search.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-warning-text-deep">
+                        AI creation requires a working keyed search provider and successfully read
+                        relevant source material. Approved local material can ground research and
+                        factual edits, but live search must succeed for the latest scope before
+                        creating the Subject. Your draft is preserved; fix search settings and retry
+                        research before creating the Subject.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
@@ -2251,10 +2646,10 @@ export function SubjectDraftWorkspace({
                         <RefreshCw className="h-3.5 w-3.5" />
                         Retry research
                       </button>
-                      {onOpenSearchSettings && (draft.search_errors ?? []).length === 0 && (
+                      {showPanelSettings && (
                         <button
                           type="button"
-                          onClick={() => onOpenSearchSettings('search')}
+                          onClick={() => onOpenSearchSettings?.('search')}
                           className="inline-flex items-center gap-1 rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-xs font-medium text-warning-text-darker hover:bg-warning-soft-hover"
                         >
                           <Settings className="h-3.5 w-3.5" />
@@ -2297,7 +2692,11 @@ export function SubjectDraftWorkspace({
                   <>
                     {!creationReady && (
                       <span className="text-[11px] text-warning-text-darker">
-                        Keyed search grounding required before creation
+                        {unmetActive.length > 0
+                          ? 'Resolve active citations before creation'
+                          : unmetRead && !unmetKeyed
+                            ? 'Read relevant source material before creation'
+                            : 'Keyed search grounding required before creation'}
                       </span>
                     )}
                     <button
@@ -2391,19 +2790,30 @@ export function SubjectDraftWorkspace({
                 draft={draft}
                 busy={busy}
                 editedValue={proposalValue(proposal)}
+                fieldErrors={fieldErrorsForProposal(proposal)}
+                replacementChoices={replacementChoices[proposal.id] ?? {}}
+                onChooseReplacement={(sourceId, replacementId) => {
+                  setReplacementChoices((prev) => ({
+                    ...prev,
+                    [proposal.id]: {
+                      ...(prev[proposal.id] ?? {}),
+                      [sourceId]: replacementId,
+                    },
+                  }))
+                }}
                 onEditValue={(next) => {
                   setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
                   onEditProposalValue(proposal.id, next)
                 }}
-                onAccept={() => {
-                  const edited = proposal.id in proposalEdits
-                  void onAcceptProposal(
-                    proposal,
-                    proposalValue(proposal),
-                    edited || proposal.user_value !== null && proposal.user_value !== undefined,
-                  )
+                onAccept={() => handleAcceptProposal(proposal)}
+                onDecline={() => {
+                  setReplacementChoices((prev) => {
+                    const next = { ...prev }
+                    delete next[proposal.id]
+                    return next
+                  })
+                  void onDeclineProposal(proposal)
                 }}
-                onDecline={() => void onDeclineProposal(proposal)}
                 onRegenerate={() => void onRegenerateProposal()}
               />
             ))}

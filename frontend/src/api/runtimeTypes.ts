@@ -286,6 +286,8 @@ export interface SubjectDraftProposal {
   summary: string
   rationale: string
   source_ids: string[]
+  reviewed_source_ids?: string[] | null
+  effective_source_ids?: string[]
   status: SubjectDraftProposalStatus
   stale_reason: string | null
   needs_review: boolean
@@ -325,6 +327,26 @@ export interface SubjectDraftResearchState {
   [key: string]: unknown
 }
 
+export interface SubjectReadReplacement {
+  source_id: string
+  title: string
+  url?: string | null
+  excerpt?: string | null
+  [key: string]: unknown
+}
+
+export interface SubjectUnmetRequirement {
+  code: string
+  requirement: string
+  message?: string
+  reasons?: string[]
+  field?: string
+  source_id?: string
+  origins?: string[]
+  read_replacements?: SubjectReadReplacement[]
+  [key: string]: unknown
+}
+
 export interface SubjectValidationError {
   code: string
   field?: string
@@ -333,6 +355,10 @@ export interface SubjectValidationError {
   timestamp?: string
   stage?: string
   severity?: string
+  source_id?: string
+  origins?: string[]
+  read_replacements?: SubjectReadReplacement[]
+  replacement_review_required?: boolean
   [key: string]: unknown
 }
 
@@ -383,6 +409,7 @@ export interface SubjectDraftState {
   read_sources: ReadSourcePayload[]
   search_sources?: CandidateSource[]
   search_errors: SearchErrorPayload[]
+  unmet_requirements?: SubjectUnmetRequirement[]
   validation_errors?: SubjectValidationError[]
   repair_errors?: SubjectValidationError[]
   repair_trace?: SubjectDraftRepairAttempt[]
@@ -443,6 +470,7 @@ export interface SubjectDraftProposalResolveRequest {
   value?: unknown
   edited_value?: unknown
   proposed_value?: unknown
+  source_ids?: string[] | null
   decision?: string
 }
 

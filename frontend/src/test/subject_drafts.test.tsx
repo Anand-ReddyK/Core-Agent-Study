@@ -1,13 +1,16 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SubjectCreatorModal } from '../features/subjects/SubjectCreatorModal'
+import { ProposalCard } from '../features/subjects/SubjectDraftWorkspace'
 import { SUBJECT_DRAFT_STORAGE_KEY } from '../features/subjects/useSubjectDraft'
 import type { SubjectResponse } from '../api/types'
 import type {
   SubjectDraftDocument,
   SubjectDraftProposal as DraftProposal,
   SubjectDraftState,
+  SubjectReadReplacement,
+  SubjectUnmetRequirement,
 } from '../api/runtimeTypes'
 import {
   createChunkedSseResponse,
@@ -92,6 +95,12 @@ function initialDoc(): SubjectDraftDocument {
   }
 }
 
+interface CitationGate {
+  sourceId: string
+  origins: string[]
+  replacements: SubjectReadReplacement[]
+}
+
 interface MockDraftServer {
   state: SubjectDraftState | null
   requests: Array<{ method: string; path: string; body: any }>
@@ -99,6 +108,8 @@ interface MockDraftServer {
   grounded: boolean
   searchPrimaryOk: boolean
   createCount: number
+  unmetRequirements?: SubjectUnmetRequirement[]
+  citationGate: CitationGate | null
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   startStreamResponse: () => Response
   messageStreamResponse: () => Response
@@ -114,6 +125,7 @@ function createDraftServer(
     grounded: Boolean(options.groundedInitially),
     searchPrimaryOk: options.searchPrimaryOk !== false,
     createCount: 0,
+    citationGate: null,
     fetch: async () => json({ detail: 'Not found' }, 404),
     startStreamResponse: () => new Response('', { status: 500 }),
     messageStreamResponse: () => new Response('', { status: 500 }),
@@ -141,6 +153,8 @@ function createDraftServer(
     review_reason: null,
     user_value: null,
     accepted_value: null,
+    reviewed_source_ids: raw.reviewed_source_ids ?? null,
+    effective_source_ids: raw.effective_source_ids ?? raw.source_ids ?? [],
     created_at: '2026-01-01T00:00:00Z',
     resolved_at: null,
   })
@@ -214,6 +228,9 @@ function createDraftServer(
                 search_primary_ok: state.search_primary_ok,
                 read_sources: state.read_sources,
                 search_errors: state.search_errors,
+                ...(state.unmet_requirements !== undefined
+                  ? { unmet_requirements: state.unmet_requirements }
+                  : {}),
                 status: state.status,
               },
             }),
@@ -273,6 +290,13 @@ function createDraftServer(
             },
           ],
     },
+    ...(server.unmetRequirements !== undefined
+      ? {
+          unmet_requirements: JSON.parse(
+            JSON.stringify(server.unmetRequirements),
+          ) as SubjectUnmetRequirement[],
+        }
+      : {}),
     grounding_ready: server.grounded,
     search_primary_ok: server.grounded && server.searchPrimaryOk,
     read_sources: server.grounded
@@ -475,6 +499,90 @@ function createDraftServer(
           )
         }
         const value = 'value' in (body ?? {}) ? body.value : prop.value
+        const proposedTopIds: string[] =
+          'source_ids' in (body ?? {}) && Array.isArray(body?.source_ids)
+            ? body.source_ids
+            : prop.source_ids ?? []
+        const collectSourceIds = (node: unknown, acc: string[] = []): string[] => {
+          if (Array.isArray(node)) {
+            for (const item of node) collectSourceIds(item, acc)
+          } else if (node && typeof node === 'object') {
+            for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
+              if (key === 'source_ids' && Array.isArray(item)) {
+                for (const sid of item) {
+                  if (typeof sid === 'string' && sid.trim()) acc.push(sid.trim())
+                }
+              } else {
+                collectSourceIds(item, acc)
+              }
+            }
+          }
+          return acc
+        }
+        const gate = server.citationGate
+        if (gate) {
+          const allIds = new Set([...proposedTopIds, ...collectSourceIds(value)])
+          const hasReplacement = gate.replacements.some((item) =>
+            allIds.has(item.source_id),
+          )
+          const stillHasOld = allIds.has(gate.sourceId)
+          if (!hasReplacement && stillHasOld) {
+            return json(
+              {
+                detail: `Proposal acceptance requires successfully read citations for the current draft: Cited source '${gate.sourceId}' is not backed by a relevant Read Source.`,
+                error: {
+                  code: 'PROPOSAL_CITATIONS_UNREVIEWED',
+                  message: `Cited source '${gate.sourceId}' is not backed by a relevant Read Source.`,
+                  field: 'proposal.citations',
+                },
+                validation_errors: [
+                  {
+                    code: 'UNREAD_CITATION',
+                    field: 'proposal.citations',
+                    message: `Cited source '${gate.sourceId}' is not backed by a relevant Read Source.`,
+                    source_id: gate.sourceId,
+                    origins: gate.origins,
+                    read_replacements: gate.replacements,
+                  },
+                ],
+              },
+              409,
+            )
+          }
+          if (!hasReplacement && !stillHasOld) {
+            return json(
+              {
+                detail: `Citation '${gate.sourceId}' still supports unchanged content.`,
+                error: {
+                  code: 'PROPOSAL_CITATIONS_UNREVIEWED',
+                  message: 'Unreviewed citation removal.',
+                  field: 'proposal.citations',
+                },
+                validation_errors: [
+                  {
+                    code: 'UNREVIEWED_CITATION_REMOVAL',
+                    field: 'proposal.citations',
+                    message: `Citation '${gate.sourceId}' still supports unchanged content; change that content or explicitly review a specific read replacement instead of removing the citation without replacement.`,
+                    source_id: gate.sourceId,
+                    origins: gate.origins,
+                    replacement_review_required: true,
+                    read_replacements: gate.replacements,
+                  },
+                ],
+              },
+              409,
+            )
+          }
+          const chosenIds = gate.replacements
+            .map((item) => item.source_id)
+            .filter((sid) => allIds.has(sid))
+          if ('source_ids' in (body ?? {}) && Array.isArray(body?.source_ids)) {
+            prop.reviewed_source_ids = body.source_ids
+            prop.effective_source_ids = body.source_ids
+          } else if (chosenIds.length > 0) {
+            prop.effective_source_ids = chosenIds
+          }
+        }
         if (prop.section === 'goal') applyGoalValue(state.draft, value)
         if (prop.section === 'cadence') applyCadenceValue(state.draft, value)
         prop.status = 'accepted'
@@ -492,6 +600,11 @@ function createDraftServer(
     if (parsed.pathname === '/api/subject-drafts/draft-1/research' && method === 'POST') {
       if (!server.state) return json({ detail: 'Not found' }, 404)
       const state = JSON.parse(JSON.stringify(server.state)) as SubjectDraftState
+      if (server.unmetRequirements !== undefined) {
+        state.unmet_requirements = JSON.parse(
+          JSON.stringify(server.unmetRequirements),
+        ) as SubjectUnmetRequirement[]
+      }
       if (server.grounded) {
         state.grounding_ready = true
         state.search_primary_ok = server.searchPrimaryOk
@@ -633,6 +746,39 @@ function milestonesProposal() {
       { id: 'base', label: 'Base', description: 'Core syntax', default_level: 1.5 },
       { id: 'expert', label: 'Expert', description: 'Deep mastery', default_level: 3.5 },
     ],
+  }
+}
+
+
+async function startDraftModal(
+  server: MockDraftServer,
+  proposal: Record<string, any>,
+  options: { onOpenSettings?: (...args: any[]) => void } = {},
+) {
+  const user = userEvent.setup()
+  server.scriptedProposals = [proposal]
+  vi.stubGlobal('fetch', server.fetch)
+  render(
+    <SubjectCreatorModal
+      open
+      onOpenChange={() => {}}
+      onCreated={() => {}}
+      onOpenSettings={options.onOpenSettings}
+    />,
+  )
+  await user.click(screen.getByRole('tab', { name: /ai builder/i }))
+  await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python iterators')
+  await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
+  await screen.findByTestId('subject-draft-workspace')
+  return user
+}
+
+function pythonDocsReplacement(): SubjectReadReplacement {
+  return {
+    source_id: 'PY-DOCS',
+    title: 'Python Docs',
+    url: 'https://docs.python.org/3/',
+    excerpt: 'Python implements iteration with the iterator protocol.',
   }
 }
 
@@ -935,4 +1081,300 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       expect(within(fullForm).getByLabelText('Draft Sessions Per Week')).toHaveValue(5),
     )
   })
+  it('distinguishes read and keyed grounding blockers from structured unmet requirements without sending to Settings', async () => {
+    const server = createDraftServer({ groundedInitially: true })
+    server.unmetRequirements = [
+      {
+        code: 'READ_SOURCE_REQUIRED',
+        requirement: 'read_source',
+        reasons: ['no_read_sources'],
+        message: 'No successfully read source material is stored.',
+      },
+    ]
+    const onOpenSettings = vi.fn()
+    await startDraftModal(server, goalProposal(), { onOpenSettings })
+
+    const blocked = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(blocked).toHaveTextContent(/Relevant Read Source required/i)
+    expect(blocked).toHaveTextContent(/No successfully read source material is stored/i)
+    expect(screen.getByText('Needs relevant read')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
+    expect(within(blocked).getByRole('button', { name: /retry research/i })).toBeInTheDocument()
+    expect(onOpenSettings).not.toHaveBeenCalled()
+  })
+
+  it('shows stale-scope keyed search recovery without Settings, and supports legacy active citation retry recovery', async () => {
+    const keyedServer = createDraftServer({ groundedInitially: true })
+    keyedServer.unmetRequirements = [
+      {
+        code: 'KEYED_SEARCH_REQUIRED',
+        requirement: 'keyed_search',
+        reasons: ['stale_scope'],
+        message:
+          'Source grounding is stale for the current Subject scope; rerun research with keyed web search.',
+      },
+    ]
+    const keyedUser = await startDraftModal(keyedServer, goalProposal())
+    const keyedBlocked = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(keyedBlocked).toHaveTextContent(/Fresh keyed search required/i)
+    expect(keyedBlocked).toHaveTextContent(/stale for the current Subject scope/i)
+    expect(screen.getByText('Needs keyed search')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
+    await keyedUser.click(within(keyedBlocked).getByRole('button', { name: /retry research/i }))
+    await waitFor(() =>
+      expect(keyedServer.requests.some((r) => r.method === 'POST' && r.path.endsWith('/research'))).toBe(
+        true,
+      ),
+    )
+    cleanup()
+
+    const legacyServer = createDraftServer({ groundedInitially: true })
+    legacyServer.unmetRequirements = [
+      {
+        code: 'UNREAD_CITATION',
+        requirement: 'active_citation',
+        message:
+          "Cited source 'LEGACY-UNREAD' (subtopic:python-prep.core.iterators) is not backed by a relevant Read Source.",
+        source_id: 'LEGACY-UNREAD',
+        origins: ['subtopic:python-prep.core.iterators'],
+        read_replacements: [pythonDocsReplacement()],
+      },
+    ]
+    const legacyUser = await startDraftModal(legacyServer, goalProposal())
+    const legacyBlocked = await screen.findByTestId('subject-draft-grounding-blocked')
+    expect(legacyBlocked).toHaveTextContent(/Active citation review required/i)
+    expect(screen.getByTestId('subject-draft-active-citation-blocker')).toHaveTextContent(
+      'LEGACY-UNREAD',
+    )
+    expect(screen.getByTestId('subject-draft-active-citation-blocker')).toHaveTextContent(
+      /Python Docs \(PY-DOCS\)/,
+    )
+    expect(screen.getByText('Needs citation review')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
+
+    legacyServer.unmetRequirements = []
+    await legacyUser.click(within(legacyBlocked).getByRole('button', { name: /retry research/i }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-draft-grounding-blocked')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled()
+  })
+
+  it('reviews an acceptance 409 without auto substitution and lets the learner decline unchanged', async () => {
+    const server = createDraftServer({ groundedInitially: true })
+    const user = await startDraftModal(
+      server,
+      goalProposal({
+        source_ids: ['UNREAD-GUIDE'],
+      }),
+    )
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    const proposalId = card.getAttribute('data-proposal-id')!
+    server.citationGate = {
+      sourceId: 'UNREAD-GUIDE',
+      origins: [`proposal:${proposalId}`],
+      replacements: [pythonDocsReplacement()],
+    }
+
+    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    const review = await screen.findByTestId('subject-draft-citation-review')
+    expect(review).toHaveTextContent(/Replacement for UNREAD-GUIDE/i)
+    expect(
+      within(review).getByRole('radio', {
+        name: /Use Python Docs \(PY-DOCS\) as replacement for UNREAD-GUIDE/i,
+      }),
+    ).not.toBeChecked()
+    expect(within(review).getByRole('link', { name: 'https://docs.python.org/3/' })).toHaveAttribute(
+      'href',
+      'https://docs.python.org/3/',
+    )
+    expect(server.state?.proposals[0]).toMatchObject({ status: 'pending' })
+    expect(server.state?.draft.subject.goal?.purpose).toBe('')
+    expect(server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))).toHaveLength(
+      1,
+    )
+
+    await user.click(within(card).getByRole('button', { name: /decline proposal/i }))
+    await waitFor(() =>
+      expect(
+        server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/decline')),
+      ).toBe(true),
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-draft-proposal-card')).not.toBeInTheDocument(),
+    )
+    expect(server.state?.proposals[0]?.status).toBe('declined')
+    expect(server.state?.draft.subject.goal?.purpose).toBe('')
+    expect(
+      server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/accept')),
+    ).toHaveLength(1)
+  })
+
+  it('requires explicit replacement selection for top-level acceptance and sends reviewed source_ids only on accept', async () => {
+    const server = createDraftServer({ groundedInitially: true })
+    const user = await startDraftModal(
+      server,
+      goalProposal({
+        source_ids: ['UNREAD-GUIDE'],
+      }),
+    )
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    const proposalId = card.getAttribute('data-proposal-id')!
+    server.citationGate = {
+      sourceId: 'UNREAD-GUIDE',
+      origins: [`proposal:${proposalId}`],
+      replacements: [pythonDocsReplacement()],
+    }
+
+    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    const radio = await screen.findByRole('radio', {
+      name: /Use Python Docs \(PY-DOCS\) as replacement for UNREAD-GUIDE/i,
+    })
+    await user.click(radio)
+    expect(radio).toBeChecked()
+    expect(screen.getByTestId('subject-draft-citation-review')).toHaveTextContent(
+      /Selected replacement: PY-DOCS/i,
+    )
+    // Selecting a replacement is explicit review; it does not accept or mutate the draft by itself.
+    expect(server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))).toHaveLength(
+      1,
+    )
+    expect(server.state?.proposals[0]?.status).toBe('pending')
+    expect(server.state?.draft.subject.goal?.purpose).toBe('')
+
+    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-draft-proposal-card')).not.toBeInTheDocument(),
+    )
+    const acceptedCalls = server.requests.filter(
+      (r) => r.method === 'POST' && r.path.endsWith('/accept'),
+    )
+    expect(acceptedCalls).toHaveLength(2)
+    expect(acceptedCalls.at(-1)?.body).toMatchObject({ source_ids: ['PY-DOCS'] })
+    expect(JSON.stringify(acceptedCalls.at(-1)?.body)).not.toContain('UNREAD-GUIDE')
+    expect(server.state?.proposals[0]?.status).toBe('accepted')
+    expect(server.state?.proposals[0]?.source_ids).toEqual(['UNREAD-GUIDE'])
+    expect(server.state?.proposals[0]?.reviewed_source_ids).toEqual(['PY-DOCS'])
+    expect(server.state?.proposals[0]?.effective_source_ids).toEqual(['PY-DOCS'])
+  })
+
+  it('requires explicit replacement selection for nested citation errors and sends updated proposed value', async () => {
+    const server = createDraftServer({ groundedInitially: true })
+    const proposal: Record<string, any> = topicProposal()
+    proposal.source_ids = ['UNREAD-GUIDE']
+    proposal.value.subtopics[0].source_ids = ['UNREAD-GUIDE']
+    const user = await startDraftModal(server, proposal)
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    const proposalId = card.getAttribute('data-proposal-id')!
+    server.citationGate = {
+      sourceId: 'UNREAD-GUIDE',
+      origins: [`proposal:${proposalId}`, 'subtopic:python-prep.core.iterators'],
+      replacements: [pythonDocsReplacement()],
+    }
+
+    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    const radio = await screen.findByRole('radio', {
+      name: /Use Python Docs \(PY-DOCS\) as replacement for UNREAD-GUIDE/i,
+    })
+    await user.click(radio)
+    expect(server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))).toHaveLength(
+      1,
+    )
+    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-draft-proposal-card')).not.toBeInTheDocument(),
+    )
+    const accepted = server.requests
+      .filter((r) => r.method === 'POST' && r.path.endsWith('/accept'))
+      .at(-1)
+    expect(accepted?.body.value.subtopics[0].source_ids).toEqual(['PY-DOCS'])
+    expect(accepted?.body.source_ids).toEqual(['PY-DOCS'])
+    expect(JSON.stringify(accepted?.body)).not.toContain('UNREAD-GUIDE')
+    expect(server.state?.proposals[0]?.status).toBe('accepted')
+  })
+
+  it('renders accepted proposal provenance using effective citation ids instead of superseded originals', () => {
+    const doc = initialDoc()
+    doc.sources = [
+      {
+        id: 'PY-DOCS',
+        title: 'Python Docs',
+        url: 'https://docs.python.org/3/',
+        read: true,
+      },
+      {
+        id: 'UNREAD-GUIDE',
+        title: 'Unread Guide',
+        url: 'https://unread.example.test/guide',
+        read: false,
+      },
+    ]
+    const state: SubjectDraftState = {
+      id: 'draft-1',
+      draft_id: 'draft-1',
+      thread_id: 'draft-1',
+      status: 'draft',
+      revision: 1,
+      draft: doc,
+      subject: doc.subject,
+      topics: [],
+      sources: doc.sources,
+      proposals: [],
+      pending_proposals: [],
+      latest_proposal: null,
+      messages: [],
+      conversation: [],
+      grounding_ready: true,
+      read_sources: [
+        {
+          source_id: 'PY-DOCS',
+          id: 'PY-DOCS',
+          title: 'Python Docs',
+          url: 'https://docs.python.org/3/',
+          excerpt: 'Python implements iteration with the iterator protocol.',
+        },
+      ],
+      search_errors: [],
+    }
+    render(
+      <ProposalCard
+        proposal={{
+          id: 'prop-1',
+          draft_id: 'draft-1',
+          base_revision: 1,
+          section: 'goal',
+          field_key: 'subject.goal',
+          value: goalProposal().value,
+          summary: 'Set goal',
+          rationale: '',
+          source_ids: ['UNREAD-GUIDE'],
+          reviewed_source_ids: ['PY-DOCS'],
+          effective_source_ids: ['PY-DOCS'],
+          status: 'accepted',
+          stale_reason: null,
+          needs_review: false,
+          review_reason: null,
+          accepted_value: goalProposal().value,
+          user_value: null,
+          created_at: '2026-01-01T00:00:00Z',
+          resolved_at: '2026-01-01T00:00:00Z',
+        }}
+        draft={state}
+        busy={false}
+        editedValue={goalProposal().value}
+        onEditValue={() => {}}
+        onAccept={() => {}}
+        onDecline={() => {}}
+        onRegenerate={() => {}}
+      />,
+    )
+    const sources = screen.getByTestId('subject-draft-proposal-sources')
+    expect(sources).toHaveTextContent('Python Docs')
+    expect(sources).toHaveTextContent('PY-DOCS')
+    expect(sources).not.toHaveTextContent('UNREAD-GUIDE')
+  })
+
 })

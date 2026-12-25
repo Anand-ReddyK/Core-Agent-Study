@@ -26,6 +26,10 @@ from app.domain.providers import (
 from app.errors import ApiProblem
 from app.runtime._llm_json import slugify
 from app.runtime.model_discovery import extract_upstream_error_detail
+from app.runtime.source_identity import (
+    read_provenance_maps,
+    read_record_for_source,
+)
 
 SEARCH_ERROR_CODES: frozenset[str] = frozenset(
     {"auth_error", "quota_exceeded", "network_error", "missing_key"}
@@ -440,7 +444,7 @@ async def fetch_url_markdown(
 
                     if response.status_code in {401, 403}:
                         raise AcquisitionError(
-                            "auth_error",
+                            "access_denied",
                             f"Access denied fetching '{current_url}' (HTTP {response.status_code}).",
                             provider="fetch",
                             status_code=response.status_code,
@@ -536,6 +540,7 @@ def _resolve_local_path(
             raise AcquisitionError(
                 "auth_error",
                 f"Path '{raw}' is outside the allowed document directories.",
+                settings_url=None,
             )
     if not resolved.exists() or not resolved.is_file():
         raise AcquisitionError(
@@ -1006,24 +1011,13 @@ def apply_read_provenance(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Mark source entries read and mirror read excerpts onto URL-equivalent source IDs."""
     read_list = [dict(item) for item in read_sources if isinstance(item, dict)]
-    read_ids = {
-        str(item.get("source_id") or item.get("id")).strip()
-        for item in read_list
-        if str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    read_urls = {
-        str(item.get("url")).strip()
-        for item in read_list
-        if isinstance(item.get("url"), str) and item.get("url").strip()
-    }
+    read_by_id, read_by_url = read_provenance_maps(read_list)
     marked_sources: list[dict[str, Any]] = []
     for source in sources:
         if not isinstance(source, dict):
             continue
         entry = dict(source)
-        sid = str(entry.get("id") or "").strip()
-        url = str(entry.get("url") or "").strip()
-        entry["read"] = bool((sid and sid in read_ids) or (url and url in read_urls))
+        entry["read"] = read_record_for_source(entry, read_by_id, read_by_url) is not None
         marked_sources.append(entry)
 
     by_url = {
@@ -1082,6 +1076,7 @@ async def acquire_sources(
     use_web_search: bool = True,
     local_paths: Sequence[str] | None = None,
     seed_sources: Sequence[Mapping[str, Any]] = (),
+    priority_source_ids: Sequence[str] = (),
     source_id_prefix: str = "WEB-",
     max_search_results: int = 5,
     max_fetch_urls: int = 3,
@@ -1263,7 +1258,8 @@ async def acquire_sources(
             )
         except AcquisitionError as exc:
             err_dict = exc.to_dict()
-            err_dict.setdefault("provider", "local_document")
+            err_dict["provider"] = "local_document"
+            err_dict["settings_url"] = None
             search_errors.append(err_dict)
             await tool_event(
                 phase="end",
@@ -1280,25 +1276,33 @@ async def acquire_sources(
                 chosen.append(url)
         return chosen
 
-    registered_urls = [str(src.get("url") or "").strip() for src in sources if str(src.get("url") or "").strip() in seed_urls]
-    if discovered_urls:
-        seed_quota = 1
-    else:
-        seed_quota = max_fetch_urls
-    urls_to_fetch: list[str] = []
-    for url in dedupe_urls(registered_urls)[:seed_quota]:
-        if url not in urls_to_fetch:
-            urls_to_fetch.append(url)
-    for url in dedupe_urls(discovered_urls):
-        if len(urls_to_fetch) >= max_fetch_urls:
-            break
-        if url not in urls_to_fetch:
-            urls_to_fetch.append(url)
-    for url in dedupe_urls(registered_urls):
-        if len(urls_to_fetch) >= max_fetch_urls:
-            break
-        if url not in urls_to_fetch:
-            urls_to_fetch.append(url)
+    source_url_by_id = {
+        str(src.get("id") or "").strip(): str(src.get("url") or "").strip()
+        for src in sources
+        if str(src.get("id") or "").strip()
+        and str(src.get("url") or "").strip().startswith(("http://", "https://"))
+    }
+    priority_urls: list[str] = []
+    for source_id in priority_source_ids:
+        url = source_url_by_id.get(str(source_id).strip())
+        if url and url not in priority_urls:
+            priority_urls.append(url)
+    registered_urls = [
+        str(src.get("url") or "").strip()
+        for src in sources
+        if str(src.get("url") or "").strip() in seed_urls
+    ]
+    seed_quota = 1 if discovered_urls else max_fetch_urls
+    unique_registered = dedupe_urls(registered_urls)
+    ordered_urls = dedupe_urls(
+        [
+            *priority_urls,
+            *unique_registered[:seed_quota],
+            *discovered_urls,
+            *unique_registered,
+        ]
+    )
+    urls_to_fetch = ordered_urls[:max_fetch_urls]
 
     source_id_by_url: dict[str, str] = {}
     for src in sources:
@@ -1371,18 +1375,6 @@ async def acquire_sources(
         isinstance(item, Mapping) and item.get("kind") == "local_document"
         for item in mirrored_read_sources
     )
-    read_ids = {
-        str(item.get("source_id") or item.get("id") or "").strip()
-        for item in mirrored_read_sources
-        if isinstance(item, Mapping)
-    }
-    read_urls = {
-        str(item.get("url") or "").strip()
-        for item in mirrored_read_sources
-        if isinstance(item, Mapping)
-        and isinstance(item.get("url"), str)
-        and str(item.get("url") or "").strip()
-    }
     # ``grounding_ready`` tracks whether readable research material exists
     # (including approved local/registered material for Research and factual
     # edits). AI creation additionally requires ``search_primary_ok`` for the

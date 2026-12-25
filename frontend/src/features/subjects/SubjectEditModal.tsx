@@ -93,6 +93,7 @@ export function SubjectEditModal({
                   mode="edit"
                   error={edit.error}
                   errorCode={edit.errorCode}
+                  validationErrors={edit.validationErrors}
                   statusNote={edit.statusNote}
                   stages={edit.stages}
                   currentStage={edit.currentStage}

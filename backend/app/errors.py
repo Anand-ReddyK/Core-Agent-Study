@@ -16,6 +16,7 @@ class ApiProblem(Exception):
         *,
         provider_id: str | None = None,
         field: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -23,6 +24,7 @@ class ApiProblem(Exception):
         self.message = message
         self.provider_id = provider_id
         self.field = field
+        self.extra = extra
 
 
 def api_error_response(
