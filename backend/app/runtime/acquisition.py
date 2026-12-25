@@ -36,6 +36,7 @@ SEARCH_ERROR_CODES: frozenset[str] = frozenset(
 )
 SETTINGS_SEARCH_URL = "#/settings/search"
 DEFAULT_MAX_CHARS = 24_000
+_EXCERPT_CHAR_LIMIT = 4_000
 MAX_HTTP_RESPONSE_BYTES = 2_000_000
 MAX_LOCAL_FILE_BYTES = 10_000_000
 MAX_REDIRECT_HOPS = 5
@@ -1080,7 +1081,7 @@ async def acquire_sources(
     source_id_prefix: str = "WEB-",
     max_search_results: int = 5,
     max_fetch_urls: int = 3,
-    excerpt_chars: int = 4_000,
+    excerpt_chars: int = _EXCERPT_CHAR_LIMIT,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
     include_context_sections: bool = False,

@@ -67,6 +67,12 @@ import type {
   LessonPageResponse,
   NoteResponse,
   NoteUpsert,
+  ResourceCreate,
+  ResourceGapCreate,
+  ResourceGapResponse,
+  ResourceGapUpdate,
+  ResourceResponse,
+  ResourceUpdate,
   SessionCreate,
   SessionResponse,
   SessionStatus,
@@ -661,6 +667,98 @@ export const api = {
       return request<void>(`/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}`, {
         method: 'DELETE',
       })
+    },
+  },
+
+  resources: {
+    list(
+      subjectId: string,
+      includeArchived = false,
+      signal?: AbortSignal,
+    ): Promise<ResourceResponse[]> {
+      const qs = includeArchived ? '?include_archived=true' : ''
+      return request<ResourceResponse[]>(
+        `/api/subjects/${enc(subjectId)}/resources${qs}`,
+        { signal },
+      )
+    },
+    get(subjectId: string, resourceId: string, signal?: AbortSignal): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: ResourceCreate): Promise<ResourceResponse> {
+      return request<ResourceResponse>(`/api/subjects/${enc(subjectId)}/resources`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(
+      subjectId: string,
+      resourceId: string,
+      payload: ResourceUpdate,
+    ): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, resourceId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
+    },
+    read(subjectId: string, resourceId: string): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}/read`,
+        { method: 'POST' },
+      )
+    },
+  },
+
+  resourceGaps: {
+    list(subjectId: string, signal?: AbortSignal): Promise<ResourceGapResponse[]> {
+      return request<ResourceGapResponse[]>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: ResourceGapCreate): Promise<ResourceGapResponse> {
+      return request<ResourceGapResponse>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    update(
+      subjectId: string,
+      gapId: string,
+      payload: ResourceGapUpdate,
+    ): Promise<ResourceGapResponse> {
+      return request<ResourceGapResponse>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps/${enc(gapId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, gapId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps/${enc(gapId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
     },
   },
 

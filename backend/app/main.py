@@ -28,6 +28,7 @@ from app.routers import (
     onboarding,
     policy,
     providers,
+    resources,
     sessions,
     side_questions,
     sources,
@@ -96,6 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(flashcards.router)
     app.include_router(glossaries.router)
     app.include_router(sources.router)
+    app.include_router(resources.router)
+    app.include_router(resources.gaps_router)
     app.include_router(knowledge_packs.router)
     app.include_router(evidence.router)
     app.include_router(sessions.router)

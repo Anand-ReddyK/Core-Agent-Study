@@ -3,6 +3,7 @@ export type WorkspaceTab =
   | 'notes'
   | 'flashcards'
   | 'glossary'
+  | 'resources'
   | 'anchors'
   | 'lessons'
   | 'artifacts'
@@ -24,6 +25,7 @@ const VALID_TABS = new Set<WorkspaceTab>([
   'notes',
   'flashcards',
   'glossary',
+  'resources',
   'anchors',
   'lessons',
   'artifacts',

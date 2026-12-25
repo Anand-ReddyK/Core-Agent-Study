@@ -670,6 +670,7 @@ class SourceCreate(BaseModel):
     status: SourceStatus = "active"
     title: str = ""
     url: str | None = None
+    local_path: str | None = None
     accessed_at: str | None = None
     reviewed_at: str | None = None
     review_by: str | None = None
@@ -685,6 +686,15 @@ class SourceCreate(BaseModel):
     def _check_url(cls, value: str | None) -> str | None:
         return _validate_http_url(value)
 
+    @field_validator("local_path", mode="before")
+    @classmethod
+    def _clean_local_path(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("local_path must be a string")
+        return value.strip() or None
+
 
 class SourceUpdate(BaseModel):
     authority_type: AuthorityType | None = None
@@ -692,6 +702,7 @@ class SourceUpdate(BaseModel):
     status: SourceStatus | None = None
     title: str | None = None
     url: str | None = None
+    local_path: str | None = None
     accessed_at: str | None = None
     reviewed_at: str | None = None
     review_by: str | None = None
@@ -706,6 +717,15 @@ class SourceUpdate(BaseModel):
     @classmethod
     def _check_url(cls, value: str | None) -> str | None:
         return _validate_http_url(value)
+
+    @field_validator("local_path", mode="before")
+    @classmethod
+    def _clean_local_path(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("local_path must be a string")
+        return value.strip() or None
 
     @model_validator(mode="after")
     def _no_nulls(self) -> "SourceUpdate":
@@ -731,6 +751,7 @@ class SourceResponse(BaseModel):
     status: str
     title: str
     url: str | None
+    local_path: str | None = None
     accessed_at: str | None
     reviewed_at: str | None
     review_by: str | None
@@ -741,6 +762,167 @@ class SourceResponse(BaseModel):
     capabilities: list[str]
     topics: list[str]
     subject_ids: list[str]
+    created_at: str
+    updated_at: str
+
+
+# --- Subject Resources and Gaps ---
+
+ResourceKind = Literal["knowledge", "wisdom"]
+ResourceGapStatus = Literal["open", "covered"]
+
+
+def _clean_required_resource_text(value: Any, label: str, *, max_length: int = 4_000) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a string")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{label} is required")
+    if len(text) > max_length:
+        raise ValueError(f"{label} must be at most {max_length} characters")
+    return text
+
+
+def _clean_optional_resource_text(value: Any, label: str, *, max_length: int = 4_000) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a string")
+    text = value.strip()
+    if len(text) > max_length:
+        raise ValueError(f"{label} must be at most {max_length} characters")
+    return text or None
+
+
+class ResourceCreate(BaseModel):
+    source_id: str = Field(min_length=1, max_length=120)
+    kind: ResourceKind
+    annotation: str = Field(min_length=1, max_length=4_000)
+    when_to_use: str | None = Field(default=None, max_length=4_000)
+    community_opt_out_note: str | None = Field(default=None, max_length=4_000)
+    order_index: int | None = None
+    archived: bool = False
+
+    @field_validator("annotation", mode="before")
+    @classmethod
+    def _clean_annotation(cls, value: Any) -> str:
+        return _clean_required_resource_text(value, "annotation")
+
+    @field_validator("when_to_use", "community_opt_out_note", mode="before")
+    @classmethod
+    def _clean_optional(cls, value: Any, info: Any) -> str | None:
+        return _clean_optional_resource_text(value, info.field_name)
+
+
+class ResourceUpdate(BaseModel):
+    source_id: str | None = Field(default=None, min_length=1, max_length=120)
+    kind: ResourceKind | None = None
+    annotation: str | None = Field(default=None, min_length=1, max_length=4_000)
+    when_to_use: str | None = Field(default=None, max_length=4_000)
+    community_opt_out_note: str | None = Field(default=None, max_length=4_000)
+    order_index: int | None = None
+    archived: bool | None = None
+
+    @field_validator("annotation", mode="before")
+    @classmethod
+    def _clean_annotation(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return _clean_required_resource_text(value, "annotation")
+
+    @field_validator("when_to_use", "community_opt_out_note", mode="before")
+    @classmethod
+    def _clean_optional(cls, value: Any, info: Any) -> str | None:
+        return _clean_optional_resource_text(value, info.field_name)
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "ResourceUpdate":
+        return _reject_explicit_nulls(
+            self, ("source_id", "kind", "annotation", "order_index", "archived")
+        )
+
+
+class ResourceResponse(BaseModel):
+    id: str
+    subject_id: str
+    source_id: str
+    kind: str
+    annotation: str
+    when_to_use: str | None
+    community_opt_out_note: str | None
+    read_excerpt: str | None
+    read_excerpt_fetched_at: str | None
+    read_excerpt_checksum: str | None
+    order_index: int
+    archived: bool
+    created_at: str
+    updated_at: str
+
+
+class ResourceGapCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    description: str = Field(default="", max_length=4_000)
+    status: ResourceGapStatus = "open"
+    resolving_resource_id: str | None = None
+    order_index: int | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _clean_title(cls, value: Any) -> str:
+        return _clean_required_resource_text(value, "title", max_length=240)
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _clean_description(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("description must be a string")
+        text = value.strip()
+        if len(text) > 4_000:
+            raise ValueError("description must be at most 4000 characters")
+        return text
+
+
+class ResourceGapUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    description: str | None = Field(default=None, max_length=4_000)
+    status: ResourceGapStatus | None = None
+    resolving_resource_id: str | None = None
+    order_index: int | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _clean_title(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return _clean_required_resource_text(value, "title", max_length=240)
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _clean_description(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("description must be a string")
+        text = value.strip()
+        if len(text) > 4_000:
+            raise ValueError("description must be at most 4000 characters")
+        return text
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "ResourceGapUpdate":
+        return _reject_explicit_nulls(self, ("title", "description", "status", "order_index"))
+
+
+class ResourceGapResponse(BaseModel):
+    id: str
+    subject_id: str
+    title: str
+    description: str
+    status: str
+    resolving_resource_id: str | None
+    order_index: int
     created_at: str
     updated_at: str
 

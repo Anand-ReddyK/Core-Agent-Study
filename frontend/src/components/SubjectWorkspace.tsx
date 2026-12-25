@@ -25,6 +25,8 @@ import type {
   FlashcardResponse,
   GlossaryResponse,
   NoteResponse,
+  ResourceGapResponse,
+  ResourceResponse,
   SessionResponse,
   SourceResponse,
   SubjectResponse,
@@ -36,6 +38,7 @@ import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { ResourcesTab } from './ResourcesTab'
 import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
@@ -54,6 +57,8 @@ interface SubjectWorkspaceProps {
   flashcards: FlashcardResponse[]
   glossary: GlossaryResponse | null
   sources: SourceResponse[]
+  resources: ResourceResponse[]
+  resourceGaps: ResourceGapResponse[]
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
@@ -77,6 +82,8 @@ export function SubjectWorkspace({
   flashcards,
   glossary,
   sources,
+  resources,
+  resourceGaps,
   sessions,
   loading,
   providersVersion,
@@ -250,6 +257,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'resources', label: 'Resources', icon: BookMarked },
             { value: 'anchors', label: 'Teaching Anchors', icon: BookMarked },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
             { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
@@ -322,6 +330,16 @@ export function SubjectWorkspace({
             glossary={glossary}
             sources={sources}
             cards={flashcards}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="resources">
+          <ResourcesTab
+            subject={subject}
+            resources={resources}
+            resourceGaps={resourceGaps}
+            sources={sources}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>
