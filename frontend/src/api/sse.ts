@@ -23,6 +23,7 @@ const KNOWN_EVENTS = new Set<string>([
   'final',
   'done',
   'error',
+  'debug',
 ])
 
 export interface SseStreamHandlers<TEvent = ChatStreamEvent> {

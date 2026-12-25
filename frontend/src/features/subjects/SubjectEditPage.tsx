@@ -1105,6 +1105,7 @@ export function SubjectEditPage({
       onClose={() => setDebugOpen(false)}
       mode="edit"
       recordId={draft?.draft_id ?? editId ?? null}
+      liveDebugEvents={edit.liveDebugEvents}
       validation={{
         draft,
         isEditable,
