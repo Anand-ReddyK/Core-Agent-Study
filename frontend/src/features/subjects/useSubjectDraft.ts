@@ -285,6 +285,7 @@ export interface UseSubjectDraftOptions {
   onCreated?: (subject: any) => void
   mode?: 'create' | 'edit'
   subjectId?: string
+  draftId?: string
   editId?: string
   onApplied?: (result: SubjectEditApplyResponse) => void
 }
@@ -342,6 +343,7 @@ export function useSubjectDraft({
   onCreated,
   mode = 'create',
   subjectId,
+  draftId: routeDraftId,
   editId,
   onApplied,
 }: UseSubjectDraftOptions): UseSubjectDraftResult {
@@ -475,6 +477,7 @@ export function useSubjectDraft({
   const restore = useCallback(async () => {
     if (restoreAttemptedRef.current) return
     restoreAttemptedRef.current = true
+    clearError()
     setLoading(true)
     const stored = readStorage(storageKey)
     try {
@@ -536,14 +539,22 @@ export function useSubjectDraft({
         if (mountedRef.current) syncFromServer(created)
         return
       }
-      if (stored) {
+      const targetDraftId = routeDraftId || stored
+      if (targetDraftId) {
         try {
-          const state = await api.subjectDrafts.get(stored)
+          const state = await api.subjectDrafts.get(targetDraftId)
           if (mountedRef.current) syncFromServer(state)
           return
         } catch (err) {
           if (!(err instanceof ApiError) || err.status !== 404) throw err
-          writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+          if (targetDraftId === stored) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+          if (routeDraftId) {
+            restoreAttemptedRef.current = false
+            if (mountedRef.current) {
+              setError('This Subject Draft could not be found. It may have been created or removed.')
+            }
+            return
+          }
         }
       }
       try {
@@ -560,7 +571,7 @@ export function useSubjectDraft({
     } finally {
       if (mountedRef.current) setLoading(false)
     }
-  }, [editId, isEdit, storageKey, subjectId, syncFromServer])
+  }, [clearError, editId, isEdit, routeDraftId, storageKey, subjectId, syncFromServer])
 
   useEffect(() => {
     if (!enabled) {

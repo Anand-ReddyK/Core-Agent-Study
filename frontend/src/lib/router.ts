@@ -12,6 +12,7 @@ export type EditPane = 'draft' | 'changes' | 'chat'
 
 export type AppRoute =
   | { view: 'home' }
+  | { view: 'builder'; draftId?: string }
   | { view: 'flashcards' }
   | { view: 'artifact'; artifactId: string }
   | { view: 'subject'; subjectId: string; tab: WorkspaceTab; subtopicId?: string }
@@ -51,6 +52,11 @@ export function parseHash(hash: string): AppRoute {
   }
   if (segments[0] === 'artifacts' && segments[1]) {
     return { view: 'artifact', artifactId: segments[1] }
+  }
+  if (segments[0] === 'subjects' && segments[1] === 'new') {
+    const params = new URLSearchParams(queryPart || '')
+    const draftId = segments[2] || params.get('draft') || undefined
+    return { view: 'builder', draftId }
   }
   if (segments[0] === 'subjects' && segments[1]) {
     if (segments[2] === 'live') {
@@ -105,6 +111,10 @@ export function parseSettingsHash(hash: string): SettingsTab | null {
 
 export function buildHash(route: AppRoute): string {
   if (route.view === 'home') return '#/'
+  if (route.view === 'builder') {
+    const base = '#/subjects/new'
+    return route.draftId ? `${base}/${encodeURIComponent(route.draftId)}` : base
+  }
   if (route.view === 'flashcards') return '#/flashcards'
   if (route.view === 'artifact') {
     return `#/artifacts/${encodeURIComponent(route.artifactId)}`
