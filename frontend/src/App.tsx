@@ -30,6 +30,7 @@ import {
 } from './lib/router'
 import { HomePage } from './pages/HomePage'
 import { LiveStudyPage } from './pages/LiveStudyPage'
+import { SubjectBuilderPage } from './features/subjects/SubjectBuilderPage'
 import { SubjectEditPage } from './features/subjects/SubjectEditPage'
 import { useThemePreference } from './theme/useThemePreference'
 
@@ -361,6 +362,24 @@ export default function App() {
               : `Subject “${route.subjectId}” was not found.`}
           </div>
         ))}
+
+      {route.view === 'builder' && (
+        <SubjectBuilderPage
+          key={route.draftId ?? 'new-subject-builder'}
+          draftId={route.draftId}
+          debugMode={diagnostics.debug_mode}
+          onLeave={() => navigate({ view: 'home' })}
+          onCreated={(created) => {
+            setSubjects((prev) =>
+              prev.some((subject) => subject.id === created.id)
+                ? prev.map((subject) => (subject.id === created.id ? created : subject))
+                : [...prev, created],
+            )
+            navigate({ view: 'home' })
+          }}
+          onOpenSettings={openSettingsModal}
+        />
+      )}
 
       {route.view === 'edit' &&
         (activeSubject ? (

@@ -2,6 +2,9 @@ import type {
   ApplicationPolicy,
   ApplicationPolicyUpdate,
   AssessmentEvidenceRecord,
+  BuilderDebugRunDetail,
+  BuilderDebugRunsResponse,
+  BuilderDebugUsageReport,
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
@@ -895,6 +898,30 @@ export const api = {
     get(draftId: string, signal?: AbortSignal): Promise<SubjectDraftState> {
       return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}`, { signal })
     },
+    debug(draftId: string, signal?: AbortSignal): Promise<BuilderDebugRunsResponse> {
+      return request<BuilderDebugRunsResponse>(`/api/subject-drafts/${enc(draftId)}/debug`, {
+        signal,
+      })
+    },
+    debugRun(
+      draftId: string,
+      runId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugRunDetail> {
+      return request<BuilderDebugRunDetail>(
+        `/api/subject-drafts/${enc(draftId)}/debug/runs/${enc(runId)}`,
+        { signal },
+      )
+    },
+    debugUsage(
+      draftId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugUsageReport> {
+      return request<BuilderDebugUsageReport>(
+        `/api/subject-drafts/${enc(draftId)}/debug/usage`,
+        { signal },
+      )
+    },
     create(
       payload: SubjectDraftCreateRequest = {},
       signal?: AbortSignal,
@@ -980,6 +1007,30 @@ export const api = {
     },
     get(editId: string, signal?: AbortSignal): Promise<SubjectEditState> {
       return request<SubjectEditState>(`/api/subject-edits/${enc(editId)}`, { signal })
+    },
+    debug(editId: string, signal?: AbortSignal): Promise<BuilderDebugRunsResponse> {
+      return request<BuilderDebugRunsResponse>(`/api/subject-edits/${enc(editId)}/debug`, {
+        signal,
+      })
+    },
+    debugRun(
+      editId: string,
+      runId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugRunDetail> {
+      return request<BuilderDebugRunDetail>(
+        `/api/subject-edits/${enc(editId)}/debug/runs/${enc(runId)}`,
+        { signal },
+      )
+    },
+    debugUsage(
+      editId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugUsageReport> {
+      return request<BuilderDebugUsageReport>(
+        `/api/subject-edits/${enc(editId)}/debug/usage`,
+        { signal },
+      )
     },
     create(
       subjectId: string,

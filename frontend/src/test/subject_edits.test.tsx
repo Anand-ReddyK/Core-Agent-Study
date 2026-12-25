@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import App from '../App'
 import { SubjectEditPage } from '../features/subjects/SubjectEditPage'
 import { SubjectWorkspace } from '../components/SubjectWorkspace'
@@ -13,6 +14,7 @@ import type {
   SubjectEditState,
 } from '../api/runtimeTypes'
 import { createChunkedSseResponse, sseEvent } from './mockRuntimeApi'
+import { mirrorSourcePatch, validateSourceDraft } from './sourcePatchMirror'
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -529,6 +531,12 @@ function createEditServer(options: { initial?: SubjectEditState | null } = {}) {
       if (completed) return json(completed)
       return json({ detail: 'Not found' }, 404)
     }
+    if (parsed.pathname === '/api/subject-edits/edit-1/debug' && method === 'GET') {
+      if (!server.state || server.state.draft_id !== 'edit-1') {
+        return json({ detail: 'Not found' }, 404)
+      }
+      return json({ runs: [], latest_run_id: null })
+    }
     if (parsed.pathname === '/api/subject-edits/edit-1' && method === 'PATCH') {
       if (!server.state) return json({ detail: 'Not found' }, 404)
       const next = clone(server.state)
@@ -565,10 +573,14 @@ function createEditServer(options: { initial?: SubjectEditState | null } = {}) {
           409,
         )
       }
-      next.draft = body.draft
-      next.subject = next.draft.subject
-      next.topics = next.draft.topics
-      next.sources = next.draft.sources
+      const invalidSources = validateSourceDraft(body?.draft ?? {})
+      if (invalidSources) return json(invalidSources, 400)
+      const nextDraft = JSON.parse(JSON.stringify(body.draft))
+      mirrorSourcePatch(server.state.draft, nextDraft, next, next.proposals)
+      next.draft = nextDraft
+      next.subject = nextDraft.subject
+      next.topics = nextDraft.topics
+      next.sources = nextDraft.sources
       next.diff = computeSimpleDiff(next.base_draft ?? baseDoc(), next.draft)
       next.has_changes = next.diff.has_changes
       next.can_apply = next.status === 'editing' && next.has_changes
@@ -787,6 +799,52 @@ function mockNarrowViewport() {
   )
 }
 
+function mockWideViewport() {
+  const listeners = new Set<() => void>()
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('min-width: 1025px'),
+      media: query,
+      onchange: null,
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+      addListener: (cb: () => void) => listeners.add(cb),
+      removeListener: (cb: () => void) => listeners.delete(cb),
+      dispatchEvent: () => true,
+    })),
+  )
+}
+
+function ensureDraftTab() {
+  const tabs = screen.queryByRole('tablist', { name: 'Draft and changes view' })
+  if (!tabs) return
+  const draftTab = within(tabs).getByRole('tab', { name: /^draft/i })
+  if (draftTab.getAttribute('aria-selected') !== 'true') fireEvent.click(draftTab)
+}
+
+async function waitForDraftSidebar(): Promise<HTMLElement> {
+  const sidebar = await screen.findByTestId('subject-draft-sidebar')
+  await waitFor(() => ensureDraftTab())
+  await waitFor(() =>
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeInTheDocument(),
+  )
+  return sidebar
+}
+
+function draftSidebar(): HTMLElement {
+  ensureDraftTab()
+  return screen.getByTestId('subject-draft-sidebar')
+}
+
+async function openD1Editor(user: ReturnType<typeof userEvent.setup>, label: string) {
+  await user.click(within(draftSidebar()).getByRole('button', { name: label }))
+}
+
+async function saveD1Editor(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(draftSidebar()).getByRole('button', { name: /✓ Save/i }))
+}
+
 describe('Full-page Edit AI Builder', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -797,6 +855,11 @@ describe('Full-page Edit AI Builder', () => {
       configurable: true,
       writable: true,
       value: 768,
+    })
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
     })
   })
 
@@ -908,8 +971,9 @@ describe('Full-page Edit AI Builder', () => {
     expect(screen.getByText(/changes applied to algorithms ii/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /back to subject/i })).toBeInTheDocument()
     expect(screen.queryByLabelText('Message Subject Builder')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Draft Subject Title')).toBeDisabled()
-    expect(screen.getByLabelText('Draft Subject Title')).toHaveValue('Algorithms II')
+    const sidebar = await waitForDraftSidebar()
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
+    expect(within(sidebar).getByRole('heading', { name: 'Algorithms II' })).toBeInTheDocument()
 
     const card = await screen.findByTestId('subject-draft-proposal-card')
     expect(card).toHaveAttribute('data-proposal-status', 'accepted')
@@ -976,7 +1040,8 @@ describe('Full-page Edit AI Builder', () => {
     )
 
     await screen.findByTestId('subject-edit-page')
-    expect(await screen.findByLabelText('Draft Subject Title')).toHaveValue('Algorithms')
+    await waitForDraftSidebar()
+    expect(within(draftSidebar()).getByRole('heading', { name: 'Algorithms' })).toBeInTheDocument()
     expect(screen.getByTestId('subject-edit-draft-pane')).toBeInTheDocument()
     expect(screen.getByTestId('subject-edit-chat-pane')).toBeInTheDocument()
     expect(window.localStorage.getItem('workbench.subject-edit-id:algo')).toBe('edit-1')
@@ -1017,7 +1082,9 @@ describe('Full-page Edit AI Builder', () => {
     const diff = screen.getByTestId('subject-edit-diff')
     expect(diff).toHaveTextContent('Algorithms II')
     expect(diff).toHaveTextContent(/1 staged/i)
-    expect(screen.getByLabelText('Draft Subject ID')).toBeDisabled()
+    const details = within(draftSidebar()).getByTestId('d1-technical-details')
+    expect(details).toHaveTextContent('algo')
+    expect(within(draftSidebar()).queryByLabelText('Subject ID')).not.toBeInTheDocument()
     expect(server.live.title).toBe('Algorithms')
     expect(server.applyCount).toBe(0)
 
@@ -1047,7 +1114,7 @@ describe('Full-page Edit AI Builder', () => {
     )
     await user.click(within(dialog).getByRole('button', { name: /cancel/i }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByLabelText('Draft Subject Title')).toHaveValue('Algorithms II')
+    expect(within(draftSidebar()).getByRole('heading', { name: 'Algorithms II' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /apply changes/i })).toBeEnabled()
     expect(server.applyCount).toBe(0)
 
@@ -1076,8 +1143,8 @@ describe('Full-page Edit AI Builder', () => {
     expect(await screen.findByTestId('subject-edit-diff')).toHaveTextContent('Algorithms II')
     expect(screen.queryByLabelText('Message Subject Builder')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /apply changes/i })).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Draft Subject Title')).toBeDisabled()
-    expect(screen.getByLabelText('Draft Subject Title')).toHaveValue('Algorithms II')
+    expect(within(draftSidebar()).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
+    expect(within(draftSidebar()).getByRole('heading', { name: 'Algorithms II' })).toBeInTheDocument()
 
     // Resolved cards remain visible in read-only history with final wording and no controls.
     const persistedAccepted = screen
@@ -1128,7 +1195,8 @@ describe('Full-page Edit AI Builder', () => {
       />,
     )
 
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
+    expect(within(draftSidebar()).getByRole('heading', { name: 'Algorithms II' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /apply changes/i })).toBeEnabled()
     expect(server.createCount).toBe(0)
 
@@ -1162,14 +1230,18 @@ describe('Full-page Edit AI Builder', () => {
       'Algorithms III',
     )
     expect(server.applyCount).toBe(0)
-    expect(screen.getByLabelText('Draft Subject Title')).toHaveValue('Algorithms III')
+    await waitFor(() =>
+      expect(screen.getByTestId('subject-draft-sidebar')).toHaveTextContent('Algorithms III'),
+    )
 
     await within(dialog).findByText(/review them and confirm again/i)
     const applyButton = within(dialog).getByRole('button', { name: /^apply changes$/i })
     const ack = within(dialog).getByTestId('subject-edit-review-ack')
     expect(applyButton).toBeDisabled()
     expect(ack).not.toBeChecked()
-    expect(within(dialog).getByTestId('subject-edit-review-notice')).toHaveFocus()
+    await waitFor(() =>
+      expect(within(dialog).getByTestId('subject-edit-review-notice')).toHaveFocus(),
+    )
     await user.click(ack)
     expect(applyButton).toBeEnabled()
     await user.click(applyButton)
@@ -1236,7 +1308,7 @@ describe('Full-page Edit AI Builder', () => {
       />,
     )
 
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     const diff = screen.getByTestId('subject-edit-diff')
     expect(diff).toHaveTextContent(/archived on apply/i)
     expect(diff).toHaveTextContent('BFS')
@@ -1258,7 +1330,7 @@ describe('Full-page Edit AI Builder', () => {
     expect(screen.getByRole('button', { name: /apply changes/i })).toBeEnabled()
   })
 
-  it('edits Intended Outcomes in the draft form and pending proposals while preserving outcome IDs', async () => {
+  it('edits Intended Outcomes in the D1 subtopic card while preserving outcome IDs', async () => {
     const user = userEvent.setup()
     const server = createEditServer()
     vi.stubGlobal('fetch', server.fetch)
@@ -1272,73 +1344,29 @@ describe('Full-page Edit AI Builder', () => {
       />,
     )
 
-    await screen.findByLabelText('Draft Subject Title')
-    const formOutcomes = screen.getByTestId('edit-subtopic-outcomes-algo.graphs.bfs')
-    const firstOutcome = within(formOutcomes).getByLabelText('Intended Outcome 1')
+    await waitForDraftSidebar()
+    await openD1Editor(user, 'Edit BFS')
+    const firstOutcome = within(draftSidebar()).getByLabelText('Intended outcome 1')
     expect(firstOutcome).toHaveValue('Traverse level by level')
-    expect(within(formOutcomes).getByText('o1')).toBeInTheDocument()
     await user.clear(firstOutcome)
     await user.type(firstOutcome, 'Trace BFS layers and queue order')
-    await user.click(within(formOutcomes).getByRole('button', { name: /add intended outcome/i }))
-    await user.type(within(formOutcomes).getByLabelText('Intended Outcome 2'), 'Compare BFS with DFS')
-    firstOutcome.focus()
-    await user.tab()
+    await saveD1Editor(user)
 
     await waitFor(() => {
       const patches = server.requests.filter((r) => r.method === 'PATCH')
       expect(patches.length).toBeGreaterThan(0)
       const outcomes = patches.at(-1)?.body.draft.topics[0].subtopics[0].outcomes
-      expect(outcomes).toMatchObject({
-        o1: 'Trace BFS layers and queue order',
-        o2: 'Compare BFS with DFS',
-      })
+      expect(outcomes).toEqual({ o1: 'Trace BFS layers and queue order' })
     })
     expect(server.state?.draft.topics[0].subtopics[0].outcomes).toEqual({
       o1: 'Trace BFS layers and queue order',
-      o2: 'Compare BFS with DFS',
     })
-
-    // A pending subtopic proposal exposes outcomes with stored IDs and sends edited values.
-    server.state = makeEditState({
-      proposals: [
-        makeProposal(
-          makeEditState(),
-          {
-            id: 'prop-1',
-            section: 'subtopic',
-            topic_id: 'algo.graphs',
-            summary: 'Clarify BFS intended outcomes.',
-            rationale: 'Outcomes should be observable.',
-            value: {
-              id: 'algo.graphs.bfs',
-              title: 'BFS',
-              description: 'Breadth-first search',
-              outcomes: {
-                interview_ready: 'Explain the BFS queue invariant.',
-                custom_check: 'Trace layers.',
-              },
-            },
-            source_ids: ['SRC-GRAPHS'],
-          },
-          1,
-        ),
-      ],
-      messages: [
-        {
-          id: 'msg-a-0',
-          draft_id: 'edit-1',
-          role: 'assistant',
-          content: 'Here is the proposed change to review.',
-          metadata: { proposal_id: 'prop-1' },
-          position: 0,
-          created_at: '2026-01-01T00:00:00Z',
-        },
-      ],
-      conversation: [],
-    })
-    // Force the page to reload from the server by remounting.
-    const { unmount } = { unmount: () => {} }
-    void unmount
+    const group = within(draftSidebar())
+      .getAllByTestId('d1-subtopic-group')
+      .find((item) => item.getAttribute('data-subtopic-id') === 'algo.graphs.bfs')
+    expect(group).toBeDefined()
+    expect(group).toHaveTextContent('What you will learn')
+    expect(group).toHaveTextContent('Trace BFS layers and queue order')
   })
 
   it('keeps outcome IDs when editing a pending subtopic proposal and sends the exact edited value', async () => {
@@ -1393,19 +1421,13 @@ describe('Full-page Edit AI Builder', () => {
     )
 
     const card = await screen.findByTestId('subject-draft-proposal-card')
-    const outcomeOne = within(card).getByLabelText('Proposed Intended Outcome 1')
+    await user.click(within(card).getByRole('button', { name: /edit new subtopic/i }))
+    const outcomeOne = within(card).getByLabelText('Intended outcome 1')
     expect(outcomeOne).toHaveValue('Explain the BFS queue invariant.')
-    expect(within(card).getByText('interview_ready')).toBeInTheDocument()
-    expect(within(card).getByText('custom_check')).toBeInTheDocument()
+    expect(within(card).getByLabelText('Intended outcome 2')).toHaveValue('Trace layers.')
     await user.clear(outcomeOne)
     await user.type(outcomeOne, 'Explain why FIFO preserves BFS levels.')
-    await user.click(
-      within(card).getByRole('button', { name: /add proposed intended outcome/i }),
-    )
-    await user.type(
-      within(card).getByLabelText('Proposed Intended Outcome 3'),
-      'Choose BFS for unweighted shortest paths.',
-    )
+    await user.click(within(card).getByRole('button', { name: /save/i }))
     await waitFor(() =>
       expect(
         server.requests.some(
@@ -1413,7 +1435,13 @@ describe('Full-page Edit AI Builder', () => {
         ),
       ).toBe(true),
     )
-    await user.click(within(card).getByRole('button', { name: /accept proposal/i }))
+    const editRequest = server.requests.find((r) => r.path.endsWith('/proposals/prop-1/edit'))
+    expect(editRequest?.body.value.title).toBe('BFS')
+    expect(editRequest?.body.value.outcomes).toEqual({
+      interview_ready: 'Explain why FIFO preserves BFS levels.',
+      custom_check: 'Trace layers.',
+    })
+    await user.click(within(card).getByRole('button', { name: /accept addition/i }))
 
     await waitFor(() =>
       expect(
@@ -1426,7 +1454,6 @@ describe('Full-page Edit AI Builder', () => {
     expect(acceptRequest?.body.value.outcomes).toEqual({
       interview_ready: 'Explain why FIFO preserves BFS levels.',
       custom_check: 'Trace layers.',
-      o1: 'Choose BFS for unweighted shortest paths.',
     })
 
     await waitFor(() =>
@@ -1441,7 +1468,7 @@ describe('Full-page Edit AI Builder', () => {
     expect(within(resolved).queryByRole('button')).not.toBeInTheDocument()
   })
 
-  it('flushes pending draft edits before Leave and resumes the same persisted edit', async () => {
+  it('saves draft edits immediately before Leave and resumes the same persisted edit after reload', async () => {
     const user = userEvent.setup()
     const server = createEditServer()
     vi.stubGlobal('fetch', server.fetch)
@@ -1455,14 +1482,19 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    const titleInput = await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
+    await openD1Editor(user, 'Edit Subject')
+    const titleInput = within(draftSidebar()).getByLabelText('Subject title')
     await user.clear(titleInput)
     await user.type(titleInput, 'Algorithms Updated')
+    await saveD1Editor(user)
+    await waitFor(() => {
+      const patch = server.requests.find((r) => r.method === 'PATCH')
+      expect(patch?.body.draft.subject.title).toBe('Algorithms Updated')
+    })
     await user.click(screen.getByRole('button', { name: /^leave$/i }))
 
     await waitFor(() => expect(onLeave).toHaveBeenCalled())
-    const patch = server.requests.find((r) => r.method === 'PATCH')
-    expect(patch?.body.draft.subject.title).toBe('Algorithms Updated')
     expect(window.localStorage.getItem('workbench.subject-edit-id:algo')).toBe('edit-1')
     expect(server.createCount).toBe(1)
     firstRender.unmount()
@@ -1475,11 +1507,15 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    expect(await screen.findByLabelText('Draft Subject Title')).toHaveValue('Algorithms Updated')
+    expect(
+      await within(await waitForDraftSidebar()).findByRole('heading', {
+        name: 'Algorithms Updated',
+      }),
+    ).toBeInTheDocument()
     expect(server.createCount).toBe(1)
   })
 
-  it('uses Chat and Draft tabs on narrow screens, preserves state across switches, and badges pending changes', async () => {
+  it('uses a Draft overlay with header toggle on narrow screens, preserves state across switches, and badges pending changes', async () => {
     mockNarrowViewport()
     const user = userEvent.setup()
     const server = createEditServer()
@@ -1502,50 +1538,40 @@ describe('Full-page Edit AI Builder', () => {
       />,
     )
 
-    await screen.findByLabelText('Draft Subject Title')
-    const outerTabs = screen.getByRole('tablist', { name: 'Edit builder sections' })
-    const innerTabs = screen.getByRole('tablist', { name: 'Draft and changes view' })
-    expect(within(outerTabs).getByRole('tab', { name: /chat/i })).toBeInTheDocument()
-    expect(within(outerTabs).getByRole('tab', { name: /draft/i })).toBeInTheDocument()
-    expect(within(innerTabs).getByRole('tab', { name: /draft/i })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    const chatPanel = screen.getByTestId('subject-edit-chat-pane').closest('[role="tabpanel"]')
-    const leftPanel = screen
-      .getByTestId('subject-edit-draft-pane')
-      .closest('[role="tabpanel"]')
-    expect(chatPanel).toHaveAttribute('hidden')
-    expect(leftPanel).not.toHaveAttribute('hidden')
+    const sidebar = await waitForDraftSidebar()
+    const workspace = screen.getByTestId('subject-edit-workspace')
+    expect(workspace).toHaveClass('draft-open')
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument()
+    const draftPane = screen.getByTestId('subject-edit-draft-pane')
+    expect(draftPane).not.toHaveAttribute('hidden')
+    const headerDraft = screen.getByRole('button', { name: 'Draft' })
+    expect(headerDraft).toHaveAttribute('aria-pressed', 'true')
 
-    await user.click(within(outerTabs).getByRole('tab', { name: /chat/i }))
-    await waitFor(() => expect(chatPanel).not.toHaveAttribute('hidden'))
-    expect(leftPanel).toHaveAttribute('hidden')
+    await user.click(screen.getByRole('button', { name: 'Close draft panel' }))
+    expect(draftPane).toHaveAttribute('hidden')
+    expect(workspace).not.toHaveClass('draft-open')
+    expect(headerDraft).toHaveAttribute('aria-pressed', 'false')
+
     const composer = await screen.findByLabelText('Message Subject Builder')
     expect(composer).toHaveAttribute('style', expect.stringContaining('max-height'))
     await user.type(composer, 'Rename this subject.')
     await user.click(screen.getByRole('button', { name: /send message/i }))
     const card = await screen.findByTestId('subject-draft-proposal-card')
     expect(card).toHaveAttribute('data-proposal-status', 'pending')
-    await waitFor(() =>
-      expect(
-        within(within(outerTabs).getByRole('tab', { name: /chat/i })).getByText(/pending/i),
-      ).toBeInTheDocument(),
-    )
-    const draftTab = within(outerTabs).getByRole('tab', { name: /draft/i })
-    expect(draftTab).toHaveTextContent(/pending/i)
+    await waitFor(() => expect(headerDraft).toHaveTextContent('pending'.length ? '1' : ''))
 
-    // Type a follow-up without sending, switch to Draft, edit a field, and switch back.
     await user.type(screen.getByLabelText('Message Subject Builder'), 'Follow-up question')
-    await user.click(draftTab)
-    await waitFor(() => expect(leftPanel).not.toHaveAttribute('hidden'))
-    const titleInput = await screen.findByLabelText('Draft Subject Title')
-    // Draft mutations stay locked while the proposal is pending, and edits remain intact.
-    expect(titleInput).toBeDisabled()
-    expect(screen.getByTestId('subject-edit-pending-lock')).toBeInTheDocument()
-    const addOutcomeButtons = screen.getAllByRole('button', { name: /add intended outcome/i })
-    expect(addOutcomeButtons.length).toBeGreaterThan(0)
-    expect(addOutcomeButtons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true)
+    await user.click(headerDraft)
+    await waitFor(() => expect(draftPane).not.toHaveAttribute('hidden'))
+    expect(await screen.findByTestId('subject-edit-pending-lock')).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
+    const innerTabs = screen.getByRole('tablist', { name: 'Draft and changes view' })
+    expect(within(innerTabs).getByRole('tab', { name: /draft/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(within(innerTabs).getByRole('tab', { name: /changes/i })).toHaveTextContent(/pending/i)
+
     await user.click(within(innerTabs).getByRole('tab', { name: /changes/i }))
     await waitFor(() =>
       expect(within(innerTabs).getByRole('tab', { name: /changes/i })).toHaveAttribute(
@@ -1553,33 +1579,42 @@ describe('Full-page Edit AI Builder', () => {
         'true',
       ),
     )
-    await user.click(within(outerTabs).getByRole('tab', { name: /chat/i }))
-    await waitFor(() => expect(chatPanel).not.toHaveAttribute('hidden'))
+    await user.click(screen.getByRole('button', { name: 'Close draft panel' }))
     expect(await screen.findByLabelText('Message Subject Builder')).toHaveValue('Follow-up question')
+
     const pendingCard = screen.getByTestId('subject-draft-proposal-card')
     expect(pendingCard).toHaveAttribute('data-proposal-status', 'pending')
     expect(within(pendingCard).getByRole('button', { name: /regenerate proposal/i })).toBeDisabled()
     expect(within(pendingCard).getByRole('button', { name: /accept proposal/i })).toBeEnabled()
     expect(within(pendingCard).getByRole('button', { name: /decline proposal/i })).toBeEnabled()
-    // Discussion remains open while pending.
-    await user.type(screen.getByLabelText('Message Subject Builder'), 'Can I ask a question?')
-    await user.click(screen.getByRole('button', { name: /send message/i }))
-    await waitFor(() =>
-      expect(screen.getAllByTestId('subject-draft-message-user').length).toBeGreaterThanOrEqual(2),
-    )
-    await user.click(
-      within(screen.getByTestId('subject-draft-proposal-card')).getByRole('button', {
-        name: /decline proposal/i,
-      }),
-    )
+    await user.click(within(pendingCard).getByRole('button', { name: /decline proposal/i }))
     await waitFor(() =>
       expect(screen.getByTestId('subject-draft-proposal-card')).toHaveAttribute(
         'data-proposal-status',
         'declined',
       ),
     )
-    await user.click(draftTab)
-    await waitFor(() => expect(leftPanel).not.toHaveAttribute('hidden'))
+
+    await user.click(headerDraft)
+    await waitFor(() => expect(draftPane).not.toHaveAttribute('hidden'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-edit-pending-lock')).not.toBeInTheDocument(),
+    )
+    await openD1Editor(user, 'Edit Subject')
+    const unlockedTitle = within(sidebar).getByLabelText('Subject title')
+    expect(unlockedTitle).toBeEnabled()
+    await user.clear(unlockedTitle)
+    await user.type(unlockedTitle, 'Draft while switching')
+    await saveD1Editor(user)
+    await waitFor(() => expect(server.state?.draft.subject.title).toBe('Draft while switching'))
+
+    await user.click(within(innerTabs).getByRole('tab', { name: /changes/i }))
+    await waitFor(() =>
+      expect(within(innerTabs).getByRole('tab', { name: /changes/i })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
     await user.click(within(innerTabs).getByRole('tab', { name: /^draft$/i }))
     await waitFor(() =>
       expect(within(innerTabs).getByRole('tab', { name: /^draft$/i })).toHaveAttribute(
@@ -1587,25 +1622,9 @@ describe('Full-page Edit AI Builder', () => {
         'true',
       ),
     )
-    const unlockedTitle = await screen.findByLabelText('Draft Subject Title')
-    expect(unlockedTitle).toBeEnabled()
-    await user.clear(unlockedTitle)
-    await user.type(unlockedTitle, 'Draft while switching')
-    await user.click(within(innerTabs).getByRole('tab', { name: /changes/i }))
-    await waitFor(() =>
-      expect(within(innerTabs).getByRole('tab', { name: /changes/i })).toHaveAttribute(
-        'aria-selected',
-        'true',
-      ),
-    )
-    await user.click(within(outerTabs).getByRole('tab', { name: /chat/i }))
-    await waitFor(() => expect(chatPanel).not.toHaveAttribute('hidden'))
-    expect(await screen.findByLabelText('Message Subject Builder')).toHaveValue('')
-    await user.click(within(outerTabs).getByRole('tab', { name: /draft/i }))
-    await waitFor(() => expect(leftPanel).not.toHaveAttribute('hidden'))
-    expect(await screen.findByLabelText('Draft Subject Title')).toHaveValue(
-      'Draft while switching',
-    )
+    expect(
+      within(sidebar).getByRole('heading', { name: 'Draft while switching' }),
+    ).toBeInTheDocument()
   })
 
   it('shows an accessible load error for missing deep-linked edits without creating a new edit', async () => {
@@ -1626,7 +1645,7 @@ describe('Full-page Edit AI Builder', () => {
     expect(server.createCount).toBe(0)
     expect(server.requests.some((r) => r.method === 'GET' && r.path === '/api/subject-edits/missing-edit')).toBe(true)
   })
-  it('shows structured validation errors inline with a recovery action and only exposes detailed repair traces in Debug Mode', async () => {
+  it('shows structured validation errors inline and exposes detailed repair diagnostics only in the shared Debug inspector', async () => {
     const user = userEvent.setup()
     const doc = baseDoc()
     doc.subject.title = 'Algorithms II'
@@ -1717,7 +1736,7 @@ describe('Full-page Edit AI Builder', () => {
       onRefreshWorkspace: async () => {},
     }
     const { rerender } = render(<SubjectEditPage {...props} />)
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
 
     const summary = await screen.findByTestId('subject-edit-validation-summary')
     expect(summary).toHaveTextContent(/Intended Outcomes:/)
@@ -1742,19 +1761,23 @@ describe('Full-page Edit AI Builder', () => {
     await waitFor(() => expect(inline).toHaveFocus())
 
     rerender(<SubjectEditPage {...props} debugMode />)
-    const debugLog = await screen.findByTestId('subject-edit-debug-log')
-    await user.click(within(debugLog).getByText('Validation log'))
-    expect(await screen.findByText(/Detailed trace-only marker from repair attempt/)).toBeInTheDocument()
-    expect(screen.getByText(/Research repair history marker/)).toBeInTheDocument()
-    expect(within(debugLog).getByText(/client-apply-gate/)).toBeInTheDocument()
-
-    const severityFilter = screen.getByTestId('validation-log-severity-filter')
-    await user.selectOptions(severityFilter, 'passed')
-    await waitFor(() =>
-      expect(screen.queryByText(/Detailed trace-only marker from repair attempt/)).not.toBeInTheDocument(),
+    expect(screen.queryByTestId('subject-edit-debug-log')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('validation-log-severity-filter')).not.toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('button', { name: 'Open builder debug inspector' }),
     )
-    expect(screen.getByText(/REPAIR_ATTEMPT/)).toBeInTheDocument()
-    expect(screen.getByText(/Attempt 2 completed without validation errors/)).toBeInTheDocument()
+    const inspector = await screen.findByTestId('builder-debug-inspector')
+    await user.click(within(inspector).getByRole('tab', { name: 'Validation' }))
+    const localText = await waitFor(() => {
+      const entries = within(inspector).getAllByTestId('builder-validation-local-entry')
+      expect(entries.length).toBeGreaterThan(0)
+      return entries.map((entry) => entry.textContent).join('\n')
+    })
+    expect(localText).toContain('Detailed trace-only marker from repair attempt')
+    expect(localText).toContain('Research repair history marker')
+    expect(localText).toContain('client-apply-gate')
+    expect(localText).toContain('REPAIR_ATTEMPT')
+    expect(localText).toContain('Attempt 2 completed without validation errors')
   })
 
   it('shows proposal validation errors inline on the pending card and clears them when the value changes', async () => {
@@ -1819,7 +1842,7 @@ describe('Full-page Edit AI Builder', () => {
     )
   })
 
-  it('handles a 409 pending-proposal conflict without retrying or merging and keeps proposal decisions usable', async () => {
+  it('keeps the D1 edit form open with entered values on a 409 pending-proposal conflict and resumes after decline', async () => {
     const user = userEvent.setup()
     const server = createEditServer()
     vi.stubGlobal('fetch', server.fetch)
@@ -1831,23 +1854,24 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    const titleInput = await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     await waitFor(() => expect(server.state?.status).toBe('editing'))
     server.state = withPendingProposal(clone(server.state!))
+    await openD1Editor(user, 'Edit Subject')
+    const titleInput = within(draftSidebar()).getByLabelText('Subject title')
     await user.clear(titleInput)
     await user.type(titleInput, 'Algorithms Local')
+    await saveD1Editor(user)
 
     await waitFor(() => {
       expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1)
     })
-    expect(
-      await screen.findByText(/resolve the pending proposal before changing the draft/i),
-    ).toBeInTheDocument()
     await waitFor(() =>
-      expect(screen.getByTestId('subject-edit-pending-lock')).toBeInTheDocument(),
+      expect(within(draftSidebar()).getByText(/resolve the pending proposal before changing the draft/i)).toBeInTheDocument(),
     )
-    expect(screen.getByLabelText('Draft Subject Title')).toBeDisabled()
-    expect(screen.getByLabelText('Draft Subject Title')).toHaveValue('Algorithms Local')
+    expect(screen.getByTestId('subject-edit-pending-lock')).toBeInTheDocument()
+    expect(within(draftSidebar()).getByLabelText('Subject title')).toBeDisabled()
+    expect(within(draftSidebar()).getByLabelText('Subject title')).toHaveValue('Algorithms Local')
     await new Promise((resolve) => setTimeout(resolve, 450))
     expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1)
     expect(server.state?.revision).toBe(1)
@@ -1863,11 +1887,15 @@ describe('Full-page Edit AI Builder', () => {
     expect(
       server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/decline')),
     ).toBe(true)
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-edit-pending-lock')).not.toBeInTheDocument(),
+    )
+    expect(within(draftSidebar()).getByLabelText('Subject title')).toBeEnabled()
+    await saveD1Editor(user)
     await waitFor(() => {
       expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2)
       expect(server.state?.draft.subject.title).toBe('Algorithms Local')
     })
-    expect(screen.queryByTestId('subject-edit-pending-lock')).not.toBeInTheDocument()
   })
 
   it('confirms discard with default focus on Cancel, keeps Escape non-destructive, and transitions to read-only discarded history', async () => {
@@ -1883,7 +1911,7 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     const discardTrigger = screen.getByRole('button', { name: /^discard$/i })
     await user.click(discardTrigger)
     const dialog = await screen.findByRole('dialog')
@@ -1919,7 +1947,9 @@ describe('Full-page Edit AI Builder', () => {
     expect(screen.queryByRole('button', { name: /apply changes/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^discard$/i })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Message Subject Builder')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Draft Subject Title')).toBeDisabled()
+    const discardedSidebar = draftSidebar()
+    expect(within(discardedSidebar).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
+    expect(within(discardedSidebar).getByRole('heading', { name: 'Algorithms' })).toBeInTheDocument()
     expect(screen.getByTestId('subject-edit-diff')).toHaveAttribute('data-diff-mode', 'discarded')
     const card = await screen.findByTestId('subject-draft-proposal-card')
     expect(card).toHaveAttribute('data-proposal-status', 'superseded')
@@ -1993,7 +2023,7 @@ describe('Full-page Edit AI Builder', () => {
     window.location.hash = '#/subjects/algo/edit/edit-1'
     render(<App />)
 
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     await user.click(screen.getByRole('button', { name: /edit history/i }))
     const historyDialog = await screen.findByTestId('subject-edit-history-dialog')
     const appliedItem = await within(historyDialog).findByTestId('subject-edit-history-item-edit-a')
@@ -2011,8 +2041,9 @@ describe('Full-page Edit AI Builder', () => {
     await waitFor(() =>
       expect(screen.getByTestId('subject-edit-status')).toHaveTextContent('Discarded'),
     )
-    expect(await screen.findByLabelText('Draft Subject Title')).toHaveValue('Algorithms Try')
-    expect(screen.getByLabelText('Draft Subject Title')).toBeDisabled()
+    const historySidebar = await waitForDraftSidebar()
+    expect(within(historySidebar).getByRole('heading', { name: 'Algorithms Try' })).toBeInTheDocument()
+    expect(within(historySidebar).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
     expect(screen.queryByLabelText('Message Subject Builder')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /apply changes/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^discard$/i })).not.toBeInTheDocument()
@@ -2071,9 +2102,9 @@ describe('Full-page Edit AI Builder', () => {
     window.location.hash = '#/subjects/algo/edit'
     render(<App />)
 
-    const title = await screen.findByLabelText('Draft Subject Title')
-    expect(title).toHaveValue('Algorithms Active')
-    expect(title).toBeEnabled()
+    const sidebar = await waitForDraftSidebar()
+    expect(within(sidebar).getByRole('heading', { name: 'Algorithms Active' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeEnabled()
     expect(screen.getByTestId('subject-edit-status')).toHaveTextContent('Editing')
     expect(screen.queryByText(/Algorithms Old Applied/)).not.toBeInTheDocument()
     expect(window.localStorage.getItem('workbench.subject-edit-id:algo')).toBe('edit-2')
@@ -2166,7 +2197,7 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     await user.click(screen.getByRole('button', { name: /apply changes/i }))
     const dialog = await screen.findByRole('dialog')
     await waitFor(() =>
@@ -2249,7 +2280,7 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
+    await waitForDraftSidebar()
     const applyButton = screen.getByRole('button', { name: /apply changes/i })
     await user.click(applyButton)
     const dialog = await screen.findByRole('dialog')
@@ -2292,9 +2323,8 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
-    const outerTabs = screen.getByRole('tablist', { name: 'Edit builder sections' })
-    await user.click(within(outerTabs).getByRole('tab', { name: /chat/i }))
+    await waitForDraftSidebar()
+    await user.click(screen.getByRole('button', { name: 'Draft' }))
     const composer = await screen.findByLabelText('Message Subject Builder')
     const maxHeight = parseFloat((composer as HTMLTextAreaElement).style.maxHeight)
     expect(maxHeight).toBeGreaterThan(0)
@@ -2350,23 +2380,22 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
-    const outerTabs = screen.getByRole('tablist', { name: 'Edit builder sections' })
-    const chatTab = within(outerTabs).getByRole('tab', { name: /chat/i })
-    const draftTab = within(outerTabs).getByRole('tab', { name: /^draft$/i })
+    await waitForDraftSidebar()
+    const draftToggle = screen.getByRole('button', { name: 'Draft' })
+    const draftPane = screen.getByTestId('subject-edit-draft-pane')
     const transcript = screen.getByTestId('subject-draft-conversation')
     Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 520 })
     expect(transcript.scrollTop).toBe(0)
 
-    await user.click(chatTab)
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).toHaveAttribute('hidden'))
     await waitFor(() => expect(transcript.scrollTop).toBe(520))
     transcript.scrollTop = 180
 
-    await user.click(draftTab)
-    const chatPanel = screen.getByTestId('subject-edit-chat-pane').closest('[role="tabpanel"]')
-    await waitFor(() => expect(chatPanel).toHaveAttribute('hidden'))
-    await user.click(chatTab)
-    await waitFor(() => expect(chatPanel).not.toHaveAttribute('hidden'))
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).not.toHaveAttribute('hidden'))
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).toHaveAttribute('hidden'))
     expect(transcript.scrollTop).toBe(180)
   })
 
@@ -2405,20 +2434,19 @@ describe('Full-page Edit AI Builder', () => {
         onRefreshWorkspace={async () => {}}
       />,
     )
-    await screen.findByLabelText('Draft Subject Title')
-    const outerTabs = screen.getByRole('tablist', { name: 'Edit builder sections' })
-    const chatTab = within(outerTabs).getByRole('tab', { name: /chat/i })
-    const draftTab = within(outerTabs).getByRole('tab', { name: /^draft$/i })
-    await user.click(chatTab)
+    await waitForDraftSidebar()
+    const draftToggle = screen.getByRole('button', { name: 'Draft' })
+    const draftPane = screen.getByTestId('subject-edit-draft-pane')
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).toHaveAttribute('hidden'))
     const transcript = await screen.findByTestId('subject-draft-conversation')
     Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 400 })
     transcript.scrollTop = 120
 
-    await user.click(draftTab)
-    const chatPanel = screen.getByTestId('subject-edit-chat-pane').closest('[role="tabpanel"]')
-    await waitFor(() => expect(chatPanel).toHaveAttribute('hidden'))
-    await user.click(chatTab)
-    await waitFor(() => expect(chatPanel).not.toHaveAttribute('hidden'))
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).not.toHaveAttribute('hidden'))
+    await user.click(draftToggle)
+    await waitFor(() => expect(draftPane).toHaveAttribute('hidden'))
     expect(transcript.scrollTop).toBe(120)
 
     const composer = screen.getByLabelText('Message Subject Builder')
@@ -2513,6 +2541,755 @@ describe('Full-page Edit AI Builder', () => {
         ),
       ).toBe(true),
     )
+  })
+
+  it('renders D1 overview cards in order, collapses/expands topics and sources, and cancels in-place edits without saving', async () => {
+    const user = userEvent.setup()
+    const server = createEditServer()
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+
+    const sidebar = await waitForDraftSidebar()
+    const draftPane = screen.getByTestId('subject-edit-draft-pane')
+    expect(within(draftPane).getByRole('heading', { name: 'Subject Draft' })).toBeInTheDocument()
+    expect(draftPane).toHaveTextContent(/edit-1.*rev 1.*staged only/)
+    expect(within(draftPane).getByText('Grounded')).toBeInTheDocument()
+    expect(within(draftPane).getByRole('button', { name: 'Close draft panel' })).toBeInTheDocument()
+    expect(draftPane.querySelector('.draft-foot')).toHaveTextContent(/Editing staged draft ·/)
+    const tabs = screen.getByRole('tablist', { name: 'Draft and changes view' })
+    expect(within(tabs).getByRole('tab', { name: 'Draft' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(within(tabs).getByRole('tab', { name: /Changes/ })).toBeInTheDocument()
+
+    const cardOrder = Array.from(sidebar.querySelectorAll('[data-dcard]')).map((el) =>
+      el.getAttribute('data-dcard'),
+    )
+    expect(cardOrder).toEqual(['subject', 'goal', 'cadence', 'milestones', 'topics', 'sources'])
+
+    const subjectCard = within(sidebar).getByTestId('d1-subject-card')
+    expect(within(subjectCard).getByRole('heading', { name: 'Algorithms' })).toBeInTheDocument()
+    expect(subjectCard).toHaveTextContent('Graph algorithms')
+    expect(subjectCard).toHaveTextContent(/Grounded · 1 source read/)
+    expect(subjectCard).toHaveTextContent(/\/week · 30 min/)
+    expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent('Pass interviews')
+    expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent('High urgency')
+    expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent('Deep depth')
+    expect(within(sidebar).getByTestId('d1-cadence-card')).toHaveTextContent('per week')
+    expect(within(sidebar).getByTestId('d1-cadence-card')).toHaveTextContent('30')
+    expect(within(sidebar).getByTestId('d1-milestones-card')).toHaveTextContent('Base')
+    const topicsCard = within(sidebar).getByTestId('d1-topics-card')
+    expect(topicsCard).toHaveTextContent('Topics · 1')
+    expect(topicsCard).toHaveTextContent('2 subtopics')
+    expect(within(topicsCard).getByRole('button', { name: 'Toggle topic Graphs' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+
+    const subtopicGroup = (id: string) =>
+      within(topicsCard)
+        .getAllByTestId('d1-subtopic-group')
+        .find((item) => item.getAttribute('data-subtopic-id') === id)!
+    const bfs = subtopicGroup('algo.graphs.bfs')
+    expect(within(topicsCard).getAllByTestId('d1-subtopic-group')).toHaveLength(2)
+    const bfsToggle = within(bfs).getByRole('button', { name: 'Toggle subtopic BFS' })
+    expect(bfsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(bfs).not.toHaveTextContent('Breadth-first search')
+    await user.click(bfsToggle)
+    expect(bfsToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(bfs).toHaveTextContent('Breadth-first search')
+    expect(bfs).toHaveTextContent('What you will learn')
+    expect(bfs).toHaveTextContent('Traverse level by level')
+    expect(within(bfs).getByText('Traverse level by level')).toBeInTheDocument()
+
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    const sourcesToggle = within(sourcesCard).getByRole('button', { name: 'Toggle grounded sources' })
+    expect(sourcesToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(sourcesCard).toHaveTextContent('Grounded in 1 read source')
+    expect(sourcesCard).toHaveTextContent('Graph Notes')
+    expect(sourcesCard).not.toHaveTextContent('SRC-GRAPHS')
+    await user.click(sourcesToggle)
+    expect(sourcesToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(sourcesCard).toHaveTextContent('SRC-GRAPHS')
+    expect(sourcesCard).toHaveTextContent('https://example.com/graphs')
+    expect(sourcesCard).toHaveTextContent(LONG_SOURCE_EXCERPT)
+    expect(within(sourcesCard).getByText('Read')).toBeInTheDocument()
+    await user.click(sourcesToggle)
+    expect(sourcesToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(sourcesCard).not.toHaveTextContent('SRC-GRAPHS')
+
+    const technical = within(sidebar).getByTestId('d1-technical-details')
+    expect(technical).toHaveTextContent('Technical details — Subject ID, source IDs')
+    expect(within(technical).getByText('Subject ID')).toBeInTheDocument()
+    expect(technical).toHaveTextContent('algo')
+    expect(technical).toHaveTextContent('Read source IDs')
+    expect(technical).toHaveTextContent('SRC-GRAPHS')
+
+    // Single active editor: opening another card closes the unsaved previous edit.
+    await openD1Editor(user, 'Edit Subject')
+    expect(subjectCard).toHaveClass('is-editing')
+    const titleInput = within(subjectCard).getByLabelText('Subject title')
+    await waitFor(() => expect(titleInput).toHaveFocus())
+    await user.clear(titleInput)
+    await user.type(titleInput, 'Unsaved rename')
+    await openD1Editor(user, 'Edit Goal')
+    expect(subjectCard).not.toHaveClass('is-editing')
+    expect(within(subjectCard).getByRole('heading', { name: 'Algorithms' })).toBeInTheDocument()
+    const goalCard = within(sidebar).getByTestId('d1-goal-card')
+    expect(goalCard).toHaveClass('is-editing')
+    const goalPurpose = within(goalCard).getByLabelText('Goal purpose')
+    await waitFor(() => expect(goalPurpose).toHaveFocus())
+    await user.clear(goalPurpose)
+    await user.type(goalPurpose, 'Unsaved goal')
+    await user.click(within(goalCard).getByRole('button', { name: 'Cancel' }))
+    expect(goalCard).not.toHaveClass('is-editing')
+    expect(goalCard).toHaveTextContent('Pass interviews')
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(0)
+
+    // Subtopic editing auto-expands and focuses; toggling while editing closes it and collapses.
+    await user.click(within(bfs).getByRole('button', { name: 'Toggle subtopic BFS' }))
+    expect(within(bfs).queryByLabelText('Subtopic title')).not.toBeInTheDocument()
+    await openD1Editor(user, 'Edit BFS')
+    expect(bfs).toHaveClass('is-editing')
+    expect(bfsToggle).toHaveAttribute('aria-expanded', 'true')
+    const subtopicTitle = within(bfs).getByLabelText('Subtopic title')
+    await waitFor(() => expect(subtopicTitle).toHaveFocus())
+    await user.clear(subtopicTitle)
+    await user.type(subtopicTitle, 'Unsaved BFS')
+    await user.click(within(bfs).getByRole('button', { name: 'Toggle subtopic BFS' }))
+    expect(bfs).not.toHaveClass('is-editing')
+    expect(bfsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(bfs).queryByLabelText('Subtopic title')).not.toBeInTheDocument()
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(0)
+  })
+
+  it('saves D1 draft cards through the draft revision PATCH, keeps failed edits open with entered values, and restores on cancel', async () => {
+    const user = userEvent.setup()
+    const server = createEditServer()
+    const originalFetch = server.fetch
+    let failNextPatch = false
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (failNextPatch && method === 'PATCH' && parsed.pathname === '/api/subject-edits/edit-1') {
+        failNextPatch = false
+        server.requests.push({ method, path: parsed.pathname, body: init?.body })
+        return json(
+          {
+            detail: 'Subject title cannot be empty.',
+            error: { code: 'SUBJECT_TITLE_REQUIRED', field: 'draft.subject.title' },
+          },
+          400,
+        )
+      }
+      return originalFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+
+    await openD1Editor(user, 'Edit Subject')
+    const subjectCard = within(sidebar).getByTestId('d1-subject-card')
+    const titleInput = within(subjectCard).getByLabelText('Subject title')
+    const descriptionInput = within(subjectCard).getByLabelText('Description')
+    await user.clear(titleInput)
+    await user.type(titleInput, 'Algorithms Updated')
+    await user.clear(descriptionInput)
+    await user.type(descriptionInput, 'Updated description')
+    await user.click(within(subjectCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      expect(patch?.body.revision).toBe(1)
+      expect(patch?.body.draft.subject.title).toBe('Algorithms Updated')
+      expect(patch?.body.draft.subject.description).toBe('Updated description')
+    })
+    await waitFor(() =>
+      expect(within(subjectCard).getByRole('heading', { name: 'Algorithms Updated' })).toBeInTheDocument(),
+    )
+    expect(subjectCard).not.toHaveClass('is-editing')
+    expect(server.state?.draft.subject.title).toBe('Algorithms Updated')
+
+    // A failed PATCH keeps the editor open with entered values and an inline error.
+    failNextPatch = true
+    await openD1Editor(user, 'Edit Goal')
+    const goalCard = within(sidebar).getByTestId('d1-goal-card')
+    const purpose = within(goalCard).getByLabelText('Goal purpose')
+    await user.clear(purpose)
+    await user.type(purpose, 'Updated goal purpose')
+    const patchesBefore = server.requests.filter((r) => r.method === 'PATCH').length
+    await user.click(within(goalCard).getByRole('button', { name: '✓ Save' }))
+    const alert = await within(goalCard).findByRole('alert')
+    expect(alert).toHaveTextContent('Subject title cannot be empty.')
+    expect(goalCard).toHaveClass('is-editing')
+    expect(within(goalCard).getByLabelText('Goal purpose')).toHaveValue('Updated goal purpose')
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore + 1)
+    expect(server.state?.draft.subject.goal?.purpose).toBe('Pass interviews')
+    await user.click(within(goalCard).getByRole('button', { name: 'Cancel' }))
+    expect(goalCard).not.toHaveClass('is-editing')
+    expect(goalCard).toHaveTextContent('Pass interviews')
+
+    // Grounded sources edit auto-expands, routes through PATCH, and toggling closes without saving.
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    await user.click(within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }))
+    expect(sourcesCard).toHaveClass('is-editing')
+    expect(within(sourcesCard).getByRole('button', { name: 'Toggle grounded sources' })).toHaveAttribute('aria-expanded', 'true')
+    const sourceTitle = within(sourcesCard).getByLabelText('Source 1 title')
+    await waitFor(() => expect(sourceTitle).toHaveFocus())
+    expect(within(sourcesCard).getByLabelText('Source 1 ID')).toHaveValue('SRC-GRAPHS')
+    expect(within(sourcesCard).getByLabelText('Source 1 URL')).toHaveValue('https://example.com/graphs')
+    await user.clear(sourceTitle)
+    await user.type(sourceTitle, 'Graph Notes Renamed')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      expect(patch?.body.draft.sources[0].title).toBe('Graph Notes Renamed')
+    })
+    await waitFor(() => expect(sourcesCard).not.toHaveClass('is-editing'))
+    expect(sourcesCard).toHaveTextContent('Graph Notes Renamed')
+
+    await user.click(within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }))
+    const sourceTitleAgain = within(sourcesCard).getByLabelText('Source 1 title')
+    await user.clear(sourceTitleAgain)
+    await user.type(sourceTitleAgain, 'Unsaved Source Title')
+    const patchesBeforeToggle = server.requests.filter((r) => r.method === 'PATCH').length
+    await user.click(within(sourcesCard).getByRole('button', { name: 'Toggle grounded sources' }))
+    expect(sourcesCard).not.toHaveClass('is-editing')
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBeforeToggle)
+    expect(sourcesCard).toHaveTextContent('Graph Notes Renamed')
+  })
+
+  it('renames grounded source IDs through PATCH, remaps curriculum and proposal references, and reloads read provenance', async () => {
+    const user = userEvent.setup()
+    const initial = makeEditState()
+    initial.search_sources = [
+      {
+        id: 'SRC-GRAPHS',
+        title: 'Graph Notes',
+        url: 'https://example.com/graphs',
+      },
+    ]
+    const proposal = makeProposal(
+      initial,
+      {
+        id: 'prop-source-ref',
+        section: 'topic',
+        value: {
+          id: 'algo.graphs',
+          title: 'Graphs',
+          description: 'Traversal and connectivity',
+          order_index: 0,
+          subtopics: [
+            {
+              id: 'algo.graphs.bfs',
+              title: 'BFS',
+              description: 'Breadth-first search',
+              outcomes: { o1: 'Traverse level by level' },
+              prerequisites: [],
+              source_ids: ['SRC-GRAPHS'],
+            },
+          ],
+        },
+        source_ids: ['SRC-GRAPHS'],
+        status: 'accepted',
+      },
+      1,
+    )
+    proposal.accepted_value = clone(proposal.value)
+    proposal.resolved_at = '2026-01-01T00:00:00Z'
+    initial.proposals = [proposal]
+    const server = createEditServer({ initial })
+    vi.stubGlobal('fetch', server.fetch)
+
+    const firstRender = render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    const idInput = within(sourcesCard).getByLabelText('Source 1 ID')
+    await user.clear(idInput)
+    await user.type(idInput, 'SRC-GRAPHS-RENAMED')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      expect(patch?.body.draft.sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+      expect(patch?.body.draft.sources[0]).not.toHaveProperty('read')
+    })
+    await waitFor(() => expect(sourcesCard).not.toHaveClass('is-editing'))
+    expect(sourcesCard).toHaveTextContent('Grounded in 1 read source')
+    expect(sourcesCard).toHaveTextContent('SRC-GRAPHS-RENAMED')
+    expect(sourcesCard).toHaveTextContent('Read')
+    expect(server.state?.draft.sources[0].read).toBe(true)
+    expect(server.state?.draft.sources[0].id).toBe('SRC-GRAPHS-RENAMED')
+    for (const topic of server.state?.draft.topics ?? []) {
+      for (const subtopic of topic.subtopics ?? []) {
+        expect(subtopic.source_ids).toEqual(['SRC-GRAPHS-RENAMED'])
+      }
+    }
+    expect(server.state?.read_sources[0].source_id).toBe('SRC-GRAPHS-RENAMED')
+    expect(server.state?.search_sources?.[0]?.id).toBe('SRC-GRAPHS-RENAMED')
+    expect(server.state?.proposals[0].source_ids).toEqual(['SRC-GRAPHS-RENAMED'])
+    expect(
+      (server.state?.proposals[0].value as any).subtopics[0].source_ids,
+    ).toEqual(['SRC-GRAPHS-RENAMED'])
+    expect(await screen.findByTestId('subject-draft-proposal-card')).toHaveTextContent(
+      'SRC-GRAPHS-RENAMED',
+    )
+    expect(
+      (server.state?.proposals[0].accepted_value as any).subtopics[0].source_ids,
+    ).toEqual(['SRC-GRAPHS-RENAMED'])
+
+    firstRender.unmount()
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const reloadedSidebar = await waitForDraftSidebar()
+    const reloadedCard = within(reloadedSidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(reloadedCard).getByRole('button', { name: 'Toggle grounded sources' }),
+    )
+    expect(reloadedCard).toHaveTextContent('Grounded in 1 read source')
+    expect(reloadedCard).toHaveTextContent('SRC-GRAPHS-RENAMED')
+    expect(reloadedCard).toHaveTextContent('Read')
+    expect(
+      server.requests.some(
+        (r) => r.method === 'GET' && r.path === '/api/subject-edits/edit-1',
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps failed source ID edits open with entered values and leaves server state unchanged', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    state.draft.sources.push({
+      id: 'SRC-EXTRA',
+      title: 'Extra Notes',
+      url: 'https://example.com/extra',
+    })
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    const idInput = within(sourcesCard).getByLabelText('Source 1 ID')
+    const before = clone(server.state)
+    const patchesBefore = server.requests.filter((r) => r.method === 'PATCH').length
+
+    await user.clear(idInput)
+    await user.type(idInput, 'SRC-EXTRA')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      expect(within(sourcesCard).getByTestId('draft-edit-error')).toHaveTextContent(
+        /Duplicate source ID 'SRC-EXTRA'/,
+      )
+    })
+    expect(sourcesCard).toHaveClass('is-editing')
+    expect(within(sourcesCard).getByLabelText('Source 1 ID')).toHaveValue('SRC-EXTRA')
+    expect(server.state).toEqual(before)
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore + 1)
+
+    await user.clear(idInput)
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+    await waitFor(() => {
+      expect(within(sourcesCard).getByTestId('draft-edit-error')).toHaveTextContent(
+        /nonempty string id/,
+      )
+    })
+    expect(sourcesCard).toHaveClass('is-editing')
+    expect(within(sourcesCard).getByLabelText('Source 1 ID')).toHaveValue('')
+    expect(server.state).toEqual(before)
+    expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore + 2)
+
+    await user.click(within(sourcesCard).getByRole('button', { name: 'Cancel' }))
+    expect(sourcesCard).not.toHaveClass('is-editing')
+    expect(sourcesCard.querySelector('[data-field="source1-id"]')).toHaveTextContent('SRC-GRAPHS')
+    expect(within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' })).toBeInTheDocument()
+  })
+
+  it('does not claim read state when a read-only source row is edited to a new location', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    state.read_sources = [
+      ...(state.read_sources ?? []),
+      {
+        source_id: 'READONLY-SRC',
+        id: 'READONLY-SRC',
+        title: 'Read Only Notes',
+        url: 'https://example.com/readonly',
+        excerpt: 'Read-only provenance excerpt.',
+      },
+    ]
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const sourcesCard = within(sidebar).getByTestId('subject-edit-read-sources')
+    expect(sourcesCard).toHaveTextContent('Grounded in 2 read sources')
+    await user.click(
+      within(sourcesCard).getByRole('button', { name: 'Edit grounded sources' }),
+    )
+    expect(within(sourcesCard).getByLabelText('Source 2 ID')).toHaveValue('READONLY-SRC')
+    const urlInput = within(sourcesCard).getByLabelText('Source 2 URL')
+    await user.clear(urlInput)
+    await user.type(urlInput, 'https://example.com/new-location')
+    await user.click(within(sourcesCard).getByRole('button', { name: '✓ Save' }))
+
+    await waitFor(() => {
+      const patch = server.requests.filter((r) => r.method === 'PATCH').at(-1)
+      const added = patch?.body.draft.sources.find(
+        (source: any) => source.id === 'READONLY-SRC',
+      )
+      expect(added).toBeDefined()
+      expect(added).not.toHaveProperty('read')
+      expect(added.url).toBe('https://example.com/new-location')
+    })
+    await waitFor(() => expect(sourcesCard).not.toHaveClass('is-editing'))
+    expect(
+      server.state?.draft.sources.find((source) => source.id === 'READONLY-SRC')?.read,
+    ).toBe(false)
+    expect(sourcesCard).toHaveTextContent('Grounded in 1 read source')
+    expect(sourcesCard).toHaveTextContent('Offered link')
+    expect(sourcesCard).not.toHaveTextContent('Grounded in 2 read sources')
+  })
+
+  it('maps pending topic/subtopic proposals into D1 with warning state, edits subtopic proposals through editProposal, and updates the strip title on save', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    const proposal = makeProposal(state, {
+      id: 'prop-sub',
+      section: 'subtopic',
+      topic_id: 'algo.graphs',
+      summary: 'Revise BFS details.',
+      value: {
+        id: 'algo.graphs.bfs',
+        topic_id: 'algo.graphs',
+        title: 'BFS',
+        description: 'Breadth-first search revised',
+        order_index: 0,
+        tier: 'core',
+        outcomes: { o1: 'Traverse level by level' },
+        prerequisites: [],
+        source_ids: ['SRC-GRAPHS'],
+      },
+      status: 'pending',
+    })
+    state.proposals = [proposal]
+    state.pending_proposals = [proposal]
+    state.latest_proposal = proposal
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const strip = within(sidebar).getByTestId('d1-pending-strip')
+    expect(strip).toHaveTextContent(/1 proposed change awaits approval — BFS/)
+    expect(within(sidebar).getByTestId('subject-edit-pending-lock')).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeDisabled()
+
+    const topicsCard = within(sidebar).getByTestId('d1-topics-card')
+    const bfs = within(topicsCard)
+      .getAllByTestId('d1-subtopic-group')
+      .find((item) => item.getAttribute('data-subtopic-id') === 'algo.graphs.bfs')!
+    expect(bfs).toHaveClass('proposed')
+    expect(bfs).toHaveTextContent('Breadth-first search revised')
+    expect(bfs).toHaveTextContent('Proposed')
+    expect(bfs).toHaveTextContent('What you will learn')
+    const bfsToggle = within(bfs).getByRole('button', { name: 'Toggle subtopic BFS' })
+    expect(bfsToggle).toHaveAttribute('aria-expanded', 'true')
+
+    await user.click(within(bfs).getByRole('button', { name: 'Edit BFS' }))
+    const titleInput = within(bfs).getByLabelText('Subtopic title')
+    await waitFor(() => expect(titleInput).toHaveFocus())
+    await user.clear(titleInput)
+    await user.type(titleInput, 'BFS Renamed')
+    await user.click(within(bfs).getByRole('button', { name: '✓ Save' }))
+
+    await waitFor(() => {
+      const editCall = server.requests.find(
+        (r) => r.method === 'POST' && r.path.endsWith('/proposals/prop-sub/edit'),
+      )
+      expect(editCall?.body.value).toMatchObject({
+        id: 'algo.graphs.bfs',
+        title: 'BFS Renamed',
+      })
+    })
+    expect(server.state?.proposals[0]?.user_value).toMatchObject({ title: 'BFS Renamed' })
+    await waitFor(() => {
+      expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+        /1 proposed change awaits approval — BFS Renamed/,
+      )
+      const group = within(sidebar)
+        .getAllByTestId('d1-subtopic-group')
+        .find((item) => item.getAttribute('data-subtopic-id') === 'algo.graphs.bfs')
+      expect(group).toHaveTextContent('BFS Renamed')
+    })
+  })
+
+  it('shows pending topic cards as expanded proposed D1 tree items and removes declined topics with a declined strip', async () => {
+    const user = userEvent.setup()
+    const state = makeEditState()
+    const proposal = makeProposal(state, {
+      id: 'prop-topic',
+      section: 'topic',
+      summary: 'Add graph patterns topic.',
+      value: {
+        id: 'algo.patterns',
+        title: 'Patterns',
+        description: 'Common algorithm patterns',
+        order_index: 1,
+        subtopics: [
+          {
+            id: 'algo.patterns.sliding',
+            title: 'Sliding Window',
+            description: 'Maintain a moving window',
+            order_index: 0,
+            tier: 'core',
+            outcomes: { o1: 'Implement sliding window problems' },
+            prerequisites: [],
+            source_ids: [],
+          },
+        ],
+      },
+      status: 'pending',
+    })
+    state.proposals = [proposal]
+    state.pending_proposals = [proposal]
+    state.latest_proposal = proposal
+    const server = createEditServer({ initial: state })
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    const sidebar = await waitForDraftSidebar()
+    const topicsCard = within(sidebar).getByTestId('d1-topics-card')
+    expect(topicsCard).toHaveTextContent('Topics · 2')
+    expect(topicsCard).toHaveTextContent('Patterns')
+    expect(within(topicsCard).getAllByText('Proposed').length).toBeGreaterThan(0)
+    expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+      /1 proposed change awaits approval — Patterns/,
+    )
+    const proposed = within(topicsCard)
+      .getAllByTestId('d1-subtopic-group')
+      .find((item) => item.getAttribute('data-subtopic-id') === 'algo.patterns.sliding')!
+    expect(proposed).toHaveClass('proposed')
+    expect(proposed).toHaveTextContent('Maintain a moving window')
+    expect(proposed).toHaveTextContent('What you will learn')
+    expect(proposed).toHaveTextContent('Implement sliding window problems')
+    expect(within(proposed).getByRole('button', { name: 'Toggle subtopic Sliding Window' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    await user.click(within(card).getByRole('button', { name: /decline proposal/i }))
+    await waitFor(() =>
+      expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+        'Proposal declined — draft unchanged',
+      ),
+    )
+    expect(within(sidebar).getByTestId('d1-topics-card')).not.toHaveTextContent('Patterns')
+    expect(within(sidebar).getByTestId('d1-topics-card')).not.toHaveTextContent('Sliding Window')
+    await waitFor(() =>
+      expect(screen.queryByTestId('subject-edit-pending-lock')).not.toBeInTheDocument(),
+    )
+    expect(within(sidebar).getByRole('button', { name: 'Edit Subject' })).toBeEnabled()
+  })
+
+  it('resizes the shared Subject Draft pane with pointer drag, keyboard steps, Home/double-click reset, clamping, ARIA, and responsive hiding', async () => {
+    mockWideViewport()
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    })
+    const user = userEvent.setup()
+    const server = createEditServer()
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    await waitForDraftSidebar()
+    const workspace = screen.getByTestId('subject-edit-workspace')
+    const handle = screen.getByRole('separator', {
+      name: 'Resize Subject Draft panel — drag, or use left and right arrow keys; double-click resets',
+    })
+    expect(handle).toHaveAttribute('aria-orientation', 'vertical')
+    expect(handle).toHaveAttribute('tabindex', '0')
+    expect(handle).toHaveAttribute('aria-valuemin', '380')
+    expect(handle).toHaveAttribute('aria-valuemax', '820')
+    expect(handle).toHaveAttribute('aria-valuenow', '520')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('520px')
+
+    handle.focus()
+    await user.keyboard('{ArrowLeft}')
+    expect(handle).toHaveAttribute('aria-valuenow', '544')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('544px')
+    await user.keyboard('{ArrowRight}')
+    expect(handle).toHaveAttribute('aria-valuenow', '520')
+    await user.keyboard('{ArrowLeft}{ArrowLeft}')
+    expect(handle).toHaveAttribute('aria-valuenow', '568')
+    await user.keyboard('{Home}')
+    expect(handle).toHaveAttribute('aria-valuenow', '520')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('520px')
+
+    const capture = vi.fn()
+    Object.defineProperty(handle, 'setPointerCapture', { configurable: true, value: capture })
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 7 })
+    expect(capture).toHaveBeenCalledWith(7)
+    expect(document.body).toHaveClass('resizing-draft')
+    fireEvent.pointerMove(window, { clientX: 460, pointerId: 7 })
+    expect(handle).toHaveAttribute('aria-valuenow', '560')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('560px')
+    fireEvent.pointerUp(window, { clientX: 460, pointerId: 7 })
+    expect(document.body).not.toHaveClass('resizing-draft')
+
+    // Drag clamps at min 380 and max viewport-constrained 820.
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 8 })
+    fireEvent.pointerMove(window, { clientX: 0, pointerId: 8 })
+    expect(handle).toHaveAttribute('aria-valuenow', '820')
+    fireEvent.pointerUp(window, { clientX: 0, pointerId: 8 })
+    fireEvent.pointerDown(handle, { clientX: 500, pointerId: 9 })
+    fireEvent.pointerMove(window, { clientX: 1600, pointerId: 9 })
+    expect(handle).toHaveAttribute('aria-valuenow', '380')
+    fireEvent.pointerUp(window, { clientX: 1600, pointerId: 9 })
+
+    fireEvent.doubleClick(handle)
+    expect(handle).toHaveAttribute('aria-valuenow', '520')
+
+    // Resize clamps ARIA max/now to the viewport-derived maximum.
+    await user.keyboard('{ArrowLeft}')
+    await user.keyboard('{ArrowLeft}')
+    expect(handle).toHaveAttribute('aria-valuenow', '568')
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 900,
+    })
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => expect(handle).toHaveAttribute('aria-valuemax', '560'))
+    expect(handle).toHaveAttribute('aria-valuenow', '560')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('560px')
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 600,
+    })
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => expect(handle).toHaveAttribute('aria-valuemax', '380'))
+    expect(handle).toHaveAttribute('aria-valuenow', '380')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('380px')
+
+    // ≤1024 hides the resizer; the open draft pane is an overlay toggled from the header.
+    mockNarrowViewport()
+    cleanup()
+    render(
+      <SubjectEditPage
+        subject={SUBJECT}
+        onLeave={() => {}}
+        onSubjectUpdated={() => {}}
+        onRefreshWorkspace={async () => {}}
+      />,
+    )
+    await waitForDraftSidebar()
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument()
+    const draftPane = screen.getByTestId('subject-edit-draft-pane')
+    const draftToggle = screen.getByRole('button', { name: 'Draft' })
+    expect(draftToggle).toHaveAttribute('aria-pressed', 'true')
+    expect(draftPane).not.toHaveAttribute('hidden')
+    await user.click(draftToggle)
+    expect(draftPane).toHaveAttribute('hidden')
+    await user.click(draftToggle)
+    expect(draftPane).not.toHaveAttribute('hidden')
+    await user.click(screen.getByRole('button', { name: 'Close draft panel' }))
+    expect(draftPane).toHaveAttribute('hidden')
+  })
+
+  it('uses shared responsive/token CSS rules for D1 grids, resizer, and overlay with no hardcoded prototype hex', () => {
+    const cssText = readFileSync('src/index.css', 'utf8')
+    const section = cssText.slice(cssText.indexOf('Subject Builder shared resizable draft pane'))
+    expect(section).toContain('grid-template-columns: minmax(0, 1fr) var(--draft-width, 520px)')
+    expect(section).toContain('left: -5px')
+    expect(section).toContain('width: 10px')
+    expect(section).toContain('left: 4px')
+    expect(section).toContain('width: 2px')
+    expect(section).toContain('cursor: col-resize')
+    expect(section).toContain('user-select: none')
+    expect(section).toMatch(/@media \(max-width: 1024px\)[\s\S]*\.draft-resizer\s*\{\s*display: none;/)
+    expect(section).toMatch(/@media \(max-width: 1024px\)[\s\S]*\.draft-pane\s*\{\s*position: absolute/)
+    expect(section).toMatch(/@media \(max-width: 720px\)[\s\S]*\.d1-edit-grid,[\s\S]*grid-template-columns: 1fr/)
+    expect(section).toMatch(/@media \(max-width: 720px\)[\s\S]*\.d1-source-edit-grid[\s\S]*grid-template-columns: 1fr/)
+    expect(section).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    expect(section).not.toMatch(/\brgba?\(/)
+    expect(section).toContain('var(--wb-primary-soft)')
+    expect(section).toContain('var(--wb-warning-soft)')
   })
 
 })

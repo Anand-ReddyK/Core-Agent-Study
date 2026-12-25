@@ -18,7 +18,14 @@ from app.features.subject_authoring.builder import (
     builder_research_priority_ids,
     research_builder_sources,
 )
+from app.features.live_study.diagnostics import get_diagnostics_settings
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
+from app.features.subject_authoring.debug_api import (
+    get_debug_run_detail,
+    get_debug_usage,
+    list_debug_runs,
+)
+from app.features.subject_authoring.run_trace import BuilderRunTrace
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
@@ -38,7 +45,7 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
-from app.runtime.streaming import stream_graph_events
+from app.runtime.streaming import stream_builder_graph_turn
 from app.schemas import (
     SubjectDraftCreateRequest,
     SubjectDraftCreateSubjectRequest,
@@ -106,6 +113,15 @@ def _research_request_options(
     return hint, bool(use_web), paths
 
 
+def _latest_assistant_metadata(state: dict[str, Any]) -> dict[str, Any]:
+    for item in reversed(state.get("messages") or []):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        metadata = item.get("metadata")
+        return dict(metadata) if isinstance(metadata, dict) else {}
+    return {}
+
+
 def _final_payload(
     state: dict[str, Any],
     *,
@@ -118,6 +134,7 @@ def _final_payload(
     effective_proposal = proposal
     if effective_proposal is None and state.get("latest_proposal"):
         effective_proposal = state["latest_proposal"]
+    assistant_metadata = _latest_assistant_metadata(state)
     return {
         **state,
         "thread_id": state.get("thread_id") or state.get("draft_id"),
@@ -126,6 +143,7 @@ def _final_payload(
         "sources": draft.get("sources") or [],
         "proposal": effective_proposal,
         "assistant_message": assistant_message,
+        "usage": assistant_metadata.get("usage"),
         "created_subject_id": state.get("created_subject_id"),
         "cancelled": False,
         "summary": None,
@@ -142,6 +160,7 @@ def _interrupt_payload(
 ) -> dict[str, Any]:
     thread_id = state.get("thread_id") or state.get("draft_id")
     draft = state.get("draft") or {}
+    assistant_metadata = _latest_assistant_metadata(state)
     return {
         "interrupt_id": proposal.get("id") if proposal else None,
         "thread_id": thread_id,
@@ -164,6 +183,7 @@ def _interrupt_payload(
             "read_sources": state.get("read_sources") or [],
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
+            "usage": assistant_metadata.get("usage"),
             "status": state.get("status"),
             "mode": state.get("mode"),
             "subject_id": state.get("subject_id"),
@@ -186,15 +206,20 @@ async def _stream_draft_turn(
     action: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
+    state = load_draft_state(db_path, draft_id)
+    is_edit = bool(
+        state
+        and (
+            state.get("mode") == "edit"
+            or state.get("status") in {"editing", "applied"}
+        )
+    )
+    mode = "edit" if is_edit else "create"
+    subject_id = state.get("subject_id") if state else None
+    effective_action = action or body.action or ("message" if body.message_text else None)
+    debug_captured = bool(get_diagnostics_settings(db_path).get("debug_mode"))
     # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
     # keeps them out of the study-session checkpoint threads entirely.
-    graph = build_builder_turn_graph(
-        MemorySaver(),
-        db_path=db_path,
-        model_resolver=make_model_resolver(request, db_path),
-        http_transport=getattr(request.app.state, "http_transport", None),
-        allowed_roots=get_allowed_doc_roots(request) or None,
-    )
     turn_thread_id = f"builder-turn-{draft_id}-{uuid.uuid4().hex[:12]}"
     config = {"configurable": {"thread_id": turn_thread_id}}
     graph_input = {
@@ -267,20 +292,50 @@ async def _stream_draft_turn(
             "created_subject_id": state.get("created_subject_id"),
         }
 
-    async for frame in stream_graph_events(
-        graph,
-        graph_input,
-        config,
-        db_path=None,
-        session_id=None,
-        thread_id=draft_id,
-        provider_id=provider_id,
-        model_id=model_id,
-        secrets=secrets,
-        model_text_stream=False,
-        pre_final_frames_builder=_pre_final_frames,
-        final_payload_builder=_final_payload_builder,
-        done_extra_builder=_done_extra,
+    trace_kwargs = {
+        "db_path": db_path,
+        "record_id": draft_id,
+        "mode": mode,
+        "subject_id": subject_id,
+        "action": effective_action,
+        "message": body.message_text,
+        "provider_id": provider_id,
+        "model_id": model_id,
+        "secrets": secrets,
+        "debug_captured": debug_captured,
+        "use_web_search": body.use_web_search,
+        "local_paths": body.local_paths,
+    }
+    stream_kwargs = {
+        "db_path": None,
+        "session_id": None,
+        "thread_id": draft_id,
+        "provider_id": provider_id,
+        "model_id": model_id,
+        "secrets": secrets,
+        "model_text_stream": False,
+        "pre_final_frames_builder": _pre_final_frames,
+        "final_payload_builder": _final_payload_builder,
+        "done_extra_builder": _done_extra,
+    }
+
+    def build_graph(builder_trace: Any) -> Any:
+        return build_builder_turn_graph(
+            MemorySaver(),
+            db_path=db_path,
+            model_resolver=make_model_resolver(request, db_path),
+            http_transport=getattr(request.app.state, "http_transport", None),
+            allowed_roots=get_allowed_doc_roots(request) or None,
+            builder_trace=builder_trace,
+        )
+
+    async for frame in stream_builder_graph_turn(
+        trace_factory=BuilderRunTrace.start,
+        trace_kwargs=trace_kwargs,
+        graph_factory=build_graph,
+        graph_input=graph_input,
+        config=config,
+        stream_kwargs=stream_kwargs,
     ):
         yield frame
 
@@ -382,6 +437,40 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         if state is None:
             raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
         return state
+
+    @router.get("/{draft_id}/debug")
+    def get_subject_draft_debug(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return list_debug_runs(db_path, draft_id, mode="create")
+
+    @router.get("/{draft_id}/debug/runs/{run_id}")
+    def get_subject_draft_debug_run(
+        draft_id: str,
+        run_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        detail = get_debug_run_detail(db_path, draft_id, run_id, mode="create")
+        if detail is None:
+            raise ApiProblem(404, "RUN_NOT_FOUND", f"Builder run '{run_id}' not found.")
+        return detail
+
+    @router.get("/{draft_id}/debug/usage")
+    def get_subject_draft_debug_usage(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return get_debug_usage(db_path, draft_id, mode="create")
 
     @router.patch("/{draft_id}")
     def patch_subject_draft(

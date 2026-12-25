@@ -43,16 +43,11 @@ def build_builder_turn_graph(
     model_resolver: ModelResolver,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
+    builder_trace: Any | None = None,
 ) -> CompiledStateGraph:
     """Build a single-turn Builder graph backed by the persisted Subject Draft."""
 
     async def builder_turn(state: BuilderTurnState) -> dict[str, Any]:
-        await emit_stage(
-            "builder",
-            "Subject Builder",
-            "running",
-            "Preparing the next Builder turn...",
-        )
         result = await run_builder_turn(
             db_path,
             str(state.get("draft_id") or ""),
@@ -66,6 +61,8 @@ def build_builder_turn_graph(
             http_transport=http_transport,
             allowed_roots=allowed_roots,
             on_stage=emit_stage,
+            run_trace=builder_trace,
+            run_id=getattr(builder_trace, "run_id", None),
         )
         return {"result": result}
 

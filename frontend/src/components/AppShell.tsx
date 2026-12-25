@@ -290,9 +290,11 @@ export function AppShell({
 
       <main
         className={
-          route.view === 'live' || route.view === 'edit'
-            ? 'mx-auto flex h-[calc(100dvh-3.5rem)] min-h-0 min-w-0 max-w-none flex-col overflow-hidden px-2 py-2 sm:px-4'
-            : 'mx-auto max-w-[1440px] px-4 py-6 sm:px-6'
+          route.view === 'edit' || route.view === 'builder'
+            ? 'flex h-[calc(100dvh-3.5rem)] min-h-0 min-w-0 max-w-none flex-col overflow-hidden bg-surface'
+            : route.view === 'live'
+              ? 'mx-auto flex h-[calc(100dvh-3.5rem)] min-h-0 min-w-0 max-w-none flex-col overflow-hidden px-2 py-2 sm:px-4'
+              : 'mx-auto max-w-[1440px] px-4 py-6 sm:px-6'
         }
       >
         {children}

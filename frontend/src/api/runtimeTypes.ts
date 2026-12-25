@@ -492,6 +492,7 @@ export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
   draft: SubjectDraftDocument
   assistant_message?: string | null
   proposal?: SubjectDraftProposal | null
+  usage?: TurnUsageOut | null
   created_subject_id?: string | null
   cancelled?: boolean
   summary?: string | null
@@ -514,6 +515,7 @@ export type SubjectDraftStreamEvent =
       }
     }
   | { type: 'final'; data: SubjectDraftFinalEventData }
+  | { type: 'debug'; data: BuilderDebugEvent }
   | {
       type: 'done'
       data: {
@@ -965,6 +967,131 @@ export interface SessionUsageResponse {
     background: UsageAggregate
     [kind: string]: UsageAggregate
   }
+}
+
+// --- Subject Builder debug read API (#67/#69) ---
+
+export interface BuilderDebugRunSummary {
+  run_id: string
+  record_id?: string | null
+  mode: string
+  subject_id?: string | null
+  action?: string | null
+  status: string
+  started_at: string
+  finished_at?: string | null
+  duration_ms?: number | null
+  provider_id?: string | null
+  model_id?: string | null
+  debug_captured: boolean
+  event_count: number
+  aborted?: boolean
+  interrupted?: boolean
+  error_code?: string | null
+  error_message?: string | null
+  metadata?: Record<string, unknown>
+}
+
+export interface BuilderDebugTruncation {
+  truncated: boolean
+  original_chars: number
+  stored_chars: number
+  original_bytes: number
+  stored_bytes: number
+}
+
+export interface BuilderDebugEvent {
+  id: string
+  run_id: string
+  seq: number
+  ts: string
+  kind: string
+  name: string
+  parent_id: string | null
+  status: string
+  duration_ms: number | null
+  payload_captured: boolean
+  input: unknown
+  action: unknown
+  output: unknown
+  metadata: Record<string, unknown>
+  truncation?: Record<string, BuilderDebugTruncation>
+  truncated?: boolean
+  truncated_fields?: string[]
+}
+
+export interface BuilderDebugPromptMessage {
+  role: string
+  content: unknown
+  name?: string
+  [key: string]: unknown
+}
+
+export interface BuilderDebugPrompt {
+  event_id: string | null
+  seq: number | null
+  status: string | null
+  duration_ms: number | null
+  attempt: number | null
+  provider_id: string | null
+  model_id: string | null
+  messages: BuilderDebugPromptMessage[] | null
+  payload_captured: boolean
+  payload_unavailable_reason?: string | null
+  truncated: boolean
+  truncated_fields: string[]
+  raw_text?: string | null
+  reasoning?: string | null
+  retry_decision?: string | null
+  validation_errors?: unknown
+  usage?: unknown
+}
+
+export interface BuilderDebugUsageCall extends UsageAggregate {
+  id: number | null
+  session_id: string | null
+  turn_id: string | null
+  provider_id: string | null
+  model_id: string | null
+  role: string
+  kind: string
+  created_at: string | null
+  builder_run_id?: string | null
+  builder_record_id?: string | null
+  builder_mode?: string | null
+  builder_attempt?: number | null
+}
+
+export interface BuilderDebugUsageScopeSummary extends UsageAggregate {
+  calls?: BuilderDebugUsageCall[]
+  run_ids?: string[]
+  record_ids?: string[]
+  attempts?: number[]
+  provider_id?: string | null
+  model_id?: string | null
+  mode?: string | null
+}
+
+export interface BuilderDebugUsageReport {
+  calls: BuilderDebugUsageCall[]
+  groups: UsageGroupOut[]
+  totals: UsageAggregate
+  by_run?: Record<string, BuilderDebugUsageScopeSummary>
+  by_record?: Record<string, BuilderDebugUsageScopeSummary>
+  by_attempt?: Record<string, BuilderDebugUsageScopeSummary>
+}
+
+export interface BuilderDebugRunDetail {
+  run: BuilderDebugRunSummary
+  events: BuilderDebugEvent[]
+  usage: BuilderDebugUsageReport
+  prompts: BuilderDebugPrompt[]
+  validation: BuilderDebugEvent[]
+}
+
+export interface BuilderDebugRunsResponse {
+  runs: BuilderDebugRunSummary[]
+  latest_run_id: string | null
 }
 
 export interface DiagnosticsSettings {

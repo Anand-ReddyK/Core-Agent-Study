@@ -3,40 +3,59 @@ import { Dialog } from '@base-ui/react/dialog'
 import { Tabs } from '@base-ui/react/tabs'
 import {
   AlertTriangle,
-  ArrowLeft,
-  CheckCircle2,
-  FileText,
   History,
-  MessageSquare,
   RefreshCw,
-  Send,
-  Settings,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
 import { api, getErrorMessage } from '../../api/client'
 import type { SubjectResponse } from '../../api/types'
 import type {
-  SubjectDraftMessage,
   SubjectDraftProposal,
   SubjectDraftState,
   SubjectEditState,
   SubjectValidationError,
 } from '../../api/runtimeTypes'
 import { buildHash, navigate, parseHash, type EditPane } from '../../lib/router'
-import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
-import { GrowingTextarea } from '../live_study/GrowingTextarea'
+import { BuilderChat } from './BuilderChat'
+import {
+  BuilderDraftSplit,
+  DraftPaneFooter,
+  DraftPaneHeader,
+  useBuilderWideViewport,
+} from './BuilderDraftLayout'
+import { BuilderDebugInspector } from './BuilderDebugInspector'
+import { InPlaceEditProvider } from './InPlaceEditController'
+import {
+  BuilderHeaderActions,
+  BuilderHeaderBackButton,
+  BuilderHeaderDebugButton,
+  BuilderHeaderDraftDetails,
+  BuilderHeaderDraftToggle,
+  BuilderHeaderLeading,
+  BuilderHeaderPrimaryAction,
+  BuilderHeaderReason,
+  BuilderHeaderSkeleton,
+  BuilderHeaderStatusChip,
+  BuilderHeaderTitle,
+  BuilderLoadError,
+  ProviderSettingsAction,
+  SubjectBuilderHeader,
+  SubjectBuilderShell,
+  builderSettingsAction,
+  isProviderErrorCode,
+  useViewportHeight,
+} from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import { SubjectEditHistoryDialog } from './SubjectEditHistoryDialog'
 import {
   ProposalCard,
-  SubjectEditDraftForm,
   conciseValidationMessage,
   validationFieldLabel,
   validationSectionForField,
 } from './SubjectDraftWorkspace'
+import { SubjectDraftSidebar } from './SubjectDraftSidebar'
 import { useSubjectDraft } from './useSubjectDraft'
 
 interface SubjectEditPageProps {
@@ -51,14 +70,6 @@ interface SubjectEditPageProps {
   onSelectEdit?: (editId: string) => void
 }
 
-const PROVIDER_ERROR_CODES = new Set([
-  'MODEL_NOT_SPECIFIED',
-  'PROVIDER_NOT_FOUND',
-  'PROVIDER_DISABLED',
-  'MISSING_API_KEY',
-  'INVALID_API_KEY',
-])
-
 const APPLY_CONFLICT_CODES = new Set([
   'EDIT_REVISION_CONFLICT',
   'DRAFT_REVISION_CONFLICT',
@@ -66,53 +77,6 @@ const APPLY_CONFLICT_CODES = new Set([
 ])
 
 type ReviewNotice = { id: number; message: string }
-
-interface ValidationLogEntry {
-  id: string
-  timestamp: string
-  stage: string
-  severity: string
-  code: string
-  field?: string
-  message: string
-  outcome?: string
-}
-
-function useIsWideViewport(): boolean {
-  const [isWide, setIsWide] = useState(() => {
-    if (typeof window === 'undefined') return true
-    if (typeof window.matchMedia !== 'function') return true
-    return window.matchMedia('(min-width: 1024px)').matches
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia('(min-width: 1024px)')
-    const onChange = () => setIsWide(query.matches)
-    onChange()
-    if (typeof query.addEventListener === 'function') {
-      query.addEventListener('change', onChange)
-      return () => query.removeEventListener('change', onChange)
-    }
-    query.addListener?.(onChange)
-    return () => query.removeListener?.(onChange)
-  }, [])
-  return isWide
-}
-
-function useViewportHeight(): number {
-  const [height, setHeight] = useState(() => {
-    if (typeof window === 'undefined') return 900
-    return window.innerHeight || 900
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onResize = () => setHeight(window.innerHeight || 900)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-  return height
-}
 
 function dedupeValidationErrors(errors: SubjectValidationError[]): SubjectValidationError[] {
   const seen = new Set<string>()
@@ -145,12 +109,6 @@ function isProposalValidationError(error: SubjectValidationError): boolean {
   return field.startsWith('proposal') || error.code === 'PROPOSAL_VALIDATION_ERROR'
 }
 
-function asRecord(value: unknown): Record<string, any> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, any>)
-    : null
-}
-
 export function SubjectEditPage({
   subject,
   editId,
@@ -162,7 +120,7 @@ export function SubjectEditPage({
   onOpenSettings,
   onSelectEdit,
 }: SubjectEditPageProps) {
-  const isWide = useIsWideViewport()
+  const isWide = useBuilderWideViewport()
   const viewportHeight = useViewportHeight()
   const compactChrome = !isWide || viewportHeight < 720
   const edit = useSubjectDraft({
@@ -235,9 +193,7 @@ export function SubjectEditPage({
   )
   const hasClientValidationErrors = clientValidationErrors.length > 0
 
-  const [mobilePane, setMobilePane] = useState<'chat' | 'draft'>(
-    initialPane === 'chat' ? 'chat' : 'draft',
-  )
+  const [draftOpen, setDraftOpen] = useState(initialPane !== 'chat')
   const [leftPane, setLeftPane] = useState<'draft' | 'changes'>(
     initialPane === 'changes' ? 'changes' : 'draft',
   )
@@ -248,6 +204,7 @@ export function SubjectEditPage({
   const [discardedDismissed, setDiscardedDismissed] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [debugOpen, setDebugOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [discardError, setDiscardError] = useState<string | null>(null)
@@ -260,8 +217,6 @@ export function SubjectEditPage({
   const [applyErrorValidation, setApplyErrorValidation] = useState<SubjectValidationError[]>([])
   const [reviewRequired, setReviewRequired] = useState(false)
   const [reviewAcknowledged, setReviewAcknowledged] = useState(false)
-  const [chatPaneHeight, setChatPaneHeight] = useState(0)
-  const [debugSeverity, setDebugSeverity] = useState('all')
   const applyAttemptedRef = useRef(false)
   const reviewNoticeIdRef = useRef(0)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
@@ -301,6 +256,10 @@ export function SubjectEditPage({
   }, [draft?.proposals])
 
   useEffect(() => {
+    if (!debugMode) setDebugOpen(false)
+  }, [debugMode])
+
+  useEffect(() => {
     setAppliedDismissed(false)
     setDiscardedDismissed(false)
     setApplyOpen(false)
@@ -314,7 +273,6 @@ export function SubjectEditPage({
     setDiscarding(false)
     setDiscardError(null)
     setHistoryOpen(false)
-    setDebugSeverity('all')
     transcriptInitialScrollDoneRef.current = false
     lastTranscriptActivityRef.current = null
   }, [draft?.draft_id])
@@ -329,7 +287,7 @@ export function SubjectEditPage({
     setReviewRequired(false)
     setReviewAcknowledged(false)
     setLeftPane('changes')
-    if (!isWide) setMobilePane('draft')
+    setDraftOpen(true)
     // Only transition when the edit completes, not on every width change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCompleted])
@@ -405,62 +363,10 @@ export function SubjectEditPage({
     return () => clearTimeout(timer)
   }, [applyOpen, applyNotice?.id])
 
-  useEffect(() => {
-    const el = chatPaneRef.current
-    if (!el) return
-    const measure = () => setChatPaneHeight(el.clientHeight)
-    measure()
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(measure)
-      observer.observe(el)
-      return () => observer.disconnect()
-    }
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [draft?.draft_id])
-
-  const composerMaxHeight = useMemo(() => {
-    const basis = chatPaneHeight > 0 ? chatPaneHeight * 0.26 : viewportHeight * 0.2
-    return Math.max(76, Math.min(200, Math.floor(basis)))
-  }, [chatPaneHeight, viewportHeight])
-
-  const messages = useMemo(() => {
-    const raw = draft?.messages ?? []
-    return [...raw].sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
-  }, [draft?.messages])
-
-  const timeline = useMemo(() => {
-    const byId = new Map(proposals.map((p) => [p.id, p]))
-    const emitted = new Set<string>()
-    const items: Array<
-      | { key: string; kind: 'message'; message: SubjectDraftMessage }
-      | { key: string; kind: 'proposal'; proposal: SubjectDraftProposal }
-    > = []
-    messages.forEach((item, index) => {
-      items.push({ key: `m-${item.id || index}`, kind: 'message', message: item })
-      const proposalId =
-        typeof item.metadata?.proposal_id === 'string' ? item.metadata.proposal_id : null
-      if (proposalId && byId.has(proposalId) && !emitted.has(proposalId)) {
-        emitted.add(proposalId)
-        items.push({
-          key: `p-${proposalId}`,
-          kind: 'proposal',
-          proposal: byId.get(proposalId)!,
-        })
-      }
-    })
-    for (const proposal of proposals) {
-      if (!emitted.has(proposal.id)) {
-        items.push({ key: `p-${proposal.id}`, kind: 'proposal', proposal })
-      }
-    }
-    return items
-  }, [messages, proposals])
-
-  const chatVisible = isWide || mobilePane === 'chat'
+  const chatVisible = isWide || !draftOpen
   const transcriptActivityKey = [
     draft?.draft_id ?? '',
-    messages.length,
+    draft?.messages?.length ?? 0,
     proposals.map((p) => p.status).join(','),
     edit.streamingText ?? '',
     edit.pendingUserMessage ?? '',
@@ -517,143 +423,6 @@ export function SubjectEditPage({
                     ? 'Review the staged changes before applying.'
                     : null
 
-  const debugEntries = useMemo<ValidationLogEntry[]>(() => {
-    if (!debugMode) return []
-    const entries: ValidationLogEntry[] = []
-    const baseTimestamp = edit.errorAt || draft?.updated_at || ''
-    const pushError = (
-      error: SubjectValidationError,
-      fallbackStage: string,
-      outcome: string,
-      fallbackTimestamp = baseTimestamp,
-      prefix = 'server',
-      index = 0,
-    ) => {
-      entries.push({
-        id: `${prefix}-${index}-${error.code || 'validation'}-${error.field || 'field'}`,
-        timestamp: String(error.timestamp || fallbackTimestamp || '—'),
-        stage: String(error.stage || fallbackStage),
-        severity: String(error.severity || 'error').toLowerCase(),
-        code: String(error.code || 'VALIDATION_ERROR'),
-        field: error.field ? String(error.field) : undefined,
-        message: String(error.message || ''),
-        outcome,
-      })
-    }
-    ;(draft?.validation_errors ?? []).forEach((error, index) =>
-      pushError(error, 'validation', 'blocked', baseTimestamp, 'validation', index),
-    )
-    ;(draft?.repair_errors ?? []).forEach((error, index) =>
-      pushError(
-        error,
-        `repair${error.attempt ? ` #${error.attempt}` : ''}`,
-        'repair attempt failed',
-        baseTimestamp,
-        'repair-error',
-        index,
-      ),
-    )
-    const pushTrace = (rawHistory: unknown, prefix: string) => {
-      if (!Array.isArray(rawHistory)) return
-      rawHistory.forEach((rawAttempt, attemptIndex) => {
-        const attempt = asRecord(rawAttempt)
-        if (!attempt) return
-        const attemptNo = attempt.attempt ?? attemptIndex + 1
-        const timestamp = String(attempt.timestamp || baseTimestamp || '—')
-        const stage = String(attempt.stage || `repair #${attemptNo}`)
-        const attemptErrors = Array.isArray(attempt.errors) ? attempt.errors : []
-        if (attemptErrors.length === 0) {
-          entries.push({
-            id: `${prefix}-${attemptIndex}-passed`,
-            timestamp,
-            stage,
-            severity: 'passed',
-            code: 'REPAIR_ATTEMPT',
-            field: undefined,
-            message: `Attempt ${attemptNo} completed without validation errors.`,
-            outcome: 'passed',
-          })
-          return
-        }
-        attemptErrors.forEach((rawError, errorIndex) => {
-          const error = asRecord(rawError)
-          if (!error) return
-          pushError(
-            error as SubjectValidationError,
-            stage,
-            'repair trace',
-            timestamp,
-            `${prefix}-attempt-${attemptNo}`,
-            errorIndex,
-          )
-          entries[entries.length - 1].stage = String(error.stage || stage)
-        })
-      })
-    }
-    pushTrace(draft?.repair_trace, 'repair-trace')
-    const research = asRecord(draft?.research)
-    pushTrace(asRecord(asRecord(research?.edit)?.repair)?.history, 'research-repair')
-    if (clientValidationErrors.length > 0) {
-      clientValidationErrors.forEach((error, index) =>
-        pushError(
-          error,
-          'client-validation',
-          `blocked ${edit.errorCode || 'action'}`,
-          edit.errorAt || baseTimestamp || '—',
-          'client',
-          index,
-        ),
-      )
-    } else if (edit.error) {
-      entries.push({
-        id: 'client-error',
-        timestamp: edit.errorAt || baseTimestamp || '—',
-        stage: 'client-error',
-        severity: 'error',
-        code: edit.errorCode || 'CLIENT_ERROR',
-        field: edit.errorField || undefined,
-        message: edit.error,
-        outcome: 'blocked action',
-      })
-    }
-    if (draft && isEditable) {
-      entries.push({
-        id: 'apply-gate',
-        timestamp: baseTimestamp || '—',
-        stage: 'client-apply-gate',
-        severity: applyBlockedReason ? 'warning' : 'passed',
-        code: applyBlockedReason ? edit.errorCode || 'APPLY_BLOCKED' : 'APPLY_READY',
-        field: edit.errorField || undefined,
-        message: applyBlockedReason || 'Apply preconditions passed for the staged changes.',
-        outcome: applyBlockedReason ? 'blocked action' : 'passed',
-      })
-    }
-    return entries
-  }, [
-    debugMode,
-    draft,
-    isEditable,
-    edit.error,
-    edit.errorAt,
-    edit.errorCode,
-    edit.errorField,
-    clientValidationErrors,
-    applyBlockedReason,
-  ])
-
-  const severityOptions = useMemo(() => {
-    const standard = ['all', 'error', 'warning', 'info', 'passed']
-    const extras = Array.from(new Set(debugEntries.map((entry) => entry.severity))).filter(
-      (severity) => !standard.includes(severity),
-    )
-    return [...standard, ...extras]
-  }, [debugEntries])
-
-  const filteredDebugEntries =
-    debugSeverity === 'all'
-      ? debugEntries
-      : debugEntries.filter((entry) => entry.severity === debugSeverity)
-
   const statusLabel = !draft
     ? 'Preparing'
     : isApplied
@@ -669,49 +438,6 @@ export function SubjectEditPage({
               : isEditable
                 ? 'Editing'
                 : 'Read-only'
-
-  const statusChipClass = !draft
-    ? 'bg-surface-muted text-ink-muted ring-line'
-    : isApplied
-      ? 'bg-success-soft text-success-text-strong ring-success-line'
-      : isDiscarded
-        ? 'bg-surface-muted text-ink-secondary ring-line'
-        : staleCount > 0
-          ? 'bg-danger-soft text-danger-text-strong ring-danger-line'
-          : pendingCount > 0 || hasStagedChanges
-            ? 'bg-warning-soft text-warning-text-darker ring-warning-line'
-            : isEditable
-              ? 'bg-primary-soft text-primary-deep ring-primary-line'
-              : 'bg-surface-muted text-ink-muted ring-line'
-
-  const settingsAction = (errorCode?: string | null) => {
-    if (!onOpenSettings || !errorCode) return undefined
-    if (PROVIDER_ERROR_CODES.has(errorCode)) {
-      return (
-        <button
-          type="button"
-          onClick={() => onOpenSettings('providers')}
-          className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-        >
-          <Settings className="h-3.5 w-3.5" />
-          Open Settings
-        </button>
-      )
-    }
-    if (errorCode === 'GROUNDING_REQUIRED' || errorCode.startsWith('SEARCH_')) {
-      return (
-        <button
-          type="button"
-          onClick={() => onOpenSettings('search')}
-          className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-        >
-          <Settings className="h-3.5 w-3.5" />
-          Open Search Settings
-        </button>
-      )
-    }
-    return undefined
-  }
 
   const focusValidationError = (error: SubjectValidationError) => {
     const focusWithDelay = (selectors: string[]) => {
@@ -729,7 +455,7 @@ export function SubjectEditPage({
       }, 40)
     }
     if (isProposalValidationError(error)) {
-      if (!isWide) setMobilePane('chat')
+      if (!isWide) setDraftOpen(false)
       focusWithDelay([
         '[data-testid="proposal-validation-errors"]',
         '[data-testid="subject-draft-proposal-card"][data-proposal-status="pending"]',
@@ -739,7 +465,7 @@ export function SubjectEditPage({
     }
     const section = validationSectionForField(error.field)
     setLeftPane('draft')
-    if (!isWide) setMobilePane('draft')
+    setDraftOpen(true)
     focusWithDelay([
       section ? `[data-testid="draft-error-${section}"]` : '[data-testid="draft-error-general"]',
       '[data-testid="subject-edit-draft-pane"]',
@@ -749,7 +475,9 @@ export function SubjectEditPage({
   const validationSummaryAction = () => {
     const primary = allValidationErrors[0]
     if (!primary) return undefined
-    const settings = settingsAction(primary.code) ?? settingsAction(edit.errorCode)
+    const settings =
+      builderSettingsAction(primary.code, onOpenSettings) ??
+      builderSettingsAction(edit.errorCode, onOpenSettings)
     if (settings) return settings
     if (isProposalValidationError(primary)) {
       return (
@@ -795,16 +523,6 @@ export function SubjectEditPage({
     if (!trimmed || edit.busy || !isEditable) return
     setMessage('')
     await edit.sendMessage(trimmed)
-  }
-
-  const submitMessage = (event: React.FormEvent) => {
-    event.preventDefault()
-    void sendCurrentMessage()
-  }
-
-  const handleUpdateDraft = (next: typeof localDoc) => {
-    if (!next) return
-    edit.updateLocalDraft(next)
   }
 
   const handleEditProposalValue = (proposal: SubjectDraftProposal, next: unknown) => {
@@ -1088,28 +806,6 @@ export function SubjectEditPage({
 
   const onConfirmApply = confirmAllowed ? () => void handleConfirmApply() : undefined
 
-  const renderMessage = (item: SubjectDraftMessage, key: string) => {
-    if (item.role === 'user') {
-      return (
-        <div key={key} data-testid="subject-draft-message-user" className="flex justify-end">
-          <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm leading-relaxed text-on-accent shadow-xs [overflow-wrap:anywhere]">
-            {item.content}
-          </div>
-        </div>
-      )
-    }
-    return (
-      <div key={key} data-testid="subject-draft-message-assistant" className="flex justify-start">
-        <div className="max-w-[92%] whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed text-ink shadow-xs [overflow-wrap:anywhere]">
-          <span className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
-            Builder
-          </span>
-          {item.content}
-        </div>
-      </div>
-    )
-  }
-
   const renderProposal = (proposal: SubjectDraftProposal) => {
     if (!draft) return null
     return (
@@ -1122,6 +818,10 @@ export function SubjectEditPage({
         editedValue={proposalValue(proposal)}
         fieldErrors={proposalFieldErrors}
         onEditValue={(next) => handleEditProposalValue(proposal, next)}
+        onSaveValue={async (next) => {
+          await edit.saveProposalValue(proposal.id, next)
+          setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
+        }}
         onAccept={() => handleAcceptProposal(proposal)}
         onDecline={() => void edit.declineProposal(proposal)}
         onRegenerate={() => void edit.regenerateProposal()}
@@ -1129,198 +829,191 @@ export function SubjectEditPage({
     )
   }
 
+  const openPendingProposal = () => {
+    if (!isWide) setDraftOpen(false)
+    window.setTimeout(() => {
+      const card = document.querySelector(
+        '[data-testid="subject-draft-proposal-card"][data-proposal-status="pending"]',
+      )
+      if (card instanceof HTMLElement) {
+        card.scrollIntoView?.({ block: 'center' })
+        card.querySelector<HTMLElement>('button')?.focus?.()
+      }
+    }, 0)
+  }
+
+  const leaveLabel = leaving
+    ? 'Leaving…'
+    : isApplied || isDiscarded
+      ? 'Back to Subject'
+      : 'Leave'
+
   const header = (
-    <header
-      data-testid="subject-edit-header"
-      className={`flex shrink-0 min-w-0 flex-col rounded-xl border border-line bg-surface shadow-xs ${
-        compactChrome ? 'gap-2 px-3 py-2.5' : 'gap-3 px-4 py-3 sm:px-5'
-      } lg:flex-row lg:items-center lg:justify-between`}
-    >
-      <div className="flex min-w-0 items-start gap-2 sm:gap-3">
-        <button
-          type="button"
-          onClick={() => void handleLeave()}
-          disabled={leaving}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:opacity-50"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          {leaving
-            ? 'Leaving…'
-            : isApplied || isDiscarded
-              ? 'Back to Subject'
-              : 'Leave'}
-        </button>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-            <h1
-              className={`inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-ink ${
-                compactChrome ? 'text-base' : 'text-lg'
-              }`}
-            >
-              <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-              Edit AI Builder
-            </h1>
-            {draft ? (
-              <>
-                <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-medium text-ink-muted ring-1 ring-line sm:text-[11px]">
-                  rev {draft.revision}
-                </span>
-                <span
-                  data-testid="subject-edit-status"
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 sm:text-[11px] ${statusChipClass}`}
-                >
-                  {statusLabel}
-                </span>
-              </>
-            ) : (
-              <span className="h-5 w-28 animate-pulse rounded-full bg-surface-muted" />
-            )}
-          </div>
-          <p
-            className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-muted ${
-              compactChrome ? 'text-[11px]' : 'text-xs'
-            }`}
-          >
-            <span className="min-w-0 break-words font-medium text-ink-secondary [overflow-wrap:anywhere]">
-              {subject.title}
-            </span>
-            <span aria-hidden="true" className="text-ink-ghost">
-              ·
-            </span>
-            <span className="min-w-0 break-all font-mono text-[11px] text-ink-faint [overflow-wrap:anywhere]">
-              {subject.id}
-            </span>
-            {draft && (
-              <>
-                <span aria-hidden="true" className="text-ink-ghost">
-                  ·
-                </span>
-                <span className="min-w-0 text-[11px] text-ink-subtle">
-                  Edit{' '}
-                  <span className="break-all font-mono [overflow-wrap:anywhere]">
+    <SubjectBuilderHeader
+      testId="subject-edit-header"
+      compactChrome={compactChrome}
+      leading={
+        <BuilderHeaderLeading compactChrome={compactChrome}>
+          <BuilderHeaderBackButton
+            label={leaveLabel}
+            onClick={() => void handleLeave()}
+            disabled={leaving}
+            compactChrome={compactChrome}
+          />
+          <BuilderHeaderTitle title="Edit AI Builder" compactChrome={compactChrome} />
+          {draft ? (
+            <BuilderHeaderDraftDetails>
+              {!compactChrome && (
+                <span className="min-w-0 truncate text-[11px] leading-4 text-ink-subtle">
+                  <span className="font-medium text-ink-secondary">{subject.title}</span>
+                  {' · '}
+                  <span className="font-mono text-ink-faint">{subject.id}</span>
+                  {' · '}Edit{' '}
+                  <span className="font-mono text-ink-faint">
                     {draft.edit_id || draft.draft_id}
                   </span>
                 </span>
-              </>
-            )}
-          </p>
-        </div>
-      </div>
-
-      <div
-        className={`flex shrink-0 flex-wrap items-start gap-1.5 ${
-          compactChrome ? '' : 'sm:flex-row sm:items-center sm:gap-2'
-        } lg:justify-end`}
-      >
-        <button
-          type="button"
-          aria-label="Edit history"
-          title="Edit history"
-          onClick={() => setHistoryOpen(true)}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-        >
-          <History className="h-3.5 w-3.5" />
-          <span className={compactChrome ? 'hidden sm:inline' : 'inline'}>Edit history</span>
-        </button>
-        {isEditable && (
+              )}
+              <BuilderHeaderStatusChip
+                testId="subject-edit-status"
+                label={statusLabel}
+                tone={
+                  statusLabel === 'Applied'
+                    ? 'success'
+                    : statusLabel === 'Editing'
+                      ? 'warning'
+                      : 'neutral'
+                }
+                compactChrome={compactChrome}
+              />
+            </BuilderHeaderDraftDetails>
+          ) : (
+            <BuilderHeaderSkeleton />
+          )}
+        </BuilderHeaderLeading>
+      }
+      actions={
+        <BuilderHeaderActions>
+          {debugMode && (
+            <BuilderHeaderDebugButton
+              onOpen={() => setDebugOpen(true)}
+              compactChrome={compactChrome}
+            />
+          )}
+          <BuilderHeaderDraftToggle
+            pressed={draftOpen}
+            onToggle={() => setDraftOpen((open) => !open)}
+            badgeCount={hasBlockingProposal ? pendingCount + staleCount : 0}
+            compactChrome={compactChrome}
+          />
           <button
-            ref={discardTriggerRef}
             type="button"
-            onClick={openDiscardDialog}
-            disabled={discarding || leaving}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
+            aria-label="Edit history"
+            title="Edit history"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            Discard
+            <History className="h-3.5 w-3.5" />
+            <span className={compactChrome ? 'sr-only' : ''}>Edit history</span>
           </button>
-        )}
-        {!isReadOnly && (
-          <div className="flex min-w-0 max-w-[185px] flex-col items-end gap-1 sm:max-w-none">
+          {isEditable && (
             <button
-              ref={applyTriggerRef}
+              ref={discardTriggerRef}
               type="button"
-              onClick={() => void openApplyDialog()}
-              disabled={Boolean(applyBlockedReason) || applyChecking}
-              aria-describedby="subject-edit-apply-reason"
-              title={applyBlockedReason ?? 'Review the staged changes and apply them to the live Subject.'}
-              className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent shadow-xs transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 sm:py-2 sm:text-sm"
+              aria-label="Discard"
+              title="Discard"
+              onClick={openDiscardDialog}
+              disabled={discarding || leaving}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-danger-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-danger-text-strong transition hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <CheckCircle2 className="h-4 w-4" />
-              Apply changes
+              <Trash2 className="h-3.5 w-3.5" />
+              <span className={compactChrome ? 'sr-only' : ''}>Discard</span>
             </button>
-            <p
-              id="subject-edit-apply-reason"
-              className={`text-right leading-snug ${
-                compactChrome ? 'text-[10px]' : 'text-[11px] sm:max-w-[320px]'
-              } ${applyBlockedReason ? 'text-ink-muted' : 'text-success-text-strong'}`}
-            >
-              {applyBlockedReason ?? 'Ready for final review before applying.'}
-            </p>
-          </div>
-        )}
-      </div>
-    </header>
+          )}
+          {!isReadOnly && (
+            <div className="flex min-w-0 items-center gap-2">
+              {applyBlockedReason && (
+                <BuilderHeaderReason
+                  id="subject-edit-apply-reason"
+                  compactChrome={compactChrome}
+                >
+                  {applyBlockedReason}
+                </BuilderHeaderReason>
+              )}
+              <BuilderHeaderPrimaryAction
+                buttonRef={applyTriggerRef}
+                onClick={() => void openApplyDialog()}
+                disabled={Boolean(applyBlockedReason) || applyChecking}
+                describedBy={applyBlockedReason ? 'subject-edit-apply-reason' : undefined}
+                title={
+                  applyBlockedReason ??
+                  'Review the staged changes and apply them to the live Subject.'
+                }
+                compactChrome={compactChrome}
+              >
+                Apply changes
+              </BuilderHeaderPrimaryAction>
+            </div>
+          )}
+        </BuilderHeaderActions>
+      }
+    />
   )
+
+  const debugInspector = debugMode ? (
+    <BuilderDebugInspector
+      open={debugOpen}
+      onClose={() => setDebugOpen(false)}
+      mode="edit"
+      recordId={draft?.draft_id ?? editId ?? null}
+      liveDebugEvents={edit.liveDebugEvents}
+      validation={{
+        draft,
+        isEditable,
+        clientValidationErrors,
+        error: edit.error,
+        errorCode: edit.errorCode,
+        errorField: edit.errorField,
+        errorAt: edit.errorAt,
+        applyGate: {
+          stage: 'client-apply-gate',
+          blockedReason: applyBlockedReason,
+          passedMessage: 'Apply preconditions passed for the staged changes.',
+          blockedCode: 'APPLY_BLOCKED',
+          readyCode: 'APPLY_READY',
+          code: edit.errorCode,
+          field: edit.errorField,
+        },
+      }}
+    />
+  ) : null
 
   if (!draft) {
     return (
-      <div
-        data-testid="subject-edit-page"
-        className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden sm:gap-3"
-      >
-        {header}
-        {edit.error && (
+      <>
+        <SubjectBuilderShell editRoot>
+          {header}
+          {edit.error && (
           <FeedbackBanner
             tone="error"
             message={edit.error}
             onDismiss={edit.clearError}
             action={
-              onOpenSettings &&
-              edit.errorCode &&
-              PROVIDER_ERROR_CODES.has(edit.errorCode) ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenSettings('providers')}
-                  className="inline-flex items-center gap-1 rounded-md border border-danger-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-danger-text-strong hover:bg-danger-soft"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Open Settings
-                </button>
+              onOpenSettings && isProviderErrorCode(edit.errorCode) ? (
+                <ProviderSettingsAction onOpenSettings={onOpenSettings} />
               ) : undefined
             }
           />
         )}
         {edit.error ? (
-          <div
-            data-testid="subject-edit-load-error"
-            className="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-line bg-surface p-6"
-          >
-            <div className="max-w-md space-y-3 text-center">
-              <p className="text-sm font-medium text-ink">The edit session could not be opened.</p>
-              <p className="text-xs leading-relaxed text-ink-subtle">
-                Nothing in the live Subject was changed. Retry loading the edit, or go back to the
-                Subject and start again.
-              </p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void edit.restore()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Try again
-                </button>
-                <button
-                  type="button"
-                  onClick={onLeave}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back to Subject
-                </button>
-              </div>
-            </div>
-          </div>
+          <BuilderLoadError
+            testId="subject-edit-load-error"
+            title="The edit session could not be opened."
+            description="Nothing in the live Subject was changed. Retry loading the edit, or go back to the Subject and start again."
+            backLabel="Back to Subject"
+            onRetry={() => void edit.restore()}
+            onLeave={onLeave}
+          />
         ) : (
           <div
             aria-label="Loading edit session"
@@ -1341,29 +1034,32 @@ export function SubjectEditPage({
             </div>
           </div>
         )}
-      </div>
+        </SubjectBuilderShell>
+        {debugInspector}
+      </>
     )
   }
 
   const draftPane = (
-    <section
-      aria-label="Draft and staged changes"
-      data-testid="subject-edit-draft-pane"
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface"
+    <Tabs.Root
+      value={leftPane}
+      onValueChange={(value) => setLeftPane(value as 'draft' | 'changes')}
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      <Tabs.Root
-        value={leftPane}
-        onValueChange={(value) => setLeftPane(value as 'draft' | 'changes')}
-        className="flex h-full min-h-0 flex-col"
-      >
-        <div
-          className={`flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface ${
-            compactChrome ? 'px-3 py-2' : 'px-4 py-2.5'
-          }`}
-        >
+      <DraftPaneHeader
+        draftId={draft.edit_id || draft.draft_id}
+        revision={draft.revision}
+        statusLabel={
+          draft.grounding_ready || (draft.read_sources ?? []).length > 0 ? 'Grounded' : statusLabel
+        }
+        statusTone={
+          draft.grounding_ready || (draft.read_sources ?? []).length > 0 ? 'success' : 'warning'
+        }
+        onClose={() => setDraftOpen(false)}
+        tabs={
           <Tabs.List
             aria-label="Draft and changes view"
-            className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg border border-line bg-surface-subtle p-0.5"
+            className="seg inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg border border-line bg-surface-subtle p-0.5"
           >
             <Tabs.Tab
               value="draft"
@@ -1392,342 +1088,163 @@ export function SubjectEditPage({
               )}
             </Tabs.Tab>
           </Tabs.List>
-          {!compactChrome && (
-            <p className="text-[11px] leading-snug text-ink-subtle">
-              Live Subject stays unchanged until you apply.
-            </p>
-          )}
-        </div>
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <Tabs.Panel
-            value="draft"
-            keepMounted
-            className={`h-full min-h-0 overflow-y-auto ${
-              compactChrome ? 'px-3 py-3' : 'px-4 py-5 sm:px-6'
-            }`}
-          >
-            <div className="mx-auto w-full min-w-0 max-w-[860px]">
-              {localDoc && (
-                <SubjectEditDraftForm
-                  draft={draft}
-                  localDoc={localDoc}
-                  proposalValues={proposalEdits}
-                  readOnly={isReadOnly}
-                  mutationsDisabled={mutationsDisabled}
-                  fieldErrors={draftFieldErrors}
-                  busy={edit.busy}
-                  onUpdateDraft={handleUpdateDraft}
-                  onFlushEdits={() => void edit.flushEdits().catch(() => {})}
-                  onRetryResearch={edit.retryResearch}
-                  onOpenSearchSettings={onOpenSettings}
-                />
-              )}
-            </div>
-          </Tabs.Panel>
-          <Tabs.Panel
-            value="changes"
-            keepMounted
-            className={`h-full min-h-0 overflow-y-auto ${
-              compactChrome ? 'px-3 py-3' : 'px-4 py-5 sm:px-6'
-            }`}
-          >
-            <div className="mx-auto w-full min-w-0 max-w-[860px] space-y-4">
-              {hasBlockingProposal && !isReadOnly && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs text-warning-text-darkest">
-                  <span className="inline-flex items-start gap-1.5">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
-                    {pendingCount > 0
-                      ? 'A proposal is awaiting your decision in Chat. Resolve it before applying.'
-                      : 'A stale proposal needs regeneration or review in Chat before applying.'}
-                  </span>
-                  {!isWide && (
-                    <button
-                      type="button"
-                      onClick={() => setMobilePane('chat')}
-                      className="rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-[11px] font-medium text-warning-text-darkest transition hover:bg-warning-soft-hover"
-                    >
-                      Open Chat
-                    </button>
-                  )}
-                </div>
-              )}
-              <SubjectEditDiff
-                diff={diff}
-                mode={isApplied ? 'applied' : isDiscarded ? 'discarded' : 'draft'}
-                headingLevel={3}
-              />
-            </div>
-          </Tabs.Panel>
-        </div>
-      </Tabs.Root>
-    </section>
-  )
-
-  const chatPane = (
-    <section
-      ref={chatPaneRef}
-      aria-label="Builder chat"
-      data-testid="subject-edit-chat-pane"
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-chat-surface"
-    >
-      <div
-        className={`flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface ${
-          compactChrome ? 'px-3 py-2' : 'px-4 py-3'
-        }`}
-      >
-        <div className="min-w-0">
-          <h2 className={`${compactChrome ? 'text-xs' : 'text-sm'} font-semibold text-ink`}>
-            Builder chat
-          </h2>
-          {!compactChrome && (
-            <p className="mt-0.5 text-xs leading-relaxed text-ink-subtle">
-              One proposal at a time. Keep asking questions while a proposal waits for your
-              decision.
-            </p>
-          )}
-        </div>
-        {isApplied ? (
-          <span className="shrink-0 rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-semibold text-success-text-strong ring-1 ring-success-line sm:text-[11px]">
-            Read-only history
-          </span>
-        ) : isDiscarded ? (
-          <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-secondary ring-1 ring-line sm:text-[11px]">
-            Discarded
-          </span>
-        ) : staleCount > 0 ? (
-          <span className="shrink-0 rounded-full bg-danger-soft px-2 py-0.5 text-[10px] font-semibold text-danger-text-strong ring-1 ring-danger-line sm:text-[11px]">
-            {staleCount} stale
-          </span>
-        ) : pendingCount > 0 ? (
-          <span className="shrink-0 rounded-full bg-warning-soft-hover px-2 py-0.5 text-[10px] font-semibold text-warning-text-darker ring-1 ring-warning-line sm:text-[11px]">
-            {pendingCount} pending
-          </span>
-        ) : null}
-      </div>
-
-      {serverValidationErrors.length > 0 && (
-        <div
-          role="status"
-          data-testid="builder-validation-notice"
-          className="shrink-0 space-y-1 border-b border-danger-line bg-danger-soft px-3 py-2 text-xs leading-relaxed text-danger-text-deep sm:px-4"
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <Tabs.Panel
+          value="draft"
+          keepMounted
+          className="draft-scroll h-full min-h-0"
         >
-          <p className="font-semibold">
-            The Builder could not validate its last response. Nothing was proposed or changed.
-          </p>
-          <ul className="space-y-0.5">
-            {serverValidationErrors.slice(0, 2).map((error, index) => (
-              <li
-                key={`${error.code}-${error.field ?? index}-${index}`}
-                className="break-words [overflow-wrap:anywhere]"
-              >
-                <span className="font-semibold">{validationFieldLabel(error.field)}:</span>{' '}
-                {conciseValidationMessage(error)}
-              </li>
-            ))}
-          </ul>
-          {serverValidationErrors.length > 2 && (
-            <p className="text-[11px]">
-              {serverValidationErrors.length - 2} more validation issue
-              {serverValidationErrors.length - 2 === 1 ? '' : 's'} in the validation summary.
-            </p>
-          )}
-        </div>
-      )}
-
-      <div
-        ref={transcriptRef}
-        data-testid="subject-draft-conversation"
-        className={`min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto ${
-          compactChrome ? 'px-3 py-3' : 'px-4 py-4'
-        }`}
-        style={{
-          backgroundImage: 'radial-gradient(var(--wb-dot-grid) 1px, transparent 1px)',
-          backgroundSize: '18px 18px',
-        }}
-      >
-        {timeline.length === 0 && !edit.pendingUserMessage && !edit.streamingText && !edit.busy && (
-          <div className="mx-auto max-w-md rounded-xl border border-dashed border-line-strong bg-surface/90 px-4 py-6 text-center">
-            <MessageSquare className="mx-auto h-5 w-5 text-ink-faint" />
-            <p className="mt-2 text-sm font-medium text-ink">
-              Describe the change you want for this Subject.
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-ink-subtle">
-              The Builder proposes one change at a time for review. Nothing touches the live
-              Subject until you confirm Apply changes.
-            </p>
-          </div>
-        )}
-
-        {timeline.map((item) =>
-          item.kind === 'message'
-            ? renderMessage(item.message, item.key)
-            : renderProposal(item.proposal),
-        )}
-
-        {edit.pendingUserMessage && (
-          <div className="flex justify-end">
-            <div
-              data-testid="subject-draft-message-user"
-              className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-primary-solid px-4 py-2.5 text-sm leading-relaxed text-on-accent shadow-xs [overflow-wrap:anywhere]"
-            >
-              {edit.pendingUserMessage}
-            </div>
-          </div>
-        )}
-
-        {edit.busy && (
-          <div className="space-y-2">
-            <AgentWorkTrace
-              active
-              stages={edit.stages}
-              currentStage={edit.currentStage}
-              startedAt={edit.startedAt}
+          {localDoc && (
+            <SubjectDraftSidebar
+              draft={draft}
+              localDoc={localDoc}
+              mode="edit"
+              busy={edit.busy}
+              readOnly={isReadOnly}
+              mutationsDisabled={mutationsDisabled}
+              fieldErrors={draftFieldErrors}
+              proposalValues={proposalEdits}
+              onSaveDraft={edit.saveDraftDocument}
+              onSaveProposal={async (proposalId, next) => {
+                await edit.saveProposalValue(proposalId, next)
+                setProposalEdits((prev) => ({ ...prev, [proposalId]: next }))
+              }}
+              onOpenProposal={openPendingProposal}
             />
-            {edit.streamingText && (
-              <div
-                data-testid="subject-draft-message-assistant"
-                className="mr-auto max-w-[92%] whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed text-ink shadow-xs [overflow-wrap:anywhere]"
-              >
-                <span className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
-                  Builder
+          )}
+        </Tabs.Panel>
+        <Tabs.Panel
+          value="changes"
+          keepMounted
+          className="draft-scroll h-full min-h-0"
+        >
+          <div className="mx-auto w-full min-w-0 max-w-[860px] space-y-4">
+            {hasBlockingProposal && !isReadOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-line-strong bg-warning-soft px-3 py-2.5 text-xs text-warning-text-darkest">
+                <span className="inline-flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
+                  {pendingCount > 0
+                    ? 'A proposal is awaiting your decision in Chat. Resolve it before applying.'
+                    : 'A stale proposal needs regeneration or review in Chat before applying.'}
                 </span>
-                {edit.streamingText}
+                {!isWide && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftOpen(false)}
+                    className="rounded-md border border-warning-line-emphasis bg-surface px-2.5 py-1 text-[11px] font-medium text-warning-text-darkest transition hover:bg-warning-soft-hover"
+                  >
+                    Open Chat
+                  </button>
+                )}
               </div>
             )}
+            <SubjectEditDiff
+              diff={diff}
+              mode={isApplied ? 'applied' : isDiscarded ? 'discarded' : 'draft'}
+              headingLevel={3}
+            />
           </div>
-        )}
-      </div>
-
-      {isReadOnly ? (
-        <div
-          data-testid="subject-edit-readonly-note"
-          className="shrink-0 border-t border-line bg-surface-subtle px-4 py-2.5 text-xs leading-relaxed text-ink-muted"
-        >
-          {isApplied
-            ? 'This edit is complete and read-only. The applied changes remain available in Changes, and resolved proposal decisions stay above.'
-            : isDiscarded
-              ? 'This edit was discarded and is read-only. The live Subject was untouched; staged changes and resolved proposals stay above for reference.'
-              : 'This edit is read-only. Return to the Subject to open a new edit from the live configuration.'}
-        </div>
-      ) : (
-        <form
-          onSubmit={submitMessage}
-          className={`shrink-0 min-w-0 border-t border-line bg-surface ${
-            compactChrome ? 'px-3 py-2' : 'space-y-2 px-4 py-3'
-          }`}
-        >
-          <GrowingTextarea
-            data-testid="subject-edit-composer"
-            rows={2}
-            maxHeightPx={composerMaxHeight}
-            aria-label="Message Subject Builder"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void sendCurrentMessage()
-              }
-            }}
-            placeholder="Ask a question or describe what to change…"
-            disabled={edit.busy}
-            className="w-full min-w-0 resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-ink focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle disabled:text-ink-muted"
-          />
-          <div
-            className={`flex min-w-0 items-center justify-between gap-2 ${
-              compactChrome ? 'mt-1.5' : ''
-            }`}
-          >
-            {!compactChrome && (
-              <p className="text-[11px] leading-snug text-ink-subtle">
-                Enter to send · Shift+Enter for a new line
-              </p>
-            )}
-            <button
-              type="submit"
-              disabled={edit.busy || !message.trim()}
-              aria-label="Send message"
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent transition hover:bg-primary-solid-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {edit.busy ? 'Sending…' : 'Send'}
-            </button>
-          </div>
-        </form>
-      )}
-    </section>
-  )
-
-  const workspace = isWide ? (
-    <div
-      data-testid="subject-edit-workspace"
-      className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1.65fr)_minmax(360px,1fr)] gap-3 overflow-hidden"
-    >
-      {draftPane}
-      {chatPane}
-    </div>
-  ) : (
-    <Tabs.Root
-      value={mobilePane}
-      onValueChange={(value) => setMobilePane(value as 'chat' | 'draft')}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-    >
-      <Tabs.List
-        aria-label="Edit builder sections"
-        className="flex shrink-0 min-w-0 items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-xs"
-      >
-        <Tabs.Tab
-          value="chat"
-          className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-ink-muted transition hover:text-ink data-[active]:bg-surface-subtle data-[active]:text-ink data-[active]:shadow-xs ${
-            compactChrome ? 'py-1.5 text-xs' : 'py-2 text-sm'
-          }`}
-        >
-          <MessageSquare className="h-4 w-4" />
-          Chat
-          {hasBlockingProposal && (
-            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              {pendingCount + staleCount} pending
-            </span>
-          )}
-        </Tabs.Tab>
-        <Tabs.Tab
-          value="draft"
-          className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-ink-muted transition hover:text-ink data-[active]:bg-surface-subtle data-[active]:text-ink data-[active]:shadow-xs ${
-            compactChrome ? 'py-1.5 text-xs' : 'py-2 text-sm'
-          }`}
-        >
-          <FileText className="h-4 w-4" />
-          Draft
-          {hasStagedChanges && (
-            <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              {stagedCount} staged
-            </span>
-          )}
-          {hasBlockingProposal && (
-            <span className="rounded-full bg-warning-soft-hover px-1.5 py-0.5 text-[10px] font-semibold text-warning-text-darkest">
-              pending
-            </span>
-          )}
-        </Tabs.Tab>
-      </Tabs.List>
-      <div className="min-h-0 min-w-0 flex-1 overflow-hidden pt-2">
-        <Tabs.Panel value="chat" keepMounted className="h-full min-h-0 overflow-hidden">
-          {chatPane}
-        </Tabs.Panel>
-        <Tabs.Panel value="draft" keepMounted className="h-full min-h-0 overflow-hidden">
-          {draftPane}
         </Tabs.Panel>
       </div>
+      <DraftPaneFooter
+        editing
+        onRefresh={() => void edit.retryResearch()}
+        refreshDisabled={edit.busy || isReadOnly || mutationsDisabled}
+        busy={edit.busy}
+      />
     </Tabs.Root>
   )
 
+  const validationNotice =
+    serverValidationErrors.length > 0 ? (
+      <div
+        role="status"
+        data-testid="builder-validation-notice"
+        className="shrink-0 space-y-1 border-b border-danger-line bg-danger-soft px-3 py-2 text-xs leading-relaxed text-danger-text-deep sm:px-4"
+      >
+        <p className="font-semibold">
+          The Builder could not validate its last response. Nothing was proposed or changed.
+        </p>
+        <ul className="space-y-0.5">
+          {serverValidationErrors.slice(0, 2).map((error, index) => (
+            <li
+              key={`${error.code}-${error.field ?? index}-${index}`}
+              className="break-words [overflow-wrap:anywhere]"
+            >
+              <span className="font-semibold">{validationFieldLabel(error.field)}:</span>{' '}
+              {conciseValidationMessage(error)}
+            </li>
+          ))}
+        </ul>
+        {serverValidationErrors.length > 2 && (
+          <p className="text-[11px]">
+            {serverValidationErrors.length - 2} more validation issue
+            {serverValidationErrors.length - 2 === 1 ? '' : 's'} in the validation summary.
+          </p>
+        )}
+      </div>
+    ) : null
+
+  const readOnlyNote = isReadOnly
+    ? isApplied
+      ? 'This edit is complete and read-only. The applied changes remain available in Changes, and resolved proposal decisions stay above.'
+      : isDiscarded
+        ? 'This edit was discarded and is read-only. The live Subject was untouched; staged changes and resolved proposals stay above for reference.'
+        : 'This edit is read-only. Return to the Subject to open a new edit from the live configuration.'
+    : undefined
+
+  const chatPane = (
+    <BuilderChat
+      messages={draft.messages ?? []}
+      proposals={proposals}
+      renderProposal={renderProposal}
+      pendingUserMessage={edit.pendingUserMessage}
+      streamingText={edit.streamingText}
+      busy={edit.busy}
+      stages={edit.stages}
+      currentStage={edit.currentStage}
+      startedAt={edit.startedAt}
+      thinking={edit.thinking}
+      toolCalls={edit.toolCalls}
+      message={message}
+      onMessageChange={setMessage}
+      onSubmit={() => void sendCurrentMessage()}
+      composerNote="One proposal is active at a time. Nothing becomes a live Subject until you approve Apply changes."
+      notice={validationNotice}
+      readOnlyNote={readOnlyNote}
+      emptyState={
+        <p className="mx-auto max-w-md text-center text-sm leading-relaxed text-ink-subtle">
+          Describe the change you want for this Subject. The Builder proposes one change at a
+          time for review; nothing touches the live Subject until you confirm Apply changes.
+        </p>
+      }
+      compactChrome={compactChrome}
+      paneRef={chatPaneRef}
+      transcriptRef={transcriptRef}
+      paneTestId="subject-edit-chat-pane"
+      transcriptTestId="subject-draft-conversation"
+      composerTestId="subject-edit-composer"
+    />
+  )
+
+  const workspace = (
+    <BuilderDraftSplit
+      open={draftOpen}
+      isWide={isWide}
+      chat={chatPane}
+      draft={draftPane}
+      testId="subject-edit-workspace"
+      draftPaneTestId="subject-edit-draft-pane"
+      draftAriaLabel="Subject Draft"
+      draftMode="edit"
+    />
+  )
+
   return (
-    <div
-      data-testid="subject-edit-page"
-      className={`flex h-full min-h-0 min-w-0 flex-col overflow-hidden ${
-        compactChrome ? 'gap-2' : 'gap-3'
-      }`}
-    >
+    <>
+    <SubjectBuilderShell editRoot>
       {header}
 
       <p aria-live="polite" data-testid="subject-edit-announcement" className="sr-only">
@@ -1774,93 +1291,11 @@ export function SubjectEditPage({
           tone="error"
           message={edit.error}
           onDismiss={edit.clearError}
-          action={settingsAction(edit.errorCode)}
+          action={builderSettingsAction(edit.errorCode, onOpenSettings)}
         />
       )}
 
-      {debugMode && (
-        <details
-          data-testid="subject-edit-debug-log"
-          className="shrink-0 min-w-0 overflow-hidden rounded-lg border border-info-line bg-surface text-[11px] text-ink-secondary"
-        >
-          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 font-medium text-ink-secondary hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <span>Validation log</span>
-              <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted">
-                {debugEntries.length} entries
-              </span>
-              <span className="rounded-full bg-info-soft px-1.5 py-0.5 text-[10px] font-semibold text-info-text-strong">
-                Debug Mode
-              </span>
-            </span>
-            <span className="text-[10px] text-ink-faint">Read-only diagnostics</span>
-          </summary>
-          <div className="max-h-[32dvh] space-y-2 overflow-y-auto border-t border-line bg-surface-subtle/50 p-3">
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 text-[11px] leading-relaxed text-ink-subtle">
-                Client and server validation checks, including blocked and passed preconditions.
-                Secrets and prompts are never shown.
-              </p>
-              <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
-                <span>Severity</span>
-                <select
-                  aria-label="Filter validation log by severity"
-                  data-testid="validation-log-severity-filter"
-                  value={debugSeverity}
-                  onChange={(e) => setDebugSeverity(e.target.value)}
-                  className="rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-primary-focus focus:outline-none"
-                >
-                  {severityOptions.map((option) => (
-                    <option key={option} value={option}>
-                      {option === 'all' ? 'All severities' : option}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {filteredDebugEntries.length === 0 ? (
-              <p data-testid="validation-log-empty" className="text-[11px] text-ink-subtle">
-                No validation entries for this severity.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {filteredDebugEntries.map((entry, index) => (
-                  <div
-                    key={`${entry.id}-${index}`}
-                    data-testid="validation-log-entry"
-                    data-severity={entry.severity}
-                    className="grid min-w-0 gap-1 rounded-md border border-line bg-surface p-2 text-[11px] leading-relaxed sm:grid-cols-2"
-                  >
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="break-all font-mono text-ink-muted [overflow-wrap:anywhere]">
-                        {entry.timestamp || '—'}
-                      </span>
-                      <span className="font-semibold text-ink">{entry.stage}</span>
-                      <span className="rounded bg-surface-muted px-1 font-semibold uppercase text-ink-secondary">
-                        {entry.severity}
-                      </span>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="break-all font-mono text-ink-secondary [overflow-wrap:anywhere]">
-                        {entry.code}
-                      </span>
-                      <span className="break-all font-mono text-ink-muted [overflow-wrap:anywhere]">
-                        {entry.field || 'no field path'}
-                      </span>
-                    </div>
-                    <p className="min-w-0 break-words [overflow-wrap:anywhere] sm:col-span-2">
-                      {entry.message}
-                      {entry.outcome ? ` — ${entry.outcome}` : ''}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </details>
-      )}
-
-      {workspace}
+      <InPlaceEditProvider>{workspace}</InPlaceEditProvider>
 
       <Dialog.Root
         open={applyOpen}
@@ -1970,9 +1405,12 @@ export function SubjectEditPage({
                                 Retry check
                               </button>
                             )}
-                            {settingsAction(
-                              applyErrorCode ?? edit.errorCode,
-                            )}
+                            {
+                              builderSettingsAction(
+                                applyErrorCode ?? edit.errorCode,
+                                onOpenSettings,
+                              )
+                            }
                           </div>
                         }
                       />
@@ -2093,6 +1531,8 @@ export function SubjectEditPage({
         currentEditId={draft.edit_id || draft.draft_id}
         onSelectEdit={handleSelectEdit}
       />
-    </div>
+    </SubjectBuilderShell>
+    {debugInspector}
+    </>
   )
 }

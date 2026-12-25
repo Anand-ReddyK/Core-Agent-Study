@@ -45,10 +45,43 @@ class UsageTrackingContext:
     calls: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass
+class BuilderUsageContext:
+    run_id: str
+    record_id: str
+    mode: str
+    attempt: int | None = None
+
+
 _USAGE_CONTEXT: ContextVar[UsageTrackingContext | None] = ContextVar(
     "workbench_model_usage_context",
     default=None,
 )
+_BUILDER_USAGE_CONTEXT: ContextVar[BuilderUsageContext | None] = ContextVar(
+    "workbench_builder_model_usage_context",
+    default=None,
+)
+
+
+@contextmanager
+def builder_usage_context(
+    run_id: str,
+    record_id: str,
+    mode: str,
+    attempt: int | None = None,
+):
+    """Attribute model calls made inside a Builder attempt to its run/record."""
+    context = BuilderUsageContext(
+        run_id=run_id,
+        record_id=record_id,
+        mode=mode,
+        attempt=attempt,
+    )
+    token = _BUILDER_USAGE_CONTEXT.set(context)
+    try:
+        yield context
+    finally:
+        _BUILDER_USAGE_CONTEXT.reset(token)
 
 
 @contextmanager
@@ -395,6 +428,10 @@ def _call_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "model_id": row.get("model_id"),
         "role": str(row.get("role") or "tutor"),
         "kind": str(row.get("kind") or "foreground"),
+        "builder_run_id": row.get("builder_run_id"),
+        "builder_record_id": row.get("builder_record_id"),
+        "builder_mode": row.get("builder_mode"),
+        "builder_attempt": row.get("builder_attempt"),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cached_input_tokens": cached_input_tokens,
@@ -416,13 +453,24 @@ def persist_usage_call(
     model_id: str | None,
     usage: NormalizedUsage,
     created_at: str | None = None,
+    builder_run_id: str | None = None,
+    builder_record_id: str | None = None,
+    builder_mode: str | None = None,
+    builder_attempt: int | None = None,
 ) -> dict[str, Any]:
-    """Persist one normalized model call record linked to its study session when possible."""
+    """Persist one normalized model call linked to its session or Builder run."""
     resolved_session_id, role, kind = _classify_session(session_id)
     now_iso = created_at or utc_now_iso()
+    if builder_run_id:
+        # Builder usage belongs to the draft/edit record and run, never to an
+        # orphaned/null study-session lookup.
+        resolved_session_id = None
+        turn_id = None
+        role = "builder"
+        kind = "foreground"
     with closing(connect_db(db_path)) as con:
         linked_session_id: str | None = None
-        if resolved_session_id:
+        if resolved_session_id and not builder_run_id:
             row = con.execute(
                 "SELECT id FROM sessions WHERE id = ?",
                 (resolved_session_id,),
@@ -433,8 +481,9 @@ def persist_usage_call(
             """
             INSERT INTO model_usage (
                 session_id, turn_id, provider_id, model_id, role, kind,
-                input_tokens, output_tokens, cached_input_tokens, total_tokens, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                input_tokens, output_tokens, cached_input_tokens, total_tokens,
+                created_at, builder_run_id, builder_record_id, builder_mode, builder_attempt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 linked_session_id,
@@ -448,6 +497,10 @@ def persist_usage_call(
                 usage.cached_input_tokens,
                 usage.total_tokens,
                 now_iso,
+                builder_run_id,
+                builder_record_id,
+                builder_mode,
+                builder_attempt,
             ),
         )
         con.commit()
@@ -519,28 +572,7 @@ def build_session_usage_report(
             (session_id,),
         ).fetchall()
     calls = [_call_from_row(dict(row)) for row in rows]
-
-    groups_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
-    for call in calls:
-        key = (
-            str(call["provider_id"] or ""),
-            str(call["model_id"] or ""),
-            str(call["role"]),
-            str(call["kind"]),
-        )
-        groups_by_key.setdefault(key, []).append(call)
-    groups: list[dict[str, Any]] = []
-    for (provider_id, model_id, role, kind), records in groups_by_key.items():
-        aggregate = _aggregate_usage(records)
-        groups.append(
-            {
-                "provider_id": provider_id or None,
-                "model_id": model_id or None,
-                "role": role,
-                "kind": kind,
-                **aggregate,
-            }
-        )
+    groups = _group_usage_calls(calls)
 
     foreground = [call for call in calls if call["kind"] == "foreground"]
     background = [call for call in calls if call["kind"] == "background"]
@@ -553,6 +585,127 @@ def build_session_usage_report(
             "foreground": _aggregate_usage(foreground),
             "background": _aggregate_usage(background),
         },
+    }
+
+
+def _database_has_builder_usage_columns(con: Any) -> bool:
+    columns = {
+        str(row[1])
+        for row in con.execute("PRAGMA table_info(model_usage)").fetchall()
+    }
+    return {
+        "builder_run_id",
+        "builder_record_id",
+        "builder_mode",
+        "builder_attempt",
+    }.issubset(columns)
+
+
+def _group_usage_calls(calls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    groups_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for call in calls:
+        key = (
+            str(call["provider_id"] or ""),
+            str(call["model_id"] or ""),
+            str(call["role"]),
+            str(call["kind"]),
+        )
+        groups_by_key.setdefault(key, []).append(dict(call))
+    groups: list[dict[str, Any]] = []
+    for (provider_id, model_id, role, kind), records in groups_by_key.items():
+        groups.append(
+            {
+                "provider_id": provider_id or None,
+                "model_id": model_id or None,
+                "role": role,
+                "kind": kind,
+                **_aggregate_usage(records),
+            }
+        )
+    return groups
+
+
+def build_builder_usage_report(
+    db_path: Path,
+    *,
+    record_id: str | None = None,
+    run_id: str | None = None,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate Builder-attributed model usage by run/attempt and draft/edit record."""
+    clauses = ["(builder_run_id IS NOT NULL OR role = 'builder')"]
+    params: list[Any] = []
+    if record_id is not None:
+        clauses.append("builder_record_id = ?")
+        params.append(record_id)
+    if run_id is not None:
+        clauses.append("builder_run_id = ?")
+        params.append(run_id)
+    if mode is not None:
+        clauses.append("builder_mode = ?")
+        params.append(mode)
+    with closing(connect_db(db_path)) as con:
+        if not _database_has_builder_usage_columns(con):
+            rows: list[Any] = []
+        else:
+            rows = con.execute(
+                f"""
+                SELECT * FROM model_usage
+                WHERE {' AND '.join(clauses)}
+                ORDER BY id ASC
+                """,
+                params,
+            ).fetchall()
+    calls = [_call_from_row(dict(row)) for row in rows]
+    groups = _group_usage_calls(calls)
+
+    by_run: dict[str, dict[str, Any]] = {}
+    by_record: dict[str, dict[str, Any]] = {}
+    by_attempt: dict[str, dict[str, Any]] = {}
+    for call in calls:
+        call_run = str(call.get("builder_run_id") or "")
+        call_record = str(call.get("builder_record_id") or "")
+        attempt_key = (
+            f"{call_run}:{call.get('builder_attempt')}"
+            if call.get("builder_attempt") is not None
+            else call_run
+        )
+        by_run.setdefault(call_run, []).append(call)
+        by_record.setdefault(call_record, []).append(call)
+        by_attempt.setdefault(attempt_key, []).append(call)
+
+    def summarize(mapping: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for key, records in mapping.items():
+            first = records[0]
+            aggregate = _aggregate_usage(records)
+            aggregate.update(
+                {
+                    "calls": [dict(record) for record in records],
+                    "run_ids": sorted({str(r.get("builder_run_id")) for r in records if r.get("builder_run_id")}),
+                    "record_ids": sorted({str(r.get("builder_record_id")) for r in records if r.get("builder_record_id")}),
+                    "attempts": sorted(
+                        {
+                            int(r["builder_attempt"])
+                            for r in records
+                            if r.get("builder_attempt") is not None
+                        }
+                    ),
+                    "provider_id": first.get("provider_id"),
+                    "model_id": first.get("model_id"),
+                    "mode": first.get("builder_mode"),
+                }
+            )
+            result[key] = aggregate
+        return result
+
+    return {
+        "calls": calls,
+        "groups": groups,
+        "totals": _aggregate_usage(calls),
+        "by_run": summarize(by_run),
+        "by_record": summarize(by_record),
+        "by_attempt": summarize(by_attempt),
     }
 
 
@@ -589,6 +742,8 @@ class UsageCallbackHandler(AsyncCallbackHandler):
             return
 
     async def _maybe_capture_prompt(self, messages: Any) -> None:
+        if _BUILDER_USAGE_CONTEXT.get() is not None:
+            return
         resolved_session_id, role, kind = _classify_session(self._session_id)
         if (
             role != "tutor"
@@ -643,6 +798,26 @@ class UsageCallbackHandler(AsyncCallbackHandler):
 
     async def _record_usage(self, usage: NormalizedUsage) -> None:
         context = _USAGE_CONTEXT.get()
+        builder_context = _BUILDER_USAGE_CONTEXT.get()
+        if builder_context is not None:
+            try:
+                await asyncio.to_thread(
+                    persist_usage_call,
+                    self._db_path,
+                    session_id=None,
+                    turn_id=None,
+                    provider_id=self._provider_id,
+                    model_id=self._model_id,
+                    usage=usage,
+                    builder_run_id=builder_context.run_id,
+                    builder_record_id=builder_context.record_id,
+                    builder_mode=builder_context.mode,
+                    builder_attempt=builder_context.attempt,
+                )
+            except Exception:
+                # Usage tracking is diagnostic and must never fail a model call.
+                return
+            return
         resolved_session_id, role, kind = _classify_session(self._session_id)
         turn_id: str | None = None
         if (
