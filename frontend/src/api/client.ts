@@ -4,6 +4,7 @@ import type {
   AssessmentEvidenceRecord,
   BuilderDebugRunDetail,
   BuilderDebugRunsResponse,
+  BuilderDebugUsageReport,
   CoachBoardResponse,
   CoachBoardUpdateRequest,
   CoachHistoryResponse,
@@ -912,6 +913,15 @@ export const api = {
         { signal },
       )
     },
+    debugUsage(
+      draftId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugUsageReport> {
+      return request<BuilderDebugUsageReport>(
+        `/api/subject-drafts/${enc(draftId)}/debug/usage`,
+        { signal },
+      )
+    },
     create(
       payload: SubjectDraftCreateRequest = {},
       signal?: AbortSignal,
@@ -1010,6 +1020,15 @@ export const api = {
     ): Promise<BuilderDebugRunDetail> {
       return request<BuilderDebugRunDetail>(
         `/api/subject-edits/${enc(editId)}/debug/runs/${enc(runId)}`,
+        { signal },
+      )
+    },
+    debugUsage(
+      editId: string,
+      signal?: AbortSignal,
+    ): Promise<BuilderDebugUsageReport> {
+      return request<BuilderDebugUsageReport>(
+        `/api/subject-edits/${enc(editId)}/debug/usage`,
         { signal },
       )
     },

@@ -24,6 +24,7 @@ from app.features.live_study.diagnostics import get_diagnostics_settings
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.debug_api import (
     get_debug_run_detail,
+    get_debug_usage,
     list_debug_runs,
 )
 from app.features.subject_authoring.debug_stream import BuilderDebugFrameBuffer
@@ -533,6 +534,16 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         if detail is None:
             raise ApiProblem(404, "RUN_NOT_FOUND", f"Builder run '{run_id}' not found.")
         return detail
+
+    @router.get("/{draft_id}/debug/usage")
+    def get_subject_draft_debug_usage(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return get_debug_usage(db_path, draft_id, mode="create")
 
     @router.patch("/{draft_id}")
     def patch_subject_draft(
