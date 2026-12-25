@@ -1732,3 +1732,208 @@ def test_handoff_hard_cap_compacts_huge_legacy_base_preserves_origin_and_latest_
             "Always preserve rule 044" in str(m.get("content") or "")
             for m in audit_state["messages"]
         )
+
+
+def _seed_read_source_handoff(db_path: Path) -> None:
+    ts = "2026-01-01T00:00:00Z"
+    handoff = {
+        "draft_id": "draft-origin-read",
+        "subject_id": "algo",
+        "created_at": ts,
+        "goal": {"purpose": "Pass interviews", "urgency": "high", "target_depth": "deep"},
+        "cadence": {"frequency": "weekly", "target_session_minutes": 30, "days_between_nudges": 7},
+        "milestones": [{"id": "base", "label": "Base", "default_level": 1.5}],
+        "topics": [
+            {
+                "id": "algo.graphs",
+                "title": "Graphs",
+                "subtopic_ids": ["algo.graphs.bfs", "algo.graphs.extra"],
+            }
+        ],
+        "accepted_recommendations": [],
+        "sources": [
+            {
+                "id": "SRC-GRAPHS",
+                "title": "Graph Notes",
+                "url": "https://example.com/graphs",
+                "read": True,
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+            }
+        ],
+    }
+    research = {
+        "read_sources": [
+            {
+                "source_id": "SRC-GRAPHS",
+                "id": "SRC-GRAPHS",
+                "title": "Graph Notes",
+                "url": "https://example.com/graphs",
+                "excerpt": "Graph read evidence.",
+            }
+        ]
+    }
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO subject_drafts (
+                    id, thread_id, status, revision, draft_json, research_json,
+                    handoff_json, created_subject_id, provider_id, model_id,
+                    created_at, updated_at, created_subject_at
+                ) VALUES (?, ?, 'created', 1, '{}', ?, ?, 'algo', NULL, NULL, ?, ?, ?)
+                """,
+                (
+                    "draft-origin-read",
+                    "draft-origin-read",
+                    json.dumps(research),
+                    json.dumps(handoff),
+                    ts,
+                    ts,
+                    ts,
+                ),
+            )
+
+
+def test_edit_source_id_rename_preserves_references_read_evidence_and_reloads(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        _seed_read_source_handoff(temp_db_paths["workbench_db"])
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert page["draft"]["sources"][0]["id"] == "SRC-GRAPHS"
+        assert page["draft"]["sources"][0]["read"] is True
+        assert [
+            str(item.get("source_id") or item.get("id"))
+            for item in page["read_sources"]
+        ] == ["SRC-GRAPHS"]
+        assert page["grounding_ready"] is True
+        assert page["search_primary_ok"] is True
+        original_read = page["read_sources"][0]
+
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["sources"][0]["id"] = "SRC-GRAPHS-RENAMED"
+        doc["sources"][0].pop("read", None)
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        assert state["revision"] == page["revision"] + 1
+        assert state["draft"]["sources"][0]["id"] == "SRC-GRAPHS-RENAMED"
+        assert state["draft"]["sources"][0]["read"] is True
+        for subtopic in state["draft"]["topics"][0]["subtopics"]:
+            assert subtopic["source_ids"] == ["SRC-GRAPHS-RENAMED"]
+        assert [
+            str(item.get("source_id") or item.get("id"))
+            for item in state["read_sources"]
+        ] == ["SRC-GRAPHS-RENAMED"]
+        assert state["read_sources"][0]["excerpt"] == original_read["excerpt"]
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+        assert state["research"]["read_sources"][0]["source_id"] == "SRC-GRAPHS-RENAMED"
+
+        reloaded = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert reloaded["draft"] == state["draft"]
+        assert reloaded["read_sources"] == state["read_sources"]
+
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        live_tree = client.get("/api/subjects/algo/curriculum").json()
+        for subtopic in live_tree["topics"][0]["subtopics"]:
+            assert subtopic["source_ids"] == ["SRC-GRAPHS-RENAMED"]
+        live_sources = client.get("/api/subjects/algo/sources").json()
+        assert any(src["id"] == "SRC-GRAPHS-RENAMED" for src in live_sources)
+
+
+def test_edit_patch_rejects_invalid_and_duplicate_source_ids_without_mutation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        before = client.get(f"/api/subject-edits/{edit_id}").json()
+
+        duplicate_doc = json.loads(json.dumps(before["draft"]))
+        duplicate_doc["sources"].append(dict(duplicate_doc["sources"][0]))
+        duplicate = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": before["revision"], "draft": duplicate_doc},
+        )
+        assert duplicate.status_code == 400, duplicate.text
+        assert duplicate.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "DUPLICATE_SOURCE_ID"
+            for err in duplicate.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-edits/{edit_id}").json() == before
+
+        blank_doc = json.loads(json.dumps(before["draft"]))
+        blank_doc["sources"][0]["id"] = ""
+        blank = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": before["revision"], "draft": blank_doc},
+        )
+        assert blank.status_code == 400, blank.text
+        assert blank.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "SOURCE_ID_REQUIRED"
+            for err in blank.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-edits/{edit_id}").json() == before
+
+
+def test_edit_patch_rejects_source_id_linked_to_another_subject_without_mutation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = _app_with_model(SequenceBuilderModel(responses=["{}"]))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        assert client.post(
+            "/api/subjects",
+            json={
+                "id": "other",
+                "title": "Other",
+                "description": "Other subject",
+            },
+        ).status_code == 201
+        assert client.post(
+            "/api/subjects/other/sources",
+            json={
+                "id": "OTHER-SRC",
+                "title": "Other source",
+                "url": "https://example.com/other",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+            },
+        ).status_code == 201
+        edit_id = _start_edit(client)["edit_id"]
+        before = client.get(f"/api/subject-edits/{edit_id}").json()
+        doc = json.loads(json.dumps(before["draft"]))
+        doc["sources"][0]["id"] = "OTHER-SRC"
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": before["revision"], "draft": doc},
+        )
+        assert patched.status_code == 400, patched.text
+        assert patched.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "SOURCE_ID_CONFLICT"
+            for err in patched.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-edits/{edit_id}").json() == before

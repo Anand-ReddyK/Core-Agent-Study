@@ -19,6 +19,7 @@ import type {
   UsageAggregate,
 } from '../api/runtimeTypes'
 import { createChunkedSseResponse, createControlledSseResponse, sseEvent } from './mockRuntimeApi'
+import { mirrorSourcePatch, validateSourceDraft } from './sourcePatchMirror'
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -354,10 +355,14 @@ function createBuilderServer(options: {
     if (parsed.pathname === '/api/subject-drafts/draft-1' && method === 'PATCH') {
       if (!server.draft) return json({ detail: 'Not found' }, 404)
       const next = JSON.parse(JSON.stringify(server.draft)) as SubjectDraftState
-      next.draft = body.draft
-      next.subject = body.draft.subject
-      next.topics = body.draft.topics
-      next.sources = body.draft.sources
+      const invalidSources = validateSourceDraft(body?.draft ?? {})
+      if (invalidSources) return json(invalidSources, 400)
+      const nextDraft = JSON.parse(JSON.stringify(body.draft))
+      mirrorSourcePatch(server.draft.draft, nextDraft, next, next.proposals)
+      next.draft = nextDraft
+      next.subject = nextDraft.subject
+      next.topics = nextDraft.topics
+      next.sources = nextDraft.sources
       next.revision += 1
       server.draft = next
       return json(next)

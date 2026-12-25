@@ -235,6 +235,7 @@ def _start_scoped_draft(
     use_web_search: bool = True,
     local_paths: list[str] | None = None,
     prompt: str = "Find official Python documentation.",
+    subject_id: str | None = None,
 ) -> tuple[str, dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     draft = client.post(
         "/api/subject-drafts",
@@ -248,6 +249,15 @@ def _start_scoped_draft(
     )
     assert draft.status_code == 201, draft.text
     draft_id = draft.json()["draft_id"]
+    if subject_id:
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["subject"]["id"] = subject_id
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
     resp = client.post(
         f"/api/subject-drafts/{draft_id}/messages",
         json={
@@ -4054,3 +4064,295 @@ def test_local_path_mutation_same_source_id_does_not_inherit_local_read(
         assert "read_source" not in {
             req["requirement"] for req in restored_state["unmet_requirements"]
         }
+
+
+def test_draft_source_id_rename_preserves_curriculum_references_read_provenance_and_proposal(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[_topic_proposal_for_source("WEB-PYTHON-DOCS")]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client, subject_id="python-prep")
+        assert final["proposal"]["section"] == "topic"
+        assert final["proposal"]["status"] == "pending"
+        assert final["proposal"]["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert [src["id"] for src in final["draft"]["sources"]] == ["WEB-PYTHON-DOCS"]
+        assert final["draft"]["sources"][0]["read"] is True
+        original_read = next(
+            item
+            for item in final["read_sources"]
+            if item.get("source_id") == "WEB-PYTHON-DOCS"
+        )
+
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        historical_value = {
+            "id": "python-prep.legacy",
+            "title": "Legacy",
+            "description": "",
+            "order_index": 1,
+            "subtopics": [
+                {
+                    "id": "python-prep.legacy.history",
+                    "title": "History",
+                    "description": "Declined audit record",
+                    "order_index": 0,
+                    "tier": "core",
+                    "outcomes": {"o1": "Keep history unchanged"},
+                    "prerequisites": [],
+                    "source_ids": ["WEB-PYTHON-DOCS"],
+                }
+            ],
+        }
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    INSERT INTO subject_draft_proposals (
+                        id, draft_id, base_revision, section, field_key, topic_id,
+                        value_json, base_value_json, summary, rationale, source_ids_json,
+                        status, needs_review, user_value_json, accepted_value_json,
+                        created_at, resolved_at
+                    ) VALUES (
+                        ?, ?, ?, 'topic', 'topics.python-prep.legacy', NULL,
+                        ?, '{}', 'Declined historical recommendation', '',
+                        '["WEB-PYTHON-DOCS"]', 'declined', 0, NULL, ?, ?, ?
+                    )
+                    """,
+                    (
+                        "prop-declined-history",
+                        draft_id,
+                        page["revision"],
+                        json.dumps(historical_value),
+                        json.dumps(historical_value),
+                        page["created_at"],
+                        page["created_at"],
+                    ),
+                )
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["sources"][0]["id"] = "WEB-PYTHON-DOCS-RENAMED"
+        doc["sources"][0].pop("read", None)
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        assert state["revision"] == page["revision"] + 1
+        assert [src["id"] for src in state["draft"]["sources"]] == [
+            "WEB-PYTHON-DOCS-RENAMED"
+        ]
+        assert state["draft"]["sources"][0]["read"] is True
+        read_ids = [
+            str(item.get("source_id") or item.get("id")) for item in state["read_sources"]
+        ]
+        assert read_ids == ["WEB-PYTHON-DOCS-RENAMED"]
+        assert state["read_sources"][0]["excerpt"] == original_read["excerpt"]
+        assert state["research"]["read_sources"][0]["source_id"] == "WEB-PYTHON-DOCS-RENAMED"
+        search_ids = [
+            str(item.get("source_id") or item.get("id"))
+            for item in state["research"].get("search_sources") or []
+        ]
+        assert "WEB-PYTHON-DOCS-RENAMED" in search_ids
+        assert "WEB-PYTHON-DOCS" not in search_ids
+        assert state["grounding_ready"] is True
+        assert state["search_primary_ok"] is True
+        proposal = next(item for item in state["proposals"] if item["section"] == "topic")
+        assert proposal["status"] == "pending"
+        assert proposal["source_ids"] == ["WEB-PYTHON-DOCS-RENAMED"]
+        assert proposal["effective_source_ids"] == ["WEB-PYTHON-DOCS-RENAMED"]
+        assert proposal["value"]["subtopics"][0]["source_ids"] == [
+            "WEB-PYTHON-DOCS-RENAMED"
+        ]
+        historical = next(
+            item for item in state["proposals"] if item["id"] == "prop-declined-history"
+        )
+        assert historical["status"] == "declined"
+        assert historical["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert historical["value"] == historical_value
+        assert historical["accepted_value"] == historical_value
+
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["draft"] == state["draft"]
+        assert reloaded["read_sources"] == state["read_sources"]
+        assert reloaded["research"]["search_sources"] == state["research"]["search_sources"]
+
+        accepted = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        accepted_state = accepted.json()
+        core = next(
+            topic for topic in accepted_state["draft"]["topics"] if topic["id"] == "python-prep.core"
+        )
+        assert core["subtopics"][0]["source_ids"] == ["WEB-PYTHON-DOCS-RENAMED"]
+        assert [
+            str(item.get("source_id") or item.get("id"))
+            for item in accepted_state["read_sources"]
+        ] == ["WEB-PYTHON-DOCS-RENAMED"]
+        assert accepted_state["draft"]["sources"][0]["read"] is True
+
+        accepted_page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        renamed_again = json.loads(json.dumps(accepted_page["draft"]))
+        renamed_again["sources"][0]["id"] = "WEB-PYTHON-DOCS-FINAL"
+        second = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": accepted_page["revision"], "draft": renamed_again},
+        )
+        assert second.status_code == 200, second.text
+        second_state = second.json()
+        core = next(
+            topic for topic in second_state["draft"]["topics"] if topic["id"] == "python-prep.core"
+        )
+        assert core["subtopics"][0]["source_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        accepted_proposal = next(
+            item for item in second_state["proposals"] if item["id"] == proposal["id"]
+        )
+        assert accepted_proposal["status"] == "accepted"
+        assert accepted_proposal["source_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert accepted_proposal["accepted_value"]["subtopics"][0]["source_ids"] == [
+            "WEB-PYTHON-DOCS-FINAL"
+        ]
+        assert accepted_proposal["effective_source_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [
+            str(item.get("source_id") or item.get("id"))
+            for item in second_state["read_sources"]
+        ] == ["WEB-PYTHON-DOCS-FINAL"]
+        historical = next(
+            item for item in second_state["proposals"] if item["id"] == "prop-declined-history"
+        )
+        assert historical["status"] == "declined"
+        assert historical["source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert historical["value"] == historical_value
+
+        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert created.status_code == 201, created.text
+        live_tree = client.get("/api/subjects/python-prep/curriculum").json()
+        live_core = next(
+            topic for topic in live_tree["topics"] if topic["id"] == "python-prep.core"
+        )
+        assert live_core["subtopics"][0]["source_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        live_sources = client.get("/api/subjects/python-prep/sources").json()
+        assert [src["id"] for src in live_sources] == ["WEB-PYTHON-DOCS-FINAL"]
+
+
+def test_draft_patch_rejects_invalid_and_duplicate_source_ids_without_mutation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_scoped_draft(client)
+        assert [src["id"] for src in final["draft"]["sources"]] == ["WEB-PYTHON-DOCS"]
+        before = client.get(f"/api/subject-drafts/{draft_id}").json()
+
+        duplicate_doc = json.loads(json.dumps(before["draft"]))
+        duplicate_doc["sources"].append(dict(duplicate_doc["sources"][0]))
+        duplicate = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": before["revision"], "draft": duplicate_doc},
+        )
+        assert duplicate.status_code == 400, duplicate.text
+        assert duplicate.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "DUPLICATE_SOURCE_ID"
+            for err in duplicate.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-drafts/{draft_id}").json() == before
+
+        blank_doc = json.loads(json.dumps(before["draft"]))
+        blank_doc["sources"][0]["id"] = "   "
+        blank = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": before["revision"], "draft": blank_doc},
+        )
+        assert blank.status_code == 400, blank.text
+        assert blank.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "SOURCE_ID_REQUIRED"
+            for err in blank.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-drafts/{draft_id}").json() == before
+
+
+def test_draft_patch_changed_source_location_does_not_inherit_read_provenance(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, _, _ = _start_scoped_draft(client, subject_id="python-prep")
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert page["draft"]["sources"][0]["read"] is True
+
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["sources"][0]["id"] = "WEB-PYTHON-DOCS-NEW"
+        doc["sources"][0]["url"] = "https://other.example.test/new"
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        assert state["draft"]["sources"][0]["id"] == "WEB-PYTHON-DOCS-NEW"
+        assert state["draft"]["sources"][0]["url"] == "https://other.example.test/new"
+        assert state["draft"]["sources"][0]["read"] is False
+        assert [
+            str(item.get("source_id") or item.get("id"))
+            for item in state["read_sources"]
+        ] == ["WEB-PYTHON-DOCS-NEW"]
+
+
+def test_draft_patch_rejects_source_id_linked_to_live_subject_without_mutation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = _app_with_model(SequenceBuilderModel(responses=["{}"]))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        assert client.post(
+            "/api/subjects",
+            json={
+                "id": "other",
+                "title": "Other",
+                "description": "Other subject",
+            },
+        ).status_code == 201
+        assert client.post(
+            "/api/subjects/other/sources",
+            json={
+                "id": "OWNED-SRC",
+                "title": "Owned",
+                "url": "https://example.com/owned",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+            },
+        ).status_code == 201
+        draft = client.post("/api/subject-drafts", json={"title": "Draft"}).json()
+        draft_id = draft["draft_id"]
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        doc["sources"] = [
+            {
+                "id": "OWNED-SRC",
+                "title": "Owned",
+                "url": "https://example.com/owned",
+            }
+        ]
+        patched = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 400, patched.text
+        assert patched.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert any(
+            err["code"] == "SOURCE_ID_CONFLICT"
+            for err in patched.json()["validation_errors"]
+        )
+        assert client.get(f"/api/subject-drafts/{draft_id}").json() == page
