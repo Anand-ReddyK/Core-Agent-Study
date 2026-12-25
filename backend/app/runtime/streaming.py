@@ -1013,16 +1013,18 @@ async def stream_graph_events(
                         metadata=_build_metadata(interrupted=True, interrupt=pending),
                         turn_id=assistant_turn_id,
                     )
-            verification_task = (
-                _maybe_start_verification(final_content)
-                if verification_stage is not None
-                else None
-            )
             if verification_stage is not None:
                 yield format_sse("stage", {**verification_stage, **frame_scope})
             yield format_sse("interrupt", {**pending, **frame_scope})
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
+            # Start the sidecar only after done reaches the run registry so the
+            # next turn can overlap verification without tripping the active-run guard.
+            verification_task = (
+                _maybe_start_verification(final_content)
+                if verification_stage is not None
+                else None
+            )
             async for frame in _await_verification(verification_task):
                 yield frame
             return
@@ -1038,18 +1040,12 @@ async def stream_graph_events(
             for event_name, payload in pre_final_frames_builder(state_snapshot) or ():
                 yield format_sse(event_name, payload)
 
-        verification_task: asyncio.Task[dict[str, Any] | None] | None = None
         verification_stage = (
             _mark_verification_running()
             if _verification_applicable(final_content, state_snapshot)
             else None
         )
         if final_payload_builder is not None:
-            verification_task = (
-                _maybe_start_verification(final_content)
-                if verification_stage is not None
-                else None
-            )
             if verification_stage is not None:
                 yield format_sse("stage", {**verification_stage, **frame_scope})
             yield format_sse("final", final_payload_builder(state_snapshot))
@@ -1067,11 +1063,6 @@ async def stream_graph_events(
                 metadata=_build_metadata(),
                 turn_id=assistant_turn_id,
             )
-            verification_task = (
-                _maybe_start_verification(final_content)
-                if verification_stage is not None
-                else None
-            )
             if verification_stage is not None:
                 yield format_sse("stage", {**verification_stage, **frame_scope})
             final_payload = {
@@ -1087,6 +1078,13 @@ async def stream_graph_events(
 
         yield _done_frame(state_snapshot, interrupted=False)
         completed = True
+        # Start the sidecar only after done reaches the run registry so the
+        # next turn can overlap verification without tripping the active-run guard.
+        verification_task = (
+            _maybe_start_verification(final_content)
+            if verification_stage is not None
+            else None
+        )
         async for frame in _await_verification(verification_task):
             yield frame
 
