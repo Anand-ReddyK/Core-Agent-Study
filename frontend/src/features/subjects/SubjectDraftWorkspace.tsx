@@ -404,7 +404,11 @@ export function ProposalReadOnlyValue({ value }: { value: unknown }) {
   }
   if (typeof value === 'object') {
     const record = value as Record<string, unknown>
-    const entries = Object.entries(record).filter(([, item]) => item !== undefined)
+    const entries = Object.entries(record).filter(
+      ([key, item]) =>
+        item !== undefined &&
+        !(key === 'purpose' && 'why' in record && item === record.why),
+    )
     if (entries.length === 0) return <span className="text-ink-faint">—</span>
     return (
       <div className="space-y-2">

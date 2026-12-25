@@ -160,6 +160,52 @@ describe('Core Study Workbench UI', () => {
     expect(screen.getByText(/Out of scope: Competitive programming tricks/)).toBeInTheDocument()
   })
 
+  it('preserves stored goal extension keys through the Subject settings roundtrip', async () => {
+    const server = installMockFetch()
+    const initialGoal = server.state!.subjects.find(
+      (subject) => subject.id === 'algorithms-lab',
+    )!.goal as Record<string, unknown>
+    initialGoal.custom_key = 'keep'
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+    await screen.findByText('Graph Traversal')
+    await user.click(screen.getByRole('button', { name: /subject settings/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    const whyInput = within(dialog).getByLabelText(/goal purpose/i)
+    await user.clear(whyInput)
+    await user.type(whyInput, 'Master algorithm design for interviews')
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    const confirmPanel = await within(dialog).findByRole('alertdialog', {
+      name: /confirm mission change/i,
+    })
+    await user.click(
+      within(confirmPanel).getByRole('button', { name: /confirm mission change/i }),
+    )
+    expect(await within(dialog).findByText('Subject settings saved.')).toBeInTheDocument()
+
+    const patchCalls = server.calls.filter(
+      (c) => c.method === 'PATCH' && c.url === '/api/subjects/algorithms-lab',
+    )
+    const confirmedPatch = patchCalls.at(-1)
+    expect(confirmedPatch?.body).toMatchObject({
+      confirm_mission_change: true,
+      goal: {
+        why: 'Master algorithm design for interviews',
+        custom_key: 'keep',
+      },
+    })
+    expect(
+      (server.state!.subjects.find((subject) => subject.id === 'algorithms-lab')!.goal as Record<
+        string,
+        unknown
+      >).custom_key,
+    ).toBe('keep')
+  })
+
   it('strictly isolates workspace data when switching between Subjects', async () => {
     const server = installMockFetch()
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.db import connect_db
 from app.main import create_app
 
 
@@ -388,3 +391,190 @@ def test_mission_validation_rejects_incomplete_or_malformed_fields(temp_db_paths
             ).status_code
             == 404
         )
+
+
+def _inject_goal_extensions(db_path: Path, subject_id: str, extensions: dict) -> None:
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = con.execute(
+                "SELECT goal_json FROM subjects WHERE id = ?", (subject_id,)
+            ).fetchone()
+            goal = json.loads(row["goal_json"])
+            goal.update(extensions)
+            con.execute(
+                "UPDATE subjects SET goal_json = ? WHERE id = ?",
+                (json.dumps(goal), subject_id),
+            )
+
+
+def test_goal_extension_keys_survive_public_http_edits(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    extensions = {
+        "custom_key": "keep",
+        "nested_extension": {"tracks": ["mvcc", "btree"], "enabled": True},
+    }
+    with _client() as client:
+        created = client.post(
+            "/api/subjects",
+            json={
+                "id": "extensions",
+                "title": "Extensions",
+                "goal": {
+                    "why": "Keep extension metadata",
+                    "success_looks_like": ["Round-trip unknown goal keys"],
+                    **extensions,
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["goal"]["custom_key"] == "keep"
+        assert created.json()["goal"]["nested_extension"] == extensions["nested_extension"]
+        fetched_created = client.get("/api/subjects/extensions")
+        assert fetched_created.status_code == 200
+        assert fetched_created.json()["goal"]["custom_key"] == "keep"
+
+        _seed_subject(client)
+        _inject_goal_extensions(temp_db_paths["workbench_db"], "db", extensions)
+
+        # Stored/migrated extension keys are visible on every public read surface.
+        fetched = client.get("/api/subjects/db")
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["goal"]["custom_key"] == "keep"
+        assert fetched.json()["goal"]["nested_extension"] == extensions["nested_extension"]
+        listed = client.get("/api/subjects")
+        assert listed.status_code == 200
+        listed_goal = next(item["goal"] for item in listed.json() if item["id"] == "db")
+        assert listed_goal["custom_key"] == "keep"
+        mission = client.get("/api/subjects/db/mission")
+        assert mission.status_code == 200, mission.text
+        assert mission.json()["mission"]["custom_key"] == "keep"
+        assert mission.json()["goal"]["nested_extension"] == extensions["nested_extension"]
+
+        # Legacy-only and extension updates through PATCH /subjects keep stored keys.
+        legacy_patch = client.patch(
+            "/api/subjects/db", json={"goal": {"urgency": "low"}}
+        )
+        assert legacy_patch.status_code == 200, legacy_patch.text
+        assert legacy_patch.json()["goal"]["custom_key"] == "keep"
+        assert legacy_patch.json()["goal"]["nested_extension"] == extensions["nested_extension"]
+
+        extension_patch = client.patch(
+            "/api/subjects/db",
+            json={"goal": {"custom_key": "updated", "new_extension": {"n": 2}}},
+        )
+        assert extension_patch.status_code == 200, extension_patch.text
+        extension_goal = extension_patch.json()["goal"]
+        assert extension_goal["custom_key"] == "updated"
+        assert extension_goal["new_extension"] == {"n": 2}
+        assert extension_goal["nested_extension"] == extensions["nested_extension"]
+        assert extension_goal["why"] == "Be ready for backend systems interviews"
+
+        # PATCH /mission keeps extensions while updating Mission fields.
+        mission_patch = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {
+                    "why": "Design reliable transactional storage",
+                    "success_looks_like": ["Explain MVCC isolation"],
+                },
+                "confirm": True,
+            },
+        )
+        assert mission_patch.status_code == 200, mission_patch.text
+        mission_goal = mission_patch.json()["mission"]
+        assert mission_goal["custom_key"] == "updated"
+        assert mission_goal["new_extension"] == {"n": 2}
+        assert mission_goal["nested_extension"] == extensions["nested_extension"]
+
+        # Subject goal PATCH with Mission confirmation keeps extensions too.
+        goal_patch = client.patch(
+            "/api/subjects/db",
+            json={
+                "goal": {
+                    "why": "Lead backend architecture",
+                    "success_looks_like": ["Design storage systems"],
+                    "custom_key": "still-kept",
+                },
+                "confirm": True,
+            },
+        )
+        assert goal_patch.status_code == 200, goal_patch.text
+        patched_goal = goal_patch.json()["goal"]
+        assert patched_goal["why"] == "Lead backend architecture"
+        assert patched_goal["custom_key"] == "still-kept"
+        assert patched_goal["new_extension"] == {"n": 2}
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            stored_goal = json.loads(
+                con.execute(
+                    "SELECT goal_json FROM subjects WHERE id = 'db'"
+                ).fetchone()["goal_json"]
+            )
+        assert stored_goal["custom_key"] == "still-kept"
+        assert stored_goal["nested_extension"] == extensions["nested_extension"]
+
+        # Extensions never bypass validation of known Goal/Mission fields.
+        rejected = client.patch(
+            "/api/subjects/db",
+            json={
+                "goal": {
+                    "why": "Invalid mission",
+                    "success_looks_like": [""],
+                    "custom_key": "must-not-persist",
+                },
+                "confirm": True,
+            },
+        )
+        assert rejected.status_code == 422, rejected.text
+        unchanged = client.get("/api/subjects/db").json()["goal"]
+        assert unchanged["custom_key"] == "still-kept"
+        assert unchanged["why"] == "Lead backend architecture"
+
+
+def test_goal_extension_keys_survive_public_import_and_validation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        imported = client.post(
+            "/api/subjects/import",
+            json={
+                "subject": {
+                    "id": "extension-import",
+                    "title": "Extension Import",
+                    "goal": {
+                        "why": "Preserve imported metadata",
+                        "success_looks_like": ["Round-trip imported extensions"],
+                        "urgency": " high ",
+                        "custom_key": "imported",
+                        "nested_extension": {"owner": "builder", "level": 2},
+                    },
+                }
+            },
+        )
+        assert imported.status_code == 201, imported.text
+        goal = imported.json()["goal"]
+        assert goal["custom_key"] == "imported"
+        assert goal["nested_extension"] == {"owner": "builder", "level": 2}
+        assert goal["urgency"] == "high"
+        fetched = client.get("/api/subjects/extension-import")
+        assert fetched.status_code == 200
+        assert fetched.json()["goal"]["custom_key"] == "imported"
+        assert fetched.json()["goal"]["nested_extension"] == {"owner": "builder", "level": 2}
+
+        invalid_import = client.post(
+            "/api/subjects/import",
+            json={
+                "subject": {
+                    "id": "invalid-extension-import",
+                    "title": "Invalid Extension Import",
+                    "goal": {
+                        "why": "Invalid response must not bypass validation",
+                        "success_looks_like": [""],
+                        "custom_key": "should-not-leak",
+                    },
+                }
+            },
+        )
+        assert invalid_import.status_code == 422, invalid_import.text
+        assert client.get("/api/subjects/invalid-extension-import").status_code == 404

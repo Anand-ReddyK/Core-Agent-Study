@@ -188,6 +188,7 @@ def _merge_subject_goal(existing: SubjectGoal, incoming: SubjectGoal) -> Subject
             merged["purpose"] = incoming.why
         else:
             merged[field] = getattr(incoming, field)
+    merged.update(incoming.model_extra or {})
     return SubjectGoal.model_validate(merged)
 
 
