@@ -219,7 +219,10 @@ def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_
         assert response.status_code == 200, response.text
         events_frames = _parse_sse(response.text)
         final = next(data for name, data in events_frames if name == "final")
-        assert not any(name == "debug" for name, _ in events_frames)
+        debug_frames = [data for name, data in events_frames if name == "debug"]
+        assert debug_frames
+        assert debug_frames[0]["kind"] == "user_message"
+        assert debug_frames[-1]["kind"] == "run_end"
 
         runs = list_builder_runs(temp_db_paths["workbench_db"], draft_id)
         assert len(runs) == 1

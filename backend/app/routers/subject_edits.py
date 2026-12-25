@@ -28,6 +28,10 @@ from app.features.subject_authoring.edits import (
     discard_subject_edit,
     list_edit_states,
 )
+from app.features.subject_authoring.debug_api import (
+    get_debug_run_detail,
+    list_debug_runs,
+)
 from app.features.subject_authoring.validation import (
     ValidationFailure,
     validation_error_payload,
@@ -159,6 +163,28 @@ def get_subject_edit(
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
     return _require_edit_state(db_path, edit_id)
+
+
+@router.get("/api/subject-edits/{edit_id}/debug")
+def get_subject_edit_debug(
+    edit_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    _require_edit_state(db_path, edit_id)
+    return list_debug_runs(db_path, edit_id, mode="edit")
+
+
+@router.get("/api/subject-edits/{edit_id}/debug/runs/{run_id}")
+def get_subject_edit_debug_run(
+    edit_id: str,
+    run_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    _require_edit_state(db_path, edit_id)
+    detail = get_debug_run_detail(db_path, edit_id, run_id, mode="edit")
+    if detail is None:
+        raise ApiProblem(404, "RUN_NOT_FOUND", f"Builder run '{run_id}' not found.")
+    return detail
 
 
 @router.patch("/api/subject-edits/{edit_id}")
