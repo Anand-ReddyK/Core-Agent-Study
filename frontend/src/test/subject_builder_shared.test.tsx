@@ -1739,6 +1739,11 @@ describe('Subject Builder shared full-page shell', () => {
     vi.unstubAllGlobals()
     window.localStorage.clear()
     window.location.hash = '#/'
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    })
   })
 
   it('parses and builds the addressable full-page New Subject route', () => {
@@ -3617,12 +3622,10 @@ function wholeTopicProposal(draftId = 'draft-1', overrides: Partial<SubjectDraft
   }
 }
 
-function pendingNoticeText(part: string): string {
-  const form = screen.getByTestId('subject-draft-full-form')
-  const notice = Array.from(form.querySelectorAll('[data-pending-change]')).find((element) =>
-    String(element.getAttribute('data-pending-change') || '').includes(part),
-  )
-  return notice?.textContent || ''
+function pendingNoticeText(_part: string): string {
+  const sidebar = screen.getByTestId('subject-draft-sidebar')
+  const strip = sidebar.querySelector('[data-draft-pending]')
+  return strip?.textContent || ''
 }
 
 describe('Subject Builder P2 change receipt and per-container in-place editing', () => {
@@ -3631,6 +3634,11 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     vi.unstubAllGlobals()
     window.localStorage.clear()
     window.location.hash = '#/'
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    })
   })
 
   it('renders the P2 subtopic tree, grounded sources, and footer, then cancels and saves title edits in place', async () => {
@@ -4227,4 +4235,60 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     await waitFor(() => expect(within(card).getByText('BFS edit route')).toBeInTheDocument())
     expect(within(card).getByRole('button', { name: 'Accept addition' })).toBeInTheDocument()
   })
+  it('shares the resizable D1 draft pane on the New Subject route with header toggle and close control', async () => {
+    const listeners = new Set<() => void>()
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('min-width: 1025px'),
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+        addListener: (cb: () => void) => listeners.add(cb),
+        removeListener: (cb: () => void) => listeners.delete(cb),
+        dispatchEvent: () => true,
+      })),
+    )
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    })
+    const server = createBuilderServer({ draft: makeDraftState() })
+    vi.stubGlobal('fetch', server.fetch)
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/new/draft-1'
+    render(<App />)
+
+    await screen.findByTestId('subject-draft-sidebar')
+    const draftPane = screen.getByTestId('subject-builder-draft-pane')
+    expect(draftPane).not.toHaveAttribute('hidden')
+    const workspace = screen.getByTestId('subject-builder-workspace')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('520px')
+    let handle = screen.getByRole('separator', {
+      name: 'Resize Subject Draft panel — drag, or use left and right arrow keys; double-click resets',
+    })
+    expect(handle).toHaveAttribute('aria-valuenow', '520')
+    expect(handle).toHaveAttribute('aria-valuemax', '820')
+    handle.focus()
+    await user.keyboard('{ArrowLeft}')
+    expect(handle).toHaveAttribute('aria-valuenow', '544')
+    expect(workspace.style.getPropertyValue('--draft-width')).toBe('544px')
+
+    const draftToggle = screen.getByRole('button', { name: 'Draft' })
+    expect(draftToggle).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Close draft panel' }))
+    expect(draftPane).toHaveAttribute('hidden')
+    expect(draftToggle).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument()
+    await user.click(draftToggle)
+    expect(draftPane).not.toHaveAttribute('hidden')
+    expect(draftToggle).toHaveAttribute('aria-pressed', 'true')
+    handle = screen.getByRole('separator', {
+      name: 'Resize Subject Draft panel — drag, or use left and right arrow keys; double-click resets',
+    })
+    expect(handle).toHaveAttribute('aria-valuenow', '544')
+  })
+
 })

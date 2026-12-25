@@ -81,7 +81,7 @@ function extractOutcomes(outcomes: unknown): P2OutcomeDraft[] {
   return []
 }
 
-function buildOutcomes(rawOutcomes: unknown, entries: P2OutcomeDraft[]): unknown {
+export function buildOutcomes(rawOutcomes: unknown, entries: P2OutcomeDraft[]): unknown {
   if (Array.isArray(rawOutcomes)) {
     return entries.map((entry) => entry.text.trim())
   }
@@ -127,7 +127,7 @@ function normalizeSubtopic(
   }
 }
 
-function normalizeSubtopicValue(
+export function normalizeSubtopicValue(
   value: unknown,
   proposal: SubjectDraftProposal,
 ): P2SubtopicModel {
@@ -135,7 +135,7 @@ function normalizeSubtopicValue(
   return normalizeSubtopic(item, item.outcomes, arrayWrapped, proposal)
 }
 
-function normalizeTopicValue(
+export function normalizeTopicValue(
   value: unknown,
   proposal: SubjectDraftProposal,
 ): P2TopicModel {
@@ -162,7 +162,7 @@ function normalizeTopicValue(
   }
 }
 
-function wrapTopicValue(topic: P2TopicModel, nextTopic: AnyRecord): unknown {
+export function wrapTopicValue(topic: P2TopicModel, nextTopic: AnyRecord): unknown {
   if (topic.arrayWrapped) return [nextTopic]
   if (topic.wrapperRecord) return { ...topic.wrapperRecord, topics: [nextTopic] }
   return nextTopic

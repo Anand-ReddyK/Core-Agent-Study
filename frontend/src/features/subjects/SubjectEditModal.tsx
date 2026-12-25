@@ -106,6 +106,7 @@ export function SubjectEditModal({
                   onDismissStatus={edit.clearStatusNote}
                   onUpdateDraft={edit.updateLocalDraft}
                   onFlushEdits={() => void edit.flushEdits().catch(() => {})}
+                  onSaveDraftDocument={edit.saveDraftDocument}
                   onEditProposalValue={edit.editProposalValue}
                   onSaveProposalValue={edit.saveProposalValue}
                   onSendMessage={edit.sendMessage}

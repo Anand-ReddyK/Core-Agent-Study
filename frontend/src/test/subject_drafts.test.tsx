@@ -823,6 +823,18 @@ async function findProposalCardWithStatus(status: string) {
   return found!
 }
 
+function draftSidebar(): HTMLElement {
+  return screen.getByTestId('subject-draft-sidebar')
+}
+
+async function openD1CardEdit(user: ReturnType<typeof userEvent.setup>, label: string) {
+  await user.click(within(draftSidebar()).getByRole('button', { name: label }))
+}
+
+async function saveD1CardEdit(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(draftSidebar()).getByRole('button', { name: '✓ Save' }))
+}
+
 describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -857,28 +869,34 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       'iterator protocol',
     )
 
-    // Pending proposal is highlighted in full form without changing current values.
-    const fullForm = screen.getByTestId('subject-draft-full-form')
-    expect(within(fullForm).getByLabelText('Draft Subject Goal Purpose')).toHaveValue('')
-    expect(fullForm.querySelector('[data-pending-change="subject.goal"]')).toBeTruthy()
-    expect(within(fullForm).getByText(/pending change/i)).toBeInTheDocument()
+    // Pending proposal shows in the D1 sidebar strip without changing current draft values.
+    const sidebar = draftSidebar()
+    const strip = within(sidebar).getByTestId('d1-pending-strip')
+    expect(strip).toHaveTextContent(/1 proposed change awaits approval/i)
+    expect(strip).toHaveTextContent('Backend interviews')
+    expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent('No goal purpose set yet.')
 
-    // Editing proposal value updates the pending highlight in the full form view.
+    // Editing the proposal value updates the pending strip title in place.
     const proposedGoalInput = within(proposalCard).getByLabelText('Proposed Goal Purpose')
     await user.clear(proposedGoalInput)
     await user.type(proposedGoalInput, 'Staff backend interviews')
     await waitFor(() => {
-      expect(fullForm).toHaveTextContent('purpose: Staff backend interviews')
+      expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+        'Staff backend interviews',
+      )
     })
-    expect(within(fullForm).getByLabelText('Draft Subject Goal Purpose')).toHaveValue('')
+    expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent('No goal purpose set yet.')
 
     await user.click(within(proposalCard).getByRole('button', { name: /accept proposal/i }))
     await waitFor(() => expect(server.requests.some((r) => r.method === 'POST' && r.path.endsWith('/accept'))).toBe(true))
     const acceptedBody = server.requests.find((r) => r.path.endsWith('/accept'))?.body
     expect(acceptedBody.value.purpose).toBe('Staff backend interviews')
     await waitFor(() => {
-      expect(within(fullForm).getByLabelText('Draft Subject Goal Purpose')).toHaveValue(
+      expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent(
         'Staff backend interviews',
+      )
+      expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+        'Added to draft — Staff backend interviews',
       )
     })
     await waitFor(() => {
@@ -905,6 +923,12 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       expect(within(topicCard).queryByRole('button', { name: /decline proposal/i })).not.toBeInTheDocument()
     })
     expect(server.state?.draft.topics).toHaveLength(0)
+    await waitFor(() =>
+      expect(within(sidebar).getByTestId('d1-pending-strip')).toHaveTextContent(
+        'Proposal declined — draft unchanged',
+      ),
+    )
+    expect(within(sidebar).getByTestId('d1-topics-card')).not.toHaveTextContent('Core Language')
 
     // Reload restores the same persisted draft and conversation, including resolved receipts.
     expect(window.localStorage.getItem(SUBJECT_DRAFT_STORAGE_KEY)).toBe('draft-1')
@@ -913,14 +937,14 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await screen.findByTestId('subject-draft-workspace')
     expect(await screen.findByText('Learn Python for backend work')).toBeInTheDocument()
     expect(screen.getByText('Propose the first topic')).toBeInTheDocument()
-    expect(screen.getByLabelText('Draft Subject Goal Purpose')).toHaveValue(
+    expect(within(draftSidebar()).getByTestId('d1-goal-card')).toHaveTextContent(
       'Staff backend interviews',
     )
     expect(await findProposalCardWithStatus('accepted')).toBeInTheDocument()
     expect(await findProposalCardWithStatus('declined')).toBeInTheDocument()
   })
 
-  it('keeps concurrent full-form edits, shows stale proposals for review or regeneration, and preserves title edits', async () => {
+  it('keeps concurrent D1 card edits, shows stale proposals for review or regeneration, and preserves title edits', async () => {
     const user = userEvent.setup()
     const server = createDraftServer({ groundedInitially: true })
     server.scriptedProposals = [goalProposal()]
@@ -932,20 +956,26 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
     await screen.findByTestId('subject-draft-proposal-card')
 
-    // Full form edits persist; the overlapping goal edit marks the pending proposal stale.
-    const fullForm = screen.getByTestId('subject-draft-full-form')
-    const titleInput = within(fullForm).getByLabelText('Draft Subject Title')
+    // D1 card edits save immediately; the overlapping goal edit marks the pending proposal stale.
+    await screen.findByTestId('subject-draft-sidebar')
+    await openD1CardEdit(user, 'Edit Subject')
+    const titleInput = within(draftSidebar()).getByLabelText('Subject title')
     await user.clear(titleInput)
     await user.type(titleInput, 'Python Prep')
-    await user.tab()
-    const purposeInput = within(fullForm).getByLabelText('Draft Subject Goal Purpose')
-    await user.clear(purposeInput)
-    await user.type(purposeInput, 'Latest learner edit')
-    await user.tab()
-    const staleCard = await findProposalCardWithStatus('stale')
+    await saveD1CardEdit(user)
     await waitFor(() => {
       const patches = server.requests.filter((r) => r.method === 'PATCH')
       expect(patches.length).toBeGreaterThan(0)
+      expect(patches.at(-1)?.body.draft.subject.title).toBe('Python Prep')
+    })
+    await openD1CardEdit(user, 'Edit Goal')
+    const purposeInput = within(draftSidebar()).getByLabelText('Goal purpose')
+    await user.clear(purposeInput)
+    await user.type(purposeInput, 'Latest learner edit')
+    await saveD1CardEdit(user)
+    const staleCard = await findProposalCardWithStatus('stale')
+    await waitFor(() => {
+      const patches = server.requests.filter((r) => r.method === 'PATCH')
       expect(patches.at(-1)?.body.draft.subject.goal.purpose).toBe('Latest learner edit')
     })
     expect(server.state?.draft.subject.title).toBe('Python Prep')
@@ -1005,16 +1035,20 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
       ),
     )
     await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
+    await user.click(within(draftSidebar()).getByRole('button', { name: 'Toggle grounded sources' }))
     expect(screen.getByTestId('subject-draft-read-sources')).toHaveTextContent('iterator protocol')
     expect(screen.getByTestId('subject-draft-proposal-card')).toHaveTextContent(/Proposed Subject Goal/i)
 
-    // Fill required metadata and create once.
-    const fullForm = screen.getByTestId('subject-draft-full-form')
-    const idInput = within(fullForm).getByLabelText('Draft Subject ID')
-    const titleInput = within(fullForm).getByLabelText('Draft Subject Title')
+    // Fill required metadata through D1 in-place editing and create once.
+    await openD1CardEdit(user, 'Edit Subject')
+    const titleInput = within(draftSidebar()).getByLabelText('Subject title')
     await user.type(titleInput, 'Python Prep')
-    await user.type(idInput, 'python-prep')
-    await user.tab()
+    await saveD1CardEdit(user)
+    await waitFor(() =>
+      expect(server.requests.filter((r) => r.method === 'PATCH').at(-1)?.body.draft.subject.title).toBe(
+        'Python Prep',
+      ),
+    )
     await user.click(screen.getByRole('button', { name: /create subject/i }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(SUBJECT_RESPONSE))
     expect(server.requests.filter((r) => r.path.endsWith('/create'))).toHaveLength(1)
@@ -1044,8 +1078,10 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(screen.getByTestId('subject-draft-grounding-blocked')).toHaveTextContent(
       /keyed search provider/i,
     )
-    expect(screen.getByText('Needs keyed search')).toBeInTheDocument()
+    const draftPane = screen.getByTestId('subject-builder-draft-pane')
+    expect(within(draftPane).getByText('Needs keyed search')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    await user.click(within(screen.getByTestId('subject-draft-sidebar')).getByRole('button', { name: 'Toggle grounded sources' }))
     expect(screen.getByTestId('subject-draft-read-sources')).toHaveTextContent('iterator protocol')
 
     await user.click(screen.getByRole('button', { name: /open search settings/i }))
@@ -1054,7 +1090,8 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     server.searchPrimaryOk = true
     await user.click(screen.getByRole('button', { name: /retry research/i }))
     await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
-    expect(screen.getByText('Grounded')).toBeInTheDocument()
+    await waitFor(() => expect(within(draftPane).getByText('Grounded')).toBeInTheDocument())
+    expect(screen.getByTestId('subject-builder-status')).toHaveTextContent('Grounded')
   })
 
   it('opens chat-first by default, keeps manual form secondary, and calls only the Subject Draft stream', async () => {
@@ -1097,15 +1134,24 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await user.type(screen.getByLabelText('Curriculum prompt'), 'Learn Python')
     await user.click(screen.getByRole('button', { name: /draft subject curriculum/i }))
 
-    // Remove any individual draft milestone, not only the last one.
-    const fullForm = await screen.findByTestId('subject-draft-full-form')
-    expect(within(fullForm).getByLabelText('Milestone label 2')).toHaveValue('Comfortable')
-    await user.click(within(fullForm).getByRole('button', { name: /remove milestone 2/i }))
-    expect(within(fullForm).getByLabelText('Milestone label 1')).toHaveValue('Base')
-    expect(within(fullForm).getByLabelText('Milestone label 2')).toHaveValue('Expert')
-    expect(within(fullForm).queryByLabelText('Milestone label 3')).not.toBeInTheDocument()
-    await user.click(within(fullForm).getByRole('button', { name: /add milestone/i }))
-    expect(within(fullForm).getByLabelText('Milestone label 3')).toHaveValue('')
+    // Edit individual D1 draft milestone rows in place with immediate save.
+    await screen.findByTestId('subject-draft-sidebar')
+    await openD1CardEdit(user, 'Edit Mastery milestones')
+    expect(within(draftSidebar()).getByLabelText('Milestone 1 label')).toHaveValue('Base')
+    expect(within(draftSidebar()).getByLabelText('Milestone 2 label')).toHaveValue('Comfortable')
+    expect(within(draftSidebar()).getByLabelText('Milestone 3 label')).toHaveValue('Expert')
+    const secondLabel = within(draftSidebar()).getByLabelText('Milestone 2 label')
+    await user.clear(secondLabel)
+    await user.type(secondLabel, 'Comfortable Plus')
+    await saveD1CardEdit(user)
+    await waitFor(() => {
+      const milestones = server.requests.filter((r) => r.method === 'PATCH').at(-1)?.body.draft
+        .subject.milestones
+      expect(milestones?.[1]?.label).toBe('Comfortable Plus')
+    })
+    expect(within(draftSidebar()).getByTestId('d1-milestones-card')).toHaveTextContent(
+      'Comfortable Plus',
+    )
 
     // Proposal editor also supports per-item milestone removal and addition.
     const proposalCard = await screen.findByTestId('subject-draft-proposal-card')
@@ -1127,7 +1173,11 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await user.type(sessionsInput, '5')
     await user.click(within(cadenceCard).getByRole('button', { name: /accept proposal/i }))
     await waitFor(() =>
-      expect(within(fullForm).getByLabelText('Draft Sessions Per Week')).toHaveValue(5),
+      expect(
+        within(draftSidebar())
+          .getByTestId('d1-cadence-card')
+          .querySelector('[data-field="cadence-sessions"]')?.textContent,
+      ).toBe('5'),
     )
   })
   it('distinguishes read and keyed grounding blockers from structured unmet requirements without sending to Settings', async () => {
@@ -1146,7 +1196,9 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     const blocked = await screen.findByTestId('subject-draft-grounding-blocked')
     expect(blocked).toHaveTextContent(/Relevant Read Source required/i)
     expect(blocked).toHaveTextContent(/No successfully read source material is stored/i)
-    expect(screen.getByText('Needs relevant read')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('subject-builder-draft-pane')).getByText('Needs relevant read'),
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
     expect(within(blocked).getByRole('button', { name: /retry research/i })).toBeInTheDocument()
@@ -1168,7 +1220,9 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     const keyedBlocked = await screen.findByTestId('subject-draft-grounding-blocked')
     expect(keyedBlocked).toHaveTextContent(/Fresh keyed search required/i)
     expect(keyedBlocked).toHaveTextContent(/stale for the current Subject scope/i)
-    expect(screen.getByText('Needs keyed search')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('subject-builder-draft-pane')).getByText('Needs keyed search'),
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
     await keyedUser.click(within(keyedBlocked).getByRole('button', { name: /retry research/i }))
@@ -1200,7 +1254,9 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(screen.getByTestId('subject-draft-active-citation-blocker')).toHaveTextContent(
       /Python Docs \(PY-DOCS\)/,
     )
-    expect(screen.getByText('Needs citation review')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('subject-builder-draft-pane')).getByText('Needs citation review'),
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /open search settings/i })).not.toBeInTheDocument()
 

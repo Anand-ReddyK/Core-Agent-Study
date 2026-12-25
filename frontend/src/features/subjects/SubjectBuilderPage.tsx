@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { SubjectResponse } from '../../api/types'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
+import { useBuilderWideViewport } from './BuilderDraftLayout'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectDraftWorkspace } from './SubjectDraftWorkspace'
@@ -31,27 +32,6 @@ const PROVIDER_ERROR_CODES = new Set([
   'MISSING_API_KEY',
   'INVALID_API_KEY',
 ])
-
-function useIsWideViewport(): boolean {
-  const [isWide, setIsWide] = useState(() => {
-    if (typeof window === 'undefined') return true
-    if (typeof window.matchMedia !== 'function') return true
-    return window.matchMedia('(min-width: 1024px)').matches
-  })
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia('(min-width: 1024px)')
-    const onChange = () => setIsWide(query.matches)
-    onChange()
-    if (typeof query.addEventListener === 'function') {
-      query.addEventListener('change', onChange)
-      return () => query.removeEventListener('change', onChange)
-    }
-    query.addListener?.(onChange)
-    return () => query.removeListener?.(onChange)
-  }, [])
-  return isWide
-}
 
 function useViewportHeight(): number {
   const [height, setHeight] = useState(() => {
@@ -75,7 +55,7 @@ export function SubjectBuilderPage({
   onCreated,
   onOpenSettings,
 }: SubjectBuilderPageProps) {
-  const isWide = useIsWideViewport()
+  const isWide = useBuilderWideViewport()
   const viewportHeight = useViewportHeight()
   const compactChrome = !isWide || viewportHeight < 720
   const [draftOpen, setDraftOpen] = useState(true)
@@ -244,6 +224,7 @@ export function SubjectBuilderPage({
           )}
           <button
             type="button"
+            aria-label="Draft"
             aria-pressed={draftOpen}
             onClick={() => setDraftOpen((open) => !open)}
             className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
@@ -420,6 +401,8 @@ export function SubjectBuilderPage({
           onDismissStatus={edit.clearStatusNote}
           onUpdateDraft={edit.updateLocalDraft}
           onFlushEdits={() => void edit.flushEdits().catch(() => {})}
+          onSaveDraftDocument={edit.saveDraftDocument}
+          onDraftOpenChange={setDraftOpen}
           onEditProposalValue={edit.editProposalValue}
           onSaveProposalValue={edit.saveProposalValue}
           onSendMessage={edit.sendMessage}
