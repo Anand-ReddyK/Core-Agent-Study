@@ -74,10 +74,10 @@ A bounded excerpt persisted from a successful read of a **Read Source** so that 
 _Avoid_: cached page, full source dump
 
 **Read State**:
-Whether a **Resource** has a **Verified Read**: Unread when it has none, and Read verified when it has one. Unread is a state of a **Resource**, never a synonym for an unread **Read Source**.
+Whether a **Resource** has a **Verified Read**: No verified read when it has none, and Read verified when it has one. A **Resource** without one and an unread candidate are never **Read Sources**.
 
 **Verified Read**:
-A successful read of a **Read Source** that gives its **Resource** the Read verified **Read State** and eligibility to retain a **Read Excerpt**. A **Resource** that lacks one is Unread; unread candidates, failed reads, and offered links never receive a **Read Excerpt** and unread candidates are never **Read Sources**.
+A successful read of a **Read Source** that gives its **Resource** the Read verified **Read State** and eligibility to retain a **Read Excerpt**. A **Resource** that lacks one shows No verified read; unread candidates, failed reads, and offered links never receive a **Read Excerpt** and unread candidates are never **Read Sources**.
 
 **Mastery Milestone**:
 A named progression bar tailored to a **Subject** and its **Subject Goal**, defining target levels across subtopics rather than assuming one fixed global standard.
