@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en" data-theme="default">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Prototype gallery — New Subject AI Builder</title>
+<style>
+  :root {
+    color-scheme: light;
+    --canvas: #f8fafc; --surface: #ffffff; --surface-subtle: #f8fafc; --surface-muted: #f1f5f9;
+    --ink: #0f172a; --ink-soft: #1e293b; --ink-muted: #475569; --ink-subtle: #64748b; --ink-faint: #94a3b8;
+    --border: #e2e8f0; --border-strong: #cbd5e1;
+    --primary: #4f46e5; --primary-strong: #4338ca; --primary-soft: #eef2ff; --primary-line: #c7d2fe;
+    --success-text: #047857; --success-soft: #ecfdf5; --success-line: #a7f3d0;
+    --warning-text: #b45309; --warning-soft: #fffbeb; --warning-line: #fde68a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--canvas); color: var(--ink); font-size: 14px; line-height: 1.5;
+    padding: 28px 22px 96px;
+  }
+  h1, h2, h3, p { margin: 0; }
+  a { color: inherit; }
+  .wrap { max-width: 1240px; margin: 0 auto; }
+  .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  .head-main { max-width: 76ch; }
+  .kicker { font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--primary-strong); }
+  h1 { margin-top: 6px; font-size: 26px; line-height: 32px; font-weight: 700; letter-spacing: -.025em; }
+  .head p { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--ink-muted); }
+  .head-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill-link { text-decoration: none; font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 6px 12px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-muted); white-space: nowrap; }
+  .pill-link:hover { border-color: var(--primary-line); color: var(--primary-strong); background: var(--primary-soft); }
+  .principles { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+  .principles li { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 4px 11px; font-size: 11px; color: var(--ink-muted); }
+  .section { margin-top: 36px; }
+  .section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .section-num { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: var(--primary-strong); background: var(--primary-soft); border: 1px solid var(--primary-line); border-radius: 999px; padding: 3px 9px; }
+  .section-head h2 { font-size: 17px; line-height: 23px; font-weight: 650; letter-spacing: -.015em; }
+  .section-head span { font-size: 12px; color: var(--ink-subtle); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+  .card { border: 1px solid var(--border); background: var(--surface-subtle); border-radius: 16px; padding: 12px; min-width: 0; }
+  .card.wide { grid-column: span 2; }
+  .card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 4px 10px; }
+  .badge { font-size: 10px; font-weight: 700; letter-spacing: .06em; color: var(--primary-strong); background: var(--primary-soft); border-radius: 5px; padding: 1px 5px; }
+  .card-top h3 { font-size: 13.5px; font-weight: 650; }
+  .card-top .desc { width: 100%; font-size: 11.5px; line-height: 1.5; color: var(--ink-subtle); }
+  .open { margin-left: auto; text-decoration: none; color: var(--primary-strong); font-size: 11px; font-weight: 600; border: 1px solid var(--primary-line); background: var(--primary-soft); border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
+  .open:hover { background: #e0e7ff; }
+  .thumb { display: block; border: 1px solid var(--border-strong); border-radius: 11px; overflow: hidden; background: var(--surface); aspect-ratio: 16 / 10; position: relative; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; transition: transform .25s ease; }
+  .thumb:hover img { transform: scale(1.015); }
+  .thumb.portrait { aspect-ratio: 3 / 4; }
+  .mini-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 2px; }
+  .mini-grid .thumb { aspect-ratio: 16 / 10; }
+  .mini-grid figure { margin: 0; min-width: 0; }
+  .mini-grid figcaption { margin-top: 5px; font-size: 11px; color: var(--ink-subtle); display: flex; gap: 6px; align-items: center; }
+  .mini-grid figcaption b { font-weight: 600; color: var(--ink-muted); }
+  .notes { margin-top: 36px; border: 1px dashed var(--border-strong); border-radius: 14px; padding: 16px 18px; background: var(--surface); }
+  .notes h2 { font-size: 13.5px; font-weight: 650; margin-bottom: 8px; }
+  .notes ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 12px; color: var(--ink-muted); }
+  .notes code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; background: var(--surface-muted); border-radius: 4px; padding: 1px 4px; color: var(--ink-soft); }
+  .foot { margin-top: 32px; font-size: 11.5px; color: var(--ink-faint); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .foot a { color: var(--ink-subtle); text-decoration: none; border-bottom: 1px solid var(--border-strong); }
+  .foot a:hover { color: var(--primary-strong); border-color: var(--primary-line); }
+  /* prototype bar — same controls as the interactive pages */
+  .proto-bar { position: fixed; left: 14px; bottom: 14px; z-index: 120; display: flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 6px; box-shadow: 0 8px 24px rgb(15 23 42 / .18); backdrop-filter: blur(10px); max-width: calc(100vw - 28px); overflow-x: auto; }
+  .proto-label { font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-subtle); padding: 0 4px 0 6px; white-space: nowrap; }
+  .proto-btn { border: 1px solid transparent; background: transparent; border-radius: 999px; padding: 5px 9px; font: inherit; font-size: 10px; font-weight: 600; color: var(--ink-muted); white-space: nowrap; cursor: pointer; }
+  .proto-btn:hover { background: var(--surface-muted); color: var(--ink); }
+  .proto-btn:focus-visible, .proto-select:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .proto-select { border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink-muted); border-radius: 999px; font: inherit; font-size: 10px; font-weight: 600; padding: 4px 7px; max-width: 150px; cursor: pointer; }
+  .proto-sep { width: 1px; height: 16px; background: var(--border-strong); margin: 0 1px; flex-shrink: 0; }
+  .proto-combo { display: contents; }
+  @media (max-width: 820px) {
+    .grid { grid-template-columns: 1fr; }
+    .card.wide { grid-column: auto; }
+    .mini-grid { grid-template-columns: 1fr 1fr; }
+    body { padding: 20px 14px 56px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div class="head-main">
+      <div class="kicker">Prototype · New Subject AI Builder</div>
+      <h1>Agreed directions — P2 receipts + D1–D4 draft</h1>
+      <p>Interactive standalone HTML prototypes for the New Subject creation flow. Only the agreed directions remain: the P2 draft-change receipt (Subtopic and whole-Topic variants) in the shared chat layout, and the D1–D4 Subject Draft previews. P1/P3/P4 and C1–C4 were removed.</p>
+      <ul class="principles">
+        <li>P2 per-card in-place editing · pencil beside each Topic / Subtopic container</li>
+        <li>Bold “What you will learn” heading + long wrapping outcome</li>
+        <li>Subject → Topic → Subtopic nested connector tree</li>
+        <li>Whole-Topic receipt in the same receipt format</li>
+        <li>D1 per-card in-place edits + expandable topic / subtopic tree</li>
+        <li>Collapsible grounded sources in D1</li>
+        <li>Draggable draft sidebar resize handle · <code>520px</code> default</li>
+        <li>Dark theme toggle + mobile layout</li>
+      </ul>
+    </div>
+    <div class="head-links">
+      <a class="pill-link" href="p2.html?scenario=chat&clean=1">Open P2</a>
+      <a class="pill-link" href="d1.html?scenario=draft&clean=1">Open D1</a>
+      <a class="pill-link" href="index.html">Original index.html</a>
+    </div>
+  </header>
+
+  <section class="section">
+    <div class="section-head">
+      <span class="section-num">01</span>
+      <h2>Proposal receipt — P2</h2>
+      <span>Chat layout: user bubble · agent prose · receipt card container · actions at bottom</span>
+    </div>
+    <div class="grid">
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">P2</span>
+          <h3>Draft change receipt — Subtopic</h3>
+          <a class="open" href="p2.html?scenario=chat&clean=1">Open interactive →</a>
+          <p class="desc">The tree connects Subject → existing Topic → the new Subtopic, indented one level below the Topic. The New Subtopic card carries its own pencil: editing touches only that container in place — title, description and outcomes swap to labelled inputs with Cancel / ✓ Save on the card — while the footer keeps Decline / Regenerate / Accept.</p>
+        </div>
+        <a class="thumb" href="p2.html?scenario=chat&clean=1"><img src="v-p2-subtopic.png" alt="P2 Subtopic receipt in the shared chat layout" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">P2</span>
+          <h3>Draft change receipt — Whole Topic</h3>
+          <a class="open" href="p2.html?scenario=chat&clean=1&proposal=topic">Open interactive →</a>
+          <p class="desc">The same receipt format for a Topic that does not exist yet: a New Topic card (with + mark, title, description, Why now) hangs under the Subject, then its own line drops down to two separate New Subtopic cards styled exactly like the Subtopic receipt above. Each of the three containers has its own pencil. Use the “Proposal” selector in the prototype bar to switch between Subtopic and Whole topic.</p>
+        </div>
+        <a class="thumb" href="p2.html?scenario=chat&clean=1&proposal=topic"><img src="v-p2-topic.png" alt="P2 whole Topic receipt with two included Subtopics" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">P2</span>
+          <h3>In-place edit state</h3>
+          <a class="open" href="p2.html?scenario=chat&clean=1">Open &amp; click Edit</a>
+          <p class="desc">Clicking the pencil beside the New Subtopic swaps only that container’s values for inputs in the same slots, with labels and an Editing pill. Cancel / ✓ Save sit on the card; saving updates the draft preview title, and the footer returns.</p>
+        </div>
+        <a class="thumb" href="p2.html?scenario=chat&clean=1"><img src="v-p2-edit.png" alt="P2 receipt editing in place with field headers and Save changes footer" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">P2</span>
+          <h3>Whole Topic in-place edit</h3>
+          <a class="open" href="p2.html?scenario=chat&clean=1&proposal=topic">Open &amp; click Edit</a>
+          <p class="desc">The New Topic card edits only its Topic title and description; each separate Subtopic card edits only its own title, description and outcomes. Only one container can be in edit mode at a time — clicking another pencil closes the first — and each saves with its own Cancel / ✓ Save.</p>
+        </div>
+        <a class="thumb" href="p2.html?scenario=chat&clean=1&proposal=topic"><img src="v-p2-topic-edit.png" alt="P2 whole Topic receipt editing in place with labelled fields" /></a>
+      </article>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <span class="section-num">02</span>
+      <h2>Subject Draft preview — D1–D4</h2>
+      <span>D1 is the agreed overview-cards direction; D2–D4 remain for comparison</span>
+    </div>
+    <div class="grid">
+      <article class="card wide">
+        <div class="card-top">
+          <span class="badge">D1</span>
+          <h3>Overview cards — per-card in-place edit + collapsible tree</h3>
+          <a class="open" href="d1.html?scenario=draft&clean=1">Open interactive →</a>
+          <p class="desc">Each card has its own pencil button and edits only that section in place with field headers: Subject (title / description), Goal, Study cadence, Mastery milestones, Topic metadata, one Subtopic at a time, and Grounded sources. Topics render as a proposal-style tree — Topic line with indented Subtopics — and both the Topic and each Subtopic expand/collapse. Grounded sources expand/collapse too. The sidebar starts at 520px (700px on D4) and resizes by dragging its left edge; double-click resets, arrow keys nudge when focused.</p>
+        </div>
+        <div class="mini-grid">
+          <figure>
+            <a class="thumb" href="d1.html?scenario=draft&clean=1"><img src="v-d1-draft.png" alt="D1 overview cards draft preview beside the P2 chat" /></a>
+            <figcaption><b>Draft view</b> · resizable sidebar with pending strip</figcaption>
+          </figure>
+          <figure>
+            <a class="thumb" href="d1.html?scenario=draft&clean=1"><img src="v-d1-edit.png" alt="D1 proposed subtopic edited in place with labelled fields" /></a>
+            <figcaption><b>In-place edit</b> · one Subtopic at a time, labelled fields</figcaption>
+          </figure>
+          <figure>
+            <a class="thumb" href="d1.html?scenario=draft&clean=1"><img src="v-d1-sources.png" alt="D1 grounded sources expanded with source cards" /></a>
+            <figcaption><b>Grounded sources</b> · collapsible, inline edit for each source</figcaption>
+          </figure>
+          <figure>
+            <a class="thumb" href="d1.html?scenario=draft&clean=1&theme=dark"><img src="v-d1-dark.png" alt="D1 draft preview in dark theme" /></a>
+            <figcaption><b>Dark theme</b> · lighter dark palette via the Dark toggle</figcaption>
+          </figure>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">D2</span>
+          <h3>Syllabus document</h3>
+          <a class="open" href="d2.html?scenario=draft&clean=1">Open interactive →</a>
+          <p class="desc">Document-style draft preview with milestone timeline and topic list. Uses the shared P2 chat/proposal layout and shared draft edit toggle.</p>
+        </div>
+        <a class="thumb" href="d2.html?scenario=draft&clean=1"><img src="v-d2-draft.png" alt="D2 syllabus document draft preview" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">D3</span>
+          <h3>Bento overview</h3>
+          <a class="open" href="d3.html?scenario=draft&clean=1">Open interactive →</a>
+          <p class="desc">Compact tile-based summary of goal, cadence, grounding, milestones and topics. Uses the shared P2 chat/proposal layout.</p>
+        </div>
+        <a class="thumb" href="d3.html?scenario=draft&clean=1"><img src="v-d3-draft.png" alt="D3 bento overview draft preview" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">D4</span>
+          <h3>Outline explorer</h3>
+          <a class="open" href="d4.html?scenario=draft&clean=1">Open interactive →</a>
+          <p class="desc">Left outline rail with a detail pane; default sidebar width is 700px and resizable. Uses the shared P2 chat/proposal layout.</p>
+        </div>
+        <a class="thumb" href="d4.html?scenario=draft&clean=1"><img src="v-d4-draft.png" alt="D4 outline explorer draft preview with wide sidebar" /></a>
+      </article>
+
+      <article class="card">
+        <div class="card-top">
+          <span class="badge">P2 / D1</span>
+          <h3>Dark and mobile checks</h3>
+          <a class="open" href="p2.html?scenario=chat&clean=1&theme=dark">Open dark P2 →</a>
+          <p class="desc">Dark theme is available on every page (<code>?theme=dark</code> or the Dark button in the prototype bar). At 390px the draft panel overlays the chat and the receipt actions wrap; the resize handle is hidden below 1024px.</p>
+        </div>
+        <div class="mini-grid">
+          <figure>
+            <a class="thumb" href="p2.html?scenario=chat&clean=1&theme=dark"><img src="v-p2-dark.png" alt="P2 chat layout in dark theme" /></a>
+            <figcaption><b>Dark</b> · P2 receipt</figcaption>
+          </figure>
+          <figure>
+            <a class="thumb portrait" href="p2.html?scenario=chat&clean=1"><img src="v-p2-mobile.png" alt="P2 receipt at 390px mobile width" /></a>
+            <figcaption><b>Mobile</b> · P2 at 390px</figcaption>
+          </figure>
+          <figure>
+            <a class="thumb portrait" href="d1.html?scenario=draft&clean=1"><img src="v-d1-mobile.png" alt="D1 draft panel at 390px mobile width" /></a>
+            <figcaption><b>Mobile</b> · D1 overlay at 390px</figcaption>
+          </figure>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section class="notes">
+    <h2>Try the interactions</h2>
+    <ul>
+      <li>Every page — including this gallery — shares the prototype bar at the bottom: prototype switcher (or ← / → keys), the Proposal Subtopic / Whole topic combination selector on P2, and stage buttons <code>1 New chat</code> → <code>6 Blocked</code>. On this gallery the bar jumps straight to the chosen prototype, combination and stage; on the prototype pages it switches them in place.</li>
+      <li><b>P2:</b> click the pencil on the New Subtopic card (or on the New Topic / each Subtopic card in Whole topic mode) → only that container’s fields and labels replace its values in place with an <code>Editing</code> pill and <code>Cancel</code> / <code>✓ Save</code> at the bottom of the card; the footer hides while editing and returns afterwards. Only one container edits at a time. Use the <code>Proposal</code> selector in the prototype bar to switch between Subtopic and Whole topic receipts. Accept updates the draft preview (D2) and the pending strip; Regenerate shows the busy state; Decline hides the pending draft item.</li>
+      <li><b>D1:</b> click any card pencil → only that card or Subtopic enters edit mode; <code>Cancel</code> / <code>✓ Save</code> at the card bottom; Topic and Subtopic chevrons collapse/expand; Grounded sources header collapses/expands the source cards.</li>
+      <li><b>Resizable draft sidebar:</b> drag the left edge of the Subject Draft pane (clamped between 380px and min(820px, viewport − 340px)), double-click the edge to reset, or focus it and use ← / → (Home resets). The <code>4 · Edit draft</code> stage opens the draft pane.</li>
+      <li>Query params: <code>?scenario=start|chat|draft|edit|accepted|blocked</code>, <code>?theme=dark</code>, <code>?clean=1</code> (hides prototype bar for screenshots), and on P2 <code>?proposal=topic</code>.</li>
+    </ul>
+  </section>
+
+  <footer class="foot">
+    <span>Prototype artifacts only — no application code changed.</span>
+    <a href="p2.html?scenario=chat&clean=1">P2 receipt</a>
+    <a href="d1.html?scenario=draft&clean=1">D1 cards</a>
+    <a href="d2.html?scenario=draft&clean=1">D2</a>
+    <a href="d3.html?scenario=draft&clean=1">D3</a>
+    <a href="d4.html?scenario=draft&clean=1">D4</a>
+    <a href="index.html">index.html</a>
+  </footer>
+</div>
+
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls" id="protoBar">
+  <span class="proto-label">Prototype</span>
+  <button class="proto-btn" type="button" id="prevVariant" title="Previous prototype (←)" aria-label="Previous prototype">←</button>
+  <select class="proto-select" id="variantSelect" aria-label="Prototype variant">
+    <option value="p2">P2 · Draft change receipt</option>
+    <option value="d1">D1 · Overview cards</option>
+    <option value="d2">D2 · Syllabus document</option>
+    <option value="d3">D3 · Bento overview</option>
+    <option value="d4">D4 · Outline explorer</option>
+  </select>
+  <button class="proto-btn" type="button" id="nextVariant" title="Next prototype (→)" aria-label="Next prototype">→</button>
+  <span class="proto-combo" id="proposalControls">
+    <span class="proto-sep"></span>
+    <span class="proto-label">Proposal</span>
+    <select class="proto-select" id="proposalSelect" aria-label="Proposal combination">
+      <option value="subtopic">Subtopic</option>
+      <option value="topic">Whole topic</option>
+    </select>
+  </span>
+  <span class="proto-sep"></span>
+  <button class="proto-btn" type="button" data-scenario="start">1 · New chat</button>
+  <button class="proto-btn" type="button" data-scenario="chat">2 · Proposal</button>
+  <button class="proto-btn" type="button" data-scenario="draft">3 · Draft open</button>
+  <button class="proto-btn" type="button" data-scenario="edit">4 · Edit draft</button>
+  <button class="proto-btn" type="button" data-scenario="accepted">5 · Accepted</button>
+  <button class="proto-btn" type="button" data-scenario="blocked">6 · Blocked</button>
+</div>
+
+<script>
+(() => {
+  const PAGES = {
+    p2: 'p2.html',
+    d1: 'd1.html',
+    d2: 'd2.html',
+    d3: 'd3.html',
+    d4: 'd4.html',
+  };
+  const ORDER = ['p2', 'd1', 'd2', 'd3', 'd4'];
+  const SCENARIOS = ['start', 'chat', 'draft', 'edit', 'accepted', 'blocked'];
+  const params = new URLSearchParams(location.search);
+  const variantSelect = document.getElementById('variantSelect');
+  const proposalSelect = document.getElementById('proposalSelect');
+  const proposalControls = document.getElementById('proposalControls');
+
+  // Initial selection can be preset from the gallery URL (?variant= &proposal= &scenario=).
+  if (PAGES[params.get('variant')]) variantSelect.value = params.get('variant');
+  if (params.get('proposal') === 'topic') proposalSelect.value = 'topic';
+  let scenario = SCENARIOS.includes(params.get('scenario')) ? params.get('scenario') : 'chat';
+
+  function syncProposalVisibility() {
+    proposalControls.style.display = variantSelect.value === 'p2' ? 'contents' : 'none';
+  }
+
+  function targetUrl() {
+    const file = PAGES[variantSelect.value] || PAGES.p2;
+    const q = new URLSearchParams();
+    if (scenario !== 'chat') q.set('scenario', scenario);
+    if (variantSelect.value === 'p2' && proposalSelect.value === 'topic') q.set('proposal', 'topic');
+    const qs = q.toString();
+    return file + (qs ? '?' + qs : '');
+  }
+
+  function go() {
+    location.href = targetUrl();
+  }
+
+  function cycleVariant(dir) {
+    const idx = ORDER.indexOf(variantSelect.value);
+    variantSelect.value = ORDER[(idx + (dir > 0 ? 1 : -1) + ORDER.length) % ORDER.length];
+    syncProposalVisibility();
+    go();
+  }
+
+  variantSelect.addEventListener('change', () => { syncProposalVisibility(); go(); });
+  proposalSelect.addEventListener('change', go);
+  document.getElementById('prevVariant').addEventListener('click', () => cycleVariant(-1));
+  document.getElementById('nextVariant').addEventListener('click', () => cycleVariant(1));
+  document.querySelectorAll('#protoBar [data-scenario]').forEach(btn => {
+    btn.addEventListener('click', () => { scenario = btn.dataset.scenario; go(); });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    e.preventDefault();
+    cycleVariant(e.key === 'ArrowRight' ? 1 : -1);
+  });
+  syncProposalVisibility();
+})();
+</script>
+</body>
+</html>
