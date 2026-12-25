@@ -91,6 +91,20 @@ def list_debug_runs(
     }
 
 
+def get_debug_usage(
+    db_path: Path,
+    record_id: str,
+    *,
+    mode: str,
+) -> dict[str, Any]:
+    """Return all-runs usage totals scoped to one draft/edit record."""
+    return build_builder_usage_report(
+        db_path,
+        record_id=record_id,
+        mode=mode,
+    )
+
+
 def get_debug_run_detail(
     db_path: Path,
     record_id: str,
@@ -122,4 +136,4 @@ def get_debug_run_detail(
     }
 
 
-__all__ = ["get_debug_run_detail", "list_debug_runs"]
+__all__ = ["get_debug_run_detail", "get_debug_usage", "list_debug_runs"]

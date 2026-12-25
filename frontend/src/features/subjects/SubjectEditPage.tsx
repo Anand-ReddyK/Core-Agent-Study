@@ -32,10 +32,6 @@ import {
   useBuilderWideViewport,
 } from './BuilderDraftLayout'
 import { BuilderDebugInspector } from './BuilderDebugInspector'
-import {
-  buildLocalValidationEntries,
-  type ValidationLogEntry,
-} from './builderDebugValidation'
 import { InPlaceEditProvider } from './InPlaceEditController'
 import { SubjectBuilderHeader, SubjectBuilderShell } from './SubjectBuilderShell'
 import { SubjectEditDiff } from './SubjectEditDiff'
@@ -231,7 +227,6 @@ export function SubjectEditPage({
   const [applyErrorValidation, setApplyErrorValidation] = useState<SubjectValidationError[]>([])
   const [reviewRequired, setReviewRequired] = useState(false)
   const [reviewAcknowledged, setReviewAcknowledged] = useState(false)
-  const [debugSeverity, setDebugSeverity] = useState('all')
   const applyAttemptedRef = useRef(false)
   const reviewNoticeIdRef = useRef(0)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
@@ -288,7 +283,6 @@ export function SubjectEditPage({
     setDiscarding(false)
     setDiscardError(null)
     setHistoryOpen(false)
-    setDebugSeverity('all')
     transcriptInitialScrollDoneRef.current = false
     lastTranscriptActivityRef.current = null
   }, [draft?.draft_id])
@@ -438,51 +432,6 @@ export function SubjectEditPage({
                   : draft.can_apply === false
                     ? 'Review the staged changes before applying.'
                     : null
-
-  const debugEntries = useMemo<ValidationLogEntry[]>(() => {
-    if (!debugMode) return []
-    return buildLocalValidationEntries({
-      draft,
-      isEditable,
-      clientValidationErrors,
-      error: edit.error,
-      errorCode: edit.errorCode,
-      errorField: edit.errorField,
-      errorAt: edit.errorAt,
-      applyGate: {
-        stage: 'client-apply-gate',
-        blockedReason: applyBlockedReason,
-        passedMessage: 'Apply preconditions passed for the staged changes.',
-        blockedCode: 'APPLY_BLOCKED',
-        readyCode: 'APPLY_READY',
-        code: edit.errorCode,
-        field: edit.errorField,
-      },
-    })
-  }, [
-    debugMode,
-    draft,
-    isEditable,
-    edit.error,
-    edit.errorAt,
-    edit.errorCode,
-    edit.errorField,
-    clientValidationErrors,
-    applyBlockedReason,
-  ])
-
-  const severityOptions = useMemo(() => {
-    const standard = ['all', 'error', 'warning', 'info', 'passed']
-    const extras = Array.from(new Set(debugEntries.map((entry) => entry.severity))).filter(
-      (severity) => !standard.includes(severity),
-    )
-    return [...standard, ...extras]
-  }, [debugEntries])
-
-  const filteredDebugEntries =
-    debugSeverity === 'all'
-      ? debugEntries
-      : debugEntries.filter((entry) => entry.severity === debugSeverity)
 
   const statusLabel = !draft
     ? 'Preparing'
@@ -1444,88 +1393,6 @@ export function SubjectEditPage({
           onDismiss={edit.clearError}
           action={settingsAction(edit.errorCode)}
         />
-      )}
-
-      {debugMode && (
-        <details
-          data-testid="subject-edit-debug-log"
-          className="shrink-0 min-w-0 overflow-hidden rounded-lg border border-info-line bg-surface text-[11px] text-ink-secondary"
-        >
-          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 font-medium text-ink-secondary hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <span>Validation log</span>
-              <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted">
-                {debugEntries.length} entries
-              </span>
-              <span className="rounded-full bg-info-soft px-1.5 py-0.5 text-[10px] font-semibold text-info-text-strong">
-                Debug Mode
-              </span>
-            </span>
-            <span className="text-[10px] text-ink-faint">Read-only diagnostics</span>
-          </summary>
-          <div className="max-h-[32dvh] space-y-2 overflow-y-auto border-t border-line bg-surface-subtle/50 p-3">
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 text-[11px] leading-relaxed text-ink-subtle">
-                Client and server validation checks, including blocked and passed preconditions.
-                Secrets and prompts are never shown.
-              </p>
-              <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
-                <span>Severity</span>
-                <select
-                  aria-label="Filter validation log by severity"
-                  data-testid="validation-log-severity-filter"
-                  value={debugSeverity}
-                  onChange={(e) => setDebugSeverity(e.target.value)}
-                  className="rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-primary-focus focus:outline-none"
-                >
-                  {severityOptions.map((option) => (
-                    <option key={option} value={option}>
-                      {option === 'all' ? 'All severities' : option}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {filteredDebugEntries.length === 0 ? (
-              <p data-testid="validation-log-empty" className="text-[11px] text-ink-subtle">
-                No validation entries for this severity.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {filteredDebugEntries.map((entry, index) => (
-                  <div
-                    key={`${entry.id}-${index}`}
-                    data-testid="validation-log-entry"
-                    data-severity={entry.severity}
-                    className="grid min-w-0 gap-1 rounded-md border border-line bg-surface p-2 text-[11px] leading-relaxed sm:grid-cols-2"
-                  >
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="break-all font-mono text-ink-muted [overflow-wrap:anywhere]">
-                        {entry.timestamp || '—'}
-                      </span>
-                      <span className="font-semibold text-ink">{entry.stage}</span>
-                      <span className="rounded bg-surface-muted px-1 font-semibold uppercase text-ink-secondary">
-                        {entry.severity}
-                      </span>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="break-all font-mono text-ink-secondary [overflow-wrap:anywhere]">
-                        {entry.code}
-                      </span>
-                      <span className="break-all font-mono text-ink-muted [overflow-wrap:anywhere]">
-                        {entry.field || 'no field path'}
-                      </span>
-                    </div>
-                    <p className="min-w-0 break-words [overflow-wrap:anywhere] sm:col-span-2">
-                      {entry.message}
-                      {entry.outcome ? ` — ${entry.outcome}` : ''}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </details>
       )}
 
       <InPlaceEditProvider>{workspace}</InPlaceEditProvider>

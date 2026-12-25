@@ -79,14 +79,14 @@ class FailingBuilderModel(BaseChatModel):
         raise RuntimeError("provider exploded")
 
 
-def _seed_provider(client: TestClient) -> None:
+def _seed_provider(client: TestClient, *, api_key: str = "sk-test-chat-trace-secret") -> None:
     resp = client.post(
         "/api/providers",
         json={
             "id": "openai",
             "name": "OpenAI",
             "kind": "openai",
-            "api_key": "sk-test-chat-trace-secret",
+            "api_key": api_key,
             "default_model": "gpt-4o-mini",
             "is_enabled": True,
         },
@@ -94,12 +94,12 @@ def _seed_provider(client: TestClient) -> None:
     assert resp.status_code == 201, resp.text
 
 
-def _seed_search(client: TestClient) -> None:
+def _seed_search(client: TestClient, *, api_key: str = "tvly-test-chat-trace-key") -> None:
     resp = client.put(
         "/api/settings/search",
         json={
             "provider": "tavily",
-            "api_key": "tvly-test-chat-trace-key",
+            "api_key": api_key,
             "is_enabled": True,
             "fallback_enabled": False,
         },
@@ -361,6 +361,126 @@ def test_create_stream_emits_thinking_tools_stages_and_usage_without_debug_mode(
         assert reloaded_assistant["metadata"]["stages"] == metadata["stages"]
         assert reloaded_assistant["metadata"]["duration_ms"] == metadata["duration_ms"]
         assert reloaded_assistant["metadata"]["usage"]["input_tokens"] == 120
+
+
+def test_normal_builder_trace_redacts_and_bounds_live_and_persisted_payloads_without_debug(
+    temp_db_paths: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKBENCH_BUILDER_TRACE_MAX_CHARS", "800")
+    secrets = (
+        "sk-normal-trace-secret",
+        "tvly-normal-trace-secret",
+        "abc.def.ghi",
+        "leak-me",
+    )
+    long_reasoning = (
+        "reasoning- sk-normal-trace-secret tvly-normal-trace-secret Bearer abc.def.ghi "
+        "https://user:pass@example.test/path?key=leak-me "
+        + ("z" * 2200)
+    )
+    response = {
+        **_goal_response(),
+        "reasoning": long_reasoning,
+    }
+    model = TraceBuilderModel(responses=[response])
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Builder Guide",
+                            "url": "https://docs.example.test/guide?key=leak-me&pad="
+                            + ("q" * 1000),
+                            "content": "Official guide.",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text="<html><head><title>Builder Guide</title></head><body><p>Iterators.</p></body></html>",
+        )
+
+    app.state.http_transport = httpx.MockTransport(handler)
+
+    with TestClient(app) as client:
+        _seed_provider(client, api_key="sk-normal-trace-secret")
+        _seed_search(client, api_key="tvly-normal-trace-secret")
+        assert client.get("/api/settings/diagnostics").json()["debug_mode"] is False
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Normal trace",
+                "description": (
+                    "Long context " + ("d" * 1500) + " sk-normal-trace-secret "
+                    "tvly-normal-trace-secret Bearer abc.def.ghi "
+                    "https://example.test/?key=leak-me"
+                ),
+                "use_web_search": True,
+            },
+        )
+        assert draft.status_code == 201, draft.text
+        draft_id = draft.json()["draft_id"]
+
+        response_http = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={
+                "message": "I want to learn Python for backend interviews.",
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+                "use_web_search": True,
+            },
+        )
+        assert response_http.status_code == 200, response_http.text
+        frames = _parse_sse(response_http.text)
+        assert not any(name == "debug" for name, _ in frames)
+
+        thinking_frames = [data for name, data in frames if name == "thinking"]
+        assert thinking_frames
+        thinking_live = "".join(frame["text"] for frame in thinking_frames)
+        assert "[TRUNCATED:" in thinking_live
+        assert "[REDACTED]" in thinking_live
+        assert len(json.dumps(thinking_frames[0]["text"])) <= 800
+        for secret in secrets:
+            assert secret not in thinking_live
+
+        starts = [data for name, data in frames if name == "tool:start"]
+        ends = [data for name, data in frames if name == "tool:end"]
+        assert {item["name"] for item in starts} >= {"search_web", "fetch_url"}
+        for item in [*starts, *ends]:
+            payload = item.get("input") if "input" in item else item.get("output")
+            assert len(json.dumps(payload, ensure_ascii=False)) <= 800
+        live_tools_json = json.dumps([*starts, *ends], ensure_ascii=False)
+        for secret in secrets:
+            assert secret not in live_tools_json
+        assert "[TRUNCATED:" in live_tools_json
+        assert "[REDACTED]" in live_tools_json
+
+        final = next(data for name, data in frames if name == "final")
+        metadata = final["messages"][-1]["metadata"]
+        metadata_json = json.dumps(
+            {"thinking": metadata.get("thinking"), "tool_calls": metadata.get("tool_calls")},
+            ensure_ascii=False,
+        )
+        for secret in secrets:
+            assert secret not in metadata_json
+        assert "[REDACTED]" in metadata_json
+        assert "[TRUNCATED:" in metadata["thinking"]
+        assert "[TRUNCATED:" in json.dumps(metadata["tool_calls"], ensure_ascii=False)
+        assert len(json.dumps(metadata["thinking"])) <= 800
+        assert len(json.dumps(metadata["tool_calls"], ensure_ascii=False)) <= 800
+        assert isinstance(metadata["tool_calls"], list)
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}")
+        assert reloaded.status_code == 200, reloaded.text
+        reloaded_metadata = reloaded.json()["messages"][-1]["metadata"]
+        assert reloaded_metadata["thinking"] == metadata["thinking"]
+        assert reloaded_metadata["tool_calls"] == metadata["tool_calls"]
 
 
 def test_edit_stream_emits_research_tools_reasoning_usage_and_persists_trace(

@@ -30,6 +30,7 @@ from app.features.subject_authoring.edits import (
 )
 from app.features.subject_authoring.debug_api import (
     get_debug_run_detail,
+    get_debug_usage,
     list_debug_runs,
 )
 from app.features.subject_authoring.validation import (
@@ -185,6 +186,15 @@ def get_subject_edit_debug_run(
     if detail is None:
         raise ApiProblem(404, "RUN_NOT_FOUND", f"Builder run '{run_id}' not found.")
     return detail
+
+
+@router.get("/api/subject-edits/{edit_id}/debug/usage")
+def get_subject_edit_debug_usage(
+    edit_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    _require_edit_state(db_path, edit_id)
+    return get_debug_usage(db_path, edit_id, mode="edit")
 
 
 @router.patch("/api/subject-edits/{edit_id}")
