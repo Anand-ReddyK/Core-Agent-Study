@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
-from contextlib import closing
+from contextlib import aclosing, closing
+from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
@@ -38,6 +39,30 @@ logger = logging.getLogger(__name__)
 def format_sse(event: str, data: dict[str, Any]) -> str:
     """Format a normalized Server-Sent Event frame with UTF-8 JSON payload."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEvent:
+    """Typed normalized SSE event produced by the shared graph runtime."""
+
+    event: str
+    data: dict[str, Any]
+
+
+class BuilderDebugFrameBuffer:
+    """Buffer live Builder debug events for additive SSE frames (#67)."""
+
+    def __init__(self, *, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+        self._events: list[StreamEvent] = []
+
+    async def on_event(self, event: dict[str, Any]) -> None:
+        if self.enabled:
+            self._events.append(StreamEvent("debug", dict(event)))
+
+    def drain(self) -> list[StreamEvent]:
+        queued, self._events = self._events, []
+        return queued
 
 
 async def emit_stage(
@@ -539,7 +564,7 @@ def _extract_trailing_ai_text(
     return extract_text_content(last).strip()
 
 
-async def stream_graph_events(
+async def stream_graph_event_frames(
     graph: Any,
     graph_input: Any,
     config: dict[str, Any],
@@ -558,8 +583,8 @@ async def stream_graph_events(
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     turn_metadata: dict[str, Any] | None = None,
     builder_trace: Any | None = None,
-) -> AsyncIterator[str]:
-    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames.
+) -> AsyncIterator[StreamEvent]:
+    """Run a LangGraph graph via astream_events(v2) and yield typed SSE events.
 
     When session_id is None (non-session workflows such as onboarding), turn persistence
     is skipped and SSE frames carry thread_id instead of turn_id.
@@ -592,30 +617,30 @@ async def stream_graph_events(
     except Exception:
         pre_msg_count = 0
 
-    def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[str]:
-        frames: list[str] = []
+    def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[StreamEvent]:
+        frames: list[StreamEvent] = []
         if think_raw:
             thinking_parts.append(think_raw)
-            frames.append(format_sse("thinking", {"text": think_raw, **frame_scope}))
+            frames.append(StreamEvent("thinking", {"text": think_raw, **frame_scope}))
         if text_raw:
             clean_text, inline_think = sanitizer.feed(text_raw)
             if inline_think:
                 thinking_parts.append(inline_think)
-                frames.append(format_sse("thinking", {"text": inline_think, **frame_scope}))
+                frames.append(StreamEvent("thinking", {"text": inline_think, **frame_scope}))
             if clean_text:
                 content_parts.append(clean_text)
-                frames.append(format_sse("token", {"text": clean_text, **frame_scope}))
+                frames.append(StreamEvent("token", {"text": clean_text, **frame_scope}))
         return frames
 
-    def _flush_sanitizer() -> list[str]:
-        frames: list[str] = []
+    def _flush_sanitizer() -> list[StreamEvent]:
+        frames: list[StreamEvent] = []
         clean_tail, think_tail = sanitizer.flush()
         if think_tail:
             thinking_parts.append(think_tail)
-            frames.append(format_sse("thinking", {"text": think_tail, **frame_scope}))
+            frames.append(StreamEvent("thinking", {"text": think_tail, **frame_scope}))
         if clean_tail:
             content_parts.append(clean_tail)
-            frames.append(format_sse("token", {"text": clean_tail, **frame_scope}))
+            frames.append(StreamEvent("token", {"text": clean_tail, **frame_scope}))
         return frames
 
     completed = False
@@ -678,7 +703,7 @@ async def stream_graph_events(
                 )
             )
 
-    def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> str:
+    def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> StreamEvent:
         payload: dict[str, Any] = {
             "thread_id": thread_id,
             "interrupted": interrupted,
@@ -689,7 +714,7 @@ async def stream_graph_events(
             payload["session_id"] = session_id
         if done_extra_builder is not None:
             payload.update(done_extra_builder(state_snapshot, interrupted))
-        return format_sse("done", payload)
+        return StreamEvent("done", payload)
 
     try:
         async for event in graph.astream_events(graph_input, config=config, version="v2"):
@@ -768,7 +793,7 @@ async def stream_graph_events(
                     "status": "running",
                 }
                 tool_order.append(call_id)
-                yield format_sse(
+                yield StreamEvent(
                     "tool:start",
                     {
                         "call_id": call_id,
@@ -795,7 +820,7 @@ async def stream_graph_events(
                     tool_order.append(call_id)
                 tool_calls_by_id[call_id]["output"] = safe_output
                 tool_calls_by_id[call_id]["status"] = status
-                yield format_sse(
+                yield StreamEvent(
                     "tool:end",
                     {
                         "call_id": call_id,
@@ -808,7 +833,7 @@ async def stream_graph_events(
                 artifact = _extract_artifact(raw_output)
                 if artifact is not None and session_id is not None:
                     if _upsert_artifact(artifacts, artifact):
-                        yield format_sse("artifact", {**artifact, **frame_scope})
+                        yield StreamEvent("artifact", {**artifact, **frame_scope})
 
             elif kind == "on_custom_event":
                 custom_name = str(event.get("name") or "")
@@ -829,12 +854,12 @@ async def stream_graph_events(
                             stage_index_by_key[stage_key] = len(stages)
                             stages.append(stage_record)
                         current_stage = stage_record
-                        yield format_sse("stage", {**stage_record, **frame_scope})
+                        yield StreamEvent("stage", {**stage_record, **frame_scope})
                 elif custom_name == "thinking" and isinstance(data, dict):
                     thinking_text = str(data.get("text") or "")
                     if thinking_text:
                         thinking_parts.append(thinking_text)
-                        yield format_sse("thinking", {"text": thinking_text, **frame_scope})
+                        yield StreamEvent("thinking", {"text": thinking_text, **frame_scope})
                 elif custom_name == "tool_activity" and isinstance(data, dict):
                     phase = str(data.get("phase") or "").strip().lower()
                     call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")
@@ -849,7 +874,7 @@ async def stream_graph_events(
                         }
                         if call_id not in tool_order:
                             tool_order.append(call_id)
-                        yield format_sse(
+                        yield StreamEvent(
                             "tool:start",
                             {
                                 "call_id": call_id,
@@ -872,7 +897,7 @@ async def stream_graph_events(
                             tool_order.append(call_id)
                         tool_calls_by_id[call_id]["output"] = safe_output
                         tool_calls_by_id[call_id]["status"] = status
-                        yield format_sse(
+                        yield StreamEvent(
                             "tool:end",
                             {
                                 "call_id": call_id,
@@ -897,7 +922,7 @@ async def stream_graph_events(
                     tool_order.append(call_id)
                 tool_calls_by_id[call_id]["output"] = safe_err
                 tool_calls_by_id[call_id]["status"] = "error"
-                yield format_sse(
+                yield StreamEvent(
                     "tool:end",
                     {
                         "call_id": call_id,
@@ -1024,7 +1049,7 @@ async def stream_graph_events(
 
         async def _await_verification(
             task: asyncio.Task[dict[str, Any] | None] | None,
-        ) -> AsyncIterator[str]:
+        ) -> AsyncIterator[StreamEvent]:
             if task is None:
                 return
             try:
@@ -1041,7 +1066,7 @@ async def stream_graph_events(
             if isinstance(verification_result, dict):
                 nonlocal verification
                 verification = verification_result
-                yield format_sse("verification", {**verification, **frame_scope})
+                yield StreamEvent("verification", {**verification, **frame_scope})
 
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
@@ -1071,8 +1096,8 @@ async def stream_graph_events(
                         turn_id=assistant_turn_id,
                     )
             if verification_stage is not None:
-                yield format_sse("stage", {**verification_stage, **frame_scope})
-            yield format_sse("interrupt", {**pending, **frame_scope})
+                yield StreamEvent("stage", {**verification_stage, **frame_scope})
+            yield StreamEvent("interrupt", {**pending, **frame_scope})
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
             # Start the sidecar only after done reaches the run registry so the
@@ -1091,11 +1116,11 @@ async def stream_graph_events(
             if trailing_text:
                 content_parts.append(trailing_text)
                 final_content = trailing_text
-                yield format_sse("token", {"text": trailing_text, **frame_scope})
+                yield StreamEvent("token", {"text": trailing_text, **frame_scope})
 
         if pre_final_frames_builder is not None:
             for event_name, payload in pre_final_frames_builder(state_snapshot) or ():
-                yield format_sse(event_name, payload)
+                yield StreamEvent(event_name, payload)
 
         verification_stage = (
             _mark_verification_running()
@@ -1104,8 +1129,8 @@ async def stream_graph_events(
         )
         if final_payload_builder is not None:
             if verification_stage is not None:
-                yield format_sse("stage", {**verification_stage, **frame_scope})
-            yield format_sse("final", final_payload_builder(state_snapshot))
+                yield StreamEvent("stage", {**verification_stage, **frame_scope})
+            yield StreamEvent("final", final_payload_builder(state_snapshot))
         elif persist_turns and db_path is not None and session_id is not None:
             turn_out = await asyncio.to_thread(
                 append_session_turn,
@@ -1121,7 +1146,7 @@ async def stream_graph_events(
                 turn_id=assistant_turn_id,
             )
             if verification_stage is not None:
-                yield format_sse("stage", {**verification_stage, **frame_scope})
+                yield StreamEvent("stage", {**verification_stage, **frame_scope})
             final_payload = {
                 "turn": turn_out,
                 "provider_id": provider_id,
@@ -1131,7 +1156,7 @@ async def stream_graph_events(
             turn_usage = (turn_out.get("metadata") or {}).get("usage")
             if turn_usage is not None:
                 final_payload["usage"] = turn_usage
-            yield format_sse("final", final_payload)
+            yield StreamEvent("final", final_payload)
 
         yield _done_frame(state_snapshot, interrupted=False)
         completed = True
@@ -1160,7 +1185,7 @@ async def stream_graph_events(
             force_persist=True,
             **extra_meta,
         )
-        yield format_sse(
+        yield StreamEvent(
             "error",
             {"code": code, "message": message, "detail": message},
         )
@@ -1181,3 +1206,121 @@ async def stream_graph_events(
                 **extra_meta,
             )
         end_usage_tracking(usage_token)
+
+
+async def stream_graph_events(
+    graph: Any,
+    graph_input: Any,
+    config: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+    session_id: str | None = None,
+    thread_id: str,
+    provider_id: str | None,
+    model_id: str | None,
+    turn_id: str | None = None,
+    secrets: Iterable[str | None] = (),
+    final_payload_builder: Callable[[Any], dict[str, Any]] | None = None,
+    done_extra_builder: Callable[[Any, bool], dict[str, Any]] | None = None,
+    pre_final_frames_builder: Callable[[Any], Iterable[tuple[str, dict[str, Any]]]] | None = None,
+    model_text_stream: bool = True,
+    verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
+    turn_metadata: dict[str, Any] | None = None,
+    builder_trace: Any | None = None,
+) -> AsyncIterator[str]:
+    """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
+    async with aclosing(
+        stream_graph_event_frames(
+            graph,
+            graph_input,
+            config,
+            db_path=db_path,
+            session_id=session_id,
+            thread_id=thread_id,
+            provider_id=provider_id,
+            model_id=model_id,
+            turn_id=turn_id,
+            secrets=secrets,
+            final_payload_builder=final_payload_builder,
+            done_extra_builder=done_extra_builder,
+            pre_final_frames_builder=pre_final_frames_builder,
+            model_text_stream=model_text_stream,
+            verification_runner=verification_runner,
+            turn_metadata=turn_metadata,
+            builder_trace=builder_trace,
+        )
+    ) as events:
+        async for event in events:
+            yield format_sse(event.event, event.data)
+
+
+async def stream_builder_graph_turn(
+    *,
+    trace_factory: Callable[..., Awaitable[Any]],
+    trace_kwargs: dict[str, Any],
+    graph_factory: Callable[[Any], Any],
+    graph_input: Any,
+    config: dict[str, Any],
+    stream_kwargs: dict[str, Any],
+) -> AsyncIterator[str]:
+    """Own Builder trace/debug lifecycle over the shared typed graph event stream."""
+    trace_options = dict(trace_kwargs)
+    debug_captured = bool(trace_options.get("debug_captured"))
+    debug_frames = BuilderDebugFrameBuffer(enabled=debug_captured)
+    trace_options["on_event"] = debug_frames.on_event if debug_captured else None
+    trace = await trace_factory(**trace_options)
+    graph = graph_factory(trace)
+    options = dict(stream_kwargs)
+    options["builder_trace"] = trace
+    completed = False
+    failed = False
+    aborted = False
+    interrupted = False
+    try:
+        async with aclosing(
+            stream_graph_event_frames(graph, graph_input, config, **options)
+        ) as events:
+            async for event in events:
+                if event.event == "error":
+                    failed = True
+                    await trace.mark_error(
+                        code=str(event.data.get("code") or "STREAM_ERROR"),
+                        message=str(event.data.get("message") or ""),
+                        detail=event.data.get("detail"),
+                    )
+                elif event.event == "done":
+                    interrupted = bool(event.data.get("interrupted"))
+                    if event.data.get("aborted") and not failed:
+                        aborted = True
+                if event.event == "done" and debug_captured:
+                    # Finish before ``done`` only when live debug is active so
+                    # the run_end event can stream as the final debug frame while
+                    # the default non-debug frame ordering stays unchanged.
+                    await asyncio.shield(
+                        trace.finish_run(aborted=aborted, interrupted=interrupted)
+                    )
+                for debug_event in debug_frames.drain():
+                    yield format_sse(debug_event.event, debug_event.data)
+                yield format_sse(event.event, event.data)
+        completed = True
+    except asyncio.CancelledError:
+        aborted = True
+        raise
+    except Exception as exc:
+        failed = True
+        await trace.mark_error(
+            code="STREAM_ERROR",
+            message=str(exc) or exc.__class__.__name__,
+        )
+        raise
+    finally:
+        if not completed and not failed and not aborted:
+            aborted = True
+        try:
+            await asyncio.shield(
+                trace.finish_run(aborted=aborted, interrupted=interrupted)
+            )
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
