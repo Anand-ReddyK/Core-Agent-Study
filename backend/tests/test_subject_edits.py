@@ -2250,6 +2250,8 @@ def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
         goal["constraints"] = ["Study in the evening"]
         goal["out_of_scope"] = ["Rust compiler internals"]
         goal["urgency"] = "low"
+        goal["custom_key"] = "edit-keep"
+        goal["nested_extension"] = {"source": "edit", "order": 3}
         patched = client.patch(
             f"/api/subject-edits/{edit_id}",
             json={"revision": page["revision"], "draft": doc},
@@ -2263,6 +2265,8 @@ def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
         assert saved_goal["constraints"] == ["Study in the evening"]
         assert saved_goal["out_of_scope"] == ["Rust compiler internals"]
         assert saved_goal["urgency"] == "low"
+        assert saved_goal["custom_key"] == "edit-keep"
+        assert saved_goal["nested_extension"] == {"source": "edit", "order": 3}
         # Mission bullets and scheduling fields are not keyed-search scope inputs.
         assert state["grounding_ready"] is True
         assert state["search_primary_ok"] is True
@@ -2279,6 +2283,8 @@ def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
         assert live["goal"]["out_of_scope"] == ["Rust compiler internals"]
         assert live["goal"]["urgency"] == "low"
         assert live["goal"]["target_depth"] == "deep"
+        assert live["goal"]["custom_key"] == "edit-keep"
+        assert live["goal"]["nested_extension"] == {"source": "edit", "order": 3}
 
         # Changing Mission Why is a scope input and must invalidate keyed proof.
         edit2 = _start_edit(client)

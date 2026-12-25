@@ -237,13 +237,17 @@ def _start_scoped_draft(
     local_paths: list[str] | None = None,
     prompt: str = "Find official Python documentation.",
     subject_id: str | None = None,
+    extra_goal: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    goal: dict[str, Any] = {"purpose": purpose, "urgency": "high", "target_depth": target_depth}
+    if extra_goal:
+        goal.update(extra_goal)
     draft = client.post(
         "/api/subject-drafts",
         json={
             "title": title,
             "description": description,
-            "goal": {"purpose": purpose, "urgency": "high", "target_depth": target_depth},
+            "goal": goal,
             "use_web_search": use_web_search,
             "local_paths": local_paths or [],
         },
@@ -4627,12 +4631,19 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
     with TestClient(app) as client:
         _seed_provider(client)
         _seed_search(client)
-        draft_id, final, _ = _start_scoped_draft(client)
+        draft_id, final, _ = _start_scoped_draft(
+            client,
+            extra_goal={
+                "custom_key": "builder-keep",
+                "nested_extension": {"source": "builder", "order": 2},
+            },
+        )
         proposal = final["proposal"]
         assert proposal["section"] == "goal"
         assert proposal["status"] == "pending"
         # Mission content is not applied until the learner confirms the proposal.
         assert final["draft"]["subject"]["goal"]["why"] == "Backend interviews"
+        assert final["draft"]["subject"]["goal"]["custom_key"] == "builder-keep"
 
         page = client.get(f"/api/subject-drafts/{draft_id}").json()
         doc = json.loads(json.dumps(page["draft"]))
@@ -4642,6 +4653,9 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
             json={"revision": page["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
+        patched_goal = patched.json()["draft"]["subject"]["goal"]
+        assert patched_goal["custom_key"] == "builder-keep"
+        assert patched_goal["nested_extension"] == {"source": "builder", "order": 2}
 
         accepted = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
@@ -4657,6 +4671,8 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
         ]
         assert goal["constraints"] == ["Study 30 minutes on weekdays"]
         assert goal["out_of_scope"] == ["Distributed consensus internals"]
+        assert goal["custom_key"] == "builder-keep"
+        assert goal["nested_extension"] == {"source": "builder", "order": 2}
 
         # The Mission changes the scope input just like legacy purpose, so the
         # Builder requires a fresh keyed search before Subject creation.
@@ -4685,4 +4701,6 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
         ]
         assert subject["goal"]["urgency"] == "high"
         assert subject["goal"]["target_depth"] == "deep"
+        assert subject["goal"]["custom_key"] == "builder-keep"
+        assert subject["goal"]["nested_extension"] == {"source": "builder", "order": 2}
         assert "# Mission" in subject["mission_markdown"]
