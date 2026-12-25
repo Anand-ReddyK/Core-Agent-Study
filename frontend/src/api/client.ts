@@ -982,6 +982,11 @@ export const api = {
         body: JSON.stringify(payload),
       })
     },
+    discard(draftId: string): Promise<SubjectDraftState> {
+      return request<SubjectDraftState>(`/api/subject-drafts/${enc(draftId)}/discard`, {
+        method: 'POST',
+      })
+    },
     createSubject(
       draftId: string,
       payload: SubjectDraftCreateSubjectRequest = {},

@@ -2116,6 +2116,7 @@ def apply_subject_edit(
     existing_handoff: dict[str, Any] | None = None
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, edit_id)
             if row is None:
                 raise ApiProblem(404, "EDIT_NOT_FOUND", f"Subject edit '{edit_id}' not found.")
@@ -2183,14 +2184,20 @@ def apply_subject_edit(
                     )
                 _validate_edit_grounding(base_doc, work_doc, research)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
-                con.execute(
+                applied = con.execute(
                     """
                     UPDATE subject_drafts
                     SET status = 'applied', updated_at = ?
-                    WHERE id = ?
+                    WHERE id = ? AND status = 'editing'
                     """,
                     (ts, edit_id),
                 )
+                if applied.rowcount != 1:
+                    raise ApiProblem(
+                        409,
+                        "EDIT_NOT_EDITABLE",
+                        "This Subject edit is no longer editable.",
+                    )
                 con.execute(
                     """
                     UPDATE subject_draft_proposals
@@ -2248,39 +2255,53 @@ def discard_subject_edit(db_path: Path, edit_id: str) -> dict[str, Any]:
     history; pending proposals become superseded. No handoff history is appended.
     """
     ts = utc_now_iso()
-    with closing(connect_db(db_path)) as con:
-        with con:
-            row = _fetch_draft_row(con, edit_id)
-            if row is None:
-                raise ApiProblem(404, "EDIT_NOT_FOUND", f"Subject edit '{edit_id}' not found.")
-            research = load_json(row["research_json"], {})
-            if not isinstance(research, Mapping) or not isinstance(research.get("edit"), Mapping):
-                raise ApiProblem(404, "EDIT_NOT_FOUND", f"Subject edit '{edit_id}' not found.")
-            if row["status"] == "discarded":
-                pass
-            elif row["status"] != "editing":
-                raise ApiProblem(
-                    409,
-                    "EDIT_NOT_EDITABLE",
-                    "Only an in-progress Subject edit can be discarded.",
-                )
-            else:
-                con.execute(
-                    """
-                    UPDATE subject_drafts
-                    SET status = 'discarded', updated_at = ?
-                    WHERE id = ? AND status = 'editing'
-                    """,
-                    (ts, edit_id),
-                )
-                con.execute(
-                    """
-                    UPDATE subject_draft_proposals
-                    SET status = 'superseded', stale_reason = ?, resolved_at = ?
-                    WHERE draft_id = ? AND status = 'pending'
-                    """,
-                    ("Subject edit was discarded; proposal is no longer pending.", ts, edit_id),
-                )
+    try:
+        with closing(connect_db(db_path)) as con:
+            with con:
+                con.execute("BEGIN IMMEDIATE")
+                row = _fetch_draft_row(con, edit_id)
+                if row is None:
+                    raise ApiProblem(404, "EDIT_NOT_FOUND", f"Subject edit '{edit_id}' not found.")
+                research = load_json(row["research_json"], {})
+                if not isinstance(research, Mapping) or not isinstance(research.get("edit"), Mapping):
+                    raise ApiProblem(404, "EDIT_NOT_FOUND", f"Subject edit '{edit_id}' not found.")
+                if row["status"] == "discarded":
+                    pass
+                elif row["status"] != "editing":
+                    raise ApiProblem(
+                        409,
+                        "EDIT_NOT_EDITABLE",
+                        "Only an in-progress Subject edit can be discarded.",
+                    )
+                else:
+                    updated = con.execute(
+                        """
+                        UPDATE subject_drafts
+                        SET status = 'discarded', updated_at = ?
+                        WHERE id = ? AND status = 'editing'
+                        """,
+                        (ts, edit_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise ApiProblem(
+                            409,
+                            "EDIT_NOT_EDITABLE",
+                            "Only an in-progress Subject edit can be discarded.",
+                        )
+                    con.execute(
+                        """
+                        UPDATE subject_draft_proposals
+                        SET status = 'superseded', stale_reason = ?, resolved_at = ?
+                        WHERE draft_id = ? AND status = 'pending'
+                        """,
+                        ("Subject edit was discarded; proposal is no longer pending.", ts, edit_id),
+                    )
+    except sqlite3.Error as exc:
+        raise ApiProblem(
+            500,
+            "EDIT_DISCARD_FAILED",
+            "The Subject edit could not be discarded. Nothing in the live Subject was changed; retry.",
+        ) from exc
     state = load_draft_state(db_path, edit_id)
     assert state is not None
     return state

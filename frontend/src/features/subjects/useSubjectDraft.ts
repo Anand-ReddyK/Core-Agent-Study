@@ -19,6 +19,7 @@ import {
   streamSubjectDraftMessage,
   streamSubjectEditMessage,
 } from '../../api/sse'
+import { buildHash, type AppRoute } from '../../lib/router'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 import { mergeBuilderDebugEvents } from './builderActionChain'
 
@@ -310,6 +311,14 @@ export interface UseSubjectDraftOptions {
   draftId?: string
   editId?: string
   onApplied?: (result: SubjectEditApplyResponse) => void
+  restoreCreatesFresh?: boolean
+}
+
+export interface CancelRestartResult {
+  ok: boolean
+  discarded?: boolean
+  error?: string
+  code?: string | null
 }
 
 export interface UseSubjectDraftResult {
@@ -363,7 +372,16 @@ export interface UseSubjectDraftResult {
     expectedRevision?: number,
   ) => Promise<SubjectEditApplyActionResult>
   discardEdit: () => Promise<boolean>
+  cancelAndRestart: () => Promise<CancelRestartResult>
   resetDraft: () => void
+}
+
+function replaceHash(route: AppRoute): void {
+  if (typeof window === 'undefined') return
+  const next = buildHash(route)
+  if (window.location.hash !== next) {
+    window.history.replaceState(null, '', next)
+  }
 }
 
 export function useSubjectDraft({
@@ -374,6 +392,7 @@ export function useSubjectDraft({
   draftId: routeDraftId,
   editId,
   onApplied,
+  restoreCreatesFresh = false,
 }: UseSubjectDraftOptions): UseSubjectDraftResult {
   const isEdit = mode === 'edit'
   const storageKey = isEdit && subjectId ? `${SUBJECT_EDIT_STORAGE_KEY}:${subjectId}` : SUBJECT_DRAFT_STORAGE_KEY
@@ -412,6 +431,8 @@ export function useSubjectDraft({
   const proposalEditsRef = useRef<Record<string, unknown>>({})
   const proposalEditTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
+  const generationRef = useRef(0)
+  const pendingFreshRestartRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -428,21 +449,23 @@ export function useSubjectDraft({
     if (mountedRef.current) setBusyState(next)
   }, [])
 
-  const captureError = useCallback((err: unknown) => {
-    if (!mountedRef.current) return
+  const captureError = useCallback((err: unknown): string => {
+    const message = err instanceof ApiError ? err.detail : getErrorMessage(err)
+    if (!mountedRef.current) return message
     if (err instanceof ApiError) {
       setError(err.detail)
       setErrorCode(err.code ?? null)
       setErrorField(err.field ?? null)
       setValidationErrors(err.fieldErrors ?? [])
       setErrorAt(new Date().toISOString())
-      return
+      return message
     }
     setError(getErrorMessage(err))
     setErrorCode(null)
     setErrorField(null)
     setValidationErrors([])
     setErrorAt(new Date().toISOString())
+    return message
   }, [])
 
   const clearError = useCallback(() => {
@@ -474,6 +497,7 @@ export function useSubjectDraft({
   )
 
   const resetDraft = useCallback(() => {
+    generationRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -519,6 +543,29 @@ export function useSubjectDraft({
     setLoading(true)
     const stored = readStorage(storageKey)
     try {
+      if (pendingFreshRestartRef.current) {
+        if (isEdit && !subjectId) {
+          if (mountedRef.current) setLoading(false)
+          return
+        }
+        try {
+          const created = isEdit
+            ? await api.subjectEdits.create(subjectId!)
+            : await api.subjectDrafts.create({})
+          pendingFreshRestartRef.current = false
+          if (mountedRef.current) syncFromServer(created)
+          replaceHash(
+            isEdit
+              ? { view: 'edit', subjectId: subjectId!, editId: created.draft_id }
+              : { view: 'builder', draftId: created.draft_id },
+          )
+          return
+        } catch (err) {
+          restoreAttemptedRef.current = false
+          captureError(err)
+          return
+        }
+      }
       if (isEdit) {
         if (!subjectId) {
           if (mountedRef.current) setLoading(false)
@@ -581,11 +628,14 @@ export function useSubjectDraft({
       if (targetDraftId) {
         try {
           const state = await api.subjectDrafts.get(targetDraftId)
-          if (mountedRef.current) syncFromServer(state)
-          return
+          if (state.status === 'draft') {
+            if (mountedRef.current) syncFromServer(state)
+            return
+          }
+          if (stored === targetDraftId) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
         } catch (err) {
           if (!(err instanceof ApiError) || err.status !== 404) throw err
-          if (targetDraftId === stored) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
+          if (stored === targetDraftId) writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
           if (routeDraftId) {
             restoreAttemptedRef.current = false
             if (mountedRef.current) {
@@ -599,9 +649,15 @@ export function useSubjectDraft({
         const list = await api.subjectDrafts.list('draft')
         if (Array.isArray(list) && list.length > 0) {
           if (mountedRef.current) syncFromServer(list[0])
+          return
         }
       } catch (err) {
         if (!(err instanceof ApiError) || err.status !== 404) throw err
+      }
+      if (restoreCreatesFresh) {
+        const created = await api.subjectDrafts.create({})
+        if (mountedRef.current) syncFromServer(created)
+        replaceHash({ view: 'builder', draftId: created.draft_id })
       }
     } catch (err) {
       restoreAttemptedRef.current = false
@@ -609,8 +665,17 @@ export function useSubjectDraft({
     } finally {
       if (mountedRef.current) setLoading(false)
     }
-  }, [clearError, editId, isEdit, routeDraftId, storageKey, subjectId, syncFromServer])
-
+  }, [
+    captureError,
+    clearError,
+    editId,
+    isEdit,
+    restoreCreatesFresh,
+    routeDraftId,
+    storageKey,
+    subjectId,
+    syncFromServer,
+  ])
   useEffect(() => {
     if (!enabled) {
       restoreAttemptedRef.current = false
@@ -675,6 +740,7 @@ export function useSubjectDraft({
       if (!dirtyRef.current || !draftRef.current || !localDocRef.current) {
         return draftRef.current
       }
+      const drainGeneration = generationRef.current
       const drain = (async () => {
         while (
           dirtyRef.current &&
@@ -682,6 +748,7 @@ export function useSubjectDraft({
           localDocRef.current &&
           !streamingRef.current
         ) {
+          if (generationRef.current !== drainGeneration) return null
           const baseDraft = draftRef.current
           const docToSave = cloneDoc(localDocRef.current)
           const baselineSnapshot = cloneDoc(baselineDocRef.current ?? baseDraft.draft)
@@ -691,6 +758,7 @@ export function useSubjectDraft({
                 revision: baseDraft.revision,
                 draft: docToSave,
               })
+              if (generationRef.current !== drainGeneration) return null
               reconcileSavedDocument(updated, docToSave)
             } catch (err) {
               if (err instanceof ApiError && err.status === 409) {
@@ -700,6 +768,7 @@ export function useSubjectDraft({
                   conflictCode === 'EDIT_REVISION_CONFLICT'
                 ) {
                   const latest = await activeApi.get(baseDraft.draft_id)
+                  if (generationRef.current !== drainGeneration) return null
                   const localForMerge = localDocRef.current ?? docToSave
                   const merged = mergeLocalChangesIntoLatest(
                     localForMerge,
@@ -710,6 +779,7 @@ export function useSubjectDraft({
                     revision: latest.revision,
                     draft: merged,
                   })
+                  if (generationRef.current !== drainGeneration) return null
                   reconcileSavedDocument(updated, localForMerge)
                   setStatusNote(
                     isEdit
@@ -719,6 +789,7 @@ export function useSubjectDraft({
                 } else if (conflictCode === 'PENDING_PROPOSAL_DECISION_REQUIRED') {
                   try {
                     const latest = await activeApi.get(baseDraft.draft_id)
+                    if (generationRef.current !== drainGeneration) return null
                     syncFromServer(latest, { preserveLocal: true, persist: false })
                   } catch {
                     // keep the original pending-decision error visible
@@ -732,6 +803,7 @@ export function useSubjectDraft({
               }
             }
           } catch (err) {
+            if (generationRef.current !== drainGeneration) return null
             captureError(err)
             throw err
           }
@@ -744,6 +816,7 @@ export function useSubjectDraft({
       })
       flushDrainRef.current = tracked
       const state = await tracked
+      if (generationRef.current !== drainGeneration) return null
       if (!dirtyRef.current || streamingRef.current) return state ?? draftRef.current
     }
   }, [activeApi, captureError, isEdit, reconcileSavedDocument, syncFromServer])
@@ -768,10 +841,12 @@ export function useSubjectDraft({
         await proposalDrainRef.current
         continue
       }
+      const drainGeneration = generationRef.current
       const drain = (async () => {
         const failedIds = new Set<string>()
         let firstError: unknown = null
         while (draftRef.current) {
+          if (generationRef.current !== drainGeneration) return
           const nextId = Object.keys(proposalEditsRef.current).find(
             (id) => !failedIds.has(id),
           )
@@ -783,6 +858,7 @@ export function useSubjectDraft({
               revision: active.revision,
               value: sentValue,
             })
+            if (generationRef.current !== drainGeneration) return
             if (
               nextId in proposalEditsRef.current &&
               canonical(proposalEditsRef.current[nextId]) === canonical(sentValue)
@@ -793,6 +869,7 @@ export function useSubjectDraft({
             }
             syncFromServer(updated, { preserveLocal: true })
           } catch (err) {
+            if (generationRef.current !== drainGeneration) return
             captureError(err)
             if (err instanceof ApiError) {
               const code = err.code ?? ''
@@ -803,6 +880,7 @@ export function useSubjectDraft({
               ) {
                 try {
                   const latest = await activeApi.get(active.draft_id)
+                  if (generationRef.current !== drainGeneration) return
                   syncFromServer(latest, { preserveLocal: true })
                 } catch {
                   // keep the proposal error visible
@@ -1084,6 +1162,7 @@ export function useSubjectDraft({
       const controller = new AbortController()
       abortRef.current = controller
       streamingRef.current = true
+      const runGeneration = generationRef.current
       const context = {
         finalState: { value: null as SubjectDraftState | null },
         streamError: { value: null as string | null },
@@ -1092,9 +1171,14 @@ export function useSubjectDraft({
       try {
         await streamSubjectDraft(
           { message: prompt, use_web_search: true },
-          { onEvent: (event) => handleEvent(event, context) },
+          {
+            onEvent: (event) => {
+              if (generationRef.current === runGeneration) handleEvent(event, context)
+            },
+          },
           controller.signal,
         )
+        if (generationRef.current !== runGeneration) return true
         if (context.streamError.value) {
           if (mountedRef.current) {
             setError(context.streamError.value)
@@ -1106,25 +1190,27 @@ export function useSubjectDraft({
         }
         return true
       } catch (err) {
-        if (controller.signal.aborted) return true
+        if (controller.signal.aborted || generationRef.current !== runGeneration) return true
         captureError(err)
         return true
       } finally {
-        streamingRef.current = false
-        if (abortRef.current === controller) abortRef.current = null
-        if (mountedRef.current) {
-          setBusy(false)
-          setStartedAt(null)
-          setStreamingText('')
-          setThinking('')
-          setToolCalls([])
-          setPendingUserMessage(null)
-        }
-        if (dirtyRef.current && draftRef.current) {
-          try {
-            await flushEdits()
-          } catch {
-            // error surfaced by flushEdits
+        if (generationRef.current === runGeneration) {
+          streamingRef.current = false
+          if (abortRef.current === controller) abortRef.current = null
+          if (mountedRef.current) {
+            setBusy(false)
+            setStartedAt(null)
+            setStreamingText('')
+            setThinking('')
+            setToolCalls([])
+            setPendingUserMessage(null)
+          }
+          if (dirtyRef.current && draftRef.current) {
+            try {
+              await flushEdits()
+            } catch {
+              // error surfaced by flushEdits
+            }
           }
         }
       }
@@ -1161,6 +1247,7 @@ export function useSubjectDraft({
       const controller = new AbortController()
       abortRef.current = controller
       streamingRef.current = true
+      const runGeneration = generationRef.current
       const context = {
         finalState: { value: null as SubjectDraftState | null },
         streamError: { value: null as string | null },
@@ -1171,17 +1258,26 @@ export function useSubjectDraft({
           await streamSubjectEditMessage(
             latest.draft_id,
             { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
-            { onEvent: (event) => handleEvent(event, context) },
+            {
+              onEvent: (event) => {
+                if (generationRef.current === runGeneration) handleEvent(event, context)
+              },
+            },
             controller.signal,
           )
         } else {
           await streamSubjectDraftMessage(
             latest.draft_id,
             { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
-            { onEvent: (event) => handleEvent(event, context) },
+            {
+              onEvent: (event) => {
+                if (generationRef.current === runGeneration) handleEvent(event, context)
+              },
+            },
             controller.signal,
           )
         }
+        if (generationRef.current !== runGeneration) return
         if (context.streamError.value) {
           if (mountedRef.current) {
             setError(context.streamError.value)
@@ -1196,28 +1292,30 @@ export function useSubjectDraft({
           draftRef.current = finalState
         }
       } catch (err) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || generationRef.current !== runGeneration) return
         captureError(err)
       } finally {
-        streamingRef.current = false
-        if (abortRef.current === controller) abortRef.current = null
-        if (mountedRef.current) {
-          setBusy(false)
-          setStartedAt(null)
-          setStreamingText('')
-          setThinking('')
-          setToolCalls([])
-          setPendingUserMessage(null)
-        }
-        if (dirtyRef.current && draftRef.current) {
-          const hasPending =
-            (draftRef.current.pending_proposals ?? []).length > 0 ||
-            (draftRef.current.proposals ?? []).some((proposal) => proposal.status === 'pending')
-          if (!hasPending) {
-            try {
-              await flushEdits()
-            } catch {
-              // error surfaced by flushEdits
+        if (generationRef.current === runGeneration) {
+          streamingRef.current = false
+          if (abortRef.current === controller) abortRef.current = null
+          if (mountedRef.current) {
+            setBusy(false)
+            setStartedAt(null)
+            setStreamingText('')
+            setThinking('')
+            setToolCalls([])
+            setPendingUserMessage(null)
+          }
+          if (dirtyRef.current && draftRef.current) {
+            const hasPending =
+              (draftRef.current.pending_proposals ?? []).length > 0 ||
+              (draftRef.current.proposals ?? []).some((proposal) => proposal.status === 'pending')
+            if (!hasPending) {
+              try {
+                await flushEdits()
+              } catch {
+                // error surfaced by flushEdits
+              }
             }
           }
         }
@@ -1556,6 +1654,101 @@ export function useSubjectDraft({
     }
   }, [activeApi, captureError, clearError, isEdit, setBusy, storageKey, syncFromServer])
 
+  const cancelAndRestart = useCallback(async (): Promise<CancelRestartResult> => {
+    const active = draftRef.current
+    if (!active || (isEdit ? active.status !== 'editing' : active.status !== 'draft')) {
+      return { ok: false, discarded: false, error: 'There is no active attempt to cancel.' }
+    }
+    if (isEdit && !subjectId) {
+      return { ok: false, discarded: false, error: 'The Subject is unavailable.' }
+    }
+    clearError()
+    setStatusNote(null)
+    const previousBusy = busyRef.current
+    setBusy(true)
+    const oldId = active.draft_id
+    try {
+      if (isEdit) {
+        await api.subjectEdits.discard(oldId)
+      } else {
+        await api.subjectDrafts.discard(oldId)
+      }
+    } catch (err) {
+      const message = captureError(err)
+      setBusy(previousBusy)
+      return {
+        ok: false,
+        discarded: false,
+        error: message,
+        code: err instanceof ApiError ? err.code ?? null : null,
+      }
+    }
+
+    // The old attempt is terminally discarded. Stop old async work and clear
+    // all local state before requesting the fresh blank session.
+    abortRef.current?.abort()
+    abortRef.current = null
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (proposalEditTimerRef.current) {
+      clearTimeout(proposalEditTimerRef.current)
+      proposalEditTimerRef.current = null
+    }
+    proposalEditsRef.current = {}
+    resetDraft()
+    setBusy(true)
+    if (mountedRef.current) setLoading(true)
+    if (isEdit && subjectId) {
+      replaceHash({ view: 'edit', subjectId })
+    }
+    const freshGeneration = generationRef.current
+    try {
+      const fresh = isEdit
+        ? await api.subjectEdits.create(subjectId!)
+        : await api.subjectDrafts.create({})
+      if (generationRef.current !== freshGeneration) {
+        return { ok: false, discarded: true, error: 'Cancellation was superseded.' }
+      }
+      pendingFreshRestartRef.current = false
+      restoreAttemptedRef.current = true
+      if (mountedRef.current) syncFromServer(fresh)
+      else syncFromServer(fresh, { persist: true })
+      replaceHash(
+        isEdit
+          ? { view: 'edit', subjectId: subjectId!, editId: fresh.draft_id }
+          : { view: 'builder', draftId: fresh.draft_id },
+      )
+      setBusy(false)
+      if (mountedRef.current) setLoading(false)
+      return { ok: true, discarded: true }
+    } catch (err) {
+      if (generationRef.current !== freshGeneration) {
+        return { ok: false, discarded: true }
+      }
+      const message = captureError(err)
+      pendingFreshRestartRef.current = true
+      restoreAttemptedRef.current = false
+      setBusy(false)
+      if (mountedRef.current) setLoading(false)
+      return {
+        ok: false,
+        discarded: true,
+        error: message,
+        code: err instanceof ApiError ? err.code ?? null : null,
+      }
+    }
+  }, [
+    captureError,
+    clearError,
+    isEdit,
+    resetDraft,
+    setBusy,
+    subjectId,
+    syncFromServer,
+  ])
+
   const flushAll = useCallback(async (): Promise<SubjectDraftState | null> => {
     await flushEdits()
     await flushProposalEdits()
@@ -1604,6 +1797,7 @@ export function useSubjectDraft({
     applyChanges,
     applyChangesResult,
     discardEdit,
+    cancelAndRestart,
     resetDraft,
   }
 }

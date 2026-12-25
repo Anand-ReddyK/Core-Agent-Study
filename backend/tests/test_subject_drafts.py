@@ -4356,3 +4356,142 @@ def test_draft_patch_rejects_source_id_linked_to_live_subject_without_mutation(
             for err in patched.json()["validation_errors"]
         )
         assert client.get(f"/api/subject-drafts/{draft_id}").json() == page
+
+
+def test_discard_active_subject_draft_is_atomic_idempotent_and_never_creates_or_resurrects(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=[_goal_proposal_response()])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_grounded_draft(client, model)
+        assert final["proposal"]["status"] == "pending"
+        other = client.post("/api/subject-drafts", json={"title": "Other active draft"}).json()
+        other_id = other["draft_id"]
+
+        # Discard rejects edits and stops draft mutations without global cleanup.
+        discarded = client.post(f"/api/subject-drafts/{draft_id}/discard")
+        assert discarded.status_code == 200, discarded.text
+        body = discarded.json()
+        assert body["status"] == "cancelled"
+        assert body["pending_proposals"] == []
+        assert all(p["status"] == "superseded" for p in body["proposals"])
+        assert body["messages"] == final["messages"]
+        assert client.get(f"/api/subject-drafts/{draft_id}").json()["status"] == "cancelled"
+        assert client.get(f"/api/subjects/python-prep").status_code == 404
+
+        # Retry is idempotent, and the discarded draft is excluded from active restoration.
+        retried = client.post(f"/api/subject-drafts/{draft_id}/discard")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["status"] == "cancelled"
+        active = client.get("/api/subject-drafts", params={"status": "draft"}).json()
+        assert [item["draft_id"] for item in active] == [other_id]
+        cancelled = client.get("/api/subject-drafts", params={"status": "cancelled"}).json()
+        assert [item["draft_id"] for item in cancelled] == [draft_id]
+
+        # Cancelled drafts cannot be mutated, streamed, proposed into, or created.
+        page = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": page["revision"], "section": "subject", "value": {"title": "Ghost"}},
+        ).status_code == 409
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Resurrect this draft."},
+        ).status_code == 409
+        assert client.post(
+            "/api/subject-drafts/stream",
+            json={"draft_id": draft_id, "message": "Resurrect this draft."},
+        ).status_code == 409
+        assert client.post(f"/api/subject-drafts/{draft_id}/research").status_code == 409
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/accept"
+        ).status_code == 409
+        refused_create = client.post(f"/api/subject-drafts/{draft_id}/create")
+        assert refused_create.status_code == 409
+        assert refused_create.json()["error"]["code"] == "DRAFT_CANCELLED"
+        assert client.get(f"/api/subject-drafts/{draft_id}").json()["status"] == "cancelled"
+
+        # The unrelated active draft still works and can be discarded via the alias route.
+        kept = client.patch(
+            f"/api/subject-drafts/{other_id}",
+            json={"revision": other["revision"], "section": "subject", "value": {"title": "Still active"}},
+        )
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["draft"]["subject"]["title"] == "Still active"
+        alias = client.post(f"/api/subject-drafts/{other_id}/cancel")
+        assert alias.status_code == 200, alias.text
+        assert alias.json()["status"] == "cancelled"
+
+
+def test_discard_draft_failure_rolls_back_and_preserves_retryable_active_work(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=[_goal_proposal_response()])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, final, _ = _start_grounded_draft(client, model)
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_draft_discard
+                    BEFORE UPDATE OF status ON subject_drafts
+                    WHEN NEW.status = 'cancelled'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'discard exploded');
+                    END
+                    """
+                )
+        failed = client.post(f"/api/subject-drafts/{draft_id}/discard")
+        assert failed.status_code == 500, failed.text
+        assert failed.json()["error"]["code"] == "DRAFT_DISCARD_FAILED"
+        retained = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert retained["status"] == "draft"
+        assert retained["pending_proposals"][0]["id"] == final["proposal"]["id"]
+        assert retained["pending_proposals"][0]["status"] == "pending"
+        assert retained["messages"] == final["messages"]
+        assert client.get("/api/subjects/python-prep").status_code == 404
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute("DROP TRIGGER fail_draft_discard")
+        retried = client.post(f"/api/subject-drafts/{draft_id}/discard")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["status"] == "cancelled"
+        assert retried.json()["pending_proposals"] == []
+
+
+def test_cancelled_legacy_draft_cannot_be_created_but_remains_readable(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        draft = client.post(
+            "/api/subject-drafts",
+            json={
+                "title": "Legacy cancelled",
+                "goal": {"purpose": "Old", "urgency": "medium", "target_depth": "practical"},
+            },
+        ).json()
+        draft_id = draft["draft_id"]
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    "UPDATE subject_drafts SET status = 'cancelled' WHERE id = ?",
+                    (draft_id,),
+                )
+        state = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert state["status"] == "cancelled"
+        assert state["draft"]["subject"]["title"] == "Legacy cancelled"
+        retry = client.post(f"/api/subject-drafts/{draft_id}/discard")
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["status"] == "cancelled"
+        assert client.post(f"/api/subject-drafts/{draft_id}/create").json()["error"]["code"] == "DRAFT_CANCELLED"
+        assert client.get("/api/subject-drafts", params={"status": "draft"}).json() == []
