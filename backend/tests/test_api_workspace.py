@@ -316,6 +316,106 @@ def test_glossary_sources_and_multi_subject_unlink(temp_db_paths: dict[str, Path
         assert client.delete(f"/api/subjects/sub-a/glossary/terms/{tid}").status_code == 204
 
 
+def test_glossary_format_fields_surface_cluster_ambiguity_and_links(temp_db_paths: dict[str, Path]) -> None:
+    with TestClient(create_app()) as client:
+        _setup(client)
+        source = client.post(
+            "/api/subjects/sub-a/sources",
+            json={
+                "id": "CLRS",
+                "authority_type": "authoritative_textbook",
+                "evidence_quality": "primary",
+                "title": "Introduction to Algorithms",
+            },
+        )
+        assert source.status_code == 201, source.text
+
+        created = client.post(
+            "/api/subjects/sub-a/glossary/terms",
+            json={
+                "term": "Write Skew",
+                "definition": "Two concurrent transactions read overlapping snapshots.",
+                "tier": "must-know",
+                "cluster": "Concurrency control",
+                "ambiguity_note": "Distinguish from lost update.",
+                "aliases": ["disjoint write anomaly"],
+                "avoid": [
+                    {
+                        "term": "dirty write",
+                        "why": "Dirty write overwrites uncommitted data.",
+                    }
+                ],
+                "source_ids": ["CLRS"],
+                "used_in": ["sub-a.t1.s1"],
+                "introduced_subtopic_id": "sub-a.t1.s1",
+            },
+        )
+        assert created.status_code == 201, created.text
+        data = created.json()
+        assert data["cluster"] == "Concurrency control"
+        assert data["ambiguity_note"] == "Distinguish from lost update."
+        assert data["aliases"] == ["disjoint write anomaly"]
+        assert data["avoid"] == [
+            {
+                "term": "dirty write",
+                "why": "Dirty write overwrites uncommitted data.",
+            }
+        ]
+        assert data["source_ids"] == ["CLRS"]
+        assert data["used_in"] == ["sub-a.t1.s1"]
+        assert data["introduced_subtopic_id"] == "sub-a.t1.s1"
+        # Manual REST edits remain learner-owned: no agent session provenance is fabricated.
+        assert data["introduced_session_id"] is None
+        assert data["introduced_timestamp"] is None
+        assert data["archived"] is False
+        term_id = data["id"]
+
+        fetched = client.get("/api/subjects/sub-a/glossary").json()["terms"]
+        term = next(t for t in fetched if t["id"] == term_id)
+        assert term["cluster"] == "Concurrency control"
+        assert term["ambiguity_note"] == "Distinguish from lost update."
+        assert term["avoid"] == [
+            {
+                "term": "dirty write",
+                "why": "Dirty write overwrites uncommitted data.",
+            }
+        ]
+
+        patched = client.patch(
+            f"/api/subjects/sub-a/glossary/terms/{term_id}",
+            json={
+                "cluster": "Isolation anomalies",
+                "ambiguity_note": "Say write skew explicitly in lessons.",
+            },
+        )
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["cluster"] == "Isolation anomalies"
+        assert patched.json()["ambiguity_note"] == "Say write skew explicitly in lessons."
+        assert patched.json()["source_ids"] == ["CLRS"]
+        assert patched.json()["used_in"] == ["sub-a.t1.s1"]
+
+        # Optional cluster/ambiguity fields can be cleared explicitly.
+        cleared = client.patch(
+            f"/api/subjects/sub-a/glossary/terms/{term_id}",
+            json={"cluster": None, "ambiguity_note": None},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["cluster"] is None
+        assert cleared.json()["ambiguity_note"] is None
+
+        # Omitted optional fields default to null without dropping other format fields.
+        minimal = client.post(
+            "/api/subjects/sub-a/glossary/terms",
+            json={"term": "Snapshot", "definition": "A consistent view of rows."},
+        )
+        assert minimal.status_code == 201, minimal.text
+        assert minimal.json()["cluster"] is None
+        assert minimal.json()["ambiguity_note"] is None
+        assert minimal.json()["introduced_session_id"] is None
+        assert minimal.json()["introduced_timestamp"] is None
+        assert client.delete(f"/api/subjects/sub-a/glossary/terms/{term_id}").status_code == 204
+
+
 def test_session_lifecycle_transitions(temp_db_paths: dict[str, Path]) -> None:
     with TestClient(create_app()) as client:
         _setup(client)

@@ -248,6 +248,13 @@ def _normalize_avoid_items(avoid: list[Any] | None) -> list[dict[str, str]]:
     return normalized
 
 
+def _clean_optional_glossary_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _resolve_subject_id(con: sqlite3.Connection, state: dict[str, Any]) -> str:
     subject_id = str(state.get("subject_id") or "").strip()
     if subject_id:
@@ -770,16 +777,23 @@ def build_study_tools(
         term: str,
         definition: str,
         tier: str = "must-know",
+        cluster: str | None = None,
+        ambiguity_note: str | None = None,
         aliases: list[str] | None = None,
         avoid: list[dict[str, str]] | list[str] | None = None,
         subtopic_id: str | None = None,
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
     ) -> str:
-        """Create or update a subject-scoped glossary term, returning undo metadata."""
+        """Create or update a subject-scoped glossary term after the learner demonstrates understanding, returning undo metadata.
+
+        Explain with plain, consistent wording first. Only promote or update a term here after the learner demonstrates understanding (resolved check or synthesis or evidenced assessment); never promote a term on first mention. Records the active Session/subtopic introduction provenance on the term.
+        """
         clean_term = (term or "").strip()
         if not clean_term:
             return json.dumps({"error": "Glossary term is required."})
         clean_tier = tier if tier in {"must-know", "recognise", "incidental"} else "must-know"
+        clean_cluster = _clean_optional_glossary_text(cluster)
+        clean_ambiguity = _clean_optional_glossary_text(ambiguity_note)
         term_key = canonical_term_key(clean_term)
         now_iso = utc_now_iso()
         clean_subtopic = (subtopic_id or "").strip() or None
@@ -799,15 +813,22 @@ def build_study_tools(
                     """,
                     (subject_id, now_iso),
                 )
-                existing = con.execute(
-                    "SELECT * FROM glossary_terms WHERE subject_id = ? AND term_key = ?",
-                    (subject_id, term_key),
-                ).fetchone()
-
                 if clean_subtopic is None:
                     targets = state.get("target_subtopic_ids") or []
                     if isinstance(targets, list) and len(targets) == 1:
                         clean_subtopic = str(targets[0]).strip() or None
+                if clean_subtopic is not None:
+                    exists_sub = con.execute(
+                        "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                        (clean_subtopic, subject_id),
+                    ).fetchone()
+                    if exists_sub is None:
+                        clean_subtopic = None
+                session_id = _resolve_optional_session_id(con, subject_id, state)
+                existing = con.execute(
+                    "SELECT * FROM glossary_terms WHERE subject_id = ? AND term_key = ?",
+                    (subject_id, term_key),
+                ).fetchone()
 
                 if existing is not None:
                     term_id = int(existing["id"])
@@ -825,21 +846,63 @@ def build_study_tools(
                             (term_id,),
                         ).fetchall()
                     ]
+                    prev_cluster = existing["cluster"]
+                    prev_ambiguity = existing["ambiguity_note"]
+                    prev_intro_subtopic = existing["introduced_subtopic_id"]
+                    prev_intro_session = existing["introduced_session_id"]
+                    prev_intro_timestamp = existing["introduced_timestamp"]
                     previous_state: dict[str, Any] | None = {
                         "term": str(existing["term"]),
                         "definition": str(existing["definition"]),
                         "tier": str(existing["tier"]),
+                        "cluster": prev_cluster,
+                        "ambiguity_note": prev_ambiguity,
                         "aliases": prev_aliases,
                         "avoid": prev_avoid,
+                        "introduced_subtopic_id": prev_intro_subtopic,
+                        "introduced_session_id": prev_intro_session,
+                        "introduced_timestamp": prev_intro_timestamp,
                     }
                     action = "updated"
+                    next_cluster = clean_cluster if cluster is not None else prev_cluster
+                    next_ambiguity = clean_ambiguity if ambiguity_note is not None else prev_ambiguity
+                    intro_sub = (
+                        str(prev_intro_subtopic)
+                        if prev_intro_subtopic is not None
+                        else clean_subtopic
+                    )
+                    intro_session = (
+                        str(prev_intro_session)
+                        if prev_intro_session is not None
+                        else session_id
+                    )
+                    intro_timestamp = (
+                        str(prev_intro_timestamp)
+                        if prev_intro_timestamp is not None
+                        else (now_iso if intro_session else None)
+                    )
                     con.execute(
                         """
                         UPDATE glossary_terms
-                        SET term = ?, definition = ?, tier = ?, updated_at = ?
+                        SET term = ?, definition = ?, tier = ?,
+                            cluster = ?, ambiguity_note = ?,
+                            introduced_subtopic_id = ?, introduced_session_id = ?,
+                            introduced_timestamp = ?, updated_at = ?
                         WHERE id = ? AND subject_id = ?
                         """,
-                        (clean_term, definition, clean_tier, now_iso, term_id, subject_id),
+                        (
+                            clean_term,
+                            definition,
+                            clean_tier,
+                            next_cluster,
+                            next_ambiguity,
+                            intro_sub,
+                            intro_session,
+                            intro_timestamp,
+                            now_iso,
+                            term_id,
+                            subject_id,
+                        ),
                     )
                     next_aliases = list(aliases) if aliases is not None else prev_aliases
                     next_avoid = normalized_avoid if normalized_avoid is not None else prev_avoid
@@ -851,20 +914,14 @@ def build_study_tools(
                             "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, ?, ?, ?)",
                             [(term_id, idx, a["term"], a["why"]) for idx, a in enumerate(next_avoid)],
                         )
-                    if clean_subtopic is None and existing["introduced_subtopic_id"] is not None:
-                        clean_subtopic = str(existing["introduced_subtopic_id"])
                 else:
                     previous_state = None
                     action = "created"
-                    session_id = _resolve_optional_session_id(con, subject_id, state)
                     intro_sub = clean_subtopic
-                    if intro_sub is not None:
-                        exists_sub = con.execute(
-                            "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
-                            (intro_sub, subject_id),
-                        ).fetchone()
-                        if exists_sub is None:
-                            intro_sub = None
+                    intro_session = session_id
+                    intro_timestamp = now_iso if intro_session else None
+                    next_cluster = clean_cluster
+                    next_ambiguity = clean_ambiguity
                     next_pos = int(
                         con.execute(
                             "SELECT COALESCE(MAX(position), -1) + 1 FROM glossary_terms WHERE subject_id = ?",
@@ -875,9 +932,10 @@ def build_study_tools(
                         """
                         INSERT INTO glossary_terms (
                             subject_id, position, term_key, term, definition, tier,
+                            cluster, ambiguity_note,
                             introduced_subtopic_id, introduced_session_id, introduced_timestamp,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             subject_id,
@@ -886,9 +944,11 @@ def build_study_tools(
                             clean_term,
                             definition,
                             clean_tier,
+                            next_cluster,
+                            next_ambiguity,
                             intro_sub,
-                            session_id,
-                            now_iso if session_id else None,
+                            intro_session,
+                            intro_timestamp,
                             now_iso,
                             now_iso,
                         ),
@@ -903,7 +963,7 @@ def build_study_tools(
                             "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, ?, ?, ?)",
                             [(term_id, idx, a["term"], a["why"]) for idx, a in enumerate(next_avoid)],
                         )
-                    clean_subtopic = intro_sub
+                clean_subtopic = intro_sub
                 con.commit()
             except Exception:
                 con.rollback()
@@ -922,8 +982,13 @@ def build_study_tools(
                     "term": clean_term,
                     "definition": definition,
                     "tier": clean_tier,
+                    "cluster": next_cluster,
+                    "ambiguity_note": next_ambiguity,
                     "aliases": next_aliases,
                     "avoid": next_avoid,
+                    "introduced_subtopic_id": intro_sub,
+                    "introduced_session_id": intro_session,
+                    "introduced_timestamp": intro_timestamp,
                 },
             },
             ensure_ascii=False,

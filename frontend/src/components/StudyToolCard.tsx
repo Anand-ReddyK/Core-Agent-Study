@@ -193,6 +193,8 @@ export function StudyToolCard({
   const [draftTerm, setDraftTerm] = useState('')
   const [draftDefinition, setDraftDefinition] = useState('')
   const [draftTier, setDraftTier] = useState<GlossaryTier>('must-know')
+  const [draftCluster, setDraftCluster] = useState('')
+  const [draftAmbiguity, setDraftAmbiguity] = useState('')
   const [draftAliases, setDraftAliases] = useState('')
   const [draftAvoid, setDraftAvoid] = useState('')
 
@@ -214,6 +216,8 @@ export function StudyToolCard({
       setDraftTerm(asString(currentState.term))
       setDraftDefinition(asString(currentState.definition))
       setDraftTier(asGlossaryTier(currentState.tier))
+      setDraftCluster(asString(currentState.cluster))
+      setDraftAmbiguity(asString(currentState.ambiguity_note))
       setDraftAliases(asStringArray(currentState.aliases).join(', '))
       setDraftAvoid(asAvoidTerms(currentState.avoid).map((a) => a.term).join(', '))
     }
@@ -275,6 +279,12 @@ export function StudyToolCard({
           tier: draftTier,
           aliases,
           avoid,
+          ...(draftCluster.trim() || 'cluster' in currentState
+            ? { cluster: draftCluster.trim() || null }
+            : {}),
+          ...(draftAmbiguity.trim() || 'ambiguity_note' in currentState
+            ? { ambiguity_note: draftAmbiguity.trim() || null }
+            : {}),
         }
         const updated = await api.glossary.updateTerm(
           subjectId,
@@ -341,6 +351,10 @@ export function StudyToolCard({
             tier: asGlossaryTier(prev.tier),
             aliases: asStringArray(prev.aliases),
             avoid: asAvoidTerms(prev.avoid),
+            ...('cluster' in prev ? { cluster: asString(prev.cluster) || null } : {}),
+            ...('ambiguity_note' in prev
+              ? { ambiguity_note: asString(prev.ambiguity_note) || null }
+              : {}),
           })
           setCurrentState({ ...currentState, ...updated })
         }
@@ -566,6 +580,26 @@ export function StudyToolCard({
                   className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
                 />
               </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-[10px] font-semibold text-ink-subtle">Cluster</span>
+                  <input
+                    aria-label="Cluster"
+                    value={draftCluster}
+                    onChange={(e) => setDraftCluster(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] font-semibold text-ink-subtle">Ambiguity note</span>
+                  <input
+                    aria-label="Ambiguity note"
+                    value={draftAmbiguity}
+                    onChange={(e) => setDraftAmbiguity(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-line-strong px-2 py-1 text-xs text-ink-soft"
+                  />
+                </label>
+              </div>
               <label className="block">
                 <span className="text-[10px] font-semibold text-ink-subtle">
                   Aliases (comma-separated)
@@ -674,12 +708,39 @@ export function StudyToolCard({
                 </span>
               </div>
               <p>{asString(currentState.definition)}</p>
+              {asString(currentState.cluster) && (
+                <p className="text-[11px] text-ink-subtle">
+                  Cluster: {asString(currentState.cluster)}
+                </p>
+              )}
+              {asString(currentState.ambiguity_note) && (
+                <p className="text-[11px] text-ink-subtle">
+                  Ambiguity: {asString(currentState.ambiguity_note)}
+                </p>
+              )}
               {aliases.length > 0 && (
                 <p className="text-[11px] text-ink-subtle">Aliases: {aliases.join(', ')}</p>
               )}
               {avoidTerms.length > 0 && (
                 <p className="text-[11px] text-ink-subtle">
-                  Avoid: {avoidTerms.map((item) => item.term).join(', ')}
+                  Avoid:{' '}
+                  {avoidTerms
+                    .map((item) => (item.why ? `${item.term} (${item.why})` : item.term))
+                    .join(', ')}
+                </p>
+              )}
+              {(asString(currentState.introduced_session_id) ||
+                asString(currentState.introduced_subtopic_id) ||
+                asString(currentState.introduced_timestamp)) && (
+                <p className="text-[11px] text-ink-subtle">
+                  Introduced:{' '}
+                  {[
+                    asString(currentState.introduced_session_id),
+                    asString(currentState.introduced_subtopic_id),
+                    asString(currentState.introduced_timestamp),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               )}
             </>

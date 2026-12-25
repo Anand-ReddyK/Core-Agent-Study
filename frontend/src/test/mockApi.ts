@@ -316,8 +316,12 @@ export function createSeedState(): MockState {
             term: 'Edge Relaxation',
             definition: 'Updating a shortest-path estimate when a shorter path is found.',
             tier: 'must-know',
+            cluster: null,
+            ambiguity_note: null,
             card_id: null,
             introduced_subtopic_id: 'algo-dijkstra',
+            introduced_session_id: null,
+            introduced_timestamp: null,
             archived: false,
             aliases: ['relax'],
             avoid: [{ term: 'softening', why: 'Not standard graph terminology.' }],
@@ -340,8 +344,12 @@ export function createSeedState(): MockState {
             term: 'Lookahead',
             definition: 'Tracking the next F2L pair while executing the current one.',
             tier: 'must-know',
+            cluster: null,
+            ambiguity_note: null,
             card_id: null,
             introduced_subtopic_id: 'cube-f2l',
+            introduced_session_id: null,
+            introduced_timestamp: null,
             archived: false,
             aliases: [],
             avoid: [],
@@ -1152,6 +1160,8 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         term: string
         definition: string
         tier?: string
+        cluster?: string | null
+        ambiguity_note?: string | null
         aliases?: string[]
         avoid?: Array<{ term: string; why: string }>
         source_ids?: string[]
@@ -1183,8 +1193,12 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         term: payload.term,
         definition: payload.definition,
         tier: payload.tier ?? 'must-know',
+        cluster: payload.cluster ?? null,
+        ambiguity_note: payload.ambiguity_note ?? null,
         card_id: payload.card_id ?? null,
         introduced_subtopic_id: payload.introduced_subtopic_id ?? null,
+        introduced_session_id: null,
+        introduced_timestamp: null,
         archived: false,
         aliases: payload.aliases ?? [],
         avoid: payload.avoid ?? [],

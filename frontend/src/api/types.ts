@@ -207,6 +207,8 @@ export interface SubjectImportRequest {
     term_key?: string | null
     definition: string
     tier?: GlossaryTier
+    cluster?: string | null
+    ambiguity_note?: string | null
     aliases?: string[]
     avoid?: AvoidTerm[]
     source_ids?: string[]
@@ -432,6 +434,8 @@ export interface GlossaryTermCreate {
   term_key?: string | null
   definition: string
   tier?: GlossaryTier
+  cluster?: string | null
+  ambiguity_note?: string | null
   aliases?: string[]
   avoid?: AvoidTerm[]
   source_ids?: string[]
@@ -445,6 +449,8 @@ export interface GlossaryTermUpdate {
   term_key?: string
   definition?: string
   tier?: GlossaryTier
+  cluster?: string | null
+  ambiguity_note?: string | null
   aliases?: string[]
   avoid?: AvoidTerm[]
   source_ids?: string[]
@@ -461,8 +467,12 @@ export interface GlossaryTermResponse {
   term: string
   definition: string
   tier: string
+  cluster: string | null
+  ambiguity_note: string | null
   card_id: string | null
   introduced_subtopic_id: string | null
+  introduced_session_id: string | null
+  introduced_timestamp: string | null
   archived: boolean
   aliases: string[]
   avoid: AvoidTerm[]
