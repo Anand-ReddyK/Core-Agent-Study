@@ -297,13 +297,15 @@ export function buildActionChainTree(events: BuilderDebugEvent[]): ActionChainNo
     const node = nodes.get(event.id)!
     const parent = event.parent_id ? nodes.get(event.parent_id) : null
     if (parent && parent !== node && !parent.children.includes(node)) {
+      const visited = new Set<ActionChainNode>()
       let cursor: ActionChainNode | null = parent
       let cycle = false
       while (cursor) {
-        if (cursor === node) {
+        if (cursor === node || visited.has(cursor)) {
           cycle = true
           break
         }
+        visited.add(cursor)
         const nextParentId: string | null = cursor.event.parent_id
         cursor = nextParentId ? nodes.get(nextParentId) ?? null : null
       }

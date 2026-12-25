@@ -572,28 +572,7 @@ def build_session_usage_report(
             (session_id,),
         ).fetchall()
     calls = [_call_from_row(dict(row)) for row in rows]
-
-    groups_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
-    for call in calls:
-        key = (
-            str(call["provider_id"] or ""),
-            str(call["model_id"] or ""),
-            str(call["role"]),
-            str(call["kind"]),
-        )
-        groups_by_key.setdefault(key, []).append(call)
-    groups: list[dict[str, Any]] = []
-    for (provider_id, model_id, role, kind), records in groups_by_key.items():
-        aggregate = _aggregate_usage(records)
-        groups.append(
-            {
-                "provider_id": provider_id or None,
-                "model_id": model_id or None,
-                "role": role,
-                "kind": kind,
-                **aggregate,
-            }
-        )
+    groups = _group_usage_calls(calls)
 
     foreground = [call for call in calls if call["kind"] == "foreground"]
     background = [call for call in calls if call["kind"] == "background"]
@@ -651,6 +630,7 @@ def build_builder_usage_report(
     *,
     record_id: str | None = None,
     run_id: str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate Builder-attributed model usage by run/attempt and draft/edit record."""
     clauses = ["(builder_run_id IS NOT NULL OR role = 'builder')"]
@@ -661,6 +641,9 @@ def build_builder_usage_report(
     if run_id is not None:
         clauses.append("builder_run_id = ?")
         params.append(run_id)
+    if mode is not None:
+        clauses.append("builder_mode = ?")
+        params.append(mode)
     with closing(connect_db(db_path)) as con:
         if not _database_has_builder_usage_columns(con):
             rows: list[Any] = []
