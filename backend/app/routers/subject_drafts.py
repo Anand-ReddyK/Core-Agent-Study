@@ -22,6 +22,11 @@ from app.features.subject_authoring.builder import (
 )
 from app.features.live_study.diagnostics import get_diagnostics_settings
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
+from app.features.subject_authoring.debug_api import (
+    get_debug_run_detail,
+    list_debug_runs,
+)
+from app.features.subject_authoring.debug_stream import BuilderDebugFrameBuffer
 from app.features.subject_authoring.run_trace import BuilderRunTrace
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
@@ -215,6 +220,7 @@ async def _stream_draft_turn(
     subject_id = state.get("subject_id") if state else None
     effective_action = action or body.action or ("message" if body.message_text else None)
     debug_captured = bool(get_diagnostics_settings(db_path).get("debug_mode"))
+    debug_frames = BuilderDebugFrameBuffer(enabled=debug_captured)
     builder_trace = await BuilderRunTrace.start(
         db_path,
         record_id=draft_id,
@@ -228,6 +234,7 @@ async def _stream_draft_turn(
         debug_captured=debug_captured,
         use_web_search=body.use_web_search,
         local_paths=body.local_paths,
+        on_event=debug_frames.on_event if debug_captured else None,
     )
     # Draft/Edit turns are single-shot Builder runs: an ephemeral checkpointer
     # keeps them out of the study-session checkpoint threads entirely.
@@ -345,6 +352,18 @@ async def _stream_draft_turn(
                     interrupted = bool(payload.get("interrupted"))
                     if payload.get("aborted") and not failed:
                         aborted = True
+                if event_name == "done" and debug_captured:
+                    # Finish before ``done`` only when live debug is active so
+                    # the run_end event can stream as the final debug frame while
+                    # the default non-debug frame ordering stays unchanged.
+                    await asyncio.shield(
+                        builder_trace.finish_run(
+                            aborted=aborted,
+                            interrupted=interrupted,
+                        )
+                    )
+                for debug_frame in debug_frames.drain():
+                    yield debug_frame
                 yield frame
             completed = True
         except asyncio.CancelledError:
@@ -490,6 +509,30 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         if state is None:
             raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
         return state
+
+    @router.get("/{draft_id}/debug")
+    def get_subject_draft_debug(
+        draft_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return list_debug_runs(db_path, draft_id, mode="create")
+
+    @router.get("/{draft_id}/debug/runs/{run_id}")
+    def get_subject_draft_debug_run(
+        draft_id: str,
+        run_id: str,
+        db_path: Path = Depends(get_db_path),
+    ) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state.get("mode") != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        detail = get_debug_run_detail(db_path, draft_id, run_id, mode="create")
+        if detail is None:
+            raise ApiProblem(404, "RUN_NOT_FOUND", f"Builder run '{run_id}' not found.")
+        return detail
 
     @router.patch("/{draft_id}")
     def patch_subject_draft(
