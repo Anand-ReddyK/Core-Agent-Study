@@ -12,7 +12,7 @@ import type {
   SubjectDraftState,
   SubjectEditState,
 } from '../api/runtimeTypes'
-import { createChunkedSseResponse, sseEvent } from './mockRuntimeApi'
+import { createChunkedSseResponse, createControlledSseResponse, sseEvent } from './mockRuntimeApi'
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -435,6 +435,80 @@ function createBuilderServer(options: { draft?: SubjectDraftState | null; edit?:
   return server
 }
 
+function builderTraceMetadata(overrides: Record<string, unknown> = {}) {
+  return {
+    thinking: 'Reasoning about the next change.',
+    tool_calls: [
+      {
+        call_id: 'call-1',
+        name: 'search_web',
+        input: { query: 'Python backend' },
+        output: { result_count: 1 },
+        status: 'ok',
+      },
+    ],
+    stages: [
+      {
+        stage: 'research_sources',
+        label: 'Researching Grounded Sources',
+        status: 'done',
+        detail: 'Grounded with 1 read source(s).',
+        timestamp: '2026-01-01T00:00:01Z',
+      },
+      {
+        stage: 'draft_section',
+        label: 'Drafting Draft Section',
+        status: 'done',
+        detail: 'Proposed update to goal.',
+        timestamp: '2026-01-01T00:00:02Z',
+      },
+    ],
+    duration_ms: 2500,
+    usage: {
+      input_tokens: 120,
+      output_tokens: 24,
+      cached_input_tokens: 30,
+      total_tokens: 144,
+      cache_read_percent: 25,
+      input_complete: true,
+      output_complete: true,
+      cached_input_complete: true,
+      total_complete: true,
+      call_count: 1,
+      calls: [
+        {
+          provider_id: 'openai',
+          model_id: 'gpt-4o-mini',
+          role: 'builder',
+          kind: 'foreground',
+          input_tokens: 120,
+          output_tokens: 24,
+          cached_input_tokens: 30,
+          total_tokens: 144,
+          cache_read_percent: 25,
+        },
+      ],
+    },
+    ...overrides,
+  }
+}
+
+function assertBuilderArchiveAndUsage() {
+  expect(screen.getByTestId('agent-steps-history')).toHaveTextContent('Worked for 3s')
+  expect(screen.getByTestId('agent-steps-history')).toHaveTextContent('1 tool')
+  expect(screen.getByTestId('agent-steps-history')).toHaveTextContent('reasoning')
+  expect(screen.getByTestId('thinking-line')).toHaveTextContent('Reasoning about the next change.')
+  const toolRow = screen.getByTestId('tool-line-search_web')
+  expect(toolRow).toHaveTextContent('Input')
+  expect(toolRow).toHaveTextContent('"query": "Python backend"')
+  expect(toolRow).toHaveTextContent('Output')
+  expect(toolRow).toHaveTextContent('"result_count": 1')
+  const footer = screen.getByTestId('usage-footer')
+  expect(footer).toHaveTextContent(/Input:\s*120/)
+  expect(footer).toHaveTextContent(/Output:\s*24/)
+  expect(footer).toHaveTextContent(/Cached:\s*25%/)
+}
+
 describe('Subject Builder shared full-page shell', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -585,6 +659,298 @@ describe('Subject Builder shared full-page shell', () => {
     expect(within(assistant).getByTestId('subject-draft-proposal-card')).toBeInTheDocument()
     expect(screen.getByLabelText('Message Subject Builder')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
+  })
+
+  it('streams live Builder trace, renders archived reasoning/tool/usage footer, and restores it on New Subject reload', async () => {
+    const baseDraft = makeDraftState({
+      messages: [],
+      conversation: [],
+      proposals: [],
+      pending_proposals: [],
+      latest_proposal: null,
+      read_sources: [],
+      search_sources: [],
+    })
+    const server = createBuilderServer({ draft: baseDraft })
+    const baseFetch = server.fetch
+    const refs: { push?: (text: string) => void; close?: () => void } = {}
+    let streamRequests = 0
+    const streamedDraft: SubjectDraftState = {
+      ...baseDraft,
+      messages: [
+        message('draft-1', 'msg-u-stream', 'user', 'Plan my Python goal', 0),
+        {
+          ...message('draft-1', 'msg-a-stream', 'assistant', 'Goal drafted.', 1),
+          metadata: builderTraceMetadata(),
+        },
+      ],
+      conversation: [],
+    }
+    streamedDraft.conversation = streamedDraft.messages
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts/draft-1/messages' && method === 'POST') {
+        streamRequests += 1
+        server.draft = streamedDraft
+        const controlled = createControlledSseResponse(init?.signal ?? undefined)
+        refs.push = controlled.push
+        refs.close = controlled.close
+        return controlled.response
+      }
+      return baseFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    const user = userEvent.setup()
+    const { unmount } = render(<App />)
+
+    const composer = await screen.findByLabelText('Message Subject Builder')
+    await user.type(composer, 'Plan my Python goal')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(refs.push).toBeDefined())
+
+    refs.push!(
+      sseEvent('stage', {
+        stage: 'research_sources',
+        label: 'Researching Grounded Sources',
+        status: 'running',
+        detail: 'Searching for source material...',
+        timestamp: '2026-01-01T00:00:01Z',
+        thread_id: 'draft-1',
+      }),
+    )
+    refs.push!(sseEvent('thinking', { text: 'Reasoning about the next change.', thread_id: 'draft-1' }))
+    refs.push!(
+      sseEvent('tool:start', {
+        call_id: 'call-1',
+        name: 'search_web',
+        input: { query: 'Python backend' },
+        thread_id: 'draft-1',
+      }),
+    )
+    const liveCard = await screen.findByTestId('live-progress-card')
+    expect(liveCard).toHaveTextContent('Researching Grounded Sources')
+    expect(within(liveCard).getByTestId('thinking-line')).toHaveTextContent(
+      'Reasoning about the next change.',
+    )
+    expect(within(liveCard).getByTestId('tool-line-search_web')).toHaveTextContent('search_web')
+
+    refs.push!(
+      sseEvent('tool:end', {
+        call_id: 'call-1',
+        name: 'search_web',
+        output: { result_count: 1 },
+        status: 'ok',
+        thread_id: 'draft-1',
+      }),
+    )
+    refs.push!(
+      sseEvent('stage', {
+        stage: 'draft_section',
+        label: 'Drafting Draft Section',
+        status: 'done',
+        detail: 'Proposed update to goal.',
+        timestamp: '2026-01-01T00:00:02Z',
+        thread_id: 'draft-1',
+      }),
+    )
+    refs.push!(sseEvent('token', { text: 'Goal drafted.', thread_id: 'draft-1' }))
+    refs.push!(
+      sseEvent('final', {
+        ...streamedDraft,
+        assistant_message: 'Goal drafted.',
+        proposal: null,
+        usage: streamedDraft.messages[1].metadata?.usage,
+      }),
+    )
+    refs.push!(
+      sseEvent('done', {
+        thread_id: 'draft-1',
+        draft_id: 'draft-1',
+        interrupted: false,
+        aborted: false,
+        created_subject_id: null,
+      }),
+    )
+    refs.close?.()
+
+    await waitFor(() => expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument())
+    await screen.findByText('Goal drafted.')
+    assertBuilderArchiveAndUsage()
+    expect(screen.getByTestId('subject-draft-message-assistant')).toHaveTextContent(
+      'Subject Builder',
+    )
+
+    unmount()
+    render(<App />)
+    expect(await screen.findByText('Goal drafted.')).toBeInTheDocument()
+    assertBuilderArchiveAndUsage()
+    expect(streamRequests).toBe(1)
+  })
+
+  it('renders the same live and archived Builder trace and usage footer in Edit Subject after reload', async () => {
+    const baseEdit = makeEditState({
+      messages: [],
+      conversation: [],
+      proposals: [],
+      pending_proposals: [],
+      latest_proposal: null,
+      read_sources: [],
+      search_sources: [],
+    })
+    const server = createBuilderServer({ edit: baseEdit })
+    const baseFetch = server.fetch
+    const refs: { push?: (text: string) => void; close?: () => void } = {}
+    const streamedEdit: SubjectEditState = {
+      ...baseEdit,
+      messages: [
+        message('edit-1', 'edit-u-stream', 'user', 'Rename it', 0),
+        {
+          ...message('edit-1', 'edit-a-stream', 'assistant', 'Updated proposal.', 1),
+          metadata: builderTraceMetadata(),
+        },
+      ],
+      conversation: [],
+    }
+    streamedEdit.conversation = streamedEdit.messages
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-edits/edit-1/messages' && method === 'POST') {
+        server.edit = streamedEdit
+        const controlled = createControlledSseResponse(init?.signal ?? undefined)
+        refs.push = controlled.push
+        refs.close = controlled.close
+        return controlled.response
+      }
+      return baseFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/algo/edit/edit-1'
+    const user = userEvent.setup()
+    const { unmount } = render(<App />)
+
+    const composer = await screen.findByLabelText('Message Subject Builder')
+    await user.type(composer, 'Rename it')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(refs.push).toBeDefined())
+
+    refs.push!(sseEvent('thinking', { text: 'Reasoning about the next change.', thread_id: 'edit-1' }))
+    refs.push!(
+      sseEvent('tool:start', {
+        call_id: 'call-1',
+        name: 'search_web',
+        input: { query: 'Python backend' },
+        thread_id: 'edit-1',
+      }),
+    )
+    const liveCard = await screen.findByTestId('live-progress-card')
+    expect(within(liveCard).getByTestId('thinking-line')).toHaveTextContent(
+      'Reasoning about the next change.',
+    )
+    expect(within(liveCard).getByTestId('tool-line-search_web')).toHaveTextContent('running')
+
+    refs.push!(
+      sseEvent('tool:end', {
+        call_id: 'call-1',
+        name: 'search_web',
+        output: { result_count: 1 },
+        status: 'ok',
+        thread_id: 'edit-1',
+      }),
+    )
+    refs.push!(sseEvent('token', { text: 'Updated proposal.', thread_id: 'edit-1' }))
+    refs.push!(
+      sseEvent('final', {
+        ...streamedEdit,
+        assistant_message: 'Updated proposal.',
+        proposal: null,
+      }),
+    )
+    refs.push!(
+      sseEvent('done', {
+        thread_id: 'edit-1',
+        draft_id: 'edit-1',
+        interrupted: false,
+        aborted: false,
+        created_subject_id: null,
+      }),
+    )
+    refs.close?.()
+
+    await waitFor(() => expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument())
+    await screen.findByText('Updated proposal.')
+    assertBuilderArchiveAndUsage()
+
+    unmount()
+    render(<App />)
+    expect(await screen.findByText('Updated proposal.')).toBeInTheDocument()
+    assertBuilderArchiveAndUsage()
+  })
+
+  it('closes a failed Builder stream cleanly without leaving an active trace or usage footer', async () => {
+    const baseDraft = makeDraftState({
+      messages: [],
+      conversation: [],
+      proposals: [],
+      pending_proposals: [],
+      latest_proposal: null,
+      read_sources: [],
+      search_sources: [],
+    })
+    const server = createBuilderServer({ draft: baseDraft })
+    const baseFetch = server.fetch
+    server.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (parsed.pathname === '/api/subject-drafts/draft-1/messages' && method === 'POST') {
+        return createChunkedSseResponse([
+          sseEvent('stage', {
+            stage: 'builder',
+            label: 'Subject Builder',
+            status: 'running',
+            timestamp: '2026-01-01T00:00:01Z',
+            thread_id: 'draft-1',
+          }),
+          sseEvent('thinking', { text: 'Halfway thought', thread_id: 'draft-1' }),
+          sseEvent('error', {
+            code: 'STREAM_ERROR',
+            message: 'Builder failed.',
+            detail: 'Builder failed.',
+          }),
+          sseEvent('done', {
+            thread_id: 'draft-1',
+            draft_id: 'draft-1',
+            interrupted: false,
+            aborted: true,
+            created_subject_id: null,
+          }),
+        ])
+      }
+      return baseFetch(input, init)
+    }
+    vi.stubGlobal('fetch', server.fetch)
+    window.location.hash = '#/subjects/new/draft-1'
+    const user = userEvent.setup()
+    render(<App />)
+
+    const composer = await screen.findByLabelText('Message Subject Builder')
+    await user.type(composer, 'Trigger failure')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+
+    expect(await screen.findByText('Builder failed.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('live-progress-card')).not.toBeInTheDocument())
+    expect(screen.queryByTestId('agent-steps-history')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('usage-footer')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Message Subject Builder')).toBeEnabled()
+    expect(screen.queryByText('Trigger failure')).not.toBeInTheDocument()
   })
 })
 

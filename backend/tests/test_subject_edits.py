@@ -714,7 +714,11 @@ def test_malformed_proposal_exhausts_three_attempts_without_mutating_and_hides_t
         assert len(traced["repair_trace"]) == 3
         assert [entry["attempt"] for entry in traced["repair_trace"]] == [1, 2, 3]
         assert "sk-test-edit-secret" not in json.dumps(traced)
-        assert "Drafting Draft Section" not in json.dumps(traced)
+        # Stage trace is now regular chat metadata (Learn parity) persisted on the
+        # assistant turn even without Debug Mode; debug-only repair logs stay absent.
+        chat_stages = traced["messages"][-1]["metadata"]["stages"]
+        assert any(stage["stage"] == "draft_section" for stage in chat_stages)
+        assert "Drafting Draft Section" not in json.dumps(traced["research"])
 
 
 def test_legacy_malformed_pending_proposal_cannot_be_edited_or_accepted_and_patch_rejects_child_strings(

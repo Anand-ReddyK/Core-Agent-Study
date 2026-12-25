@@ -355,6 +355,8 @@ export function SubjectBuilderPage({
         currentStage={edit.currentStage}
         startedAt={edit.startedAt}
         streamingText={edit.streamingText}
+        thinking={edit.thinking}
+        toolCalls={edit.toolCalls}
         pendingUserMessage={edit.pendingUserMessage}
         onDismissError={edit.clearError}
         onDismissStatus={edit.clearStatusNote}

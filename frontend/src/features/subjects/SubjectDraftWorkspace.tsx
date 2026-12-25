@@ -25,6 +25,7 @@ import type {
   SubjectUnmetRequirement,
   SubjectValidationError,
   StageEvent,
+  ToolCallSummary,
 } from '../../api/runtimeTypes'
 import {
   DEFAULT_STUDY_CADENCE,
@@ -62,6 +63,8 @@ interface SubjectDraftWorkspaceProps {
   currentStage: StageEvent | null
   startedAt: string | null
   streamingText: string
+  thinking?: string
+  toolCalls?: ToolCallSummary[]
   pendingUserMessage: string | null
   onDismissError?: () => void
   onDismissStatus?: () => void
@@ -1829,6 +1832,8 @@ export function SubjectDraftWorkspace({
   currentStage,
   startedAt,
   streamingText,
+  thinking = '',
+  toolCalls = [],
   pendingUserMessage,
   onDismissError,
   onDismissStatus,
@@ -2921,6 +2926,8 @@ export function SubjectDraftWorkspace({
           stages={stages}
           currentStage={currentStage}
           startedAt={startedAt}
+          thinking={thinking}
+          toolCalls={toolCalls}
           message={message}
           onMessageChange={setMessage}
           onSubmit={() => void submitMessage()}

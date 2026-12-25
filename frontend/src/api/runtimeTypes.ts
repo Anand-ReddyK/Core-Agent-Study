@@ -492,6 +492,7 @@ export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
   draft: SubjectDraftDocument
   assistant_message?: string | null
   proposal?: SubjectDraftProposal | null
+  usage?: TurnUsageOut | null
   created_subject_id?: string | null
   cancelled?: boolean
   summary?: string | null
