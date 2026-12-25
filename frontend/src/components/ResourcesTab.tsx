@@ -44,8 +44,10 @@ export function ResourcesTab({
   const [gapStatus, setGapStatus] = useState<'open' | 'covered'>('open')
   const [gapResolverId, setGapResolverId] = useState('')
 
-  const knowledgeResources = resources.filter((r) => r.kind === 'knowledge')
-  const wisdomResources = resources.filter((r) => r.kind === 'wisdom')
+  const activeResources = resources.filter((resource) => !resource.archived)
+  const archivedResources = resources.filter((resource) => resource.archived)
+  const knowledgeResources = activeResources.filter((r) => r.kind === 'knowledge')
+  const wisdomResources = activeResources.filter((r) => r.kind === 'wisdom')
   const sourceById = new Map(sources.map((source) => [source.id, source]))
   const resourceById = new Map(resources.map((resource) => [resource.id, resource]))
 
@@ -82,7 +84,8 @@ export function ResourcesTab({
         kind: resourceKind,
         annotation: resourceAnnotation.trim(),
         when_to_use: resourceWhenToUse.trim() || null,
-        community_opt_out_note: resourceOptOut.trim() || null,
+        community_opt_out_note:
+          resourceKind === 'wisdom' ? resourceOptOut.trim() || null : null,
       }
       if (editingResourceId) {
         await api.resources.update(subject.id, editingResourceId, payload)
@@ -104,6 +107,19 @@ export function ResourcesTab({
     setError(null)
     try {
       await api.resources.update(subject.id, resource.id, { archived: true })
+      await onRefresh()
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRestoreResource = async (resource: ResourceResponse) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.resources.update(subject.id, resource.id, { archived: false })
       await onRefresh()
     } catch (err) {
       setError(getErrorMessage(err))
@@ -226,7 +242,7 @@ export function ResourcesTab({
                 <span className="font-medium">When to use:</span> {resource.when_to_use}
               </p>
             )}
-            {resource.community_opt_out_note && (
+            {resource.kind === 'wisdom' && resource.community_opt_out_note && (
               <p className="text-xs text-warning-text-strong">
                 <span className="font-medium">Community opt-out note:</span>{' '}
                 {resource.community_opt_out_note}
@@ -234,7 +250,7 @@ export function ResourcesTab({
             )}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {canRead && (
+            {canRead && !resource.archived && (
               <button
                 type="button"
                 disabled={busy}
@@ -244,21 +260,35 @@ export function ResourcesTab({
                 {isRead ? 'Refresh read' : 'Read source'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => openEditResource(resource)}
-              className="rounded border border-line px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleArchiveResource(resource)}
-              className="rounded border border-line px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
-            >
-              Archive
-            </button>
+            {!resource.archived && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openEditResource(resource)}
+                  className="rounded border border-line px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleArchiveResource(resource)}
+                  className="rounded border border-line px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
+                >
+                  Archive
+                </button>
+              </>
+            )}
+            {resource.archived && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRestoreResource(resource)}
+                className="rounded border border-line px-2 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle disabled:opacity-50"
+              >
+                Restore
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -298,7 +328,7 @@ export function ResourcesTab({
                 : 'font-medium text-ink-subtle'
             }
           >
-            {isRead ? 'Read verified' : 'Unread'}
+            {isRead ? 'Read verified' : 'No verified read'}
             {resource.read_excerpt_fetched_at
               ? ` · fetched ${resource.read_excerpt_fetched_at}`
               : ''}
@@ -349,7 +379,11 @@ export function ResourcesTab({
               <span className="font-medium text-ink-secondary">Kind</span>
               <select
                 value={resourceKind}
-                onChange={(event) => setResourceKind(event.target.value as ResourceKind)}
+                onChange={(event) => {
+                  const nextKind = event.target.value as ResourceKind
+                  setResourceKind(nextKind)
+                  if (nextKind !== 'wisdom') setResourceOptOut('')
+                }}
                 className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
               >
                 <option value="knowledge">Knowledge</option>
@@ -375,15 +409,17 @@ export function ResourcesTab({
                 className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
               />
             </label>
-            <label className="block text-xs">
-              <span className="font-medium text-ink-secondary">Community opt-out note</span>
-              <input
-                type="text"
-                value={resourceOptOut}
-                onChange={(event) => setResourceOptOut(event.target.value)}
-                className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
-              />
-            </label>
+            {resourceKind === 'wisdom' && (
+              <label className="block text-xs">
+                <span className="font-medium text-ink-secondary">Community opt-out note</span>
+                <input
+                  type="text"
+                  value={resourceOptOut}
+                  onChange={(event) => setResourceOptOut(event.target.value)}
+                  className="mt-1 w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 text-sm"
+                />
+              </label>
+            )}
           </div>
           <div className="flex justify-end gap-2">
             <button
@@ -440,6 +476,21 @@ export function ResourcesTab({
           </div>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">{wisdomResources.map(renderResourceCard)}</div>
+        )}
+      </section>
+
+      <section data-testid="resources-archived" className="space-y-3">
+        <h3 className="text-sm font-semibold text-ink">
+          Archived ({archivedResources.length})
+        </h3>
+        {archivedResources.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line-strong bg-surface p-6 text-center text-sm text-ink-subtle">
+            No archived resources.
+          </div>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {archivedResources.map(renderResourceCard)}
+          </div>
         )}
       </section>
 

@@ -22,6 +22,13 @@ describe('Subject resource workspace', () => {
     render(<App />)
 
     const knowledge = await screen.findByTestId('resources-knowledge')
+    expect(
+      server.calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.url === '/api/subjects/algorithms-lab/resources?include_archived=true',
+      ),
+    ).toBe(true)
     expect(within(knowledge).getByRole('heading', { name: /^Knowledge/i })).toBeInTheDocument()
     const knowledgeCard = await within(knowledge).findByTestId('resource-card-res-clrs')
     expect(knowledgeCard).toHaveTextContent('Covers graph traversal proofs and complexity bounds.')
@@ -40,7 +47,9 @@ describe('Subject resource workspace', () => {
     const wisdomCard = await within(wisdom).findByTestId('resource-card-res-wisdom')
     expect(wisdomCard).toHaveTextContent('Community advice on interview practice cadence.')
     expect(wisdomCard).toHaveTextContent('Do not treat as factual authority.')
-    expect(within(wisdomCard).getByTestId('resource-read-status')).toHaveTextContent(/unread/i)
+    expect(within(wisdomCard).getByTestId('resource-read-status')).toHaveTextContent(
+      /no verified read/i,
+    )
 
     const gaps = await screen.findByTestId('resources-gaps')
     const gapCard = await within(gaps).findByTestId('gap-card-gap-amortized')
@@ -68,6 +77,10 @@ describe('Subject resource workspace', () => {
     // Create a Wisdom resource linked to an existing Source.
     await user.click(screen.getByRole('button', { name: /add resource/i }))
     const resourceForm = await screen.findByTestId('resource-form')
+    // Community opt-out note is Wisdom-only.
+    expect(
+      within(resourceForm).queryByLabelText(/community opt-out note/i),
+    ).not.toBeInTheDocument()
     await user.selectOptions(within(resourceForm).getByLabelText(/^source/i), 'clrs-book')
     await user.selectOptions(within(resourceForm).getByLabelText(/^kind/i), 'wisdom')
     await user.type(
@@ -129,12 +142,12 @@ describe('Subject resource workspace', () => {
     })
     expect(await screen.findByText('Updated graph traversal annotation.')).toBeInTheDocument()
 
-    // Archive the resource.
+    // Archive the resource: it moves to the Archived section and can be restored.
     const updatedCard = await screen.findByTestId('resource-card-res-clrs')
     await user.click(within(updatedCard).getByRole('button', { name: /archive/i }))
-    await waitFor(() => {
-      expect(screen.queryByTestId('resource-card-res-clrs')).not.toBeInTheDocument()
-    })
+    const archivedSection = await screen.findByTestId('resources-archived')
+    const archivedCard = await within(archivedSection).findByTestId('resource-card-res-clrs')
+    expect(within(archivedCard).getByRole('button', { name: /restore/i })).toBeInTheDocument()
     expect(
       server.calls.some(
         (call) =>
@@ -143,6 +156,53 @@ describe('Subject resource workspace', () => {
           (call.body as { archived?: boolean }).archived === true,
       ),
     ).toBe(true)
+
+    // Restoring brings the Resource back into the Knowledge group.
+    await user.click(within(archivedCard).getByRole('button', { name: /restore/i }))
+    await waitFor(() => {
+      expect(
+        within(archivedSection).queryByTestId('resource-card-res-clrs'),
+      ).not.toBeInTheDocument()
+    })
+    const restoredKnowledgeCard = await within(knowledge).findByTestId('resource-card-res-clrs')
+    expect(
+      within(restoredKnowledgeCard).getByRole('button', { name: /archive/i }),
+    ).toBeInTheDocument()
+    expect(
+      server.calls.some(
+        (call) =>
+          call.method === 'PATCH' &&
+          call.url === '/api/subjects/algorithms-lab/resources/res-clrs' &&
+          (call.body as { archived?: boolean }).archived === false,
+      ),
+    ).toBe(true)
+
+    // Switching an edited Wisdom Resource back to Knowledge hides the
+    // Wisdom-only note field and sends a null note.
+    const existingWisdomCard = await screen.findByTestId('resource-card-res-wisdom')
+    await user.click(within(existingWisdomCard).getByRole('button', { name: /^edit/i }))
+    const wisdomEditForm = await screen.findByTestId('resource-form')
+    expect(
+      within(wisdomEditForm).getByLabelText(/community opt-out note/i),
+    ).toBeInTheDocument()
+    await user.selectOptions(within(wisdomEditForm).getByLabelText(/^kind/i), 'knowledge')
+    expect(
+      within(wisdomEditForm).queryByLabelText(/community opt-out note/i),
+    ).not.toBeInTheDocument()
+    await user.click(within(wisdomEditForm).getByRole('button', { name: /save resource/i }))
+    await waitFor(() => {
+      expect(
+        server.calls.some(
+          (call) =>
+            call.method === 'PATCH' &&
+            call.url === '/api/subjects/algorithms-lab/resources/res-wisdom' &&
+            (call.body as { kind?: string; community_opt_out_note?: string | null }).kind ===
+              'knowledge' &&
+            (call.body as { community_opt_out_note?: string | null })
+              .community_opt_out_note === null,
+        ),
+      ).toBe(true)
+    })
 
     // Remove the wisdom resource.
     const wisdomCard = await screen.findByTestId('resource-card-res-wisdom')
@@ -204,7 +264,7 @@ describe('Subject resource workspace', () => {
     })
   })
 
-  it('reads an unread Resource from the workspace and shows the verified excerpt', async () => {
+  it('reads a Resource with no verified read from the workspace and shows the verified excerpt', async () => {
     const seed = createSeedState()
     const wisdomSource = seed.sources['algorithms-lab'].find((source) => source.id === 'shared-ref')
     if (!wisdomSource) throw new Error('seed wisdom source missing')
@@ -217,7 +277,9 @@ describe('Subject resource workspace', () => {
     render(<App />)
     const wisdom = await screen.findByTestId('resources-wisdom')
     const wisdomCard = await within(wisdom).findByTestId('resource-card-res-wisdom')
-    expect(within(wisdomCard).getByTestId('resource-read-status')).toHaveTextContent(/unread/i)
+    expect(within(wisdomCard).getByTestId('resource-read-status')).toHaveTextContent(
+      /no verified read/i,
+    )
     expect(within(wisdomCard).queryByText(/Verified excerpt for Shared Study Reference/)).not.toBeInTheDocument()
 
     await user.click(within(wisdomCard).getByRole('button', { name: /^read source$/i }))

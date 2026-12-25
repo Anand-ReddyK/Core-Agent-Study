@@ -893,6 +893,12 @@ class ResourceCreate(BaseModel):
     def _clean_optional(cls, value: Any, info: Any) -> str | None:
         return _clean_optional_resource_text(value, info.field_name)
 
+    @model_validator(mode="after")
+    def _wisdom_only_opt_out(self) -> "ResourceCreate":
+        if self.kind != "wisdom" and self.community_opt_out_note is not None:
+            raise ValueError("Community opt-out note is only allowed for wisdom resources.")
+        return self
+
 
 class ResourceUpdate(BaseModel):
     source_id: str | None = Field(default=None, min_length=1, max_length=120)
@@ -920,6 +926,12 @@ class ResourceUpdate(BaseModel):
         return _reject_explicit_nulls(
             self, ("source_id", "kind", "annotation", "order_index", "archived")
         )
+
+    @model_validator(mode="after")
+    def _wisdom_only_opt_out(self) -> "ResourceUpdate":
+        if self.kind == "knowledge" and self.community_opt_out_note is not None:
+            raise ValueError("Community opt-out note is only allowed for wisdom resources.")
+        return self
 
 
 class ResourceResponse(BaseModel):

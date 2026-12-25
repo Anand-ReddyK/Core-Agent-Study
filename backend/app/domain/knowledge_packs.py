@@ -566,6 +566,30 @@ def list_subject_wisdom_source_ids(con: sqlite3.Connection, subject_id: str) -> 
     return {str(r["source_id"]) for r in rows}
 
 
+def list_subject_active_pack_cited_source_ids(
+    con: sqlite3.Connection,
+    subject_id: str,
+) -> set[str]:
+    """Return source IDs cited by active Knowledge Packs in subject_id."""
+    rows = con.execute(
+        """
+        SELECT r.data_json
+        FROM knowledge_packs kp
+        JOIN knowledge_pack_revisions r
+          ON r.pack_id = kp.pack_id AND r.revision = kp.active_revision
+        WHERE kp.subject_id = ? AND kp.status = 'active'
+          AND kp.active_revision IS NOT NULL
+        """,
+        (subject_id,),
+    ).fetchall()
+    cited: set[str] = set()
+    for row in rows:
+        draft = load_json(row["data_json"], {})
+        if isinstance(draft, dict):
+            cited.update(_cited_draft_source_ids(draft))
+    return cited
+
+
 def _normalize_candidate_source_url(raw_source: dict[str, Any]) -> tuple[str | None, str | None]:
     """Return (http_url_or_none, local_path_or_none) without rejecting local document refs."""
     local_path = raw_source.get("local_path")
