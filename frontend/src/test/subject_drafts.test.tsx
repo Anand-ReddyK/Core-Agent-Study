@@ -59,7 +59,11 @@ const SUBJECT_RESPONSE: SubjectResponse = {
   description: 'Python for backend work',
   order_index: 0,
   goal: {
+    why: 'Backend interviews',
     purpose: 'Backend interviews',
+    success_looks_like: [],
+    constraints: [],
+    out_of_scope: [],
     urgency: 'high',
     target_depth: 'deep',
     target_date: null,
@@ -90,6 +94,7 @@ const SUBJECT_RESPONSE: SubjectResponse = {
     has_active_session: false,
     latest_activity_at: null,
   },
+  mission_markdown: '# Mission\n\n## Why\nBackend interviews',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }
@@ -1631,4 +1636,171 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     expect(sources).not.toHaveTextContent('UNREAD-GUIDE')
   })
 
+})
+
+describe('Spec 08 #87 Mission in Subject Builder', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+    window.location.hash = '#/'
+  })
+
+  it('edits Mission fields in Builder goal card and proposal confirmation', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true })
+    server.scriptedProposals = [
+      goalProposal({
+        value: {
+          why: 'Backend interviews',
+          purpose: 'Backend interviews',
+          success_looks_like: ['Explain Python iterators'],
+          constraints: ['Study in the evening'],
+          out_of_scope: ['Async runtime internals'],
+          urgency: 'high',
+          target_depth: 'deep',
+          target_date: null,
+          coaching_profile: '',
+        },
+      }),
+    ]
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
+    await launchNewDraft(user, 'Learn Python for backend work')
+
+    const proposalCard = await screen.findByTestId('subject-draft-proposal-card')
+    expect(within(proposalCard).getByLabelText('Proposed Success looks like')).toHaveValue(
+      'Explain Python iterators',
+    )
+    expect(within(proposalCard).getByLabelText('Proposed Constraints')).toHaveValue(
+      'Study in the evening',
+    )
+    expect(within(proposalCard).getByLabelText('Proposed Out of scope')).toHaveValue(
+      'Async runtime internals',
+    )
+
+    const successInput = within(proposalCard).getByLabelText('Proposed Success looks like')
+    await user.clear(successInput)
+    await user.type(successInput, 'Explain iterators{enter}Explain generators')
+    expect(
+      within(proposalCard).getByLabelText('Proposed Out of scope'),
+    ).toHaveValue('Async runtime internals')
+
+    await user.click(within(proposalCard).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() => {
+      const accepted = server.requests.find((r) => r.path.endsWith('/accept'))
+      expect(accepted?.body.value.success_looks_like).toEqual([
+        'Explain iterators',
+        'Explain generators',
+      ])
+    })
+    const sidebar = draftSidebar()
+    await waitFor(() => {
+      const goalCard = within(sidebar).getByTestId('d1-goal-card')
+      expect(goalCard).toHaveTextContent('Backend interviews')
+      expect(goalCard).toHaveTextContent('Explain iterators')
+      expect(goalCard).toHaveTextContent('Explain generators')
+      expect(goalCard).toHaveTextContent('Study in the evening')
+      expect(goalCard).toHaveTextContent('Async runtime internals')
+    })
+
+    // Direct Builder Mission edits are saved into the draft and preserve legacy fields.
+    await openD1CardEdit(user, 'Edit Goal')
+    const goalCard = within(sidebar).getByTestId('d1-goal-card')
+    const whyInput = within(goalCard).getByLabelText('Goal purpose')
+    await user.clear(whyInput)
+    await user.type(whyInput, 'Staff backend interviews')
+    const cardSuccess = within(goalCard).getByLabelText('Success looks like')
+    await user.clear(cardSuccess)
+    await user.type(cardSuccess, 'Explain iterators{enter}Write generator pipelines')
+    const cardConstraints = within(goalCard).getByLabelText('Constraints')
+    await user.clear(cardConstraints)
+    await user.type(cardConstraints, 'Weekday mornings')
+    const cardOutOfScope = within(goalCard).getByLabelText('Out of scope')
+    await user.clear(cardOutOfScope)
+    await user.type(cardOutOfScope, 'Low-level CPython internals')
+    await saveD1CardEdit(user)
+    await waitFor(() => {
+      const patches = server.requests.filter((r) => r.method === 'PATCH')
+      expect(patches.length).toBeGreaterThan(0)
+      const goal = patches.at(-1)?.body.draft.subject.goal
+      expect(goal.why).toBe('Staff backend interviews')
+      expect(goal.purpose).toBe('Staff backend interviews')
+      expect(goal.success_looks_like).toEqual([
+        'Explain iterators',
+        'Write generator pipelines',
+      ])
+      expect(goal.constraints).toEqual(['Weekday mornings'])
+      expect(goal.out_of_scope).toEqual(['Low-level CPython internals'])
+      expect(goal.urgency).toBe('high')
+      expect(goal.target_depth).toBe('deep')
+    })
+    await waitFor(() => {
+      expect(within(sidebar).getByTestId('d1-goal-card')).toHaveTextContent(
+        'Write generator pipelines',
+      )
+    })
+  })
+
+  it('accepts Mission proposal edits with blank lines, keeps extension keys, and hides mirrored Purpose rows', async () => {
+    const user = userEvent.setup()
+    const server = createDraftServer({ groundedInitially: true })
+    server.scriptedProposals = [
+      goalProposal({
+        value: {
+          why: 'Backend interviews',
+          purpose: 'Backend interviews',
+          success_looks_like: ['Explain Python iterators'],
+          constraints: ['Study in the evening'],
+          out_of_scope: ['Async runtime internals'],
+          urgency: 'high',
+          target_depth: 'deep',
+          target_date: null,
+          coaching_profile: '',
+          custom_key: 'keep',
+        },
+      }),
+    ]
+    vi.stubGlobal('fetch', server.fetch)
+
+    render(<SubjectCreatorModal open onOpenChange={() => {}} onCreated={() => {}} />)
+    await launchNewDraft(user, 'Learn Python for backend work')
+
+    const proposalCard = await screen.findByTestId('subject-draft-proposal-card')
+    const successInput = within(proposalCard).getByLabelText('Proposed Success looks like')
+    await user.clear(successInput)
+    await user.type(
+      successInput,
+      'Explain iterators{enter}{enter}Explain generators{enter}',
+    )
+    expect(successInput).toHaveValue('Explain iterators\n\nExplain generators\n')
+
+    await waitFor(() => {
+      const edit = server.requests.find((r) => r.path.endsWith('/edit'))
+      expect(edit?.body.value.success_looks_like).toEqual([
+        'Explain iterators',
+        'Explain generators',
+      ])
+      expect(edit?.body.value.custom_key).toBe('keep')
+    })
+    expect(successInput).toHaveValue('Explain iterators\n\nExplain generators\n')
+
+    await user.click(within(proposalCard).getByRole('button', { name: /accept proposal/i }))
+    await waitFor(() => {
+      const accepted = server.requests.find((r) => r.path.endsWith('/accept'))
+      expect(accepted?.body.value.success_looks_like).toEqual([
+        'Explain iterators',
+        'Explain generators',
+      ])
+      expect(accepted?.body.value.custom_key).toBe('keep')
+    })
+
+    const acceptedCard = await findProposalCardWithStatus('accepted')
+    const finalRow = within(acceptedCard).getByTestId('subject-draft-proposal-final')
+    expect(within(finalRow).getAllByText('Why')).toHaveLength(1)
+    expect(within(finalRow).queryByText('Purpose')).not.toBeInTheDocument()
+    expect(finalRow).toHaveTextContent('Explain iterators')
+    expect(finalRow).toHaveTextContent('Explain generators')
+    expect(server.state?.draft.subject.goal).toMatchObject({ custom_key: 'keep' })
+  })
 })

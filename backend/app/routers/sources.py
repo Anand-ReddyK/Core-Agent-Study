@@ -1,14 +1,16 @@
 """REST endpoints for Subject-scoped Source registry management."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, load_json, utc_now_iso
+from app.domain.resource_reads import invalidate_source_read_provenance
+from app.domain.sources import unlink_source_from_subject
 from app.routers.common import (
-    cleanup_orphan_sources,
     ensure_subject_exists,
     get_db_path,
     replace_list_rows,
@@ -66,6 +68,8 @@ def _build_source_response(
     subjects: dict[str, list[str]],
 ) -> SourceResponse:
     sid = row["id"]
+    meta = load_json(row["data_json"], {})
+    local_path = meta.get("local_path") if isinstance(meta, dict) else None
     return SourceResponse(
         id=sid,
         authority_type=row["authority_type"],
@@ -73,6 +77,7 @@ def _build_source_response(
         status=row["status"],
         title=row["title"],
         url=row["url"],
+        local_path=local_path,
         accessed_at=row["accessed_at"],
         reviewed_at=row["reviewed_at"],
         review_by=row["review_by"],
@@ -166,8 +171,8 @@ def create_or_attach_source(
                 INSERT INTO sources (
                     id, authority_type, evidence_quality, status, title, url,
                     accessed_at, reviewed_at, review_by, implementation,
-                    license_name, legacy, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    license_name, legacy, data_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.id,
@@ -182,6 +187,7 @@ def create_or_attach_source(
                     payload.implementation,
                     payload.license_name,
                     int(payload.legacy),
+                    json.dumps({"local_path": payload.local_path} if payload.local_path else {}),
                     now_iso,
                     now_iso,
                 ),
@@ -227,12 +233,34 @@ def update_source(
                     ),
                 )
             updates = payload.model_dump(exclude_unset=True)
+            data_meta = load_json(row["data_json"], {})
+            if not isinstance(data_meta, dict):
+                data_meta = {}
+
+            def _location_value(value: object) -> str | None:
+                if not isinstance(value, str):
+                    return None
+                cleaned = value.strip()
+                return cleaned or None
+
+            previous_url = _location_value(row["url"])
+            previous_local_path = _location_value(data_meta.get("local_path"))
+            if "local_path" in updates:
+                if updates["local_path"]:
+                    data_meta["local_path"] = updates["local_path"]
+                else:
+                    data_meta.pop("local_path", None)
+            next_url = _location_value(updates.get("url", row["url"]))
+            next_local_path = _location_value(data_meta.get("local_path"))
+            location_changed = (
+                previous_url != next_url or previous_local_path != next_local_path
+            )
             con.execute(
                 """
                 UPDATE sources
                 SET authority_type = ?, evidence_quality = ?, status = ?, title = ?, url = ?,
                     accessed_at = ?, reviewed_at = ?, review_by = ?, implementation = ?,
-                    license_name = ?, legacy = ?, updated_at = ?
+                    license_name = ?, legacy = ?, data_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -247,10 +275,13 @@ def update_source(
                     updates.get("implementation", row["implementation"]),
                     updates.get("license_name", row["license_name"]),
                     int(bool(updates["legacy"])) if "legacy" in updates else row["legacy"],
+                    json.dumps(data_meta, ensure_ascii=False),
                     now_iso,
                     source_id,
                 ),
             )
+            if location_changed:
+                invalidate_source_read_provenance(con, source_id, now_iso=now_iso)
             if "apis" in updates and payload.apis is not None:
                 replace_list_rows(con, "source_apis", "source_id", source_id, "api", payload.apis)
             if "capabilities" in updates and payload.capabilities is not None:
@@ -274,6 +305,10 @@ def unlink_or_delete_source(
             ensure_subject_exists(con, subject_id)
             _ensure_source_linked(con, subject_id, source_id)
             con.execute(
+                "DELETE FROM resources WHERE subject_id = ? AND source_id = ?",
+                (subject_id, source_id),
+            )
+            con.execute(
                 """
                 DELETE FROM glossary_sources
                 WHERE source_id = ?
@@ -281,9 +316,5 @@ def unlink_or_delete_source(
                 """,
                 (source_id, subject_id),
             )
-            con.execute(
-                "DELETE FROM source_subjects WHERE subject_id = ? AND source_id = ?",
-                (subject_id, source_id),
-            )
-            cleanup_orphan_sources(con)
+            unlink_source_from_subject(con, subject_id, source_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

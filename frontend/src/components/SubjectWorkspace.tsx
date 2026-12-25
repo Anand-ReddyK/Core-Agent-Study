@@ -25,6 +25,8 @@ import type {
   FlashcardResponse,
   GlossaryResponse,
   NoteResponse,
+  ResourceGapResponse,
+  ResourceResponse,
   SessionResponse,
   SourceResponse,
   SubjectResponse,
@@ -36,11 +38,13 @@ import { ArtifactsTab } from './ArtifactsTab'
 import { CurriculumTab } from './CurriculumTab'
 import { FlashcardsTab } from './FlashcardsTab'
 import { GlossarySourcesTab } from './GlossarySourcesTab'
+import { ResourcesTab } from './ResourcesTab'
 import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
+import { normalizeMissionGoal } from '../features/subjects/subjectMission'
 import { SubjectEditHistoryDialog } from '../features/subjects/SubjectEditHistoryDialog'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
@@ -53,6 +57,8 @@ interface SubjectWorkspaceProps {
   flashcards: FlashcardResponse[]
   glossary: GlossaryResponse | null
   sources: SourceResponse[]
+  resources?: ResourceResponse[]
+  resourceGaps?: ResourceGapResponse[]
   sessions: SessionResponse[]
   loading: boolean
   providersVersion?: number
@@ -76,6 +82,8 @@ export function SubjectWorkspace({
   flashcards,
   glossary,
   sources,
+  resources = [],
+  resourceGaps = [],
   sessions,
   loading,
   providersVersion,
@@ -87,6 +95,7 @@ export function SubjectWorkspace({
   onSubjectUpdated,
   onSubjectDeleted,
 }: SubjectWorkspaceProps) {
+  const mission = normalizeMissionGoal(subject.goal)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editHistoryOpen, setEditHistoryOpen] = useState(false)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
@@ -166,10 +175,25 @@ export function SubjectWorkspace({
               <p className="text-sm text-ink-muted">{subject.description}</p>
             )}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-ink-subtle">
-              {subject.goal.purpose && (
+              {(mission.why || mission.purpose) && (
                 <span className="inline-flex items-center gap-1">
                   <Target className="h-3.5 w-3.5 text-ink-faint" />
-                  {subject.goal.purpose}
+                  {mission.why || mission.purpose}
+                </span>
+              )}
+              {mission.success_looks_like.length > 0 && (
+                <span data-field="mission-success-looks-like">
+                  Success looks like: {mission.success_looks_like.join('; ')}
+                </span>
+              )}
+              {mission.constraints.length > 0 && (
+                <span data-field="mission-constraints">
+                  Constraints: {mission.constraints.join('; ')}
+                </span>
+              )}
+              {mission.out_of_scope.length > 0 && (
+                <span data-field="mission-out-of-scope">
+                  Out of scope: {mission.out_of_scope.join('; ')}
                 </span>
               )}
               <span className="inline-flex items-center gap-1">
@@ -233,6 +257,7 @@ export function SubjectWorkspace({
             { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
+            { value: 'resources', label: 'Resources', icon: BookMarked },
             { value: 'anchors', label: 'Teaching Anchors', icon: BookMarked },
             { value: 'lessons', label: 'Lesson Pages', icon: BookOpen },
             { value: 'artifacts', label: 'Artifacts', icon: FileCode2 },
@@ -305,6 +330,16 @@ export function SubjectWorkspace({
             glossary={glossary}
             sources={sources}
             cards={flashcards}
+            onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="resources">
+          <ResourcesTab
+            subject={subject}
+            resources={resources}
+            resourceGaps={resourceGaps}
+            sources={sources}
             onRefresh={onRefreshWorkspace}
           />
         </Tabs.Panel>

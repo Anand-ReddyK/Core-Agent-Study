@@ -30,7 +30,11 @@ const DEFAULT_SUBJECT: SubjectResponse = {
   description: 'Core networking concepts',
   order_index: 0,
   goal: {
+    why: 'Master transport and HTTP semantics',
     purpose: 'Master transport and HTTP semantics',
+    success_looks_like: [],
+    constraints: [],
+    out_of_scope: [],
     urgency: 'high',
     target_depth: 'deep',
     target_date: null,
@@ -61,6 +65,7 @@ const DEFAULT_SUBJECT: SubjectResponse = {
     has_active_session: false,
     latest_activity_at: null,
   },
+  mission_markdown: '# Mission\n\n## Why\nMaster transport and HTTP semantics',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }

@@ -1061,13 +1061,80 @@ def test_research_model_only_draft_cannot_activate_without_read_source(
         retry_intr = next(data for name, data in blocked_events if name == "interrupt")["payload"]
         assert retry_intr["grounding_ready"] is False
         assert any("read source" in err.lower() for err in retry_intr["validation_errors"])
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+        assert client.get(f"/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
         blocked_learn = client.post(
             "/api/sessions",
             json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
         )
         assert blocked_learn.status_code == 409
         assert blocked_learn.json()["error"]["code"] == "pack_missing"
+
+
+def test_research_graph_rejects_wisdom_resource_as_factual_pack_grounding(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fake_model = _FakeResearchChatModel(
+        response_text=json.dumps(
+            {
+                "sources": [
+                    {
+                        "id": "CNP3",
+                        "title": "Registered Reference",
+                        "url": "https://beta.computer-networking.info/syllabus/default/principles/referencemodels.html",
+                        "authority_type": "authoritative_textbook",
+                        "evidence_quality": "primary",
+                    }
+                ],
+                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
+            }
+        )
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_source(client, subject_id="cn", source_id="CNP3")
+        wisdom = client.post(
+            "/api/subjects/cn/resources",
+            json={"source_id": "CNP3", "kind": "wisdom", "annotation": "Advice only."},
+        )
+        assert wisdom.status_code == 201, wisdom.text
+        _seed_provider_and_search(client)
+
+        sid = client.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn",
+                "mode": "research",
+                "targets": ["cn.foundations.models"],
+                "provider_id": "openai",
+                "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+        stream_resp = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Research models."},
+        )
+        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
+        assert intr["grounding_ready"] is True
+        assert any(
+            "wisdom" in error.lower() and "CNP3" in error
+            for error in intr["validation_errors"]
+        )
+
+        blocked = client.post(
+            "/api/chat/resume",
+            json={"session_id": sid, "value": {"decision": "approve"}},
+        )
+        blocked_events = _parse_sse(blocked.text)
+        retry_intr = next(data for name, data in blocked_events if name == "interrupt")["payload"]
+        assert any(
+            "wisdom" in error.lower() and "CNP3" in error
+            for error in retry_intr["validation_errors"]
+        )
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
 
 
 def test_research_offered_links_without_fetched_material_cannot_activate(

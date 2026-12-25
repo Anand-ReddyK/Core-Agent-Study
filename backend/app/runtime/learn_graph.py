@@ -17,6 +17,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
 from app.domain.knowledge_packs import check_learn_readiness
+from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
 from app.domain.topic_context import load_topic_context
 from app.errors import ApiProblem
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
@@ -88,21 +89,25 @@ def _build_learn_system_prompt(
     verification_pointers: list[dict[str, Any]] | None = None,
     db_path: Path | None = None,
 ) -> str:
-    purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
-    urgency = str(goal.get("urgency") or "medium").strip()
-    target_depth = str(goal.get("target_depth") or "practical").strip()
+    normalized_goal = normalize_goal(goal)
+    purpose = str(normalized_goal.get("purpose") or "Master the target subtopic").strip()
+    urgency = str(normalized_goal.get("urgency") or "medium").strip()
+    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
+    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
+    mission_section = f"{mission_block}\n\n" if mission_block else ""
     milestones_block = format_milestone_lines(milestones)
 
     return (
         f"You are the `learn` interactive teaching agent for the Subject **{subject_title}**.\n"
         f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
+        f"{mission_section}"
         "Mastery Milestones:\n"
         f"{milestones_block}\n\n"
         "## Teaching Rules\n"
         "- Ground every claim strictly in the active **Knowledge Pack** loaded below. Do not invent ungrounded facts; flag anything outside the pack scope.\n"
         "- Teach interactively one step at a time: connect to prerequisites, build the mechanism clearly, and check understanding.\n"
         "- When you explain using a concrete example, scenario, or analogy, persist it with `save_teaching_anchor` so future `revise` sessions can reuse the exact mental model.\n"
-        "- Update concise study notes with `upsert_note`, create targeted flashcards with `create_flashcard`, and record key terminology with `add_glossary_term`.\n"
+        "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"

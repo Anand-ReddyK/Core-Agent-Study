@@ -21,6 +21,7 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
@@ -86,13 +87,17 @@ _DEPENDENT_SECTIONS = frozenset({"milestones", "cadence", "topic", "subtopic", "
 
 
 def scope_signature(draft: Mapping[str, Any]) -> str:
-    """Canonical material-scope signature used to validate research freshness."""
+    """Canonical material-scope signature used to validate research freshness.
+
+    The JSON key stays ``purpose`` (mapped from Mission ``why``) so stored
+    keyed-search proofs retain the exact PR #61 scope semantics.
+    """
     subject = draft.get("subject") or {}
     goal = subject.get("goal") or {}
     scope = {
         "title": subject.get("title") or "",
         "description": subject.get("description") or "",
-        "purpose": goal.get("purpose") or "",
+        "purpose": goal.get("purpose") or goal.get("why") or "",
         "target_depth": goal.get("target_depth") or "",
     }
     return _canonical_json(scope)
@@ -126,10 +131,26 @@ def _is_material_draft_change(changed_keys: set[str]) -> bool:
 def _legacy_research_after_draft_change(
     research: Mapping[str, Any],
     changed_keys: set[str],
+    *,
+    old_doc: Mapping[str, Any] | None = None,
+    new_doc: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Baseline edit-draft research reset retained for existing Subject edits."""
+    """Baseline edit-draft research reset retained for existing Subject edits.
+
+    Goal changes only invalidate keyed-search evidence when the keyed-search
+    scope inputs actually change; Mission-only fields and scheduling metadata
+    stay compatible with the create-draft scope proof.
+    """
     updated = dict(research)
-    if _is_material_draft_change(changed_keys):
+    material_keys = set(changed_keys)
+    if (
+        old_doc is not None
+        and new_doc is not None
+        and "subject.goal" in material_keys
+        and scope_signature(old_doc) == scope_signature(new_doc)
+    ):
+        material_keys.discard("subject.goal")
+    if _is_material_draft_change(material_keys):
         updated["grounding_ready"] = False
         updated["search_primary_ok"] = False
     return updated
@@ -442,9 +463,15 @@ def normalize_draft_document(
     sources_raw: list[Mapping[str, Any]] | None,
     *,
     previous_sources: list[Mapping[str, Any]] | None = None,
+    previous_subject: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize a full draft while retaining source read/provenance metadata."""
-    subject, topics, sources = normalize_onboarding_draft(subject_raw, topics_raw, sources_raw)
+    subject, topics, sources = normalize_onboarding_draft(
+        subject_raw,
+        topics_raw,
+        sources_raw,
+        previous_subject=previous_subject,
+    )
     combined_raw = list(previous_sources or []) + list(sources_raw or [])
     sources = _copy_meta(combined_raw, sources)
     return {"subject": subject, "topics": topics, "sources": sources}
@@ -1214,26 +1241,26 @@ def apply_section_value(
 
     if section == "goal":
         if isinstance(value, str):
-            patch: dict[str, Any] = {"purpose": value.strip()}
+            patch: dict[str, Any] = {"why": value.strip(), "purpose": value.strip()}
         elif isinstance(value, Mapping):
             patch = dict(value)
-            if "purpose" not in patch and "summary" in patch:
+            if "purpose" not in patch and "why" not in patch and "summary" in patch:
                 patch["purpose"] = patch.pop("summary")
+            else:
+                patch.pop("summary", None)
+            if "purpose" in patch and "why" not in patch:
+                patch["why"] = patch["purpose"]
         else:
             patch = {}
-        current_goal = dict(subject.get("goal") or {})
-        normalized = _normalize_goal(patch)
-        allowed = {
-            "purpose",
-            "urgency",
-            "target_depth",
-            "target_date",
-            "coaching_profile",
-            "legacy_default_target",
-        }
-        merged_goal = {**current_goal, **{k: v for k, v in normalized.items() if k in allowed}}
-        subject["goal"] = _normalize_goal(merged_goal)
+        current_goal = _normalize_goal(subject.get("goal") or {})
+        merged_goal = dict(current_goal)
+        for key, item in patch.items():
+            if key == "summary":
+                continue
+            merged_goal[key] = item
+        subject["goal"] = _normalize_goal(merged_goal, previous_goal=current_goal)
         if not subject["goal"].get("purpose") and isinstance(value, str):
+            subject["goal"]["why"] = value.strip()
             subject["goal"]["purpose"] = value.strip()
     elif section == "cadence":
         if isinstance(value, str):
@@ -2113,6 +2140,9 @@ def apply_draft_patch(
                     incoming_topics,
                     draft.get("sources") if isinstance(draft.get("sources"), list) else [],
                     previous_sources=old_doc.get("sources") or [],
+                    previous_subject=old_doc.get("subject")
+                    if isinstance(old_doc.get("subject"), Mapping)
+                    else None,
                 )
             else:
                 if sources is not None:
@@ -2201,7 +2231,10 @@ def apply_draft_patch(
                 return state
             if is_edit_draft:
                 updated_research = _legacy_research_after_draft_change(
-                    old_research, semantic_changed_keys
+                    old_research,
+                    semantic_changed_keys,
+                    old_doc=semantic_old_doc,
+                    new_doc=new_doc,
                 )
                 updated_research = _remap_research_source_refs(
                     updated_research, rename_map
@@ -3705,7 +3738,10 @@ def resolve_proposal(
                                 target_id=target_id,
                             )
                             updated_research = _legacy_research_after_draft_change(
-                                old_research, changed_keys
+                                old_research,
+                                changed_keys,
+                                old_doc=old_doc,
+                                new_doc=new_doc,
                             )
                             con.execute(
                                 """
@@ -4235,6 +4271,13 @@ def create_subject_from_draft(
                 )
             try:
                 created_id = import_subject_tx(con, import_req, now_iso=ts)
+                persist_builder_read_provenance_tx(
+                    con,
+                    created_id,
+                    read_sources=research.get("read_sources") or [],
+                    fetched_at=research.get("fetched_at"),
+                    now_iso=ts,
+                )
             except SubjectImportError as exc:
                 raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
             promoted = con.execute(

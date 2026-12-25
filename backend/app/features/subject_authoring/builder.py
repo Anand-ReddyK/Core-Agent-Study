@@ -71,9 +71,9 @@ _EXCERPT_CHAR_LIMIT = 4_000
 
 _BUILDER_SYSTEM_PROMPT = """You are the conversational Subject Builder for a personal CS & skills study workbench.
 Guide the learner through one decision at a time. You may answer free-form questions, but each turn proposes at most ONE structured draft section:
-- goal, milestones, cadence, subject (id/title/description), sources, topic, or subtopic.
+- Mission (goal section: why, success looks like observable bullets, constraints, out of scope, plus legacy scheduling fields), milestones, cadence, subject (id/title/description), sources, topic, or subtopic.
 For curriculum, propose one Topic or one Subtopic at a time so the learner can inspect the route and prerequisites.
-When the learner already has a value (including learner edits or earlier confirmed choices), propose a replacement with a reasoned summary and ask for approval instead of silently overwriting.
+When the learner already has a value (including learner edits or earlier confirmed choices), propose a replacement with a reasoned summary and ask for approval instead of silently overwriting; Mission edits always require explicit confirmation before overwriting.
 Use the latest draft values supplied in the payload. If the learner edited the draft while you were responding, treat their edit as authoritative and reflect it.
 Use default Mastery Milestones Base, Comfortable, and Expert when useful; the learner may rename, remove, or add to them.
 Prefer sources actually read and supplied in grounding.read_sources. Cite only supplied source ids in source_ids. Never invent source provenance or reasons the learner did not give.
@@ -88,7 +88,7 @@ Return ONLY one JSON object (no prose outside JSON) matching:
     "source_ids": ["SOURCE-ID"],
     "topic_id": "optional parent topic id for a subtopic proposal",
     "value": {
-      "goal": {"purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null, "coaching_profile": ""},
+      "goal": {"why": "...", "success_looks_like": ["Observable outcome the learner can demonstrate"], "constraints": ["Time or scope constraint"], "out_of_scope": ["Explicitly excluded area"], "purpose": "...", "urgency": "low|medium|high", "target_depth": "practical|deep", "target_date": null, "coaching_profile": ""},
       "milestones": [{"id": "slug", "label": "Label", "description": "...", "default_level": 2.0}],
       "cadence": {"frequency": "daily|weekly|...", "target_session_minutes": __TARGET_SESSION_MINUTES__, "sessions_per_week": __SESSIONS_PER_WEEK__, "days_between_nudges": __DAYS_BETWEEN_NUDGES__, "preferred_days": []},
       "subject": {"id": "lowercase-slug", "title": "Human Title", "description": "..."},
@@ -255,7 +255,7 @@ def _build_query(draft: Mapping[str, Any], hint: str) -> str:
         hint,
         str(subject.get("title") or ""),
         str(subject.get("description") or ""),
-        str(goal.get("purpose") or ""),
+        str(goal.get("purpose") or goal.get("why") or ""),
     ):
         cleaned = candidate.strip()
         if cleaned and cleaned.lower() not in " ".join(parts).lower():

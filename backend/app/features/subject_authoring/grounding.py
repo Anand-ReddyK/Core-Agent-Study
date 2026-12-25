@@ -66,12 +66,16 @@ def tokens_overlap(left: set[str], right: set[str]) -> bool:
 def draft_scope_text(draft: Mapping[str, Any]) -> str:
     subject = draft.get("subject") or {}
     goal = subject.get("goal") or {}
+    # Scope semantics intentionally stay on the legacy keyed-search inputs.
+    # Mission why maps 1:1 into legacy purpose; success/constraints/out-of-scope
+    # must not widen source relevance implicitly.
+    purpose = goal.get("purpose") or goal.get("why")
     return " ".join(
         str(value or "")
         for value in (
             subject.get("title"),
             subject.get("description"),
-            goal.get("purpose"),
+            purpose,
         )
     )
 

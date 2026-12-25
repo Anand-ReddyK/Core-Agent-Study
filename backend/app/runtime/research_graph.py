@@ -20,8 +20,10 @@ from app.db import connect_db, load_json
 from app.domain.knowledge_packs import (
     commit_research_batch,
     list_subject_source_ids,
+    list_subject_wisdom_source_ids,
     validate_pack_draft,
 )
+from app.domain.mission import mission_is_defined, render_mission_markdown
 from app.errors import ApiProblem
 from app.runtime._llm_json import (
     dedupe_strs as _dedupe_strs,
@@ -393,6 +395,7 @@ def _validate_batch_drafts(
         return ["At least one Knowledge Pack draft is required before approval."]
     with closing(connect_db(db_path)) as con:
         registered_ids = list_subject_source_ids(con, subject_id)
+        wisdom_ids = list_subject_wisdom_source_ids(con, subject_id)
     candidate_ids = {
         str(s.get("id")).strip()
         for s in sources
@@ -411,6 +414,7 @@ def _validate_batch_drafts(
                 pack,
                 valid_source_ids=valid_source_ids,
                 read_source_ids=read_source_ids,
+                wisdom_source_ids=wisdom_ids,
             )
         )
     return errors
@@ -469,12 +473,20 @@ def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
         "Every claim MUST cite valid source_ids from the gathered or proposed sources and non-empty locators covering every cited source_id. "
         "Prefer sources marked [read] and cite them for grounded packs; offered links alone are not sufficient research material."
     )
+    subject_goal = state.get("subject_goal") or {}
+    mission_block = render_mission_markdown(subject_goal) if mission_is_defined(subject_goal) else ""
     user_parts = [
         f"Subject: {state.get('subject_title') or state.get('subject_id')}",
-        f"Topic: {state.get('topic_title') or state.get('topic_id') or '(custom batch)'}",
-        "Target subtopics:\n" + ("\n".join(target_lines) or "(none)"),
-        "Available sources:\n" + ("\n".join(source_lines) or "(none)"),
     ]
+    if mission_block:
+        user_parts.append(mission_block)
+    user_parts.extend(
+        [
+            f"Topic: {state.get('topic_title') or state.get('topic_id') or '(custom batch)'}",
+            "Target subtopics:\n" + ("\n".join(target_lines) or "(none)"),
+            "Available sources:\n" + ("\n".join(source_lines) or "(none)"),
+        ]
+    )
     if state.get("instructions"):
         user_parts.append(f"Learner instructions: {state['instructions']}")
     if state.get("gathered_context"):

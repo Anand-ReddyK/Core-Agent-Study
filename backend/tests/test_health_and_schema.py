@@ -56,6 +56,8 @@ EXPECTED_TABLES = {
     "subject_drafts",
     "builder_runs",
     "builder_run_events",
+    "resources",
+    "resource_gaps",
 }
 
 
@@ -71,7 +73,7 @@ def test_health_initializes_db_and_checkpointer(temp_db_paths: dict[str, Path]) 
         "ready": True,
         "foreign_keys": True,
         "journal_mode": "wal",
-        "schema_version": 8,
+        "schema_version": 9,
     }
     assert body["checkpointer"] == {"ready": True}
     assert temp_db_paths["workbench_db"].exists()
@@ -122,6 +124,8 @@ def test_schema_creates_all_tables_and_indexes(temp_db_paths: dict[str, Path]) -
     assert "idx_builder_run_events_run" in indexes
     assert "idx_model_usage_builder_run" in indexes
     assert "idx_model_usage_builder_record" in indexes
+    assert "idx_resources_subject_kind" in indexes
+    assert "idx_resource_gaps_subject_status" in indexes
 
 
 def test_foreign_keys_and_constraints_enforced(temp_db_paths: dict[str, Path]) -> None:
@@ -278,8 +282,8 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
     first = init_db(db_path)
     second = init_db(db_path)
 
-    assert first["schema_version"] == 8
-    assert second["schema_version"] == 8
+    assert first["schema_version"] == 9
+    assert second["schema_version"] == 9
 
     with connect_db(db_path) as con:
         versions = [
@@ -288,7 +292,7 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         assert con.execute("SELECT title FROM subjects WHERE id = 'algos'").fetchone()[0] == "Algorithms"
         assert con.execute("SELECT mode FROM sessions WHERE id = 'sess-1'").fetchone()[0] == "learn"
 
@@ -313,6 +317,8 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
             "subject_drafts",
             "builder_runs",
             "builder_run_events",
+            "resources",
+            "resource_gaps",
         }.issubset(tables)
         assert "idx_provider_models_provider" in indexes
         assert "idx_model_usage_session" in indexes
@@ -421,3 +427,185 @@ def test_settings_env_file_and_seed_flags(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("WORKBENCH_ENV_FILE", str(custom_env))
     custom_cfg = get_settings()
     assert custom_cfg.env_file == custom_env
+
+
+def test_v8_to_v9_migration_preserves_workspace_data_and_backfills_mission(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.db import MIGRATIONS, init_db
+
+    db_path = temp_db_paths["workbench_db"]
+    now = "2026-12-21T00:00:00Z"
+    with connect_db(db_path) as con:
+        for version, name, sql in MIGRATIONS[:8]:
+            con.executescript(sql)
+            con.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (version, name, now),
+            )
+        con.execute(
+            "INSERT INTO subjects (id, title, description, goal_json, cadence_json, milestones_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "algos",
+                "Algorithms",
+                "Graph algorithms",
+                '{"purpose": "Pass interviews", "urgency": "high", "target_depth": "deep", '
+                '"target_date": "2027-02-01", "coaching_profile": "direct drills", '
+                '"legacy_default_target": "safe", "custom_key": "keep", '
+                '"nested_extension": {"keep": true}}',
+                '{"frequency": "weekly", "target_session_minutes": 30}',
+                '[]',
+                now,
+                now,
+            ),
+        )
+        con.execute(
+            "INSERT INTO topics (id, subject_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("algos.graphs", "algos", "Graphs", now, now),
+        )
+        con.execute(
+            "INSERT INTO subtopics (id, subject_id, topic_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            ("algos.graphs.bfs", "algos", "algos.graphs", "BFS", now, now),
+        )
+        con.execute(
+            "INSERT INTO glossaries (subject_id, schema_version, updated_at) VALUES (?, ?, ?)",
+            ("algos", 1, now),
+        )
+        con.execute(
+            """
+            INSERT INTO glossary_terms (
+                subject_id, position, term_key, term, definition, tier,
+                introduced_subtopic_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("algos", 0, "vertex", "Vertex", "A graph node.", "must-know", "algos.graphs.bfs", now, now),
+        )
+        term_id = int(con.execute("SELECT id FROM glossary_terms WHERE term_key = 'vertex'").fetchone()[0])
+        con.execute(
+            "INSERT INTO glossary_aliases (term_id, position, alias) VALUES (?, ?, ?)",
+            (term_id, 0, "node"),
+        )
+        con.execute(
+            "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, ?, ?, ?)",
+            (term_id, 0, "point", "Ambiguous with coordinates."),
+        )
+        con.execute(
+            "INSERT INTO sources (id, authority_type, evidence_quality, status, title, url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("SRC-CLRS", "authoritative_textbook", "primary", "active", "CLRS", "https://example.test/clrs", now, now),
+        )
+        con.execute(
+            "INSERT INTO source_subjects (source_id, subject_id, position) VALUES (?, ?, ?)",
+            ("SRC-CLRS", "algos", 0),
+        )
+        con.execute(
+            "INSERT INTO glossary_sources (term_id, position, source_id) VALUES (?, ?, ?)",
+            (term_id, 0, "SRC-CLRS"),
+        )
+        con.execute(
+            "INSERT INTO glossary_used_in (term_id, position, subtopic_id) VALUES (?, ?, ?)",
+            (term_id, 0, "algos.graphs.bfs"),
+        )
+        con.commit()
+
+    init_db(db_path)
+    init_db(db_path)
+
+    with connect_db(db_path) as con:
+        versions = [row[0] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
+        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        subject = con.execute("SELECT title, goal_json FROM subjects WHERE id = 'algos'").fetchone()
+        assert subject["title"] == "Algorithms"
+        import json
+
+        goal = json.loads(subject["goal_json"])
+        assert goal["why"] == "Pass interviews"
+        assert goal["purpose"] == "Pass interviews"
+        assert goal["success_looks_like"] == []
+        assert goal["constraints"] == []
+        assert goal["out_of_scope"] == []
+        assert goal["urgency"] == "high"
+        assert goal["target_depth"] == "deep"
+        assert goal["target_date"] == "2027-02-01"
+        assert goal["coaching_profile"] == "direct drills"
+        assert goal["legacy_default_target"] == "safe"
+        assert goal["custom_key"] == "keep"
+        assert goal["nested_extension"] == {"keep": True}
+        assert con.execute("SELECT COUNT(*) FROM subjects WHERE id = 'algos'").fetchone()[0] == 1
+        assert con.execute("SELECT title FROM sources WHERE id = 'SRC-CLRS'").fetchone()[0] == "CLRS"
+        assert con.execute("SELECT subject_id FROM source_subjects WHERE source_id = 'SRC-CLRS'").fetchone()[0] == "algos"
+        assert con.execute("SELECT alias FROM glossary_aliases WHERE term_id = ?", (term_id,)).fetchone()[0] == "node"
+        assert con.execute("SELECT term, why FROM glossary_avoid WHERE term_id = ?", (term_id,)).fetchone()[:] == (
+            "point",
+            "Ambiguous with coordinates.",
+        )
+        assert con.execute("SELECT source_id FROM glossary_sources WHERE term_id = ?", (term_id,)).fetchone()[0] == "SRC-CLRS"
+        assert con.execute("SELECT subtopic_id FROM glossary_used_in WHERE term_id = ?", (term_id,)).fetchone()[0] == "algos.graphs.bfs"
+        term_cols = {row[1] for row in con.execute("PRAGMA table_info(glossary_terms)").fetchall()}
+        assert {"cluster", "ambiguity_note"} <= term_cols
+        migrated_term = con.execute(
+            "SELECT cluster, ambiguity_note, introduced_subtopic_id, introduced_session_id FROM glossary_terms WHERE id = ?",
+            (term_id,),
+        ).fetchone()
+        assert migrated_term["cluster"] is None
+        assert migrated_term["ambiguity_note"] is None
+        assert migrated_term["introduced_subtopic_id"] == "algos.graphs.bfs"
+        assert migrated_term["introduced_session_id"] is None
+        tables = {
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        assert {"resources", "resource_gaps"} <= tables
+
+        # Foundation tables enforce kind/status constraints and subject isolation.
+        con.execute(
+            """
+            INSERT INTO resources (
+                id, subject_id, source_id, kind, annotation, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("r1", "algos", "SRC-CLRS", "knowledge", "Covers graph traversal proofs.", now, now),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                """
+                INSERT INTO resources (
+                    id, subject_id, source_id, kind, annotation, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("bad", "algos", "SRC-CLRS", "better", "Invalid kind.", now, now),
+            )
+        con.execute(
+            """
+            INSERT INTO resource_gaps (
+                id, subject_id, title, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("g1", "algos", "Amortized analysis", "open", now, now),
+        )
+        # Resolving resource is optional for gaps; covered gaps may point at one.
+        con.execute(
+            """
+            INSERT INTO resource_gaps (
+                id, subject_id, title, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("g2", "algos", "Covered without a link", "covered", now, now),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                """
+                INSERT INTO resource_gaps (
+                    id, subject_id, title, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                ("bad-gap", "algos", "Invalid status", "done", now, now),
+            )
+        con.execute(
+            """
+            UPDATE resource_gaps
+            SET status = 'covered', resolving_resource_id = 'r1'
+            WHERE id = 'g1'
+            """
+        )

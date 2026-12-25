@@ -9,8 +9,42 @@ from typing import Any
 
 from app.db import load_json, utc_now_iso
 from app.domain.knowledge_packs import check_learn_readiness, get_pack_detail
+from app.domain.mission import normalize_goal
 from app.errors import ApiProblem
 from app.runtime.session_summary import row_to_session_summary
+
+
+def format_glossary_prompt_line(term: dict[str, Any]) -> str:
+    """Render one glossary term with its teach-format annotations for prompt slices."""
+    parts: list[str] = []
+    cluster = str(term.get("cluster") or "").strip()
+    if cluster:
+        parts.append(f"[cluster: {cluster}]")
+    aliases = [str(a).strip() for a in (term.get("aliases") or []) if str(a).strip()]
+    if aliases:
+        parts.append(f"[aliases: {', '.join(aliases)}]")
+    avoid_items: list[str] = []
+    for item in term.get("avoid") or []:
+        if not isinstance(item, dict):
+            continue
+        avoid_term = str(item.get("term") or "").strip()
+        if not avoid_term:
+            continue
+        why = str(item.get("why") or "").strip()
+        avoid_items.append(f"{avoid_term} ({why})" if why else avoid_term)
+    if avoid_items:
+        parts.append(f"[avoid: {'; '.join(avoid_items)}]")
+    source_ids = [str(s).strip() for s in (term.get("source_ids") or []) if str(s).strip()]
+    if source_ids:
+        parts.append(f"[sources: {', '.join(source_ids)}]")
+    used_in = [str(s).strip() for s in (term.get("used_in") or []) if str(s).strip()]
+    if used_in:
+        parts.append(f"[used in: {', '.join(used_in)}]")
+    ambiguity = str(term.get("ambiguity_note") or "").strip()
+    if ambiguity:
+        parts.append(f"[ambiguity: {ambiguity}]")
+    annotation = f" {' '.join(parts)}" if parts else ""
+    return f"- {term.get('term', '')}{annotation}: {term.get('definition', '')}"
 
 
 def _format_outcome_statements(outcomes: Any) -> list[str]:
@@ -72,8 +106,6 @@ class TopicContext:
         lines.append(f"## Subject: {self.subject['title']} ({self.subject['id']})")
         if self.subject.get("description"):
             lines.append(str(self.subject["description"]))
-        if self.subject.get("goal"):
-            lines.append(f"Goal: {self.subject['goal']}")
         if self.subject.get("cadence"):
             lines.append(f"Cadence: {self.subject['cadence']}")
         if self.subject.get("milestones"):
@@ -165,13 +197,7 @@ class TopicContext:
             lines.append("")
             lines.append("### Subject Glossary")
             for term in self.glossary_terms:
-                aliases = f" [aliases: {', '.join(term['aliases'])}]" if term.get("aliases") else ""
-                avoid = ""
-                if term.get("avoid"):
-                    avoid_names = [str(a.get("term", "")) for a in term["avoid"] if isinstance(a, dict) and a.get("term")]
-                    if avoid_names:
-                        avoid = f" [avoid: {', '.join(avoid_names)}]"
-                lines.append(f"- {term['term']}{aliases}{avoid}: {term['definition']}")
+                lines.append(format_glossary_prompt_line(term))
 
         if self.due_flashcards:
             lines.append("")
@@ -205,7 +231,8 @@ def _load_glossary_terms(
 ) -> list[dict[str, Any]]:
     rows = con.execute(
         """
-        SELECT id, term_key, term, definition, tier, introduced_subtopic_id
+        SELECT id, term_key, term, definition, tier, cluster, ambiguity_note,
+               introduced_subtopic_id, introduced_session_id, introduced_timestamp
         FROM glossary_terms
         WHERE subject_id = ? AND archived = 0
         ORDER BY position ASC, id ASC
@@ -231,6 +258,20 @@ def _load_glossary_terms(
     ).fetchall():
         avoid_by_term[int(r["term_id"])].append({"term": str(r["term"]), "why": str(r["why"] or "")})
 
+    sources_by_term: dict[int, list[str]] = {tid: [] for tid in term_ids}
+    for r in con.execute(
+        f"SELECT term_id, source_id FROM glossary_sources WHERE term_id IN ({placeholders}) ORDER BY position ASC",
+        term_ids,
+    ).fetchall():
+        sources_by_term[int(r["term_id"])].append(str(r["source_id"]))
+
+    used_in_by_term: dict[int, list[str]] = {tid: [] for tid in term_ids}
+    for r in con.execute(
+        f"SELECT term_id, subtopic_id FROM glossary_used_in WHERE term_id IN ({placeholders}) ORDER BY position ASC",
+        term_ids,
+    ).fetchall():
+        used_in_by_term[int(r["term_id"])].append(str(r["subtopic_id"]))
+
     return [
         {
             "id": int(r["id"]),
@@ -238,11 +279,21 @@ def _load_glossary_terms(
             "term": str(r["term"]),
             "definition": str(r["definition"]),
             "tier": str(r["tier"]),
+            "cluster": str(r["cluster"]) if r["cluster"] is not None else None,
+            "ambiguity_note": str(r["ambiguity_note"]) if r["ambiguity_note"] is not None else None,
             "introduced_subtopic_id": (
                 str(r["introduced_subtopic_id"]) if r["introduced_subtopic_id"] is not None else None
             ),
+            "introduced_session_id": (
+                str(r["introduced_session_id"]) if r["introduced_session_id"] is not None else None
+            ),
+            "introduced_timestamp": (
+                str(r["introduced_timestamp"]) if r["introduced_timestamp"] is not None else None
+            ),
             "aliases": aliases_by_term[int(r["id"])],
             "avoid": avoid_by_term[int(r["id"])],
+            "source_ids": sources_by_term[int(r["id"])],
+            "used_in": used_in_by_term[int(r["id"])],
         }
         for r in rows
     ]
@@ -282,11 +333,12 @@ def load_topic_context(
             f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'.",
         )
 
+    normalized_goal = normalize_goal(load_json(subject_row["goal_json"], {}))
     subject = {
         "id": str(subject_row["id"]),
         "title": str(subject_row["title"]),
         "description": str(subject_row["description"] or ""),
-        "goal": load_json(subject_row["goal_json"], {}),
+        "goal": normalized_goal,
         "cadence": load_json(subject_row["cadence_json"], {}),
         "milestones": load_json(subject_row["milestones_json"], []),
     }

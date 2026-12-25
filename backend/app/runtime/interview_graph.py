@@ -16,6 +16,8 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import InjectedState, ToolNode, tools_condition
 
 from app.db import connect_db, load_json
+from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
+from app.domain.topic_context import format_glossary_prompt_line
 from app.domain.topic_context import TopicContext, load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
@@ -185,10 +187,9 @@ def _render_target_block(entry: dict[str, Any]) -> str:
         lines.append(f"Notes ({tc.note.get('title') or 'untitled'}):\n{tc.note['content_markdown']}")
 
     if tc.glossary_terms:
-        gloss_lines = []
-        for term in tc.glossary_terms:
-            aliases = f" [aliases: {', '.join(term['aliases'])}]" if term.get("aliases") else ""
-            gloss_lines.append(f"  - {term['term']}{aliases}: {term['definition']}")
+        gloss_lines = [
+            f"  {format_glossary_prompt_line(term)}" for term in tc.glossary_terms
+        ]
         lines.append("Glossary Terms:\n" + "\n".join(gloss_lines))
 
     return "\n".join(lines)
@@ -200,10 +201,13 @@ def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
     milestones = subject.get("milestones") if isinstance(subject.get("milestones"), list) else []
     targets = ctx.get("targets") or []
 
-    purpose = str(goal.get("purpose") or "General mastery assessment").strip()
-    urgency = str(goal.get("urgency") or "medium").strip()
-    target_depth = str(goal.get("target_depth") or "practical").strip()
-    coaching_profile = str(goal.get("coaching_profile") or "").strip()
+    normalized_goal = normalize_goal(goal)
+    purpose = str(normalized_goal.get("purpose") or "General mastery assessment").strip()
+    urgency = str(normalized_goal.get("urgency") or "medium").strip()
+    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
+    coaching_profile = str(normalized_goal.get("coaching_profile") or "").strip()
+    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
+    mission_section = f"{mission_block}\n\n" if mission_block else ""
 
     milestones_block = format_milestone_lines(milestones)
     subtopics_section = (
@@ -218,6 +222,7 @@ def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
         f"(`{subject['id']}`).\n"
         f"Subject description: {subject['description'] or 'Not specified'}\n"
         f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
+        f"{mission_section}"
         f"{profile_line}\n"
         "## Subject Mastery Milestones\n"
         f"{milestones_block}\n\n"

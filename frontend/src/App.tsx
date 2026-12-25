@@ -10,6 +10,8 @@ import type {
   GlossaryResponse,
   HealthResponse,
   NoteResponse,
+  ResourceGapResponse,
+  ResourceResponse,
   SessionResponse,
   SourceResponse,
   SubjectResponse,
@@ -67,6 +69,8 @@ export default function App() {
   const [subjectCards, setSubjectCards] = useState<FlashcardResponse[]>([])
   const [glossary, setGlossary] = useState<GlossaryResponse | null>(null)
   const [sources, setSources] = useState<SourceResponse[]>([])
+  const [resources, setResources] = useState<ResourceResponse[]>([])
+  const [resourceGaps, setResourceGaps] = useState<ResourceGapResponse[]>([])
   const [sessions, setSessions] = useState<SessionResponse[]>([])
   const [sessionBusy, setSessionBusy] = useState(false)
   const loadTokenRef = useRef(0)
@@ -133,24 +137,31 @@ export default function App() {
         setSubjectCards([])
         setGlossary(null)
         setSources([])
+        setResources([])
+        setResourceGaps([])
         setSessions([])
       }
       setWorkspaceLoading(true)
       try {
-        const [tree, noteList, cardList, gloss, srcList, sessList] = await Promise.all([
-          api.curriculum.getTree(subjectId, signal),
-          api.notes.list(subjectId, signal),
-          api.flashcards.list({ subject_id: subjectId }, signal),
-          api.glossary.get(subjectId, signal),
-          api.sources.list(subjectId, signal),
-          api.sessions.list({ subject_id: subjectId }, signal),
-        ])
+        const [tree, noteList, cardList, gloss, srcList, resList, gapList, sessList] =
+          await Promise.all([
+            api.curriculum.getTree(subjectId, signal),
+            api.notes.list(subjectId, signal),
+            api.flashcards.list({ subject_id: subjectId }, signal),
+            api.glossary.get(subjectId, signal),
+            api.sources.list(subjectId, signal),
+            api.resources.list(subjectId, true, signal),
+            api.resourceGaps.list(subjectId, signal),
+            api.sessions.list({ subject_id: subjectId }, signal),
+          ])
         if (signal?.aborted || loadTokenRef.current !== token) return
         setCurriculum(tree)
         setNotes(noteList)
         setSubjectCards(cardList)
         setGlossary(gloss)
         setSources(srcList)
+        setResources(resList)
+        setResourceGaps(gapList)
         setSessions(sessList)
         setGlobalError(null)
       } catch (err) {
@@ -213,6 +224,8 @@ export default function App() {
       setSubjectCards([])
       setGlossary(null)
       setSources([])
+      setResources([])
+      setResourceGaps([])
       setSessions([])
       return
     }
@@ -423,6 +436,8 @@ export default function App() {
             flashcards={subjectCards}
             glossary={glossary}
             sources={sources}
+            resources={resources}
+            resourceGaps={resourceGaps}
             sessions={sessions}
             loading={workspaceLoading}
             providersVersion={providersVersion}

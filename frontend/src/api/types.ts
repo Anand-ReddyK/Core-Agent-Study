@@ -42,12 +42,17 @@ export interface HealthResponse {
 }
 
 export interface SubjectGoal {
+  why: string
   purpose: string
+  success_looks_like: string[]
+  constraints: string[]
+  out_of_scope: string[]
   urgency: string
   target_depth: string
   target_date: string | null
   coaching_profile: string
   legacy_default_target?: string | null
+  [key: string]: unknown
 }
 
 export interface StudyCadence {
@@ -102,6 +107,37 @@ export interface SubjectUpdate {
   goal?: SubjectGoal
   cadence?: StudyCadence
   milestones?: MasteryMilestoneDef[]
+  confirm?: boolean
+  confirm_mission_change?: boolean
+}
+
+export interface SubjectMissionUpdate {
+  mission?: {
+    why: string
+    success_looks_like: string[]
+    constraints?: string[]
+    out_of_scope?: string[]
+  }
+  why?: string
+  purpose?: string
+  success_looks_like?: string[]
+  constraints?: string[]
+  out_of_scope?: string[]
+  urgency?: string
+  target_depth?: string
+  target_date?: string | null
+  coaching_profile?: string
+  confirm?: boolean
+  confirm_mission_change?: boolean
+}
+
+export interface SubjectMissionResponse {
+  subject_id: string
+  mission: SubjectGoal
+  goal: SubjectGoal
+  markdown: string
+  mission_markdown: string
+  updated_at: string
 }
 
 export interface SubjectResponse {
@@ -113,6 +149,7 @@ export interface SubjectResponse {
   cadence: StudyCadence
   milestones: MasteryMilestoneDef[]
   stats: SubjectStats
+  mission_markdown: string
   created_at: string
   updated_at: string
 }
@@ -171,6 +208,8 @@ export interface SubjectImportRequest {
     term_key?: string | null
     definition: string
     tier?: GlossaryTier
+    cluster?: string | null
+    ambiguity_note?: string | null
     aliases?: string[]
     avoid?: AvoidTerm[]
     source_ids?: string[]
@@ -396,6 +435,8 @@ export interface GlossaryTermCreate {
   term_key?: string | null
   definition: string
   tier?: GlossaryTier
+  cluster?: string | null
+  ambiguity_note?: string | null
   aliases?: string[]
   avoid?: AvoidTerm[]
   source_ids?: string[]
@@ -409,6 +450,8 @@ export interface GlossaryTermUpdate {
   term_key?: string
   definition?: string
   tier?: GlossaryTier
+  cluster?: string | null
+  ambiguity_note?: string | null
   aliases?: string[]
   avoid?: AvoidTerm[]
   source_ids?: string[]
@@ -425,8 +468,12 @@ export interface GlossaryTermResponse {
   term: string
   definition: string
   tier: string
+  cluster: string | null
+  ambiguity_note: string | null
   card_id: string | null
   introduced_subtopic_id: string | null
+  introduced_session_id: string | null
+  introduced_timestamp: string | null
   archived: boolean
   aliases: string[]
   avoid: AvoidTerm[]
@@ -451,6 +498,7 @@ export interface SourceCreate {
   status?: SourceStatus
   title?: string
   url?: string | null
+  local_path?: string | null
   accessed_at?: string | null
   reviewed_at?: string | null
   review_by?: string | null
@@ -468,6 +516,7 @@ export interface SourceUpdate {
   status?: SourceStatus
   title?: string
   url?: string | null
+  local_path?: string | null
   accessed_at?: string | null
   reviewed_at?: string | null
   review_by?: string | null
@@ -486,6 +535,7 @@ export interface SourceResponse {
   status: string
   title: string
   url: string | null
+  local_path?: string | null
   accessed_at: string | null
   reviewed_at: string | null
   review_by: string | null
@@ -496,6 +546,74 @@ export interface SourceResponse {
   capabilities: string[]
   topics: string[]
   subject_ids: string[]
+  created_at: string
+  updated_at: string
+}
+
+export type ResourceKind = 'knowledge' | 'wisdom'
+export type ResourceGapStatus = 'open' | 'covered'
+
+export interface ResourceCreate {
+  source_id: string
+  kind: ResourceKind
+  annotation: string
+  when_to_use?: string | null
+  community_opt_out_note?: string | null
+  order_index?: number | null
+  archived?: boolean
+}
+
+export interface ResourceUpdate {
+  source_id?: string
+  kind?: ResourceKind
+  annotation?: string
+  when_to_use?: string | null
+  community_opt_out_note?: string | null
+  order_index?: number | null
+  archived?: boolean
+}
+
+export interface ResourceResponse {
+  id: string
+  subject_id: string
+  source_id: string
+  kind: ResourceKind | string
+  annotation: string
+  when_to_use: string | null
+  community_opt_out_note: string | null
+  read_excerpt: string | null
+  read_excerpt_fetched_at: string | null
+  read_excerpt_checksum: string | null
+  order_index: number
+  archived: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ResourceGapCreate {
+  title: string
+  description?: string
+  status?: ResourceGapStatus
+  resolving_resource_id?: string | null
+  order_index?: number | null
+}
+
+export interface ResourceGapUpdate {
+  title?: string
+  description?: string
+  status?: ResourceGapStatus
+  resolving_resource_id?: string | null
+  order_index?: number | null
+}
+
+export interface ResourceGapResponse {
+  id: string
+  subject_id: string
+  title: string
+  description: string
+  status: ResourceGapStatus | string
+  resolving_resource_id: string | null
+  order_index: number
   created_at: string
   updated_at: string
 }

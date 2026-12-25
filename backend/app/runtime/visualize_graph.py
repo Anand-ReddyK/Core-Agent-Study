@@ -14,6 +14,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db, load_json
+from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
 from app.domain.topic_context import load_topic_context
 from app.domain.visual_artifacts import get_visual_artifact
 from app.errors import ApiProblem
@@ -46,9 +47,12 @@ def _build_visualize_system_prompt(
     existing_artifact: dict[str, Any] | None = None,
     requested_artifact_id: str | None = None,
 ) -> str:
-    purpose = str(goal.get("purpose") or "Master the target subtopic").strip()
-    urgency = str(goal.get("urgency") or "medium").strip()
-    target_depth = str(goal.get("target_depth") or "practical").strip()
+    normalized_goal = normalize_goal(goal)
+    purpose = str(normalized_goal.get("purpose") or "Master the target subtopic").strip()
+    urgency = str(normalized_goal.get("urgency") or "medium").strip()
+    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
+    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
+    mission_section = f"{mission_block}\n\n" if mission_block else ""
     milestones_block = format_milestone_lines(milestones)
     artifact_block = ""
     if existing_artifact is not None:
@@ -75,6 +79,7 @@ def _build_visualize_system_prompt(
     return (
         f"You are the `visualize` agent for the Subject **{subject_title}**.\n"
         f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
+        f"{mission_section}"
         "Mastery Milestones:\n"
         f"{milestones_block}\n\n"
         "## Visual Artifact Rules\n"

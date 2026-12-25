@@ -40,13 +40,18 @@ describe('Core Study Workbench UI', () => {
     await user.type(within(dialog).getByLabelText(/subject id/i), 'rust-systems')
     await user.type(within(dialog).getByLabelText(/^description$/i), 'Ownership, lifetimes, and async.')
     await user.type(within(dialog).getByLabelText(/goal purpose/i), 'Ship safe systems services')
+    await user.type(
+      within(dialog).getByLabelText(/success looks like/i),
+      'Ship safe services{enter}Review unsafe abstractions',
+    )
+    await user.type(within(dialog).getByLabelText(/constraints/i), '30 minutes per weekday')
+    await user.type(within(dialog).getByLabelText(/out of scope/i), 'Compiler backend internals')
 
     const milestoneLabel = within(dialog).getByLabelText(/milestone label/i)
     await user.clear(milestoneLabel)
     await user.type(milestoneLabel, 'Production Ready')
 
     await user.click(within(dialog).getByRole('button', { name: /create subject/i }))
-
     await waitFor(() => {
       expect(screen.getByText('Rust Systems')).toBeInTheDocument()
     })
@@ -59,7 +64,13 @@ describe('Core Study Workbench UI', () => {
     expect(createCall?.body).toMatchObject({
       id: 'rust-systems',
       title: 'Rust Systems',
-      goal: { purpose: 'Ship safe systems services' },
+      goal: {
+        why: 'Ship safe systems services',
+        purpose: 'Ship safe systems services',
+        success_looks_like: ['Ship safe services', 'Review unsafe abstractions'],
+        constraints: ['30 minutes per weekday'],
+        out_of_scope: ['Compiler backend internals'],
+      },
       cadence: {
         frequency: 'weekly',
         target_session_minutes: 45,
@@ -69,6 +80,130 @@ describe('Core Study Workbench UI', () => {
       },
       milestones: [expect.objectContaining({ label: 'Production Ready' })],
     })
+  })
+
+  it('edits Mission with confirmation before overwrite and displays Mission fields in the workspace', async () => {
+    const server = installMockFetch()
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+    await screen.findByText('Graph Traversal')
+    expect(
+      screen.getByText(/Success looks like: Explain graph traversals and complexity trade-offs/),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /subject settings/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    const whyInput = within(dialog).getByLabelText(/goal purpose/i)
+    await user.clear(whyInput)
+    await user.type(whyInput, 'Master algorithm design for interviews')
+    const successInput = within(dialog).getByLabelText(/success looks like/i)
+    await user.clear(successInput)
+    await user.type(successInput, 'Design optimal solutions{enter}Prove runtime bounds')
+    await user.type(within(dialog).getByLabelText(/constraints/i), '30 minutes per day')
+    await user.type(within(dialog).getByLabelText(/out of scope/i), 'Competitive programming tricks')
+
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    const confirmPanel = await within(dialog).findByRole('alertdialog', {
+      name: /confirm mission change/i,
+    })
+    expect(confirmPanel).toHaveTextContent('Prepare for systems coding rounds')
+    expect(confirmPanel).toHaveTextContent('Master algorithm design for interviews')
+    expect(confirmPanel).toHaveTextContent('- Design optimal solutions')
+    const firstPatch = server.calls.find(
+      (c) => c.method === 'PATCH' && c.url === '/api/subjects/algorithms-lab',
+    )
+    expect(firstPatch?.body).toMatchObject({
+      goal: {
+        why: 'Master algorithm design for interviews',
+        purpose: 'Master algorithm design for interviews',
+        success_looks_like: ['Design optimal solutions', 'Prove runtime bounds'],
+        constraints: ['30 minutes per day'],
+        out_of_scope: ['Competitive programming tricks'],
+      },
+    })
+    expect(firstPatch?.body).not.toMatchObject({ confirm_mission_change: true })
+    // The server rejected the unconfirmed overwrite, so the existing Mission remains.
+    expect(server.state?.subjects[0].goal.purpose).toBe('Prepare for systems coding rounds')
+
+    await user.click(
+      within(confirmPanel).getByRole('button', { name: /confirm mission change/i }),
+    )
+    expect(await within(dialog).findByText('Subject settings saved.')).toBeInTheDocument()
+    const patchCalls = server.calls.filter(
+      (c) => c.method === 'PATCH' && c.url === '/api/subjects/algorithms-lab',
+    )
+    const confirmedPatch = patchCalls.at(-1)
+    expect(confirmedPatch?.body).toMatchObject({
+      confirm_mission_change: true,
+      goal: {
+        why: 'Master algorithm design for interviews',
+        success_looks_like: ['Design optimal solutions', 'Prove runtime bounds'],
+        constraints: ['30 minutes per day'],
+        out_of_scope: ['Competitive programming tricks'],
+      },
+    })
+    expect(server.state?.subjects[0].goal.why).toBe('Master algorithm design for interviews')
+    expect(server.state?.subjects[0].goal.success_looks_like).toEqual([
+      'Design optimal solutions',
+      'Prove runtime bounds',
+    ])
+
+    await user.click(within(dialog).getByRole('button', { name: /^close$/i }))
+    expect(
+      screen.getByText(/Success looks like: Design optimal solutions; Prove runtime bounds/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Constraints: 30 minutes per day/)).toBeInTheDocument()
+    expect(screen.getByText(/Out of scope: Competitive programming tricks/)).toBeInTheDocument()
+  })
+
+  it('preserves stored goal extension keys through the Subject settings roundtrip', async () => {
+    const server = installMockFetch()
+    const initialGoal = server.state!.subjects.find(
+      (subject) => subject.id === 'algorithms-lab',
+    )!.goal as Record<string, unknown>
+    initialGoal.custom_key = 'keep'
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/curriculum'
+
+    render(<App />)
+    await screen.findByText('Graph Traversal')
+    await user.click(screen.getByRole('button', { name: /subject settings/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    const whyInput = within(dialog).getByLabelText(/goal purpose/i)
+    await user.clear(whyInput)
+    await user.type(whyInput, 'Master algorithm design for interviews')
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    const confirmPanel = await within(dialog).findByRole('alertdialog', {
+      name: /confirm mission change/i,
+    })
+    await user.click(
+      within(confirmPanel).getByRole('button', { name: /confirm mission change/i }),
+    )
+    expect(await within(dialog).findByText('Subject settings saved.')).toBeInTheDocument()
+
+    const patchCalls = server.calls.filter(
+      (c) => c.method === 'PATCH' && c.url === '/api/subjects/algorithms-lab',
+    )
+    const confirmedPatch = patchCalls.at(-1)
+    expect(confirmedPatch?.body).toMatchObject({
+      confirm_mission_change: true,
+      goal: {
+        why: 'Master algorithm design for interviews',
+        custom_key: 'keep',
+      },
+    })
+    expect(
+      (server.state!.subjects.find((subject) => subject.id === 'algorithms-lab')!.goal as Record<
+        string,
+        unknown
+      >).custom_key,
+    ).toBe('keep')
   })
 
   it('strictly isolates workspace data when switching between Subjects', async () => {
@@ -377,6 +512,56 @@ describe('Core Study Workbench UI', () => {
           c.url === '/api/subjects/algorithms-lab/sources/shared-ref',
       ),
     ).toBe(true)
+  })
+
+  it('renders and edits glossary cluster, ambiguity, avoid reasons, sources, used-in, and provenance', async () => {
+    const server = installMockFetch()
+    const term = server.state.glossaries['algorithms-lab'].terms[0]
+    term.cluster = 'Shortest Paths'
+    term.ambiguity_note = 'Not the same as greedy edge selection.'
+    term.introduced_subtopic_id = 'algo-dijkstra'
+    term.introduced_session_id = 'sess-gloss-1'
+    term.introduced_timestamp = '2026-12-21T12:00:00Z'
+    term.avoid = [{ term: 'softening', why: 'Not standard graph terminology.' }]
+    term.source_ids = ['clrs-book']
+    term.used_in = ['algo-dijkstra']
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    window.location.hash = '#/subjects/algorithms-lab/glossary'
+
+    render(<App />)
+    expect(await screen.findByText('Edge Relaxation')).toBeInTheDocument()
+    expect(screen.getByText(/Shortest Paths/)).toBeInTheDocument()
+    expect(screen.getByText(/Not the same as greedy edge selection\./)).toBeInTheDocument()
+    expect(screen.getByText(/softening \(Not standard graph terminology\.\)/)).toBeInTheDocument()
+    expect(screen.getByText(/src:clrs-book/)).toBeInTheDocument()
+    expect(screen.getAllByText(/algo-dijkstra/).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/sess-gloss-1/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /edit term edge relaxation/i }))
+    const clusterInput = screen.getByLabelText(/cluster/i)
+    expect(clusterInput).toHaveValue('Shortest Paths')
+    await user.clear(clusterInput)
+    await user.type(clusterInput, 'Path Algorithms')
+    const ambiguityInput = screen.getByLabelText(/ambiguity note/i)
+    expect(ambiguityInput).toHaveValue('Not the same as greedy edge selection.')
+    await user.clear(ambiguityInput)
+    await user.type(ambiguityInput, 'Clarify relaxation versus greedy selection.')
+    await user.click(screen.getByRole('button', { name: /save term/i }))
+
+    expect(await screen.findByText(/Path Algorithms/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Clarify relaxation versus greedy selection\./),
+    ).toBeInTheDocument()
+    const patchCall = server.calls.find(
+      (c) =>
+        c.method === 'PATCH' &&
+        c.url === '/api/subjects/algorithms-lab/glossary/terms/1',
+    )
+    expect(patchCall?.body).toMatchObject({
+      cluster: 'Path Algorithms',
+      ambiguity_note: 'Clarify relaxation versus greedy selection.',
+    })
   })
 
   it('keeps active Sessions history read-only and links to the live workspace', async () => {

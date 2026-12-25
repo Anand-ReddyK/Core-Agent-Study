@@ -207,10 +207,16 @@ def _seed_subject_curriculum(
             )
             con.execute(
                 """
-                INSERT INTO glossary_terms (subject_id, position, term_key, term, definition, tier, archived, created_at, updated_at)
-                VALUES (?, 0, 'cumulative ack', 'Cumulative ACK', 'Acknowledges all bytes up to N-1.', 'must-know', 0, ?, ?)
+                INSERT INTO glossary_terms (
+                    subject_id, position, term_key, term, definition, tier,
+                    cluster, ambiguity_note, introduced_subtopic_id, introduced_session_id,
+                    introduced_timestamp, archived, created_at, updated_at
+                )
+                VALUES (?, 0, 'cumulative ack', 'Cumulative ACK', 'Acknowledges all bytes up to N-1.', 'must-know',
+                        'TCP reliability', 'Use cumulative ACK for byte offsets, not packet counts.',
+                        ?, 'sess-1', '2026-12-19T11:00:00Z', 0, ?, ?)
                 """,
-                (subject_id, now, now),
+                (subject_id, subtopic_id, now, now),
             )
             term_id = int(con.execute("SELECT last_insert_rowid()").fetchone()[0])
             con.execute(
@@ -220,6 +226,14 @@ def _seed_subject_curriculum(
             con.execute(
                 "INSERT INTO glossary_avoid (term_id, position, term, why) VALUES (?, 0, 'packet receipt', 'TCP ACKs byte offsets, not packets')",
                 (term_id,),
+            )
+            con.execute(
+                "INSERT INTO glossary_sources (term_id, position, source_id) VALUES (?, 0, 'RFC9293')",
+                (term_id,),
+            )
+            con.execute(
+                "INSERT INTO glossary_used_in (term_id, position, subtopic_id) VALUES (?, 0, ?)",
+                (term_id, subtopic_id),
             )
             con.execute(
                 """
@@ -306,6 +320,8 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
 
         assert ctx.subject["id"] == "cn"
         assert ctx.subject["goal"]["urgency"] == "high"
+        assert "mission_markdown" not in ctx.subject
+        assert "mission_markdown" not in ctx.to_dict()["subject"]
         assert ctx.subject["milestones"] == [{"name": "core_ready", "target_mastery": 3.0}]
 
         assert ctx.subtopic["id"] == "cn.transport.tcp"
@@ -336,7 +352,14 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         # Subject-isolated and excludes archived terms
         assert [t["term"] for t in ctx.glossary_terms] == ["Cumulative ACK"]
         assert ctx.glossary_terms[0]["aliases"] == ["cACK"]
+        assert ctx.glossary_terms[0]["cluster"] == "TCP reliability"
+        assert ctx.glossary_terms[0]["ambiguity_note"] == "Use cumulative ACK for byte offsets, not packet counts."
         assert ctx.glossary_terms[0]["avoid"][0]["term"] == "packet receipt"
+        assert ctx.glossary_terms[0]["avoid"][0]["why"] == "TCP ACKs byte offsets, not packets"
+        assert ctx.glossary_terms[0]["source_ids"] == ["RFC9293"]
+        assert ctx.glossary_terms[0]["used_in"] == ["cn.transport.tcp"]
+        assert ctx.glossary_terms[0]["introduced_session_id"] == "sess-1"
+        assert ctx.glossary_terms[0]["introduced_timestamp"] == "2026-12-19T11:00:00Z"
 
         # Only open misconceptions
         assert [m["id"] for m in ctx.misconceptions] == ["misc-open"]
@@ -345,6 +368,8 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         assert [c["id"] for c in ctx.due_flashcards] == ["fc-1"]
 
         prompt_text = ctx.to_prompt_text()
+        assert "# Mission" not in prompt_text
+        assert "Backend interviews" not in prompt_text
         assert "### Intended Outcomes" in prompt_text
         assert "- interview_ready: Trace handshake and loss recovery" in prompt_text
         assert "Pack outcomes:\n- interview_ready: Explain cumulative ACKs" in prompt_text
@@ -354,6 +379,13 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         assert "TCP uses cumulative acknowledgments." in prompt_text
         assert "Summary 3" in prompt_text
         assert "Harmonic resolution." not in prompt_text
+        glossary_slice = prompt_text.split("### Subject Glossary", 1)[1]
+        assert "[cluster: TCP reliability]" in glossary_slice
+        assert "[aliases: cACK]" in glossary_slice
+        assert "packet receipt (TCP ACKs byte offsets, not packets)" in glossary_slice
+        assert "[sources: RFC9293]" in glossary_slice
+        assert "[used in: cn.transport.tcp]" in glossary_slice
+        assert "[ambiguity: Use cumulative ACK for byte offsets, not packet counts.]" in glossary_slice
 
         # include_prerequisites=False omits prerequisites
         ctx_no_prereq = load_topic_context(con, "cn", "cn.transport.tcp", include_prerequisites=False)
@@ -598,6 +630,7 @@ def test_continuity_context_anchors_and_summaries_http_api(
         resp = client.get("/api/subjects/cn/subtopics/cn.transport.tcp/context?summary_limit=2")
         assert resp.status_code == 200, resp.text
         body = resp.json()
+        assert "mission_markdown" not in body["subject"]
         assert body["subtopic"]["id"] == "cn.transport.tcp"
         assert body["knowledge_pack"]["pack_id"] == "cn.transport.tcp"
         assert [a["id"] for a in body["teaching_anchors"]] == ["anc-1"]

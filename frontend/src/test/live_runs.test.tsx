@@ -17,7 +17,11 @@ const SUBJECT: SubjectResponse = {
   description: 'Consensus and replication',
   order_index: 0,
   goal: {
+    why: 'Master distributed protocols',
     purpose: 'Master distributed protocols',
+    success_looks_like: [],
+    constraints: [],
+    out_of_scope: [],
     urgency: 'high',
     target_depth: 'deep',
     target_date: null,
@@ -48,6 +52,7 @@ const SUBJECT: SubjectResponse = {
     has_active_session: true,
     latest_activity_at: null,
   },
+  mission_markdown: '# Mission\n\n## Why\nMaster distributed protocols',
   created_at: '2026-12-20T00:00:00Z',
   updated_at: '2026-12-20T00:00:00Z',
 }

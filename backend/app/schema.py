@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -687,4 +687,86 @@ ALTER TABLE model_usage ADD COLUMN builder_attempt INTEGER;
 
 CREATE INDEX IF NOT EXISTS idx_model_usage_builder_run ON model_usage (builder_run_id, id);
 CREATE INDEX IF NOT EXISTS idx_model_usage_builder_record ON model_usage (builder_record_id, builder_attempt, id);
+"""
+
+SCHEMA_V9_SQL = """
+-- Spec 08 (#87/#88/#89): teach-aligned workspace foundation.
+-- Mission fields live inside subjects.goal_json (why, success_looks_like,
+-- constraints, out_of_scope) alongside legacy scheduling fields. #88 owns the
+-- Resource/Gap CRUD/API/UI over the tables below; #89 owns the glossary
+-- cluster/ambiguity CRUD/API/UI and promotion workflow over the new columns.
+ALTER TABLE glossary_terms ADD COLUMN cluster TEXT;
+ALTER TABLE glossary_terms ADD COLUMN ambiguity_note TEXT;
+
+CREATE TABLE IF NOT EXISTS resources (
+    id TEXT PRIMARY KEY,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('knowledge', 'wisdom')),
+    annotation TEXT NOT NULL,
+    when_to_use TEXT,
+    community_opt_out_note TEXT,
+    read_excerpt TEXT,
+    read_excerpt_fetched_at TEXT,
+    read_excerpt_checksum TEXT,
+    order_index INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    data_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (subject_id, source_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_resources_subject_kind
+    ON resources (subject_id, kind, archived, order_index);
+CREATE INDEX IF NOT EXISTS idx_resources_source ON resources (source_id);
+
+CREATE TABLE IF NOT EXISTS resource_gaps (
+    id TEXT PRIMARY KEY,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'covered')),
+    resolving_resource_id TEXT REFERENCES resources(id) ON DELETE SET NULL,
+    order_index INTEGER NOT NULL DEFAULT 0,
+    data_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_resource_gaps_subject_status
+    ON resource_gaps (subject_id, status, order_index);
+
+-- Backfill V8 Subject goals into Mission-compatible fields without inventing
+-- learner content: legacy purpose maps to why, lists default empty, and all
+-- existing legacy scheduling fields are preserved untouched.
+UPDATE subjects SET goal_json = '{}' WHERE NOT json_valid(goal_json);
+UPDATE subjects
+SET goal_json = json_set(
+    goal_json,
+    '$.why',
+    COALESCE(
+        NULLIF(TRIM(CAST(json_extract(goal_json, '$.why') AS TEXT)), ''),
+        NULLIF(TRIM(CAST(json_extract(goal_json, '$.purpose') AS TEXT)), ''),
+        ''
+    ),
+    '$.purpose',
+    COALESCE(
+        NULLIF(TRIM(CAST(json_extract(goal_json, '$.purpose') AS TEXT)), ''),
+        NULLIF(TRIM(CAST(json_extract(goal_json, '$.why') AS TEXT)), ''),
+        ''
+    ),
+    '$.success_looks_like',
+    CASE WHEN json_type(goal_json, '$.success_looks_like') = 'array'
+         THEN json(json_extract(goal_json, '$.success_looks_like'))
+         ELSE json('[]') END,
+    '$.constraints',
+    CASE WHEN json_type(goal_json, '$.constraints') = 'array'
+         THEN json(json_extract(goal_json, '$.constraints'))
+         ELSE json('[]') END,
+    '$.out_of_scope',
+    CASE WHEN json_type(goal_json, '$.out_of_scope') = 'array'
+         THEN json(json_extract(goal_json, '$.out_of_scope'))
+         ELSE json('[]') END
+);
 """

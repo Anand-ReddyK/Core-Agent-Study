@@ -4,7 +4,10 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import PlainTextResponse
+from pydantic import ValidationError
+from app.errors import ApiProblem
 
 from app.db import connect_db, session_is_non_empty_sql, utc_now_iso
 from app.features.subject_authoring.subject_import import SubjectImportError, import_subject_tx
@@ -15,12 +18,24 @@ from app.routers.common import (
     get_db_path,
     load_json,
 )
+from app.domain.mission import (
+    LEGACY_GOAL_FIELDS,
+    MISSION_FIELDS,
+    MISSION_LIST_FIELDS,
+    mission_changed,
+    mission_fields,
+    mission_is_defined,
+    render_mission_markdown,
+)
 from app.schemas import (
     MasteryMilestoneDef,
     StudyCadence,
     SubjectCreate,
     SubjectGoal,
     SubjectImportRequest,
+    SubjectMission,
+    SubjectMissionResponse,
+    SubjectMissionUpdate,
     SubjectResponse,
     SubjectStats,
     SubjectUpdate,
@@ -136,24 +151,82 @@ def _compute_stats_map(
     }
 
 
-def _build_subject_response(row: sqlite3.Row, stats: SubjectStats) -> SubjectResponse:
+def _goal_from_row(row: sqlite3.Row) -> SubjectGoal:
     raw_goal = load_json(row["goal_json"], {})
+    return SubjectGoal.model_validate(raw_goal if isinstance(raw_goal, dict) else {})
+
+
+def _build_subject_response(row: sqlite3.Row, stats: SubjectStats) -> SubjectResponse:
     raw_cadence = load_json(row["cadence_json"], {})
     raw_milestones = load_json(row["milestones_json"], [])
+    goal = _goal_from_row(row)
     return SubjectResponse(
         id=row["id"],
         title=row["title"],
         description=row["description"],
         order_index=row["order_index"],
-        goal=SubjectGoal.model_validate(raw_goal if isinstance(raw_goal, dict) else {}),
+        goal=goal,
         cadence=StudyCadence.model_validate(raw_cadence if isinstance(raw_cadence, dict) else {}),
         milestones=[
             MasteryMilestoneDef.model_validate(item)
             for item in (raw_milestones if isinstance(raw_milestones, list) else [])
         ],
         stats=stats,
+        mission_markdown=render_mission_markdown(goal.model_dump()),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _merge_subject_goal(existing: SubjectGoal, incoming: SubjectGoal) -> SubjectGoal:
+    """Apply explicitly provided Subject Goal fields while preserving omitted Mission/legacy fields."""
+    merged = existing.model_dump()
+    provided = incoming.model_fields_set
+    for field in provided:
+        if field in {"why", "purpose"}:
+            merged["why"] = incoming.why
+            merged["purpose"] = incoming.why
+        else:
+            merged[field] = getattr(incoming, field)
+    merged.update(incoming.model_extra or {})
+    return SubjectGoal.model_validate(merged)
+
+
+def _mission_conflict(
+    subject_id: str,
+    existing: SubjectGoal,
+    proposed: SubjectGoal,
+) -> ApiProblem:
+    existing_fields = mission_fields(existing.model_dump())
+    proposed_fields = mission_fields(proposed.model_dump())
+    return ApiProblem(
+        409,
+        "MISSION_CONFIRMATION_REQUIRED",
+        "Confirm the Mission change before overwriting the existing Mission.",
+        extra={
+            "subject_id": subject_id,
+            "confirmation_required": True,
+            "existing_mission": existing_fields,
+            "proposed_mission": proposed_fields,
+            "preview_markdown": render_mission_markdown(proposed_fields),
+        },
+    )
+
+
+def _mission_response(
+    subject_id: str,
+    goal: SubjectGoal,
+    updated_at: str,
+) -> SubjectMissionResponse:
+    goal_dump = goal.model_dump()
+    markdown = render_mission_markdown(goal_dump)
+    return SubjectMissionResponse(
+        subject_id=subject_id,
+        mission=goal,
+        goal=goal,
+        markdown=markdown,
+        mission_markdown=markdown,
+        updated_at=updated_at,
     )
 
 
@@ -256,11 +329,18 @@ def update_subject(
             title = updates.get("title", row["title"])
             description = updates.get("description", row["description"])
             order_index = updates.get("order_index", row["order_index"])
-            goal_json = (
-                dump_json(payload.goal.model_dump())
-                if payload.goal is not None
-                else row["goal_json"]
-            )
+            if payload.goal is not None:
+                existing_goal = _goal_from_row(row)
+                proposed_goal = _merge_subject_goal(existing_goal, payload.goal)
+                if (
+                    mission_is_defined(existing_goal.model_dump())
+                    and mission_changed(existing_goal.model_dump(), proposed_goal.model_dump())
+                    and not payload.confirm
+                ):
+                    raise _mission_conflict(subject_id, existing_goal, proposed_goal)
+                goal_json = dump_json(proposed_goal.model_dump())
+            else:
+                goal_json = row["goal_json"]
             cadence_json = (
                 dump_json(payload.cadence.model_dump())
                 if payload.cadence is not None
@@ -291,6 +371,127 @@ def update_subject(
             )
             updated = ensure_subject_exists(con, subject_id)
             return _row_to_subject(con, updated, now_iso)
+
+
+def _proposed_goal_from_mission_update(
+    existing: SubjectGoal,
+    payload: SubjectMissionUpdate,
+) -> SubjectGoal:
+    provided = payload.model_fields_set
+    merged = existing.model_dump()
+    if payload.mission is not None:
+        nested_provided = payload.mission.model_fields_set
+        if "why" in nested_provided and payload.mission.why is not None:
+            merged["why"] = payload.mission.why
+        for field in MISSION_LIST_FIELDS:
+            if field in nested_provided and getattr(payload.mission, field) is not None:
+                merged[field] = getattr(payload.mission, field)
+    for field in MISSION_FIELDS:
+        if field == "why":
+            continue
+        if field in provided and getattr(payload, field) is not None:
+            merged[field] = getattr(payload, field)
+    if "why" in provided and payload.why is not None:
+        merged["why"] = payload.why
+    elif payload.purpose is not None:
+        merged["why"] = payload.purpose
+    for field in LEGACY_GOAL_FIELDS:
+        if field not in provided:
+            continue
+        value = getattr(payload, field)
+        if field == "target_date":
+            merged[field] = value
+        elif value is None:
+            raise ApiProblem(
+                422,
+                "MISSION_VALIDATION_ERROR",
+                f"Field '{field}' cannot be null.",
+                field=field,
+            )
+        else:
+            merged[field] = value
+    try:
+        strict = SubjectMission.model_validate(
+            {field: merged.get(field) for field in MISSION_FIELDS}
+        )
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {"msg": "Invalid Mission."}
+        raise ApiProblem(
+            422,
+            "MISSION_VALIDATION_ERROR",
+            str(first.get("msg") or "Invalid Mission."),
+            field="mission",
+        ) from exc
+    merged.update(strict.model_dump())
+    try:
+        return SubjectGoal.model_validate(merged)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {"msg": "Invalid Subject Goal."}
+        raise ApiProblem(
+            422,
+            "MISSION_VALIDATION_ERROR",
+            str(first.get("msg") or "Invalid Subject Goal."),
+            field="mission",
+        ) from exc
+
+
+@router.get("/{subject_id}/mission", response_model=SubjectMissionResponse)
+def get_subject_mission(
+    subject_id: str,
+    format: str | None = Query(default=None),
+    db_path: Path = Depends(get_db_path),
+) -> object:
+    with closing(connect_db(db_path)) as con:
+        row = ensure_subject_exists(con, subject_id)
+        goal = _goal_from_row(row)
+        if (format or "").strip().lower() == "markdown":
+            return PlainTextResponse(
+                render_mission_markdown(goal.model_dump()),
+                media_type="text/markdown",
+            )
+        return _mission_response(subject_id, goal, row["updated_at"])
+
+
+def _update_subject_mission(
+    subject_id: str,
+    payload: SubjectMissionUpdate,
+    db_path: Path,
+) -> SubjectMissionResponse:
+    now_iso = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = ensure_subject_exists(con, subject_id)
+            existing = _goal_from_row(row)
+            proposed = _proposed_goal_from_mission_update(existing, payload)
+            if (
+                mission_is_defined(existing.model_dump())
+                and mission_changed(existing.model_dump(), proposed.model_dump())
+                and not payload.confirm
+            ):
+                raise _mission_conflict(subject_id, existing, proposed)
+            con.execute(
+                "UPDATE subjects SET goal_json = ?, updated_at = ? WHERE id = ?",
+                (dump_json(proposed.model_dump()), now_iso, subject_id),
+            )
+            return _mission_response(subject_id, proposed, now_iso)
+
+
+@router.patch("/{subject_id}/mission", response_model=SubjectMissionResponse)
+def patch_subject_mission(
+    subject_id: str,
+    payload: SubjectMissionUpdate,
+    db_path: Path = Depends(get_db_path),
+) -> SubjectMissionResponse:
+    return _update_subject_mission(subject_id, payload, db_path)
+
+
+@router.put("/{subject_id}/mission", response_model=SubjectMissionResponse)
+def put_subject_mission(
+    subject_id: str,
+    payload: SubjectMissionUpdate,
+    db_path: Path = Depends(get_db_path),
+) -> SubjectMissionResponse:
+    return _update_subject_mission(subject_id, payload, db_path)
 
 
 @router.delete("/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)

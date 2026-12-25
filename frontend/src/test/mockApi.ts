@@ -5,6 +5,8 @@ import type {
   GlossaryResponse,
   HealthResponse,
   NoteResponse,
+  ResourceGapResponse,
+  ResourceResponse,
   SessionResponse,
   SourceResponse,
   SubjectResponse,
@@ -12,6 +14,18 @@ import type {
   TopicNode,
 } from '../api/types'
 import { jsonResponse } from './fixtures'
+import { normalizeMissionGoal, renderMissionMarkdown } from '../features/subjects/subjectMission'
+
+function missionChanged(existing: unknown, proposed: unknown): boolean {
+  const before = normalizeMissionGoal(existing as Parameters<typeof normalizeMissionGoal>[0])
+  const after = normalizeMissionGoal(proposed as Parameters<typeof normalizeMissionGoal>[0])
+  return (
+    before.why !== after.why ||
+    JSON.stringify(before.success_looks_like) !== JSON.stringify(after.success_looks_like) ||
+    JSON.stringify(before.constraints) !== JSON.stringify(after.constraints) ||
+    JSON.stringify(before.out_of_scope) !== JSON.stringify(after.out_of_scope)
+  )
+}
 
 export interface MockState {
   health: HealthResponse
@@ -21,6 +35,8 @@ export interface MockState {
   flashcards: FlashcardResponse[]
   glossaries: Record<string, GlossaryResponse>
   sources: Record<string, SourceResponse[]>
+  resources: Record<string, ResourceResponse[]>
+  resourceGaps: Record<string, ResourceGapResponse[]>
   sessions: SessionResponse[]
   diagnostics: DiagnosticsSettings
 }
@@ -42,7 +58,11 @@ export function createSeedState(): MockState {
     description: 'Core graph and dynamic programming foundations.',
     order_index: 0,
     goal: {
+      why: 'Prepare for systems coding rounds',
       purpose: 'Prepare for systems coding rounds',
+      success_looks_like: ['Explain graph traversals and complexity trade-offs'],
+      constraints: [],
+      out_of_scope: [],
       urgency: 'high',
       target_depth: 'strong-practical',
       target_date: '2027-02-01',
@@ -73,6 +93,10 @@ export function createSeedState(): MockState {
       has_active_session: true,
       latest_activity_at: now,
     },
+    mission_markdown: renderMissionMarkdown({
+      why: 'Prepare for systems coding rounds',
+      success_looks_like: ['Explain graph traversals and complexity trade-offs'],
+    }),
     created_at: now,
     updated_at: now,
   }
@@ -83,7 +107,11 @@ export function createSeedState(): MockState {
     description: 'CFOP lookahead and last-layer algorithms.',
     order_index: 1,
     goal: {
+      why: 'Average sub-20 seconds',
       purpose: 'Average sub-20 seconds',
+      success_looks_like: ['Complete a timed solve under 20 seconds'],
+      constraints: [],
+      out_of_scope: [],
       urgency: 'low',
       target_depth: 'hobby',
       target_date: null,
@@ -114,6 +142,10 @@ export function createSeedState(): MockState {
       has_active_session: false,
       latest_activity_at: '2026-12-18T10:00:00Z',
     },
+    mission_markdown: renderMissionMarkdown({
+      why: 'Average sub-20 seconds',
+      success_looks_like: ['Complete a timed solve under 20 seconds'],
+    }),
     created_at: now,
     updated_at: now,
   }
@@ -295,8 +327,12 @@ export function createSeedState(): MockState {
             term: 'Edge Relaxation',
             definition: 'Updating a shortest-path estimate when a shorter path is found.',
             tier: 'must-know',
+            cluster: null,
+            ambiguity_note: null,
             card_id: null,
             introduced_subtopic_id: 'algo-dijkstra',
+            introduced_session_id: null,
+            introduced_timestamp: null,
             archived: false,
             aliases: ['relax'],
             avoid: [{ term: 'softening', why: 'Not standard graph terminology.' }],
@@ -319,8 +355,12 @@ export function createSeedState(): MockState {
             term: 'Lookahead',
             definition: 'Tracking the next F2L pair while executing the current one.',
             tier: 'must-know',
+            cluster: null,
+            ambiguity_note: null,
             card_id: null,
             introduced_subtopic_id: 'cube-f2l',
+            introduced_session_id: null,
+            introduced_timestamp: null,
             archived: false,
             aliases: [],
             avoid: [],
@@ -398,6 +438,59 @@ export function createSeedState(): MockState {
         },
       ],
     },
+    resources: {
+      'algorithms-lab': [
+        {
+          id: 'res-clrs',
+          subject_id: 'algorithms-lab',
+          source_id: 'clrs-book',
+          kind: 'knowledge',
+          annotation: 'Covers graph traversal proofs and complexity bounds.',
+          when_to_use: 'Before designing BFS or DFS lessons.',
+          community_opt_out_note: null,
+          read_excerpt: 'Chapter 22 covers graph traversal and breadth-first search.',
+          read_excerpt_fetched_at: now,
+          read_excerpt_checksum: 'a'.repeat(64),
+          order_index: 0,
+          archived: false,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 'res-wisdom',
+          subject_id: 'algorithms-lab',
+          source_id: 'shared-ref',
+          kind: 'wisdom',
+          annotation: 'Community advice on interview practice cadence.',
+          when_to_use: 'When planning mock interviews.',
+          community_opt_out_note: 'Do not treat as factual authority.',
+          read_excerpt: null,
+          read_excerpt_fetched_at: null,
+          read_excerpt_checksum: null,
+          order_index: 1,
+          archived: false,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      'rubiks-cube': [],
+    },
+    resourceGaps: {
+      'algorithms-lab': [
+        {
+          id: 'gap-amortized',
+          subject_id: 'algorithms-lab',
+          title: 'Amortized analysis',
+          description: 'No trustworthy source covers amortized analysis yet.',
+          status: 'open',
+          resolving_resource_id: null,
+          order_index: 0,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      'rubiks-cube': [],
+    },
     diagnostics: {
       debug_mode: false,
       prompt_capture_enabled: false,
@@ -432,6 +525,8 @@ export function installMockFetch(initial: MockState = createSeedState()) {
   let nextTermId = 100
   let nextCardSeq = 1
   let nextSessionSeq = 1
+  let nextResourceSeq = 1
+  let nextGapSeq = 1
 
   const recomputeStats = (subjectId: string) => {
     const subject = state.subjects.find((s) => s.id === subjectId)
@@ -458,6 +553,40 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         (s) => s.subject_id === subjectId && s.status === 'active',
       ),
     }
+  }
+
+  const missionConflict = (
+    subjectId: string,
+    existing: SubjectResponse['goal'],
+    proposed: SubjectResponse['goal'],
+  ) => {
+    const existingMission = {
+      why: existing.why || existing.purpose || '',
+      success_looks_like: existing.success_looks_like ?? [],
+      constraints: existing.constraints ?? [],
+      out_of_scope: existing.out_of_scope ?? [],
+    }
+    const proposedMission = {
+      why: proposed.why || proposed.purpose || '',
+      success_looks_like: proposed.success_looks_like ?? [],
+      constraints: proposed.constraints ?? [],
+      out_of_scope: proposed.out_of_scope ?? [],
+    }
+    return jsonResponse(
+      {
+        detail: 'Confirm the Mission change before overwriting the existing Mission.',
+        error: {
+          code: 'MISSION_CONFIRMATION_REQUIRED',
+          message: 'Confirm the Mission change before overwriting the existing Mission.',
+        },
+        subject_id: subjectId,
+        confirmation_required: true,
+        existing_mission: existingMission,
+        proposed_mission: proposedMission,
+        preview_markdown: renderMissionMarkdown(proposedMission),
+      },
+      409,
+    )
   }
 
   const findSubtopic = (subtopicId: string): SubtopicNode | undefined => {
@@ -557,13 +686,19 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         title: payload.title,
         description: payload.description ?? '',
         order_index: payload.order_index ?? state.subjects.length,
-        goal: payload.goal ?? {
-          purpose: '',
-          urgency: 'medium',
-          target_depth: 'practical',
-          target_date: null,
-          coaching_profile: '',
-        },
+        goal: normalizeMissionGoal(
+          payload.goal ?? {
+            why: '',
+            purpose: '',
+            success_looks_like: [],
+            constraints: [],
+            out_of_scope: [],
+            urgency: 'medium',
+            target_depth: 'practical',
+            target_date: null,
+            coaching_profile: '',
+          },
+        ),
         cadence: payload.cadence ?? {
           frequency: 'weekly',
           target_session_minutes: 30,
@@ -580,6 +715,9 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           has_active_session: false,
           latest_activity_at: null,
         },
+        mission_markdown: renderMissionMarkdown(
+          normalizeMissionGoal(payload.goal ?? { why: '', success_looks_like: [] }),
+        ),
         created_at: now,
         updated_at: now,
       }
@@ -593,6 +731,8 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         terms: [],
       }
       state.sources[created.id] = []
+      state.resources[created.id] = []
+      state.resourceGaps[created.id] = []
       return jsonResponse(created, 201)
     }
     if (method === 'POST' && path === '/api/subjects/import') {
@@ -606,7 +746,11 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         description: '',
         order_index: state.subjects.length,
         goal: {
+          why: '',
           purpose: '',
+          success_looks_like: [],
+          constraints: [],
+          out_of_scope: [],
           urgency: 'medium',
           target_depth: 'practical',
           target_date: null,
@@ -628,6 +772,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           has_active_session: false,
           latest_activity_at: null,
         },
+        mission_markdown: renderMissionMarkdown({ why: '', success_looks_like: [] }),
         created_at: now,
         updated_at: now,
       }
@@ -641,7 +786,71 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         terms: [],
       }
       state.sources[created.id] = []
+      state.resources[created.id] = []
+      state.resourceGaps[created.id] = []
       return jsonResponse(created, 201)
+    }
+
+    const missionMatch = path.match(/^\/api\/subjects\/([^/]+)\/mission$/)
+    if (missionMatch) {
+      const subjectId = decodeURIComponent(missionMatch[1])
+      const idx = state.subjects.findIndex((s) => s.id === subjectId)
+      if (idx === -1) {
+        return jsonResponse(
+          {
+            detail: `Subject '${subjectId}' not found`,
+            error: { code: 'SUBJECT_NOT_FOUND', message: 'Not found' },
+          },
+          404,
+        )
+      }
+      const current = state.subjects[idx]
+      if (method === 'GET') {
+        const mission = normalizeMissionGoal(current.goal)
+        if (parsedUrl.searchParams.get('format') === 'markdown') {
+          return new Response(renderMissionMarkdown(mission), {
+            status: 200,
+            headers: { 'Content-Type': 'text/markdown' },
+          })
+        }
+        return jsonResponse({
+          subject_id: subjectId,
+          mission,
+          goal: mission,
+          markdown: renderMissionMarkdown(mission),
+          mission_markdown: renderMissionMarkdown(mission),
+          updated_at: current.updated_at,
+        })
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const incoming = (body ?? {}) as Record<string, any>
+        const missionInput =
+          incoming.mission && typeof incoming.mission === 'object'
+            ? (incoming.mission as Record<string, any>)
+            : incoming
+        const merged = normalizeMissionGoal({ ...current.goal, ...missionInput })
+        const confirmed = Boolean(
+          incoming.confirm || incoming.confirm_mission_change || incoming.confirmed,
+        )
+        if (missionChanged(current.goal, merged) && !confirmed) {
+          return missionConflict(subjectId, current.goal, merged)
+        }
+        const updated = {
+          ...current,
+          goal: merged,
+          mission_markdown: renderMissionMarkdown(merged),
+          updated_at: now,
+        }
+        state.subjects[idx] = updated
+        return jsonResponse({
+          subject_id: subjectId,
+          mission: merged,
+          goal: merged,
+          markdown: updated.mission_markdown,
+          mission_markdown: updated.mission_markdown,
+          updated_at: updated.updated_at,
+        })
+      }
     }
 
     const subjectMatch = path.match(/^\/api\/subjects\/([^/]+)$/)
@@ -651,8 +860,30 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       if (idx === -1) return jsonResponse({ detail: `Subject '${subjectId}' not found` }, 404)
       if (method === 'GET') return jsonResponse(state.subjects[idx])
       if (method === 'PATCH') {
-        const patch = body as Partial<SubjectResponse>
-        state.subjects[idx] = { ...state.subjects[idx], ...patch, updated_at: now }
+        const patch = body as Partial<SubjectResponse> & {
+          confirm?: boolean
+          confirm_mission_change?: boolean
+        }
+        const current = state.subjects[idx]
+        let nextGoal = current.goal
+        if (patch.goal) {
+          nextGoal = normalizeMissionGoal({ ...current.goal, ...patch.goal })
+          const confirmed = Boolean(patch.confirm || patch.confirm_mission_change)
+          const currentNormalized = normalizeMissionGoal(current.goal)
+          const existingDefined =
+            Boolean(currentNormalized.why) || currentNormalized.success_looks_like.length > 0
+          if (existingDefined && missionChanged(current.goal, nextGoal) && !confirmed) {
+            return missionConflict(subjectId, current.goal, nextGoal)
+          }
+        }
+        const { confirm: _confirm, confirm_mission_change: _confirmMission, ...visiblePatch } = patch
+        state.subjects[idx] = {
+          ...current,
+          ...visiblePatch,
+          goal: nextGoal,
+          mission_markdown: renderMissionMarkdown(nextGoal),
+          updated_at: now,
+        }
         return jsonResponse(state.subjects[idx])
       }
       if (method === 'DELETE') {
@@ -940,6 +1171,8 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         term: string
         definition: string
         tier?: string
+        cluster?: string | null
+        ambiguity_note?: string | null
         aliases?: string[]
         avoid?: Array<{ term: string; why: string }>
         source_ids?: string[]
@@ -971,8 +1204,12 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         term: payload.term,
         definition: payload.definition,
         tier: payload.tier ?? 'must-know',
+        cluster: payload.cluster ?? null,
+        ambiguity_note: payload.ambiguity_note ?? null,
         card_id: payload.card_id ?? null,
         introduced_subtopic_id: payload.introduced_subtopic_id ?? null,
+        introduced_session_id: null,
+        introduced_timestamp: null,
         archived: false,
         aliases: payload.aliases ?? [],
         avoid: payload.avoid ?? [],
@@ -1016,6 +1253,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           status: payload.status ?? 'active',
           title: payload.title ?? '',
           url: payload.url ?? null,
+          local_path: payload.local_path ?? null,
           accessed_at: payload.accessed_at ?? null,
           reviewed_at: payload.reviewed_at ?? null,
           review_by: payload.review_by ?? null,
@@ -1049,6 +1287,245 @@ export function installMockFetch(initial: MockState = createSeedState()) {
           )
         }
         list[idx] = { ...list[idx], ...(body as Partial<SourceResponse>), updated_at: now }
+        return jsonResponse(list[idx])
+      }
+      if (method === 'DELETE') {
+        list.splice(idx, 1)
+        return jsonResponse(null, 204)
+      }
+    }
+
+    // Resources
+    const resourcesListMatch = path.match(/^\/api\/subjects\/([^/]+)\/resources$/)
+    if (resourcesListMatch) {
+      const subjectId = decodeURIComponent(resourcesListMatch[1])
+      const list = (state.resources[subjectId] ??= [])
+      if (method === 'GET') {
+        const includeArchived = parsedUrl.searchParams.get('include_archived') === 'true'
+        return jsonResponse(
+          [...list]
+            .filter((resource) => includeArchived || !resource.archived)
+            .sort((a, b) => a.order_index - b.order_index),
+        )
+      }
+      if (method === 'POST') {
+        const payload = body as {
+          source_id: string
+          kind?: string
+          annotation?: string
+          when_to_use?: string | null
+          community_opt_out_note?: string | null
+        }
+        const sourceExists = (state.sources[subjectId] ?? []).some(
+          (source) => source.id === payload.source_id,
+        )
+        if (!sourceExists) {
+          return jsonResponse(
+            { detail: `Source '${payload.source_id}' is not linked to subject '${subjectId}'` },
+            400,
+          )
+        }
+        if (!payload.annotation?.trim()) {
+          return jsonResponse({ detail: 'Annotation is required' }, 422)
+        }
+        if (payload.kind !== 'knowledge' && payload.kind !== 'wisdom') {
+          return jsonResponse({ detail: 'Kind must be knowledge or wisdom' }, 422)
+        }
+        const note = (payload.community_opt_out_note ?? '').trim() || null
+        if (payload.kind !== 'wisdom' && note) {
+          return jsonResponse(
+            { detail: 'Community opt-out note is only allowed for wisdom resources.' },
+            422,
+          )
+        }
+        if (list.some((resource) => resource.source_id === payload.source_id)) {
+          return jsonResponse(
+            {
+              detail: `Resource for source '${payload.source_id}' already exists in subject '${subjectId}'`,
+            },
+            409,
+          )
+        }
+        const created: ResourceResponse = {
+          id: `res-new-${nextResourceSeq++}`,
+          subject_id: subjectId,
+          source_id: payload.source_id,
+          kind: payload.kind,
+          annotation: payload.annotation.trim(),
+          when_to_use: payload.when_to_use ?? null,
+          community_opt_out_note: payload.kind === 'wisdom' ? note : null,
+          read_excerpt: null,
+          read_excerpt_fetched_at: null,
+          read_excerpt_checksum: null,
+          order_index: list.length,
+          archived: false,
+          created_at: now,
+          updated_at: now,
+        }
+        list.push(created)
+        return jsonResponse(created, 201)
+      }
+    }
+    const resourceReadMatch = path.match(
+      /^\/api\/subjects\/([^/]+)\/resources\/([^/]+)\/read$/,
+    )
+    if (method === 'POST' && resourceReadMatch) {
+      const subjectId = decodeURIComponent(resourceReadMatch[1])
+      const resourceId = decodeURIComponent(resourceReadMatch[2])
+      const list = state.resources[subjectId] ?? []
+      const idx = list.findIndex((resource) => resource.id === resourceId)
+      if (idx === -1) return jsonResponse({ detail: 'Resource not found' }, 404)
+      const source = (state.sources[subjectId] ?? []).find(
+        (item) => item.id === list[idx].source_id,
+      )
+      if (!source?.url && !source?.local_path) {
+        return jsonResponse({ detail: 'Source has no readable location' }, 422)
+      }
+      list[idx] = {
+        ...list[idx],
+        read_excerpt: `Verified excerpt for ${source.title || source.id}.`,
+        read_excerpt_fetched_at: now,
+        read_excerpt_checksum: 'b'.repeat(64),
+        updated_at: now,
+      }
+      return jsonResponse(list[idx])
+    }
+    const resourceItemMatch = path.match(/^\/api\/subjects\/([^/]+)\/resources\/([^/]+)$/)
+    if (resourceItemMatch) {
+      const subjectId = decodeURIComponent(resourceItemMatch[1])
+      const resourceId = decodeURIComponent(resourceItemMatch[2])
+      const list = state.resources[subjectId] ?? []
+      const idx = list.findIndex((resource) => resource.id === resourceId)
+      if (idx === -1) return jsonResponse({ detail: 'Resource not found' }, 404)
+      if (method === 'GET') return jsonResponse(list[idx])
+      if (method === 'PATCH') {
+        const patch = (body ?? {}) as Partial<ResourceResponse>
+        const sourceChanged =
+          typeof patch.source_id === 'string' && patch.source_id !== list[idx].source_id
+        if (sourceChanged && !(state.sources[subjectId] ?? []).some((s) => s.id === patch.source_id)) {
+          return jsonResponse({ detail: 'Source not linked to subject' }, 400)
+        }
+        const nextKind = patch.kind ?? list[idx].kind
+        if (nextKind !== 'knowledge' && nextKind !== 'wisdom') {
+          return jsonResponse({ detail: 'Kind must be knowledge or wisdom' }, 422)
+        }
+        const noteProvided = 'community_opt_out_note' in patch
+        const providedNote =
+          typeof patch.community_opt_out_note === 'string'
+            ? patch.community_opt_out_note.trim() || null
+            : (patch.community_opt_out_note ?? null)
+        if (nextKind !== 'wisdom' && noteProvided && providedNote) {
+          return jsonResponse(
+            { detail: 'Community opt-out note is only allowed for wisdom resources.' },
+            422,
+          )
+        }
+        const nextNote =
+          nextKind === 'wisdom'
+            ? noteProvided
+              ? providedNote
+              : list[idx].community_opt_out_note
+            : null
+        list[idx] = {
+          ...list[idx],
+          ...patch,
+          kind: nextKind,
+          community_opt_out_note: nextNote,
+          ...(sourceChanged
+            ? {
+                read_excerpt: null,
+                read_excerpt_fetched_at: null,
+                read_excerpt_checksum: null,
+              }
+            : {}),
+          updated_at: now,
+        }
+        return jsonResponse(list[idx])
+      }
+      if (method === 'DELETE') {
+        list.splice(idx, 1)
+        for (const gap of state.resourceGaps[subjectId] ?? []) {
+          if (gap.resolving_resource_id === resourceId) {
+            gap.resolving_resource_id = null
+          }
+        }
+        return jsonResponse(null, 204)
+      }
+    }
+
+    // Resource gaps
+    const gapsListMatch = path.match(/^\/api\/subjects\/([^/]+)\/resource-gaps$/)
+    if (gapsListMatch) {
+      const subjectId = decodeURIComponent(gapsListMatch[1])
+      const list = (state.resourceGaps[subjectId] ??= [])
+      if (method === 'GET') return jsonResponse([...list].sort((a, b) => a.order_index - b.order_index))
+      if (method === 'POST') {
+        const payload = body as {
+          title?: string
+          description?: string
+          status?: 'open' | 'covered'
+          resolving_resource_id?: string | null
+        }
+        const status = payload.status ?? 'open'
+        if (!payload.title?.trim()) return jsonResponse({ detail: 'Gap title is required' }, 422)
+        if (status === 'open' && payload.resolving_resource_id) {
+          return jsonResponse({ detail: 'Open gaps cannot have a resolving resource' }, 422)
+        }
+        if (
+          status === 'covered' &&
+          payload.resolving_resource_id &&
+          !(state.resources[subjectId] ?? []).some((r) => r.id === payload.resolving_resource_id)
+        ) {
+          return jsonResponse({ detail: 'Resolving resource not found in subject' }, 400)
+        }
+        const created: ResourceGapResponse = {
+          id: `gap-new-${nextGapSeq++}`,
+          subject_id: subjectId,
+          title: payload.title.trim(),
+          description: (payload.description ?? '').trim(),
+          status,
+          resolving_resource_id:
+            status === 'covered' ? (payload.resolving_resource_id ?? null) : null,
+          order_index: list.length,
+          created_at: now,
+          updated_at: now,
+        }
+        list.push(created)
+        return jsonResponse(created, 201)
+      }
+    }
+    const gapItemMatch = path.match(/^\/api\/subjects\/([^/]+)\/resource-gaps\/([^/]+)$/)
+    if (gapItemMatch) {
+      const subjectId = decodeURIComponent(gapItemMatch[1])
+      const gapId = decodeURIComponent(gapItemMatch[2])
+      const list = state.resourceGaps[subjectId] ?? []
+      const idx = list.findIndex((gap) => gap.id === gapId)
+      if (idx === -1) return jsonResponse({ detail: 'Resource gap not found' }, 404)
+      if (method === 'GET') return jsonResponse(list[idx])
+      if (method === 'PATCH') {
+        const patch = (body ?? {}) as Partial<ResourceGapResponse>
+        const status = (patch.status ?? list[idx].status) as 'open' | 'covered'
+        const resolver =
+          'resolving_resource_id' in patch
+            ? (patch.resolving_resource_id ?? null)
+            : list[idx].resolving_resource_id
+        if (status === 'open') {
+          if ('resolving_resource_id' in patch && resolver) {
+            return jsonResponse({ detail: 'Open gaps cannot have a resolving resource' }, 422)
+          }
+        } else if (
+          resolver &&
+          !(state.resources[subjectId] ?? []).some((r) => r.id === resolver)
+        ) {
+          return jsonResponse({ detail: 'Resolving resource not found in subject' }, 400)
+        }
+        list[idx] = {
+          ...list[idx],
+          ...patch,
+          status,
+          resolving_resource_id: status === 'open' ? null : resolver,
+          updated_at: now,
+        }
         return jsonResponse(list[idx])
       }
       if (method === 'DELETE') {

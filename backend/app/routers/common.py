@@ -14,6 +14,7 @@ from app.domain.providers import (
     provider_secrets,
     validate_usable_provider,
 )
+from app.domain.sources import cleanup_orphan_sources
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver, build_chat_graph
 
@@ -256,15 +257,6 @@ def ensure_subtopic_in_subject(
             detail=f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'",
         )
     return row
-
-
-def cleanup_orphan_sources(con: sqlite3.Connection) -> None:
-    con.execute(
-        """
-        DELETE FROM sources
-        WHERE id NOT IN (SELECT DISTINCT source_id FROM source_subjects)
-        """
-    )
 
 
 def validate_subject_sources(

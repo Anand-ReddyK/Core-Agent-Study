@@ -62,7 +62,11 @@ function liveSubject(): SubjectResponse {
     description: 'Graph algorithms',
     order_index: 0,
     goal: {
+      why: 'Pass interviews',
       purpose: 'Pass interviews',
+      success_looks_like: [],
+      constraints: [],
+      out_of_scope: [],
       urgency: 'high',
       target_depth: 'deep',
       target_date: null,
@@ -93,6 +97,7 @@ function liveSubject(): SubjectResponse {
       has_active_session: false,
       latest_activity_at: null,
     },
+    mission_markdown: '# Mission\n\n## Why\nPass interviews',
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
   }

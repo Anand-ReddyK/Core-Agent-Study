@@ -39,6 +39,7 @@ import {
   useBuilderWideViewport,
 } from './BuilderDraftLayout'
 import { SubjectDraftSidebar } from './SubjectDraftSidebar'
+import { missionTextareaValue, splitMissionTextarea } from './subjectMission'
 import { SubjectEditDiff } from './SubjectEditDiff'
 import {
   NEUTRAL_DRAFT_CREATE_REASON,
@@ -334,7 +335,11 @@ export function OutcomesEditor({
 }
 
 const READ_ONLY_FIELD_LABELS: Record<string, string> = {
+  why: 'Why',
   purpose: 'Purpose',
+  success_looks_like: 'Success looks like',
+  constraints: 'Constraints',
+  out_of_scope: 'Out of scope',
   urgency: 'Urgency',
   target_depth: 'Target depth',
   target_date: 'Target date',
@@ -404,7 +409,11 @@ export function ProposalReadOnlyValue({ value }: { value: unknown }) {
   }
   if (typeof value === 'object') {
     const record = value as Record<string, unknown>
-    const entries = Object.entries(record).filter(([, item]) => item !== undefined)
+    const entries = Object.entries(record).filter(
+      ([key, item]) =>
+        item !== undefined &&
+        !(key === 'purpose' && 'why' in record && item === record.why),
+    )
     if (entries.length === 0) return <span className="text-ink-faint">—</span>
     return (
       <div className="space-y-2">
@@ -503,19 +512,61 @@ function ProposalValueEditor({
 
   if (section === 'goal') {
     const goal = (value && typeof value === 'object' ? (value as AnyRecord) : {}) as AnyRecord
+    const why = String(goal.why ?? goal.purpose ?? '')
     return (
       <div className="space-y-2.5">
         <label className="block text-xs">
-          <span className="font-medium text-ink-secondary">Goal purpose</span>
+          <span className="font-medium text-ink-secondary">Goal purpose (Mission Why)</span>
           <GrowingTextarea
             rows={3}
             maxHeightPx={220}
             aria-label="Proposed Goal Purpose"
-            value={String(goal.purpose ?? '')}
-            onChange={(e) => updateObject({ purpose: e.target.value })}
+            value={why}
+            onChange={(e) => updateObject({ why: e.target.value, purpose: e.target.value })}
             className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
           />
         </label>
+        <label className="block text-xs">
+          <span className="font-medium text-ink-secondary">Success looks like</span>
+          <GrowingTextarea
+            rows={3}
+            maxHeightPx={220}
+            aria-label="Proposed Success looks like"
+            value={missionTextareaValue(goal.success_looks_like)}
+            onChange={(e) =>
+              updateObject({ success_looks_like: splitMissionTextarea(e.target.value) })
+            }
+            className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
+          />
+        </label>
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="block text-xs">
+            <span className="font-medium text-ink-secondary">Constraints</span>
+            <GrowingTextarea
+              rows={2}
+              maxHeightPx={180}
+              aria-label="Proposed Constraints"
+              value={missionTextareaValue(goal.constraints)}
+              onChange={(e) =>
+                updateObject({ constraints: splitMissionTextarea(e.target.value) })
+              }
+              className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="font-medium text-ink-secondary">Out of scope</span>
+            <GrowingTextarea
+              rows={2}
+              maxHeightPx={180}
+              aria-label="Proposed Out of scope"
+              value={missionTextareaValue(goal.out_of_scope)}
+              onChange={(e) =>
+                updateObject({ out_of_scope: splitMissionTextarea(e.target.value) })
+              }
+              className="mt-1 w-full resize-none rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-sm leading-relaxed focus:border-primary-focus focus:outline-none"
+            />
+          </label>
+        </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
           <label className="block text-xs">
             <span className="font-medium text-ink-secondary">Urgency</span>

@@ -14,6 +14,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
+from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
 from app.domain.topic_context import load_topic_context
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.chat_graph import ModelResolver
@@ -44,9 +45,12 @@ def _build_revise_system_prompt(
     stale_pack_subtopics: list[str] | None = None,
     db_path: Path | None = None,
 ) -> str:
-    purpose = str(goal.get("purpose") or "Retain and strengthen prior mastery").strip()
-    urgency = str(goal.get("urgency") or "medium").strip()
-    target_depth = str(goal.get("target_depth") or "practical").strip()
+    normalized_goal = normalize_goal(goal)
+    purpose = str(normalized_goal.get("purpose") or "Retain and strengthen prior mastery").strip()
+    urgency = str(normalized_goal.get("urgency") or "medium").strip()
+    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
+    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
+    mission_section = f"{mission_block}\n\n" if mission_block else ""
     milestones_block = format_milestone_lines(milestones)
     stale_note = ""
     if stale_pack_subtopics:
@@ -61,13 +65,15 @@ def _build_revise_system_prompt(
     return (
         f"You are the `revise` spaced-retrieval agent for the Subject **{subject_title}**.\n"
         f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
+        f"{mission_section}"
         "Mastery Milestones:\n"
         f"{milestones_block}\n\n"
         "## Revision Rules\n"
         "- **Reuse the exact stored Teaching Anchors and mental models by default.** Do not invent competing analogies unless the learner asks or a prior anchor breaks down.\n"
         "- Start by targeting struggles and weak areas surfaced in recent **Session Summaries** and open **Misconceptions**.\n"
         "- Use active recall first: weave in due flashcards and short retrieval prompts grounded in the loaded **Knowledge Pack** and notes.\n"
-        "- Persist any refined analogies via `save_teaching_anchor`, concise note updates via `upsert_note`, new cards via `create_flashcard`, and key terms via `add_glossary_term`.\n"
+        "- Persist any refined analogies via `save_teaching_anchor`, concise note updates via `upsert_note`, and new cards via `create_flashcard`.\n"
+        "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"

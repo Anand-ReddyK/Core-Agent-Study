@@ -111,6 +111,7 @@ def test_subjects_crud_and_summary_stats(temp_db_paths: dict[str, Path]) -> None
                     "urgency": "medium",
                     "target_depth": "practical",
                 },
+                "confirm_mission_change": True,
             },
         )
         assert patched.status_code == 200

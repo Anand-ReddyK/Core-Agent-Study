@@ -374,11 +374,49 @@ def _non_empty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _cited_draft_source_ids(draft: Mapping[str, Any]) -> set[str]:
+    cited: set[str] = set()
+    raw_pack_sources = draft.get("sources")
+    if isinstance(raw_pack_sources, list):
+        for src in raw_pack_sources:
+            if _non_empty_str(src):
+                cited.add(src.strip())
+            elif isinstance(src, dict):
+                sid = src.get("source_id") or src.get("id")
+                if _non_empty_str(sid):
+                    cited.add(str(sid).strip())
+    claims = draft.get("claims")
+    if isinstance(claims, list):
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            for sid in claim.get("source_ids") or []:
+                if _non_empty_str(sid):
+                    cited.add(sid.strip())
+            for loc in claim.get("locators") or []:
+                if isinstance(loc, dict):
+                    sid = loc.get("source_id")
+                    if _non_empty_str(sid):
+                        cited.add(str(sid).strip())
+    raw_misconceptions = draft.get("misconceptions")
+    if isinstance(raw_misconceptions, list):
+        for item in raw_misconceptions:
+            if not isinstance(item, dict):
+                continue
+            item_sources = item.get("source_ids")
+            if isinstance(item_sources, list):
+                for sid in item_sources:
+                    if _non_empty_str(sid):
+                        cited.add(sid.strip())
+    return cited
+
+
 def validate_pack_draft(
     draft: Any,
     *,
     valid_source_ids: set[str],
     read_source_ids: set[str] | None = None,
+    wisdom_source_ids: set[str] | None = None,
 ) -> list[str]:
     """Validate a Knowledge Pack draft and return human-readable error strings."""
     errors: list[str] = []
@@ -468,33 +506,7 @@ def validate_pack_draft(
                         )
 
     if read_source_ids is not None:
-        cited: set[str] = set()
-        raw_pack_sources = draft.get("sources")
-        if isinstance(raw_pack_sources, list):
-            for src in raw_pack_sources:
-                if _non_empty_str(src):
-                    cited.add(src.strip())
-                elif isinstance(src, dict):
-                    sid = src.get("source_id") or src.get("id")
-                    if _non_empty_str(sid):
-                        cited.add(str(sid).strip())
-        if isinstance(claims, list):
-            for claim in claims:
-                if not isinstance(claim, dict):
-                    continue
-                for sid in claim.get("source_ids") or []:
-                    if _non_empty_str(sid):
-                        cited.add(sid.strip())
-        raw_misconceptions = draft.get("misconceptions")
-        if isinstance(raw_misconceptions, list):
-            for item in raw_misconceptions:
-                if not isinstance(item, dict):
-                    continue
-                item_sources = item.get("source_ids")
-                if isinstance(item_sources, list):
-                    for sid in item_sources:
-                        if _non_empty_str(sid):
-                            cited.add(sid.strip())
+        cited = _cited_draft_source_ids(draft)
         unread = sorted(cited - read_source_ids)
         if unread:
             errors.append(
@@ -503,6 +515,14 @@ def validate_pack_draft(
         if not (cited & read_source_ids):
             errors.append(
                 f"[{label}] Pack must cite at least one successfully read source."
+            )
+
+    if wisdom_source_ids:
+        wisdom_cited = sorted(_cited_draft_source_ids(draft) & wisdom_source_ids)
+        if wisdom_cited:
+            errors.append(
+                f"[{label}] Wisdom resources cannot ground factual pack claims: "
+                f"{', '.join(wisdom_cited)}."
             )
 
     misconceptions = draft.get("misconceptions")
@@ -532,6 +552,42 @@ def list_subject_source_ids(con: sqlite3.Connection, subject_id: str) -> set[str
         (subject_id,),
     ).fetchall()
     return {str(r["source_id"]) for r in rows}
+
+
+def list_subject_wisdom_source_ids(con: sqlite3.Connection, subject_id: str) -> set[str]:
+    """Return source IDs this Subject curates as Wisdom (never factual grounding)."""
+    rows = con.execute(
+        """
+        SELECT source_id FROM resources
+        WHERE subject_id = ? AND kind = 'wisdom'
+        """,
+        (subject_id,),
+    ).fetchall()
+    return {str(r["source_id"]) for r in rows}
+
+
+def list_subject_active_pack_cited_source_ids(
+    con: sqlite3.Connection,
+    subject_id: str,
+) -> set[str]:
+    """Return source IDs cited by active Knowledge Packs in subject_id."""
+    rows = con.execute(
+        """
+        SELECT r.data_json
+        FROM knowledge_packs kp
+        JOIN knowledge_pack_revisions r
+          ON r.pack_id = kp.pack_id AND r.revision = kp.active_revision
+        WHERE kp.subject_id = ? AND kp.status = 'active'
+          AND kp.active_revision IS NOT NULL
+        """,
+        (subject_id,),
+    ).fetchall()
+    cited: set[str] = set()
+    for row in rows:
+        draft = load_json(row["data_json"], {})
+        if isinstance(draft, dict):
+            cited.update(_cited_draft_source_ids(draft))
+    return cited
 
 
 def _normalize_candidate_source_url(raw_source: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -735,10 +791,15 @@ def commit_research_batch(
         try:
             committed_sources = _upsert_candidate_sources(con, subject_id, sources, now_iso)
             valid_source_ids = list_subject_source_ids(con, subject_id)
+            wisdom_source_ids = list_subject_wisdom_source_ids(con, subject_id)
 
             all_errors: list[str] = []
             for draft in packs:
-                errs = validate_pack_draft(draft, valid_source_ids=valid_source_ids)
+                errs = validate_pack_draft(
+                    draft,
+                    valid_source_ids=valid_source_ids,
+                    wisdom_source_ids=wisdom_source_ids,
+                )
                 all_errors.extend(errs)
                 if isinstance(draft, dict) and _non_empty_str(draft.get("subtopic_id")):
                     sid = draft["subtopic_id"].strip()

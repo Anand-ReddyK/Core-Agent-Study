@@ -20,6 +20,7 @@ import {
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { defaultStudyCadence, normalizeStudyCadence } from './subjectCadence'
 import { useSubjectDraft } from './useSubjectDraft'
+import { normalizeMissionGoal } from './subjectMission'
 
 interface SubjectCreatorModalProps {
   open: boolean
@@ -30,7 +31,11 @@ interface SubjectCreatorModalProps {
 }
 
 const DEFAULT_GOAL: SubjectGoal = {
+  why: '',
   purpose: '',
+  success_looks_like: [],
+  constraints: [],
+  out_of_scope: [],
   urgency: 'medium',
   target_depth: 'practical',
   target_date: null,
@@ -168,12 +173,7 @@ export function SubjectCreatorModal({
         id: trimmedId,
         title: trimmedTitle,
         description: description.trim(),
-        goal: {
-          ...goal,
-          purpose: goal.purpose.trim(),
-          target_depth: goal.target_depth.trim() || 'practical',
-          coaching_profile: goal.coaching_profile.trim(),
-        },
+        goal: normalizeMissionGoal(goal),
         cadence: normalizeStudyCadence(cadence),
         milestones: cleaned,
       })

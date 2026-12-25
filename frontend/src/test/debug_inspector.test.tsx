@@ -16,7 +16,11 @@ const SUBJECT: SubjectResponse = {
   description: 'Core networking',
   order_index: 0,
   goal: {
+    why: 'Master transport protocols',
     purpose: 'Master transport protocols',
+    success_looks_like: [],
+    constraints: [],
+    out_of_scope: [],
     urgency: 'high',
     target_depth: 'deep',
     target_date: null,
@@ -38,6 +42,7 @@ const SUBJECT: SubjectResponse = {
     has_active_session: false,
     latest_activity_at: null,
   },
+  mission_markdown: '# Mission\n\n## Why\nMaster transport protocols',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }

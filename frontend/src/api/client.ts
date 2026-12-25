@@ -67,6 +67,12 @@ import type {
   LessonPageResponse,
   NoteResponse,
   NoteUpsert,
+  ResourceCreate,
+  ResourceGapCreate,
+  ResourceGapResponse,
+  ResourceGapUpdate,
+  ResourceResponse,
+  ResourceUpdate,
   SessionCreate,
   SessionResponse,
   SessionStatus,
@@ -75,7 +81,10 @@ import type {
   SourceResponse,
   SourceUpdate,
   SubjectCreate,
+  SubjectGoal,
   SubjectImportRequest,
+  SubjectMissionResponse,
+  SubjectMissionUpdate,
   SubjectResponse,
   SubjectUpdate,
   SubtopicCreate,
@@ -99,6 +108,10 @@ export class ApiError extends Error {
   readonly validationErrors?: string[]
   readonly fieldErrors?: SubjectValidationError[]
   readonly unmetRequirements?: SubjectUnmetRequirement[]
+  readonly confirmationRequired?: boolean
+  readonly existingMission?: SubjectGoal
+  readonly proposedMission?: SubjectGoal
+  readonly previewMarkdown?: string
 
   constructor(
     status: number,
@@ -111,6 +124,10 @@ export class ApiError extends Error {
       validationErrors?: string[]
       fieldErrors?: SubjectValidationError[]
       unmetRequirements?: SubjectUnmetRequirement[]
+      confirmationRequired?: boolean
+      existingMission?: SubjectGoal
+      proposedMission?: SubjectGoal
+      previewMarkdown?: string
     } = {},
   ) {
     super(detail)
@@ -124,6 +141,10 @@ export class ApiError extends Error {
     this.validationErrors = meta.validationErrors
     this.fieldErrors = meta.fieldErrors
     this.unmetRequirements = meta.unmetRequirements
+    this.confirmationRequired = meta.confirmationRequired
+    this.existingMission = meta.existingMission
+    this.proposedMission = meta.proposedMission
+    this.previewMarkdown = meta.previewMarkdown
   }
 }
 
@@ -167,6 +188,10 @@ function extractErrorMeta(body: unknown): {
   validationErrors?: string[]
   fieldErrors?: SubjectValidationError[]
   unmetRequirements?: SubjectUnmetRequirement[]
+  confirmationRequired?: boolean
+  existingMission?: SubjectGoal
+  proposedMission?: SubjectGoal
+  previewMarkdown?: string
 } {
   if (!body || typeof body !== 'object') return {}
   const top = body as Record<string, unknown>
@@ -197,6 +222,20 @@ function extractErrorMeta(body: unknown): {
     validationErrors: rawValidationErrors,
     fieldErrors,
     unmetRequirements,
+    confirmationRequired:
+      typeof top.confirmation_required === 'boolean'
+        ? top.confirmation_required
+        : undefined,
+    existingMission:
+      top.existing_mission && typeof top.existing_mission === 'object'
+        ? (top.existing_mission as SubjectGoal)
+        : undefined,
+    proposedMission:
+      top.proposed_mission && typeof top.proposed_mission === 'object'
+        ? (top.proposed_mission as SubjectGoal)
+        : undefined,
+    previewMarkdown:
+      typeof top.preview_markdown === 'string' ? top.preview_markdown : undefined,
   }
 }
 
@@ -299,6 +338,24 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       })
+    },
+    getMission(subjectId: string, signal?: AbortSignal): Promise<SubjectMissionResponse> {
+      return request<SubjectMissionResponse>(
+        `/api/subjects/${enc(subjectId)}/mission`,
+        { signal },
+      )
+    },
+    updateMission(
+      subjectId: string,
+      payload: SubjectMissionUpdate,
+    ): Promise<SubjectMissionResponse> {
+      return request<SubjectMissionResponse>(
+        `/api/subjects/${enc(subjectId)}/mission`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
     },
     delete(subjectId: string): Promise<void> {
       return request<void>(`/api/subjects/${enc(subjectId)}`, {
@@ -610,6 +667,98 @@ export const api = {
       return request<void>(`/api/subjects/${enc(subjectId)}/sources/${enc(sourceId)}`, {
         method: 'DELETE',
       })
+    },
+  },
+
+  resources: {
+    list(
+      subjectId: string,
+      includeArchived = false,
+      signal?: AbortSignal,
+    ): Promise<ResourceResponse[]> {
+      const qs = includeArchived ? '?include_archived=true' : ''
+      return request<ResourceResponse[]>(
+        `/api/subjects/${enc(subjectId)}/resources${qs}`,
+        { signal },
+      )
+    },
+    get(subjectId: string, resourceId: string, signal?: AbortSignal): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: ResourceCreate): Promise<ResourceResponse> {
+      return request<ResourceResponse>(`/api/subjects/${enc(subjectId)}/resources`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    update(
+      subjectId: string,
+      resourceId: string,
+      payload: ResourceUpdate,
+    ): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, resourceId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
+    },
+    read(subjectId: string, resourceId: string): Promise<ResourceResponse> {
+      return request<ResourceResponse>(
+        `/api/subjects/${enc(subjectId)}/resources/${enc(resourceId)}/read`,
+        { method: 'POST' },
+      )
+    },
+  },
+
+  resourceGaps: {
+    list(subjectId: string, signal?: AbortSignal): Promise<ResourceGapResponse[]> {
+      return request<ResourceGapResponse[]>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps`,
+        { signal },
+      )
+    },
+    create(subjectId: string, payload: ResourceGapCreate): Promise<ResourceGapResponse> {
+      return request<ResourceGapResponse>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    update(
+      subjectId: string,
+      gapId: string,
+      payload: ResourceGapUpdate,
+    ): Promise<ResourceGapResponse> {
+      return request<ResourceGapResponse>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps/${enc(gapId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+    delete(subjectId: string, gapId: string): Promise<void> {
+      return request<void>(
+        `/api/subjects/${enc(subjectId)}/resource-gaps/${enc(gapId)}`,
+        {
+          method: 'DELETE',
+        },
+      )
     },
   },
 

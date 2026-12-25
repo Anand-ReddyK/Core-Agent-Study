@@ -44,7 +44,24 @@ function isDraftMetadataEmpty(localDoc: SubjectDraftDocument | null | undefined)
   if (text(subject.id) || text(subject.title) || text(subject.description)) return false
 
   const goal = (subject.goal ?? {}) as AnyRecord
-  if (text(goal.purpose) || text(goal.coaching_profile) || text(goal.target_date)) return false
+  if (
+    text(goal.why) ||
+    text(goal.purpose) ||
+    text(goal.coaching_profile) ||
+    text(goal.target_date)
+  ) {
+    return false
+  }
+  if (
+    ['success_looks_like', 'constraints', 'out_of_scope'].some((field) => {
+      const value = goal[field]
+      return Array.isArray(value)
+        ? value.some((item) => Boolean(text(item)))
+        : Boolean(text(value))
+    })
+  ) {
+    return false
+  }
   if (goal.urgency !== undefined && text(goal.urgency) !== 'medium') return false
   if (goal.target_depth !== undefined && text(goal.target_depth) !== 'practical') return false
 

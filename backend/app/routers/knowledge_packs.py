@@ -16,6 +16,7 @@ from app.domain.knowledge_packs import (
     get_pack_detail,
     list_subject_pack_statuses,
     list_subject_source_ids,
+    list_subject_wisdom_source_ids,
     validate_pack_draft,
 )
 from app.errors import ApiProblem, api_error_response
@@ -103,7 +104,11 @@ def upsert_knowledge_pack(
             for s in sources_to_commit
             if isinstance(s, dict) and s.get("id")
         }
-        errors = validate_pack_draft(draft, valid_source_ids=valid_source_ids)
+        errors = validate_pack_draft(
+            draft,
+            valid_source_ids=valid_source_ids,
+            wisdom_source_ids=list_subject_wisdom_source_ids(con, subject_id),
+        )
         if errors:
             return api_error_response(
                 400,

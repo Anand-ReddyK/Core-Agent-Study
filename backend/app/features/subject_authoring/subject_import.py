@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app.db import connect_db, dump_json, utc_now_iso
 from app.domain.dag import DagValidationError, validate_prerequisites_dag
+from app.domain.mission import normalize_goal, reconcile_goal_aliases
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.routers.common import canonical_term_key, dedupe_preserve_order, replace_list_rows
 from app.runtime._llm_json import slugify as _slugify
@@ -121,8 +122,8 @@ def import_subject_tx(
                     INSERT INTO sources (
                         id, authority_type, evidence_quality, status, title, url,
                         accessed_at, reviewed_at, review_by, implementation,
-                        license_name, legacy, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        license_name, legacy, data_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         src.id,
@@ -137,6 +138,9 @@ def import_subject_tx(
                         src.implementation,
                         src.license_name,
                         int(src.legacy),
+                        dump_json(
+                            {"local_path": src.local_path} if src.local_path else {}
+                        ),
                         ts,
                         ts,
                     ),
@@ -291,8 +295,9 @@ def import_subject_tx(
                 """
                 INSERT INTO glossary_terms (
                     subject_id, position, term_key, term, definition, tier,
+                    cluster, ambiguity_note,
                     card_id, introduced_subtopic_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     subject_id,
@@ -301,6 +306,8 @@ def import_subject_tx(
                     term.term,
                     term.definition,
                     term.tier,
+                    term.cluster,
+                    term.ambiguity_note,
                     term.card_id,
                     term.introduced_subtopic_id,
                     ts,
@@ -362,15 +369,20 @@ def _normalize_outcomes(raw: Any) -> dict[str, str]:
     return {}
 
 
-def _normalize_goal(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, str):
-        return SubjectGoal(purpose=raw.strip()).model_dump()
+def _normalize_goal(
+    raw: Any,
+    *,
+    previous_goal: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     if isinstance(raw, Mapping):
-        data = dict(raw)
-        if "purpose" not in data and "summary" in data:
-            data["purpose"] = data.pop("summary")
-        return data
-    return SubjectGoal().model_dump()
+        data = reconcile_goal_aliases(raw, previous_goal=previous_goal)
+        try:
+            validated = SubjectGoal.model_validate(data)
+        except ValidationError:
+            # Preserve malformed values so downstream draft/import validation reports them.
+            return data
+        return normalize_goal(validated.model_dump())
+    return normalize_goal(raw)
 
 
 def _normalize_cadence(raw: Any) -> dict[str, Any]:
@@ -448,9 +460,17 @@ def normalize_onboarding_draft(
     subject_raw: Mapping[str, Any] | None,
     topics_raw: list[Mapping[str, Any]] | None,
     sources_raw: list[Mapping[str, Any]] | None,
+    *,
+    previous_subject: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Normalize an onboarding curriculum draft into canonical schema-compatible dicts."""
     subj_in = dict(subject_raw or {})
+    previous_goal = (
+        previous_subject.get("goal")
+        if isinstance(previous_subject, Mapping)
+        and isinstance(previous_subject.get("goal"), Mapping)
+        else None
+    )
     title = str(subj_in.get("title") or subj_in.get("name") or "").strip()
     subject_id = str(subj_in.get("id") or "").strip()
     if not subject_id and title:
@@ -460,7 +480,7 @@ def normalize_onboarding_draft(
         "title": title,
         "description": str(subj_in.get("description") or "").strip(),
         "order_index": int(subj_in["order_index"]) if isinstance(subj_in.get("order_index"), int) else 0,
-        "goal": _normalize_goal(subj_in.get("goal")),
+        "goal": _normalize_goal(subj_in.get("goal"), previous_goal=previous_goal),
         "cadence": _normalize_cadence(subj_in.get("cadence")),
         "milestones": _normalize_milestones(subj_in.get("milestones")),
     }
