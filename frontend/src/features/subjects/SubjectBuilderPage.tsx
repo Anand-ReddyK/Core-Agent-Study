@@ -383,8 +383,6 @@ export function SubjectBuilderPage({
           pendingUserMessage={edit.pendingUserMessage}
           onDismissError={edit.clearError}
           onDismissStatus={edit.clearStatusNote}
-          onUpdateDraft={edit.updateLocalDraft}
-          onFlushEdits={() => void edit.flushEdits().catch(() => {})}
           onSaveDraftDocument={edit.saveDraftDocument}
           onDraftOpenChange={setDraftOpen}
           onEditProposalValue={edit.editProposalValue}

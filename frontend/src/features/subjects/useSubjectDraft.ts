@@ -334,6 +334,7 @@ export interface UseSubjectDraftResult {
   clearError: () => void
   clearStatusNote: () => void
   restore: () => Promise<void>
+  createBlankDraft: () => Promise<string | null>
   startNew: (prompt: string) => Promise<boolean>
   sendMessage: (message: string, options?: { action?: string }) => Promise<void>
   updateLocalDraft: (next: SubjectDraftDocument) => void
@@ -405,7 +406,9 @@ export function useSubjectDraft({
   const abortRef = useRef<AbortController | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restoreAttemptedRef = useRef(false)
-  const savePromiseRef = useRef<Promise<SubjectDraftState | null> | null>(null)
+  const flushDrainRef = useRef<Promise<SubjectDraftState | null> | null>(null)
+  const proposalDrainRef = useRef<Promise<void> | null>(null)
+  const saveTokenRef = useRef(0)
   const proposalEditsRef = useRef<Record<string, unknown>>({})
   const proposalEditTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
@@ -483,7 +486,9 @@ export function useSubjectDraft({
     baselineDocRef.current = null
     dirtyRef.current = false
     streamingRef.current = false
-    savePromiseRef.current = null
+    flushDrainRef.current = null
+    proposalDrainRef.current = null
+    saveTokenRef.current += 1
     writeStorage(storageKey, null)
     if (mountedRef.current) {
       setDraftState(null)
@@ -614,83 +619,134 @@ export function useSubjectDraft({
     if (!draftRef.current) void restore()
   }, [enabled, restore])
 
+  const createBlankDraft = useCallback(async (): Promise<string | null> => {
+    if (draftRef.current?.draft_id) return draftRef.current.draft_id
+    clearError()
+    if (mountedRef.current) setLoading(true)
+    try {
+      const created = await api.subjectDrafts.create({})
+      if (mountedRef.current) syncFromServer(created)
+      return created.draft_id
+    } catch (err) {
+      captureError(err)
+      return null
+    } finally {
+      if (mountedRef.current) setLoading(false)
+    }
+  }, [captureError, clearError, syncFromServer])
+
+  const reconcileSavedDocument = useCallback(
+    (updated: SubjectDraftState, basedOnDoc: SubjectDraftDocument) => {
+      const currentLocal = localDocRef.current
+      const localUnchanged =
+        Boolean(currentLocal) && canonical(currentLocal) === canonical(basedOnDoc)
+      syncFromServer(updated, { preserveLocal: true })
+      if (localUnchanged) {
+        const nextDoc = cloneDoc(updated.draft)
+        localDocRef.current = nextDoc
+        baselineDocRef.current = cloneDoc(updated.draft)
+        dirtyRef.current = false
+        if (mountedRef.current) setLocalDocState(nextDoc)
+      } else {
+        if (currentLocal) {
+          localDocRef.current = currentLocal
+          dirtyRef.current = true
+          if (mountedRef.current) setLocalDocState(currentLocal)
+        }
+        baselineDocRef.current = cloneDoc(updated.draft)
+        dirtyRef.current = true
+      }
+    },
+    [syncFromServer],
+  )
+
   const flushEdits = useCallback(async (): Promise<SubjectDraftState | null> => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
-    if (!dirtyRef.current || !draftRef.current || !localDocRef.current) {
-      return draftRef.current
-    }
-    if (streamingRef.current) {
-      return draftRef.current
-    }
-    if (savePromiseRef.current) {
-      try {
-        await savePromiseRef.current
-      } catch {
-        // fall through and retry with latest state
+    if (streamingRef.current) return draftRef.current
+    while (true) {
+      if (flushDrainRef.current) {
+        const state = await flushDrainRef.current
+        if (!dirtyRef.current || streamingRef.current) return state ?? draftRef.current
+        continue
       }
-      if (!dirtyRef.current) return draftRef.current
-    }
-    const saving = (async () => {
-      const baseDraft = draftRef.current
-      const docToSave = cloneDoc(localDocRef.current!)
-      if (!baseDraft) return null
-      try {
-        const updated = await activeApi.update(baseDraft.draft_id, {
-          revision: baseDraft.revision,
-          draft: docToSave,
-        })
-        syncFromServer(updated)
-        return updated
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 409) {
-          const conflictCode = err.code ?? ''
-          if (
-            conflictCode === 'DRAFT_REVISION_CONFLICT' ||
-            conflictCode === 'EDIT_REVISION_CONFLICT'
-          ) {
-            const latest = await activeApi.get(baseDraft.draft_id)
-            const merged = mergeLocalChangesIntoLatest(
-              docToSave,
-              baselineDocRef.current,
-              latest.draft,
-            )
-            const updated = await activeApi.update(latest.draft_id, {
-              revision: latest.revision,
-              draft: merged,
-            })
-            syncFromServer(updated)
-            setStatusNote(
-              isEdit
-                ? 'Staged edit changed elsewhere; your edit was preserved on the latest revision.'
-                : 'Draft changed elsewhere; your edit was preserved on the latest revision.',
-            )
-            return updated
-          }
-          if (conflictCode === 'PENDING_PROPOSAL_DECISION_REQUIRED') {
+      if (!dirtyRef.current || !draftRef.current || !localDocRef.current) {
+        return draftRef.current
+      }
+      const drain = (async () => {
+        while (
+          dirtyRef.current &&
+          draftRef.current &&
+          localDocRef.current &&
+          !streamingRef.current
+        ) {
+          const baseDraft = draftRef.current
+          const docToSave = cloneDoc(localDocRef.current)
+          const baselineSnapshot = cloneDoc(baselineDocRef.current ?? baseDraft.draft)
+          try {
             try {
-              const latest = await activeApi.get(baseDraft.draft_id)
-              syncFromServer(latest, { preserveLocal: true, persist: false })
-            } catch {
-              // keep the original pending-decision error visible
+              const updated = await activeApi.update(baseDraft.draft_id, {
+                revision: baseDraft.revision,
+                draft: docToSave,
+              })
+              reconcileSavedDocument(updated, docToSave)
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 409) {
+                const conflictCode = err.code ?? ''
+                if (
+                  conflictCode === 'DRAFT_REVISION_CONFLICT' ||
+                  conflictCode === 'EDIT_REVISION_CONFLICT'
+                ) {
+                  const latest = await activeApi.get(baseDraft.draft_id)
+                  const localForMerge = localDocRef.current ?? docToSave
+                  const merged = mergeLocalChangesIntoLatest(
+                    localForMerge,
+                    baselineSnapshot,
+                    latest.draft,
+                  )
+                  const updated = await activeApi.update(latest.draft_id, {
+                    revision: latest.revision,
+                    draft: merged,
+                  })
+                  reconcileSavedDocument(updated, localForMerge)
+                  setStatusNote(
+                    isEdit
+                      ? 'Staged edit changed elsewhere; your edit was preserved on the latest revision.'
+                      : 'Draft changed elsewhere; your edit was preserved on the latest revision.',
+                  )
+                } else if (conflictCode === 'PENDING_PROPOSAL_DECISION_REQUIRED') {
+                  try {
+                    const latest = await activeApi.get(baseDraft.draft_id)
+                    syncFromServer(latest, { preserveLocal: true, persist: false })
+                  } catch {
+                    // keep the original pending-decision error visible
+                  }
+                  throw err
+                } else {
+                  throw err
+                }
+              } else {
+                throw err
+              }
             }
+          } catch (err) {
+            captureError(err)
+            throw err
           }
         }
-        throw err
-      }
-    })()
-    savePromiseRef.current = saving
-    try {
-      return await saving
-    } catch (err) {
-      captureError(err)
-      throw err
-    } finally {
-      savePromiseRef.current = null
+        return draftRef.current
+      })()
+      let tracked: Promise<SubjectDraftState | null>
+      tracked = drain.finally(() => {
+        if (flushDrainRef.current === tracked) flushDrainRef.current = null
+      })
+      flushDrainRef.current = tracked
+      const state = await tracked
+      if (!dirtyRef.current || streamingRef.current) return state ?? draftRef.current
     }
-  }, [activeApi, captureError, isEdit, syncFromServer])
+  }, [activeApi, captureError, isEdit, reconcileSavedDocument, syncFromServer])
 
   const scheduleSave = useCallback(() => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -706,39 +762,71 @@ export function useSubjectDraft({
       clearTimeout(proposalEditTimerRef.current)
       proposalEditTimerRef.current = null
     }
-    const entries = Object.entries(proposalEditsRef.current)
-    if (entries.length === 0 || !draftRef.current) return
-    for (const [proposalId, value] of entries) {
-      const active = draftRef.current
-      if (!active) break
-      try {
-        const updated = await activeApi.editProposal(active.draft_id, proposalId, {
-          revision: active.revision,
-          value,
-        })
-        delete proposalEditsRef.current[proposalId]
-        syncFromServer(updated, { preserveLocal: true })
-      } catch (err) {
-        captureError(err)
-        if (err instanceof ApiError) {
-          const code = err.code ?? ''
-          if (
-            code === 'DRAFT_REVISION_CONFLICT' ||
-            code === 'EDIT_REVISION_CONFLICT' ||
-            code === 'PROPOSAL_STALE'
-          ) {
-            try {
-              const latest = await activeApi.get(active.draft_id)
-              syncFromServer(latest, { preserveLocal: true })
-            } catch {
-              // keep the proposal error visible
+    while (true) {
+      if (!draftRef.current || Object.keys(proposalEditsRef.current).length === 0) return
+      if (proposalDrainRef.current) {
+        await proposalDrainRef.current
+        continue
+      }
+      const drain = (async () => {
+        const failedIds = new Set<string>()
+        let firstError: unknown = null
+        while (draftRef.current) {
+          const nextId = Object.keys(proposalEditsRef.current).find(
+            (id) => !failedIds.has(id),
+          )
+          if (!nextId) break
+          const sentValue = proposalEditsRef.current[nextId]
+          const active = draftRef.current
+          try {
+            const updated = await activeApi.editProposal(active.draft_id, nextId, {
+              revision: active.revision,
+              value: sentValue,
+            })
+            if (
+              nextId in proposalEditsRef.current &&
+              canonical(proposalEditsRef.current[nextId]) === canonical(sentValue)
+            ) {
+              const nextPending = { ...proposalEditsRef.current }
+              delete nextPending[nextId]
+              proposalEditsRef.current = nextPending
             }
-          } else if (code === 'PROPOSAL_NOT_PENDING' || code === 'DRAFT_NOT_EDITABLE') {
-            delete proposalEditsRef.current[proposalId]
+            syncFromServer(updated, { preserveLocal: true })
+          } catch (err) {
+            captureError(err)
+            if (err instanceof ApiError) {
+              const code = err.code ?? ''
+              if (
+                code === 'DRAFT_REVISION_CONFLICT' ||
+                code === 'EDIT_REVISION_CONFLICT' ||
+                code === 'PROPOSAL_STALE'
+              ) {
+                try {
+                  const latest = await activeApi.get(active.draft_id)
+                  syncFromServer(latest, { preserveLocal: true })
+                } catch {
+                  // keep the proposal error visible
+                }
+              } else if (code === 'PROPOSAL_NOT_PENDING' || code === 'DRAFT_NOT_EDITABLE') {
+                if (nextId in proposalEditsRef.current) {
+                  const nextPending = { ...proposalEditsRef.current }
+                  delete nextPending[nextId]
+                  proposalEditsRef.current = nextPending
+                }
+              }
+            }
+            failedIds.add(nextId)
+            if (firstError === null) firstError = err
           }
         }
-        throw err
-      }
+        if (firstError !== null) throw firstError
+      })()
+      let tracked: Promise<void>
+      tracked = drain.finally(() => {
+        if (proposalDrainRef.current === tracked) proposalDrainRef.current = null
+      })
+      proposalDrainRef.current = tracked
+      await tracked
     }
   }, [activeApi, captureError, syncFromServer])
 
@@ -765,44 +853,25 @@ export function useSubjectDraft({
   const saveProposalValue = useCallback(
     async (proposalId: string, value: unknown): Promise<void> => {
       clearError()
-      if (proposalEditTimerRef.current) {
-        clearTimeout(proposalEditTimerRef.current)
-        proposalEditTimerRef.current = null
-      }
-      const active = draftRef.current
-      if (!active) return
-      if (proposalId in proposalEditsRef.current) {
-        const nextPending = { ...proposalEditsRef.current }
-        delete nextPending[proposalId]
-        proposalEditsRef.current = nextPending
-      }
+      if (!draftRef.current) return
+      proposalEditsRef.current = { ...proposalEditsRef.current, [proposalId]: value }
       try {
-        const updated = await activeApi.editProposal(active.draft_id, proposalId, {
-          revision: active.revision,
-          value,
-        })
-        syncFromServer(updated, { preserveLocal: true })
+        await flushProposalEdits()
       } catch (err) {
-        captureError(err)
-        if (err instanceof ApiError) {
-          const code = err.code ?? ''
+        if (proposalId in proposalEditsRef.current) {
           if (
-            code === 'DRAFT_REVISION_CONFLICT' ||
-            code === 'EDIT_REVISION_CONFLICT' ||
-            code === 'PROPOSAL_STALE'
+            canonical(proposalEditsRef.current[proposalId]) === canonical(value)
           ) {
-            try {
-              const latest = await activeApi.get(active.draft_id)
-              syncFromServer(latest, { preserveLocal: true })
-            } catch {
-              // keep the inline edit error visible
-            }
+            const nextPending = { ...proposalEditsRef.current }
+            delete nextPending[proposalId]
+            proposalEditsRef.current = nextPending
           }
+          throw err
         }
-        throw err
+        return
       }
     },
-    [activeApi, captureError, clearError, syncFromServer],
+    [clearError, flushProposalEdits],
   )
 
   const saveDraftDocument = useCallback(
@@ -829,6 +898,7 @@ export function useSubjectDraft({
       const previousLocal = localDocRef.current
       const previousBaseline = baselineDocRef.current
       const previousDirty = dirtyRef.current
+      const saveToken = ++saveTokenRef.current
       if (!baselineDocRef.current) baselineDocRef.current = cloneDoc(active.draft)
       const nextDoc = cloneDoc(next)
       localDocRef.current = nextDoc
@@ -838,10 +908,16 @@ export function useSubjectDraft({
       try {
         await flushEdits()
       } catch (err) {
-        localDocRef.current = previousLocal
-        baselineDocRef.current = previousBaseline
-        dirtyRef.current = previousDirty
-        if (mountedRef.current) setLocalDocState(previousLocal)
+        if (
+          saveTokenRef.current === saveToken &&
+          localDocRef.current &&
+          canonical(localDocRef.current) === canonical(nextDoc)
+        ) {
+          localDocRef.current = previousLocal
+          baselineDocRef.current = previousBaseline
+          dirtyRef.current = previousDirty
+          if (mountedRef.current) setLocalDocState(previousLocal)
+        }
         throw err
       }
     },
@@ -1510,6 +1586,7 @@ export function useSubjectDraft({
     clearError,
     clearStatusNote,
     restore,
+    createBlankDraft,
     startNew,
     sendMessage,
     updateLocalDraft,
