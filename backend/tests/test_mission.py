@@ -632,6 +632,7 @@ def test_confirmed_mission_updates_link_learning_records_without_bypass_or_dupli
         assert record["teaching_implication"]
         assert record["provenance"]["flow"] == "mission_update"
         assert record["data"]["flow"] == "mission_update"
+        assert record["supersedes_id"] is None
         assert record["data"]["mission"]["why"] == "Design reliable transactional storage"
         assert record["data"]["mission"]["success_looks_like"] == [
             "Explain MVCC isolation and write skew",
@@ -698,6 +699,10 @@ def test_confirmed_mission_updates_link_learning_records_without_bypass_or_dupli
         assert records[1]["data"]["previous_mission"]["why"] == (
             "Design reliable transactional storage"
         )
+        assert records[1]["supersedes_id"] == records[0]["id"]
+        assert records[1]["status"] == "active"
+        assert records[0]["status"] == "superseded"
+        assert records[0]["superseded_by_id"] == records[1]["id"]
 
         # PUT Mission also records once on confirmed change.
         put = client.put(
@@ -713,8 +718,13 @@ def test_confirmed_mission_updates_link_learning_records_without_bypass_or_dupli
         assert [r["record_number"] for r in records] == [1, 2, 3]
         assert records[2]["data"]["mission"]["why"] == "Lead platform reliability"
         assert records[2]["data"]["previous_mission"]["why"] == "Become a DBA"
+        assert records[2]["supersedes_id"] == records[1]["id"]
+        assert records[2]["status"] == "active"
+        assert records[1]["status"] == "superseded"
+        assert records[1]["superseded_by_id"] == records[2]["id"]
 
-        # Clearing the Mission entirely is allowed and does not invent a mission record.
+        # Clearing the Mission is a confirmed shift: it records a cleared snapshot
+        # and supersedes the prior active Mission record.
         cleared = client.patch(
             "/api/subjects/db",
             json={
@@ -729,7 +739,26 @@ def test_confirmed_mission_updates_link_learning_records_without_bypass_or_dupli
             },
         )
         assert cleared.status_code == 200, cleared.text
-        assert len(client.get("/api/subjects/db/learning-records").json()) == 3
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [r["record_number"] for r in records] == [1, 2, 3, 4]
+        cleared_record = records[3]
+        assert cleared_record["record_type"] == "mission_change"
+        assert cleared_record["source"] == "mission_change"
+        assert cleared_record["status"] == "active"
+        assert cleared_record["title"] == "Mission shift: Mission cleared"
+        assert cleared_record["supersedes_id"] == records[2]["id"]
+        assert cleared_record["data"]["mission"] == {
+            "why": "",
+            "success_looks_like": [],
+            "constraints": [],
+            "out_of_scope": [],
+        }
+        assert cleared_record["data"]["previous_mission"]["why"] == "Lead platform reliability"
+        assert cleared_record["what_learned"]
+        assert cleared_record["teaching_implication"]
+        assert records[2]["status"] == "superseded"
+        assert records[2]["superseded_by_id"] == cleared_record["id"]
+        assert [r["number"] for r in records if r["status"] == "active"] == [4]
 
         # Records are isolated by Subject.
         assert client.get("/api/subjects/other/learning-records").status_code == 404

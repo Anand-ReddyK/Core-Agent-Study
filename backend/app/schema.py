@@ -810,8 +810,6 @@ CREATE TABLE IF NOT EXISTS learning_records (
     CHECK (supersedes_id IS NULL OR supersedes_id <> id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_learning_records_subject_number
-    ON learning_records (subject_id, record_number);
 CREATE INDEX IF NOT EXISTS idx_learning_records_subject_status
     ON learning_records (subject_id, status, record_number);
 """

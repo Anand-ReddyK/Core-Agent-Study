@@ -127,7 +127,6 @@ def test_schema_creates_all_tables_and_indexes(temp_db_paths: dict[str, Path]) -
     assert "idx_model_usage_builder_record" in indexes
     assert "idx_resources_subject_kind" in indexes
     assert "idx_resource_gaps_subject_status" in indexes
-    assert "idx_learning_records_subject_number" in indexes
     assert "idx_learning_records_subject_status" in indexes
     assert "idx_misconceptions_learning_record" in indexes
 

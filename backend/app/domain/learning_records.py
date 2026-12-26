@@ -9,7 +9,13 @@ import sqlite3
 import uuid
 
 from app.db import dump_json, load_json, utc_now_iso
-from app.domain.mission import mission_fields, mission_is_defined, render_mission_markdown
+from app.domain.mission import (
+    mission_changed,
+    mission_fields,
+    mission_is_defined,
+    render_mission_markdown,
+)
+from app.errors import ApiProblem
 
 RECORD_TYPES = (
     "understanding",
@@ -19,6 +25,7 @@ RECORD_TYPES = (
     "synthesis",
 )
 RECORD_SOURCES = ("agent", "learner_requested", "mission_change")
+CONFIRMED_MISSION_FLOWS = ("subject_update", "mission_update", "subject_edit")
 
 _MAX_TITLE = 120
 _MAX_TEXT = 600
@@ -98,6 +105,54 @@ def _ensure_subject(con: sqlite3.Connection, subject_id: str) -> sqlite3.Row:
             field="subject_id",
         )
     return row
+
+
+def _validate_mission_change_details(
+    subject_row: sqlite3.Row,
+    *,
+    provenance: dict[str, Any],
+    data: dict[str, Any],
+) -> None:
+    mission_snapshot = data.get("mission")
+    if not isinstance(mission_snapshot, dict):
+        raise LearningRecordError(
+            "MISSION_SNAPSHOT_REQUIRED",
+            "mission_change records require a Mission snapshot in data.mission.",
+            field="data",
+        )
+    flow = provenance.get("flow")
+    if flow not in CONFIRMED_MISSION_FLOWS:
+        raise LearningRecordError(
+            "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+            "mission_change records are created only by a confirmed Subject Mission/edit flow.",
+            field="provenance",
+        )
+    if data.get("flow") != flow:
+        raise LearningRecordError(
+            "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+            "mission_change data.flow must match the confirmed flow.",
+            field="data",
+        )
+    previous_snapshot = data.get("previous_mission")
+    if not isinstance(previous_snapshot, dict):
+        raise LearningRecordError(
+            "MISSION_PREVIOUS_SNAPSHOT_REQUIRED",
+            "mission_change records require the previous Mission in data.previous_mission.",
+            field="data",
+        )
+    if not mission_changed(previous_snapshot, mission_snapshot):
+        raise LearningRecordError(
+            "MISSION_CHANGE_UNCHANGED",
+            "mission_change records require a Mission that actually changed.",
+            field="data",
+        )
+    committed = load_json(subject_row["goal_json"], {})
+    if mission_fields(mission_snapshot) != mission_fields(committed):
+        raise LearningRecordError(
+            "MISSION_SNAPSHOT_MISMATCH",
+            "mission_change Mission snapshot does not match the Subject's committed Mission.",
+            field="data",
+        )
 
 
 def _validate_references(
@@ -251,7 +306,7 @@ def create_learning_record(
     Superseding creates a new numbered record and marks the prior active record
     superseded with a forward link in the same transaction.
     """
-    _ensure_subject(con, subject_id)
+    subject_row = _ensure_subject(con, subject_id)
     if not allow_mission_change:
         if record_type == "mission_change":
             raise LearningRecordError(
@@ -362,13 +417,11 @@ def create_learning_record(
             field="misconception_id",
         )
     if record_type == "mission_change":
-        mission_snapshot = cleaned_data.get("mission")
-        if not isinstance(mission_snapshot, dict) or not mission_is_defined(mission_snapshot):
-            raise LearningRecordError(
-                "MISSION_SNAPSHOT_REQUIRED",
-                "mission_change records require a Mission snapshot in data.mission.",
-                field="data",
-            )
+        _validate_mission_change_details(
+            subject_row,
+            provenance=cleaned_provenance,
+            data=cleaned_data,
+        )
     cleaned_evidence = _clean_ids(evidence_ids, field="evidence_ids")
     cleaned_sessions = _clean_ids(session_ids, field="session_ids")
     cleaned_subtopics = _clean_ids(subtopic_ids, field="subtopic_ids")
@@ -711,6 +764,38 @@ def _summarize_mission_shift(previous: dict[str, Any], proposed: dict[str, Any])
     return text if len(text) <= _MAX_TEXT else text[: _MAX_TEXT - 1].rstrip() + "…"
 
 
+def record_confirmed_mission_change(
+    con: sqlite3.Connection,
+    subject_id: str,
+    *,
+    previous_goal: dict[str, Any],
+    proposed_goal: dict[str, Any],
+    flow: str,
+    failure_message: str,
+    edit_id: str | None = None,
+    now_iso: str | None = None,
+) -> dict[str, Any] | None:
+    """Record a confirmed Mission shift, or no-op when the Mission is unchanged."""
+    if not mission_changed(previous_goal, proposed_goal):
+        return None
+    try:
+        return create_mission_change_record(
+            con,
+            subject_id,
+            previous_goal=previous_goal,
+            proposed_goal=proposed_goal,
+            flow=flow,
+            edit_id=edit_id,
+            now_iso=now_iso,
+        )
+    except (LearningRecordError, sqlite3.Error) as exc:
+        raise ApiProblem(
+            500,
+            "MISSION_RECORD_WRITE_FAILED",
+            failure_message,
+        ) from exc
+
+
 def create_mission_change_record(
     con: sqlite3.Connection,
     subject_id: str,
@@ -722,12 +807,22 @@ def create_mission_change_record(
     now_iso: str | None = None,
 ) -> dict[str, Any] | None:
     """Persist the Learning Record for a confirmed Subject Mission shift."""
-    if not mission_is_defined(proposed_goal):
-        return None
     proposed_fields = mission_fields(proposed_goal)
     previous_fields = mission_fields(previous_goal)
-    why = proposed_fields["why"] or "updated Mission"
-    title = f"Mission shift: {why}"
+    cleared = not mission_is_defined(proposed_goal)
+    if cleared:
+        title = "Mission shift: Mission cleared"
+        teaching_implication = (
+            "The Subject Mission was cleared; future teaching should not assume the previous "
+            "success criteria, constraints, or out-of-scope exclusions until a new Mission is confirmed."
+        )
+    else:
+        why = proposed_fields["why"] or "updated Mission"
+        title = f"Mission shift: {why}"
+        teaching_implication = (
+            "Future teaching follows the updated Mission: prioritize the new success criteria, "
+            "respect constraints, and keep out-of-scope material excluded."
+        )
     if len(title) > _MAX_TITLE:
         title = title[: _MAX_TITLE - 1].rstrip() + "…"
     provenance: dict[str, Any] = {"flow": flow, "subject_id": subject_id}
@@ -741,19 +836,27 @@ def create_mission_change_record(
     }
     if edit_id:
         data["edit_id"] = edit_id
+    prior_row = con.execute(
+        """
+        SELECT id FROM learning_records
+        WHERE subject_id = ? AND record_type = 'mission_change' AND status = 'active'
+        ORDER BY record_number DESC
+        LIMIT 1
+        """,
+        (subject_id,),
+    ).fetchone()
+    supersedes_id = str(prior_row["id"]) if prior_row is not None else None
     return create_learning_record(
         con,
         subject_id,
         title=title,
         what_learned=_summarize_mission_shift(previous_goal, proposed_goal),
-        teaching_implication=(
-            "Future teaching follows the updated Mission: prioritize the new success criteria, "
-            "respect constraints, and keep out-of-scope material excluded."
-        ),
+        teaching_implication=teaching_implication,
         record_type="mission_change",
         source="mission_change",
         author="mission_flow",
         provenance=provenance,
         data=data,
+        supersedes_id=supersedes_id,
         now_iso=now_iso,
     )

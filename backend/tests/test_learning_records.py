@@ -331,16 +331,84 @@ def test_validation_rejects_invalid_content_references_and_leaves_state_unchange
         assert next_record["source"] == "learner_requested"
         assert next_record["outcome_ids"] == ["o1"]
 
-        mission = _create_record(
-            db_path,
-            "algos",
-            title="Now targeting distributed systems",
-            record_type="mission_change",
-            source="mission_change",
-            data={"mission": {"why": "Design reliable storage"}},
+        fabricated_missions = [
+            (
+                {
+                    "record_type": "mission_change",
+                    "source": "mission_change",
+                    "data": {"mission": {"why": "Design reliable storage"}},
+                },
+                "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+                "provenance",
+            ),
+            (
+                {
+                    "record_type": "mission_change",
+                    "source": "mission_change",
+                    "provenance": {"flow": "mission_update"},
+                    "data": {
+                        "flow": "mission_update",
+                        "mission": {"why": "Design reliable storage"},
+                    },
+                },
+                "MISSION_PREVIOUS_SNAPSHOT_REQUIRED",
+                "data",
+            ),
+            (
+                {
+                    "record_type": "mission_change",
+                    "source": "mission_change",
+                    "provenance": {"flow": "mission_update"},
+                    "data": {
+                        "flow": "mission_update",
+                        "mission": {},
+                        "previous_mission": {},
+                    },
+                },
+                "MISSION_CHANGE_UNCHANGED",
+                "data",
+            ),
+            (
+                {
+                    "record_type": "mission_change",
+                    "source": "mission_change",
+                    "provenance": {"flow": "mission_update"},
+                    "data": {
+                        "flow": "mission_update",
+                        "mission": {"why": "Design reliable storage"},
+                        "previous_mission": {"why": "Be ready for interviews"},
+                    },
+                },
+                "MISSION_SNAPSHOT_MISMATCH",
+                "data",
+            ),
+        ]
+        for overrides, expected_code, expected_field in fabricated_missions:
+            exc = _expect_error(db_path, "algos", **overrides)
+            assert exc.code == expected_code, (overrides, exc)
+            assert exc.field == expected_field, (overrides, exc.field)
+        assert [
+            item["record_number"]
+            for item in client.get("/api/subjects/algos/learning-records").json()
+        ] == [1, 2]
+
+        confirmed = client.patch(
+            "/api/subjects/algos/mission",
+            json={
+                "why": "Design reliable storage",
+                "success_looks_like": ["Explain storage trade-offs"],
+                "confirm": True,
+            },
         )
-        assert mission["record_number"] == 3
-        assert mission["data"] == {"mission": {"why": "Design reliable storage"}}
+        assert confirmed.status_code == 200, confirmed.text
+        records = client.get("/api/subjects/algos/learning-records").json()
+        assert [item["record_number"] for item in records] == [1, 2, 3]
+        mission = records[2]
+        assert mission["record_type"] == "mission_change"
+        assert mission["source"] == "mission_change"
+        assert mission["provenance"]["flow"] == "mission_update"
+        assert mission["data"]["mission"]["why"] == "Design reliable storage"
+        assert mission["supersedes_id"] is None
 
 
 def test_supersession_keeps_history_links_chains_and_never_reuses_numbers(
