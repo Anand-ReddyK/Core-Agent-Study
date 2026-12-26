@@ -101,7 +101,7 @@ def _verifier_model() -> FakeArtifactModel:
         reply_text=json.dumps(
             {
                 "status": "verified",
-                "note": "Grounded in the active Knowledge Pack.",
+                "note": "Grounded in the current source material.",
                 "claim_id": "c1",
                 "source_ids": ["src-pg-docs"],
                 "locator": None,
