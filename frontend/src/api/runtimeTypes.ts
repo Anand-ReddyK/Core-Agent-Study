@@ -1231,6 +1231,7 @@ export interface ChatDoneEventData {
   interrupted: boolean
   aborted: boolean
   duration_ms?: number
+  turn_id?: string
   run_envelope?: ChatRunEnvelope | null
 }
 

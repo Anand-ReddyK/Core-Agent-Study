@@ -624,6 +624,7 @@ async def stream_graph_event_frames(
     turn_metadata: dict[str, Any] | None = None,
     builder_trace: Any | None = None,
     run_envelope: dict[str, Any] | None = None,
+    classify_tool_errors: bool = False,
 ) -> AsyncIterator[StreamEvent]:
     """Run a LangGraph graph via astream_events(v2) and yield typed SSE events.
 
@@ -636,7 +637,25 @@ async def stream_graph_event_frames(
     current_run_envelope = (
         copy.deepcopy(run_envelope) if isinstance(run_envelope, dict) else None
     )
-    budget = RunBudget(current_run_envelope) if isinstance(current_run_envelope, dict) else None
+
+    def _persist_live_envelope(snapshot: dict[str, Any]) -> None:
+        nonlocal current_run_envelope
+        current_run_envelope = snapshot
+        if persist_turns and db_path is not None and session_id is not None:
+            try:
+                persist_run_envelope(db_path, session_id, snapshot)
+            except Exception:
+                logger.warning(
+                    "Failed to persist live run envelope for session %s",
+                    session_id,
+                    exc_info=True,
+                )
+
+    budget = (
+        RunBudget(current_run_envelope, on_change=_persist_live_envelope)
+        if isinstance(current_run_envelope, dict)
+        else None
+    )
     budget_token = set_active_run_budget(budget)
     usage_context, usage_token = begin_usage_tracking(session_id, assistant_turn_id)
     frame_scope = (
@@ -707,6 +726,8 @@ async def stream_graph_event_frames(
                 current_run_envelope = budget.mark_existing_status(status, detail=detail)
             else:
                 current_run_envelope = budget.mark_terminal(status=status, detail=detail)
+            # The live budget callback already persisted this snapshot synchronously.
+            return
         elif current_run_envelope is None:
             return
         else:
@@ -799,6 +820,8 @@ async def stream_graph_event_frames(
         }
         if session_id is not None:
             payload["session_id"] = session_id
+            if current_run_envelope is not None:
+                payload["turn_id"] = assistant_turn_id
         if current_run_envelope is not None:
             payload[RUN_ENVELOPE_METADATA_KEY] = copy.deepcopy(current_run_envelope)
         if done_extra_builder is not None:
@@ -902,7 +925,10 @@ async def stream_graph_event_frames(
                 status = (
                     "error"
                     if getattr(raw_output, "status", None) == "error"
-                    or _tool_output_looks_like_error(safe_output)
+                    or (
+                        classify_tool_errors
+                        and _tool_output_looks_like_error(safe_output)
+                    )
                     else "ok"
                 )
                 if call_id not in tool_calls_by_id:
@@ -1384,6 +1410,7 @@ async def stream_graph_events(
     turn_metadata: dict[str, Any] | None = None,
     builder_trace: Any | None = None,
     run_envelope: dict[str, Any] | None = None,
+    classify_tool_errors: bool = False,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
     async with aclosing(
@@ -1406,6 +1433,7 @@ async def stream_graph_events(
             turn_metadata=turn_metadata,
             builder_trace=builder_trace,
             run_envelope=run_envelope,
+            classify_tool_errors=classify_tool_errors,
         )
     ) as events:
         async for event in events:

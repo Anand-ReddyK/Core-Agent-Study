@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -176,6 +177,19 @@ async def chat_stream(
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
     raw_targets = _session_targets(session)
+    existing_learn_envelope = (
+        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+    )
+    if (
+        body.resume_checkpoint
+        and isinstance(existing_learn_envelope, dict)
+        and existing_learn_envelope.get("status") == "cancelled"
+    ):
+        raise ApiProblem(
+            409,
+            "RUN_CANCELLED",
+            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
+        )
     override_targets: list[str] | None = None
     if body.subtopic_ids is not None and session_mode in {"learn", "revise"}:
         override_targets = normalize_target_ids(body.subtopic_ids)
@@ -188,12 +202,14 @@ async def chat_stream(
         raw_targets = override_targets
     # Reserve the session run before any await or session mutation so concurrent
     # main/side sends cannot both append turns and one strand orphaned state.
+    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
+        turn_id=assistant_turn_id,
     )
     launched = False
     try:
@@ -237,6 +253,44 @@ async def chat_stream(
                         f"Session '{body.session_id}' already has an opener or turns.",
                     )
 
+        side_question = requested_side_question(body)
+        turn_metadata: dict[str, Any] = {}
+        is_main_send = False
+        main_user_turn_id: str | None = None
+        side_quote: dict[str, Any] | None = None
+        side_group: dict[str, Any] | None = None
+        side_group_created = False
+        model_message_content = body.message
+        # Validate and prepare quote/group before creating or persisting a Learn
+        # Run Envelope so a rejected side question leaves the previous envelope intact.
+        if not body.resume_checkpoint and not body.opener:
+            if side_question is not None:
+                side_quote = normalize_side_question_quote(
+                    db_path,
+                    body.session_id,
+                    side_question.get("quote"),
+                )
+                side_group, side_group_created = prepare_side_question_group(
+                    db_path,
+                    body.session_id,
+                    group_id=side_question.get("group_id"),
+                    quote=side_quote,
+                    question=body.message,
+                )
+            else:
+                is_main_send = True
+                main_quote = normalize_side_question_quote(
+                    db_path,
+                    body.session_id,
+                    getattr(body, "quote", None),
+                )
+                if main_quote is not None:
+                    turn_metadata = {"quote": main_quote}
+                model_message_content = build_quoted_main_content(
+                    body.message,
+                    main_quote,
+                )
+
         learn_envelope: dict[str, Any] | None = None
         if session_mode == "learn":
             objective = (
@@ -244,10 +298,9 @@ async def chat_stream(
                 if body.opener
                 else str(body.message or "").strip()
             )
-            existing_envelope = load_run_envelope(db_path, body.session_id)
             if body.resume_checkpoint:
                 learn_envelope = continue_learn_run_envelope(
-                    existing_envelope,
+                    existing_learn_envelope,
                     run_id=run.run_id,
                     objective=objective or "Resume stalled Learn checkpoint.",
                     subject_id=str(session["subject_id"]),
@@ -263,14 +316,10 @@ async def chat_stream(
                     target_subtopic_ids=effective_targets,
                     provider_id=provider.id,
                     model_id=model_id,
-                    previous_envelope=existing_envelope,
+                    previous_envelope=existing_learn_envelope,
                 )
             persist_run_envelope(db_path, body.session_id, learn_envelope)
 
-        side_question = requested_side_question(body)
-        turn_metadata: dict[str, Any] = {}
-        is_main_send = False
-        main_user_turn_id: str | None = None
         if body.resume_checkpoint:
             record_learner_action(
                 db_path,
@@ -304,39 +353,6 @@ async def chat_stream(
             if learn_envelope is not None:
                 graph_input["run_envelope"] = learn_envelope
         else:
-            side_quote: dict[str, Any] | None = None
-            main_quote: dict[str, Any] | None = None
-            side_group: dict[str, Any] | None = None
-            side_group_created = False
-            model_message_content = body.message
-            # Validate and prepare quote/group before changing clock or selection.
-            if side_question is not None:
-                side_quote = normalize_side_question_quote(
-                    db_path,
-                    body.session_id,
-                    side_question.get("quote"),
-                )
-                side_group, side_group_created = prepare_side_question_group(
-                    db_path,
-                    body.session_id,
-                    group_id=side_question.get("group_id"),
-                    quote=side_quote,
-                    question=body.message,
-                )
-            else:
-                is_main_send = True
-                main_quote = normalize_side_question_quote(
-                    db_path,
-                    body.session_id,
-                    getattr(body, "quote", None),
-                )
-                if main_quote is not None:
-                    turn_metadata = {"quote": main_quote}
-                model_message_content = build_quoted_main_content(
-                    body.message,
-                    main_quote,
-                )
-
             record_learner_action(
                 db_path,
                 body.session_id,
@@ -431,12 +447,14 @@ async def chat_stream(
                 db_path=db_path,
                 session_id=body.session_id,
                 thread_id=thread_id,
+                turn_id=assistant_turn_id,
                 provider_id=provider.id,
                 model_id=model_id,
                 secrets=secrets,
                 verification_runner=verification_runner,
                 turn_metadata=turn_metadata,
                 run_envelope=learn_envelope,
+                classify_tool_errors=session_mode == "learn",
             )
             if is_main_send:
                 frames = freeze_after_successful_main_stream(
@@ -474,6 +492,18 @@ async def chat_resume(
     registry = _get_run_registry(request)
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
+    existing_learn_envelope = (
+        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+    )
+    if (
+        isinstance(existing_learn_envelope, dict)
+        and existing_learn_envelope.get("status") == "cancelled"
+    ):
+        raise ApiProblem(
+            409,
+            "RUN_CANCELLED",
+            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
+        )
     provider, model_id = resolve_provider_and_model(
         db_path,
         requested_provider_id=body.provider_id,
@@ -481,12 +511,14 @@ async def chat_resume(
         fallback_provider_id=session["provider_id"],
         fallback_model_id=session["model_id"],
     )
+    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
+        turn_id=assistant_turn_id,
     )
     launched = False
     try:
@@ -517,7 +549,7 @@ async def chat_resume(
         learn_envelope: dict[str, Any] | None = None
         if session_mode == "learn":
             learn_envelope = continue_learn_run_envelope(
-                load_run_envelope(db_path, body.session_id),
+                existing_learn_envelope,
                 run_id=run.run_id,
                 objective="Resume Learn session.",
                 subject_id=str(session["subject_id"]),
@@ -559,12 +591,14 @@ async def chat_resume(
                 db_path=db_path,
                 session_id=body.session_id,
                 thread_id=thread_id,
+                turn_id=assistant_turn_id,
                 provider_id=provider.id,
                 model_id=model_id,
                 secrets=secrets,
                 verification_runner=verification_runner,
                 turn_metadata=resume_metadata,
                 run_envelope=learn_envelope,
+                classify_tool_errors=session_mode == "learn",
             ):
                 yield frame
 

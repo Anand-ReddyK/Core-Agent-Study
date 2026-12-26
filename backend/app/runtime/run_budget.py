@@ -7,7 +7,7 @@ results, and completion is accepted only after the workflow checker passes.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 import copy
 import hashlib
@@ -249,14 +249,25 @@ def extract_verified_milestone(tool_name: str, payload: Mapping[str, Any]) -> di
 class RunBudget:
     """Mutable live budget scope for one Learn run execution/resume."""
 
-    def __init__(self, envelope: Mapping[str, Any], *, now_fn=now_iso) -> None:
+    def __init__(
+        self,
+        envelope: Mapping[str, Any],
+        *,
+        now_fn=now_iso,
+        on_change: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self._now_fn = now_fn
+        self._on_change = on_change
         self.envelope = ensure_envelope_fields(envelope)
         if self.envelope.get("status") == "running" and not self.envelope.get("active_since"):
             self.envelope["active_since"] = self.now()
         self.stop_reason: str | None = None
         self.completion_passed = False
         self.blocked_code: str | None = None
+
+    def _notify_changed(self) -> None:
+        if self._on_change is not None:
+            self._on_change(self.snapshot())
 
     def now(self) -> str:
         return str(self._now_fn())
@@ -282,9 +293,11 @@ class RunBudget:
 
     def sync_active_time(self) -> None:
         self.envelope = sync_envelope_active_time(self.envelope, now=self.now())
+        self._notify_changed()
 
     def pause_active_time(self) -> None:
         self.envelope = pause_envelope_active_time(self.envelope, now=self.now())
+        self._notify_changed()
 
     def _set_stop(self, field: str, *, blocked_code: str | None = None) -> None:
         if blocked_code is not None and self.blocked_code is None:
@@ -297,6 +310,7 @@ class RunBudget:
                 self.allowances[field] = round(max(0.0, value), 6)
             else:
                 self.allowances[field] = max(0, int(value)) if float(value).is_integer() else max(0.0, value)
+        self._notify_changed()
 
     def register_step(self, node: str) -> bool:
         """Count a graph node step against the explicit backstop ceiling."""
@@ -305,6 +319,7 @@ class RunBudget:
         if int(self.progress["graph_steps"]) >= LEARN_GRAPH_STEP_CEILING:
             self._set_stop("recursion_limit")
             return False
+        self._notify_changed()
         return True
 
     def check_active_dispatch(self) -> str | None:
@@ -342,6 +357,7 @@ class RunBudget:
         self.accounting["model_calls_started"] = (
             int(self.accounting.get("model_calls_started") or 0) + 1
         )
+        self._notify_changed()
 
     def consume_model_response(self, response: Any, input_payload: Any = None) -> dict[str, Any]:
         """Account provider or conservative estimated token/cost usage after a response."""
@@ -394,6 +410,7 @@ class RunBudget:
             "reported_cost": reported_cost is not None,
         }
         self.envelope["updated_at"] = self.now()
+        self._notify_changed()
         return usage_info
 
     def reserve_tool_call(self, *, call_id: str, name: str, args: Mapping[str, Any]) -> bool:
@@ -421,12 +438,14 @@ class RunBudget:
             raise RunBudgetExceeded("tool_calls", self.envelope)
         self.allowances["tool_calls"] = int(remaining - 1)
         pending[call_id] = {"name": name, "args_digest": args_digest}
+        self._notify_changed()
         return False
 
     def clear_pending_tool_call(self, call_id: str) -> None:
         pending = self.progress.get("pending_tool_calls")
-        if isinstance(pending, dict):
+        if isinstance(pending, dict) and call_id in pending:
             pending.pop(call_id, None)
+            self._notify_changed()
 
     def _limit_for(self, field: str) -> float:
         limit = _numeric(self.limits.get(field), default=_numeric(self.allowances.get(field), 0.0))
@@ -451,6 +470,7 @@ class RunBudget:
     def record_no_progress_response(self) -> None:
         """A new model response alone is not progress."""
         self._record_no_progress(progress=False, reason="model_response")
+        self._notify_changed()
 
     def authorize_repair(self) -> bool:
         """Allow one bounded correction attempt; return False when called out."""
@@ -464,6 +484,7 @@ class RunBudget:
         self.allowances["repairs"] = int(remaining - 1)
         self.progress["repairs_used"] = int(self.progress.get("repairs_used") or 0) + 1
         self.progress["needs_repair"] = False
+        self._notify_changed()
         return True
 
     def unresolved_defects(self) -> list[dict[str, Any]]:
@@ -570,6 +591,7 @@ class RunBudget:
                 "defect_key": defect_key,
             }
             self._record_no_progress(progress=False, reason="tool_error")
+            self._notify_changed()
             return
 
         # A committed successful result and milestone survive a concurrent
@@ -612,6 +634,7 @@ class RunBudget:
         if self.stop_reason is None:
             self._record_no_progress(progress=progress, reason="tool_success")
         self.envelope["updated_at"] = self.now()
+        self._notify_changed()
 
     def budget_error_payload(
         self,
@@ -716,6 +739,7 @@ class RunBudget:
             now=self.now(),
         )
         self.envelope["active_since"] = None
+        self._notify_changed()
         return self.snapshot()
 
     def mark_waiting(self, detail: str | None = None) -> dict[str, Any]:
@@ -727,6 +751,7 @@ class RunBudget:
             detail=detail,
             now=self.now(),
         )
+        self._notify_changed()
         return self.snapshot()
 
     def mark_existing_status(self, status: str, detail: str | None = None) -> dict[str, Any]:
@@ -739,6 +764,7 @@ class RunBudget:
             detail=detail,
             now=self.now(),
         )
+        self._notify_changed()
         return self.snapshot()
 
     def stop_notice(self, *, status: str, detail: str | None) -> str:
