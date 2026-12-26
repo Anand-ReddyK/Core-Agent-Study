@@ -19,10 +19,9 @@ RECORD_TYPES = (
     "synthesis",
 )
 RECORD_SOURCES = ("agent", "learner_requested", "mission_change")
-RECORD_STATUSES = ("active", "superseded")
 
-_MAX_TITLE = 240
-_MAX_TEXT = 4_000
+_MAX_TITLE = 120
+_MAX_TEXT = 600
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -241,6 +240,10 @@ def create_learning_record(
     provenance: dict[str, Any] | None = None,
     data: dict[str, Any] | None = None,
     supersedes_id: str | None = None,
+    allow_mission_change: bool = True,
+    require_support: bool = False,
+    misconception_id: str | None = None,
+    resolution: str | None = None,
     now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Validate and persist one Learning Record atomically.
@@ -249,6 +252,25 @@ def create_learning_record(
     superseded with a forward link in the same transaction.
     """
     _ensure_subject(con, subject_id)
+    if not allow_mission_change:
+        if record_type == "mission_change":
+            raise LearningRecordError(
+                "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+                (
+                    "Mission-change records are created only by the confirmed Subject "
+                    "Mission/edit flow; do not bypass confirmation through this tool."
+                ),
+                field="record_type",
+            )
+        if source == "mission_change":
+            raise LearningRecordError(
+                "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+                (
+                    "Mission-change records are created only by the confirmed Subject "
+                    "Mission/edit flow; source='mission_change' is not allowed here."
+                ),
+                field="source",
+            )
     cleaned_title = _clean_text(
         title, field="title", required=True, code="TITLE_REQUIRED", max_length=_MAX_TITLE
     )
@@ -295,6 +317,50 @@ def create_learning_record(
     ) or "agent"
     cleaned_provenance = _json_object(provenance, field="provenance")
     cleaned_data = _json_object(data, field="data")
+    clean_misconception = _clean_text(
+        misconception_id,
+        field="misconception_id",
+        required=False,
+        code="VALIDATION_ERROR",
+        max_length=120,
+    )
+    clean_resolution = _clean_text(
+        resolution,
+        field="resolution",
+        required=False,
+        code="RESOLUTION_REQUIRED",
+        max_length=_MAX_TEXT,
+    )
+    if record_type == "misconception_correction":
+        if not clean_misconception:
+            raise LearningRecordError(
+                "VALIDATION_ERROR",
+                "misconception_id is required for record_type 'misconception_correction'.",
+                field="misconception_id",
+            )
+        if not clean_resolution:
+            raise LearningRecordError(
+                "RESOLUTION_REQUIRED",
+                "resolution is required to resolve a misconception.",
+                field="resolution",
+            )
+        cleaned_data = {
+            **cleaned_data,
+            "misconception_id": clean_misconception,
+            "resolution": clean_resolution,
+        }
+    elif clean_misconception:
+        raise LearningRecordError(
+            "INVALID_RECORD_TYPE",
+            "misconception_id requires record_type='misconception_correction'.",
+            field="record_type",
+        )
+    elif clean_resolution:
+        raise LearningRecordError(
+            "VALIDATION_ERROR",
+            "resolution requires misconception_id.",
+            field="misconception_id",
+        )
     if record_type == "mission_change":
         mission_snapshot = cleaned_data.get("mission")
         if not isinstance(mission_snapshot, dict) or not mission_is_defined(mission_snapshot):
@@ -324,6 +390,12 @@ def create_learning_record(
         subtopic_ids=cleaned_subtopics,
         outcome_ids=cleaned_outcomes,
     )
+    if require_support and not cleaned_evidence and not cleaned_sessions:
+        raise LearningRecordError(
+            "SUPPORTING_EVIDENCE_REQUIRED",
+            "A Learning Record requires at least one validated evidence_id or session_id.",
+            field="evidence_ids",
+        )
 
     nested = con.in_transaction
     savepoint = "create_learning_record"

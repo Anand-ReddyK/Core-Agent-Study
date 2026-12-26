@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from contextlib import closing
 import json
 from pathlib import Path
@@ -10,15 +9,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import Field
+from langchain_core.messages import HumanMessage, ToolMessage
 
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
+from study_support import FakeStudyModel, FakeSummaryModel, parse_sse as _parse_sse
 
 
 POLICY_PHRASES = (
@@ -30,137 +26,20 @@ POLICY_PHRASES = (
     "never auto-create",
     "Supersede rather than delete",
     "supersedes_id",
+    "short title",
+    "1-3 sentences",
+    "supporting evidence",
 )
 
 
-def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
-    events: list[tuple[str, dict[str, Any]]] = []
-    for block in raw.split("\n\n"):
-        if not block.strip():
-            continue
-        event_name = ""
-        data_lines: list[str] = []
-        for line in block.splitlines():
-            if line.startswith("event:"):
-                event_name = line[len("event:") :].strip()
-            elif line.startswith("data:"):
-                data_lines.append(line[len("data:") :].strip())
-        if event_name and data_lines:
-            events.append((event_name, json.loads("\n".join(data_lines))))
-    return events
-
-
-class FakeStudyModel(BaseChatModel):
-    """Deterministic model capturing prompts/bound tools and running scripted tool calls."""
-
-    scripted_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
-    reply_text: str = "Grounded reply."
-    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
-    bound_tools: list[Any] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "fake-study"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeStudyModel":
-        self.bound_tools = list(tools)
-        return self.model_copy(update={"bound_tools": list(tools)})
-
-    def _build_reply(self, messages: list[BaseMessage]) -> AIMessage:
-        self.recorded_messages.append(list(messages))
-        last_human_idx = max(
-            (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)),
-            default=-1,
-        )
-        since_human = messages[last_human_idx + 1 :]
-        has_tool_result = any(isinstance(m, ToolMessage) for m in since_human)
-        if self.scripted_tool_calls and not has_tool_result:
-            return AIMessage(
-                content="Recording study state.",
-                tool_calls=list(self.scripted_tool_calls),
-            )
-        if has_tool_result:
-            tool_msgs = [m for m in since_human if isinstance(m, ToolMessage)]
-            return AIMessage(content=f"{self.reply_text} (tools={len(tool_msgs)})")
-        return AIMessage(content=self.reply_text)
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: CallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        msg = self._build_reply(messages)
-        return ChatResult(generations=[ChatGeneration(message=msg)])
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: AsyncCallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        msg = self._build_reply(messages)
-        if msg.tool_calls:
-            yield ChatGenerationChunk(
-                message=AIMessageChunk(
-                    content=msg.content,
-                    tool_call_chunks=[
-                        {
-                            "name": tc["name"],
-                            "args": json.dumps(tc["args"]),
-                            "id": tc["id"],
-                            "index": idx,
-                        }
-                        for idx, tc in enumerate(msg.tool_calls)
-                    ],
-                )
-            )
-        else:
-            yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
-
-
-class FakeSummaryModel(BaseChatModel):
-    """Deterministic summary model capturing messages and returning a coverage recap."""
-
-    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
-    then_new_records: int = 0
-
-    @property
-    def _llm_type(self) -> str:
-        return "fake-summary"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: CallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        self.recorded_messages.append(list(messages))
-        msg = AIMessage(
-            content=json.dumps(
-                {
-                    "covered": ["MVCC snapshot visibility"],
-                    "understood": ["readers do not block writers"],
-                    "struggled": ["write skew"],
-                    "summary_text": "Covered MVCC snapshot visibility and write skew.",
-                }
-            )
-        )
-        return ChatResult(generations=[ChatGeneration(message=msg)])
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: AsyncCallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        result = await self._agenerate(messages, stop=stop, **kwargs)
-        msg = result.generations[0].message
-        yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
+SUMMARY_RESPONSE = json.dumps(
+    {
+        "covered": ["MVCC snapshot visibility"],
+        "understood": ["readers do not block writers"],
+        "struggled": ["write skew"],
+        "summary_text": "Covered MVCC snapshot visibility and write skew.",
+    }
+)
 
 
 def _seed_provider(client: TestClient) -> None:
@@ -473,6 +352,154 @@ def test_scripted_model_creates_learning_record_through_real_graph(
 
 
 @pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_tool_requires_supporting_evidence_and_allows_current_session_for_learner_claims(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-lr-no-support",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Unsupported insight",
+                        "what_learned": "No supporting evidence or session was linked.",
+                        "teaching_implication": "Must be rejected.",
+                        "subtopic_ids": ["db.mvcc"],
+                        "outcome_ids": ["o1"],
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Record an unsupported insight.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 1
+        assert failures[0]["status"] == "error"
+        assert failures[0]["code"] == "SUPPORTING_EVIDENCE_REQUIRED"
+        assert failures[0]["field"] == "evidence_ids"
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+        # Evidence alone is a valid support link.
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-lr-evidence-only",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Evidence-backed insight",
+                    "what_learned": "The learner explained the invariant on an unseen scenario.",
+                    "teaching_implication": "Move on to the next anomaly.",
+                    "evidence_ids": [evidence_id],
+                },
+            }
+        ]
+        evidence_events = _run_stream(client, session_id, "Record the evidenced insight.")
+        evidence_ack = _tool_outputs(evidence_events, "record_learning_record")[0]
+        assert evidence_ack["status"] == "recorded"
+        assert evidence_ack["record_number"] == 1
+
+        # A learner claim may link the validated current session as its support.
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-lr-learner-claim",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Disclosed MVCC prior knowledge",
+                    "what_learned": "The learner reported prior knowledge of snapshot isolation.",
+                    "teaching_implication": "Skip snapshot visibility basics.",
+                    "record_type": "prior_knowledge",
+                    "source": "learner_requested",
+                },
+            }
+        ]
+        claim_events = _run_stream(client, session_id, "I already know snapshot isolation.")
+        claim_ack = _tool_outputs(claim_events, "record_learning_record")[0]
+        assert claim_ack["status"] == "recorded"
+        claim_record = next(
+            record
+            for record in client.get("/api/subjects/db/learning-records").json()
+            if record["id"] == claim_ack["record_id"]
+        )
+        assert claim_record["session_ids"] == [session_id]
+        assert claim_record["evidence_ids"] == []
+        assert claim_record["record_type"] == "prior_knowledge"
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_tool_enforces_concise_learning_record_bounds(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        common: dict[str, Any] = {
+            "record_type": "understanding",
+            "evidence_ids": [evidence_id],
+            "session_ids": [session_id],
+        }
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-lr-long-title",
+                    "name": "record_learning_record",
+                    "args": {
+                        **common,
+                        "title": "x" * 121,
+                        "what_learned": "Concise learning text.",
+                        "teaching_implication": "Concise teaching implication.",
+                    },
+                },
+                {
+                    "id": "call-lr-long-learned",
+                    "name": "record_learning_record",
+                    "args": {
+                        **common,
+                        "title": "Long learned text",
+                        "what_learned": "x" * 601,
+                        "teaching_implication": "Concise teaching implication.",
+                    },
+                },
+                {
+                    "id": "call-lr-long-implication",
+                    "name": "record_learning_record",
+                    "args": {
+                        **common,
+                        "title": "Long implication text",
+                        "what_learned": "Concise learning text.",
+                        "teaching_implication": "x" * 601,
+                    },
+                },
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Try overlong Learning Records.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 3
+        assert {(f["code"], f["field"]) for f in failures} == {
+            ("VALIDATION_ERROR", "title"),
+            ("VALIDATION_ERROR", "what_learned"),
+            ("VALIDATION_ERROR", "teaching_implication"),
+        }
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
 def test_scripted_model_supersedes_learning_record_through_real_graph(
     mode: str,
     temp_db_paths: dict[str, Path],
@@ -520,7 +547,7 @@ def test_scripted_model_supersedes_learning_record_through_real_graph(
                     "teaching_implication": (
                         "Emphasize predicate conflicts and serializable isolation next."
                     ),
-                    "record_type": "misconception_correction",
+                    "record_type": "understanding",
                     "source": "learner_requested",
                     "evidence_ids": [evidence_id],
                     "session_ids": [session_id],
@@ -557,7 +584,7 @@ def test_scripted_model_supersedes_learning_record_through_real_graph(
         assert new["status"] == "active"
         assert new["supersedes_id"] == original_id
         assert new["superseded_by_id"] is None
-        assert new["record_type"] == "misconception_correction"
+        assert new["record_type"] == "understanding"
         assert new["source"] == "learner_requested"
         assert new["author"] == "agent"
         assert [entry["id"] for entry in new["chain"]] == [
@@ -650,6 +677,7 @@ def test_scripted_model_rejects_invalid_learning_record_references_with_unchange
             "title": "Invalid insight",
             "what_learned": "Should never persist.",
             "teaching_implication": "Should never change teaching.",
+            "session_ids": [session_id],
         }
         fake.scripted_tool_calls = [
             {
@@ -750,7 +778,7 @@ def test_session_close_and_summary_never_auto_create_learning_records(
     temp_db_paths: dict[str, Path],
 ) -> None:
     app = create_app()
-    summary_model = FakeSummaryModel()
+    summary_model = FakeSummaryModel(default_response=SUMMARY_RESPONSE)
     study_model = FakeStudyModel(reply_text="Great coverage recap.")
     app.state.model_factory = (
         lambda provider, model_id, session_id=None: summary_model
@@ -955,6 +983,7 @@ def test_scripted_model_resolves_corrected_misconception_with_linked_learning_re
                         "session_ids": [session_id],
                         "subtopic_ids": ["db.mvcc"],
                         "outcome_ids": ["o1"],
+                        "data": {"confidence": "high"},
                     },
                 }
             ]
@@ -979,6 +1008,17 @@ def test_scripted_model_resolves_corrected_misconception_with_linked_learning_re
         assert record["session_ids"] == [session_id]
         assert record["subtopic_ids"] == ["db.mvcc"]
         assert record["outcome_ids"] == ["o1"]
+        detail = client.get(
+            f"/api/subjects/db/learning-records/{ack['record_id']}"
+        ).json()
+        assert detail["data"] == {
+            "confidence": "high",
+            "misconception_id": "misc-open",
+            "resolution": (
+                "Snapshot isolation still permits write skew; verify with a two-bank-account "
+                "anomaly and use serializable isolation when needed."
+            ),
+        }
 
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             resolved = con.execute(
@@ -1045,9 +1085,19 @@ def test_misconception_correction_rejects_invalid_writes_without_changing_state(
             "teaching_implication": "Should never change future teaching.",
             "record_type": "misconception_correction",
             "resolution": "Resolved note that should roll back with any failure.",
+            "session_ids": [session_id],
         }
         fake = FakeStudyModel(
             scripted_tool_calls=[
+                {
+                    "id": "call-misc-no-linkage",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": None,
+                        "resolution": None,
+                    },
+                },
                 {
                     "id": "call-misc-missing-resolution",
                     "name": "record_learning_record",
@@ -1115,11 +1165,12 @@ def test_misconception_correction_rejects_invalid_writes_without_changing_state(
         app.state.model_factory = lambda provider, model_id, session_id=None: fake
         events = _run_stream(client, session_id, "Attempt invalid misconception corrections.")
         failures = _tool_outputs(events, "record_learning_record")
-        assert len(failures) == 8
+        assert len(failures) == 9
         for failure in failures:
             assert failure["status"] == "error"
             assert failure["error"]
         assert {(f["code"], f["field"]) for f in failures} == {
+            ("VALIDATION_ERROR", "misconception_id"),
             ("RESOLUTION_REQUIRED", "resolution"),
             ("INVALID_RECORD_TYPE", "record_type"),
             ("VALIDATION_ERROR", "misconception_id"),
@@ -1231,6 +1282,7 @@ def test_misconception_correction_rolls_back_record_and_resolution_together(
         assert len(failures) == 1
         assert failures[0]["status"] == "error"
         assert failures[0]["code"] == "DATABASE_WRITE_FAILED"
+        assert failures[0]["field"] == "misconception_id"
         assert client.get("/api/subjects/db/learning-records").json() == []
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             row = con.execute(
@@ -1249,6 +1301,72 @@ def test_misconception_correction_rolls_back_record_and_resolution_together(
         assert retry_ack["record_number"] == 1
         records = client.get("/api/subjects/db/learning-records").json()
         assert [record["id"] for record in records] == [retry_ack["record_id"]]
+
+
+def test_database_failure_while_inserting_record_does_not_blame_misconception_field(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode="learn")
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-open",
+            text="Snapshot isolation prevents all anomalies.",
+        )
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_learning_record_insert
+                    BEFORE INSERT ON learning_records
+                    BEGIN
+                        SELECT RAISE(ABORT, 'learning record insert exploded');
+                    END
+                    """
+                )
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-misc-record-insert-fail",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Snapshot isolation permits write skew",
+                        "what_learned": "The learner corrected the snapshot isolation misconception.",
+                        "teaching_implication": "Teach predicate conflicts next.",
+                        "record_type": "misconception_correction",
+                        "misconception_id": "misc-open",
+                        "resolution": "Snapshot isolation still permits write skew.",
+                        "evidence_ids": [evidence_id],
+                        "session_ids": [session_id],
+                        "subtopic_ids": ["db.mvcc"],
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Try resolving with a broken record insert.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 1
+        assert failures[0]["status"] == "error"
+        assert failures[0]["code"] == "DATABASE_WRITE_FAILED"
+        assert failures[0]["field"] is None
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            row = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-open'"
+            ).fetchone()
+            assert row["status"] == "open"
+            assert row["resolution"] is None
+            assert row["learning_record_id"] is None
+            with con:
+                con.execute("DROP TRIGGER fail_learning_record_insert")
 
 
 @pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
@@ -1316,7 +1434,7 @@ def test_notes_and_session_summaries_stay_separate_regression_after_mission_and_
     temp_db_paths: dict[str, Path],
 ) -> None:
     app = create_app()
-    summary_model = FakeSummaryModel()
+    summary_model = FakeSummaryModel(default_response=SUMMARY_RESPONSE)
     study_model = FakeStudyModel(reply_text="Snapshot visibility recap.")
     app.state.model_factory = (
         lambda provider, model_id, session_id=None: summary_model

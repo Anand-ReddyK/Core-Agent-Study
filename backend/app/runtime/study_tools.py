@@ -43,15 +43,43 @@ LEARNING_RECORD_POLICY = (
     "a confirmed Mission shift, or a meaningful synthesis that changes future teaching.\n"
     "- Never write a Learning Record for routine coverage, understood, or struggled lists, glossary "
     "entries, or automatic session close; session summaries and session close never auto-create records.\n"
+    "- Keep each record concise: a short title (max 120 characters) plus 1-3 sentences for "
+    "`what_learned` and `teaching_implication` (max 600 characters each); never paste transcript dumps.\n"
+    "- Every study write requires validated supporting evidence_ids or session_ids from this Subject. "
+    "For learner claims (`record_type='prior_knowledge'` or `source='learner_requested'`), the "
+    "validated current session is permitted as support when no assessment evidence exists yet.\n"
     "- Supersede rather than delete: to correct an active record, call `record_learning_record` with "
     "`supersedes_id`; already-superseded records cannot be superseded again. Link supporting "
     "`evidence_ids`, `session_ids`, `subtopic_ids`, and `outcome_ids`.\n"
-    "- When correcting a misconception, pass `record_type='misconception_correction'`, "
-    "`misconception_id`, and `resolution` to `record_learning_record` so the record and misconception "
-    "resolution are saved atomically; never resolve a misconception without a linked Learning Record.\n"
+    "- When correcting a misconception, pass `record_type='misconception_correction'` with both "
+    "`misconception_id` and `resolution`; missing either is rejected. The record and misconception "
+    "resolution are saved atomically, and the record data extension exposes `misconception_id` and "
+    "`resolution`; never resolve a misconception without a linked Learning Record.\n"
     "- Mission-change records are created only by the confirmed Subject Mission/edit flow; never pass "
     "`record_type='mission_change'` or `source='mission_change'` to `record_learning_record`."
 )
+
+
+def learning_record_policy_prompt() -> str:
+    """Shared system-prompt fragment for learning-record policy across study graphs."""
+    return f"## Learning Record Policy\n{LEARNING_RECORD_POLICY}\n\n"
+
+
+def learning_record_tool_description() -> str:
+    """Tool description mirrors the shared policy so prompt and tool cannot drift."""
+    return (
+        "Use `record_learning_record` to create or supersede a Subject Learning Record only at a "
+        "qualifying moment after evidence is observed.\n\n"
+        f"{LEARNING_RECORD_POLICY}"
+    )
+
+
+def _tool_error(code: str, message: str, field: str | None = None) -> str:
+    """Serialize a structured study-tool validation error consistently."""
+    return json.dumps(
+        {"status": "error", "error": message, "code": code, "field": field},
+        ensure_ascii=False,
+    )
 
 
 def format_milestone_lines(milestones: list[Any]) -> str:
@@ -1051,7 +1079,7 @@ def build_study_tools(
             state=state,
         )
 
-    @tool
+    @tool(description=learning_record_tool_description())
     def record_learning_record(
         title: str,
         what_learned: str,
@@ -1069,102 +1097,45 @@ def build_study_tools(
         supersedes_id: str | None = None,
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
     ) -> str:
-        """Use `record_learning_record` to create or supersede a Subject Learning Record at a qualifying moment after evidence is observed.
-
-        Record only genuine non-trivial understanding, disclosed prior knowledge/depth, a corrected
-        misconception, a confirmed Mission shift, or a meaningful synthesis that changes future teaching.
-        Never record routine coverage, understood, or struggled lists, glossary entries, or automatic
-        session close; session summaries and session close never auto-create records. Supersede rather than delete
-        by passing `supersedes_id` to replace an active record; already-superseded records
-        cannot be superseded again. Link supporting evidence_ids, session_ids, subtopic_ids, and
-        outcome_ids. To resolve a corrected misconception atomically with its record, pass
-        `misconception_id` and `resolution` with record_type="misconception_correction". Mission-change
-        records are created only by the confirmed Subject Mission/edit flow; never pass
-        record_type="mission_change" or source="mission_change" here. Returns a compact
-        acknowledgement or a structured validation error with unchanged state.
-        """
+        """Create or supersede a Subject Learning Record at a qualifying moment."""
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": "No active subject_id available.",
-                        "code": "SUBJECT_NOT_FOUND",
-                        "field": "subject_id",
-                    }
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND", "No active subject_id available.", "subject_id"
                 )
             session_id = str(state.get("session_id") or "").strip()
             provenance: dict[str, Any] = {}
+            current_session_id: str | None = None
             if session_id:
                 srow = con.execute(
                     "SELECT mode FROM sessions WHERE id = ? AND subject_id = ?",
                     (session_id, subject_id),
                 ).fetchone()
                 if srow is not None:
+                    current_session_id = session_id
                     provenance = {
                         "mode": str(srow["mode"] or ""),
                         "session_id": session_id,
                     }
             clean_misconception = (misconception_id or "").strip() or None
             clean_resolution = (resolution or "").strip()
-            if record_type == "mission_change":
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": (
-                            "Mission-change records are created only by the confirmed Subject "
-                            "Mission/edit flow; do not bypass confirmation through this tool."
-                        ),
-                        "code": "MISSION_CHANGE_REQUIRES_CONFIRMATION",
-                        "field": "record_type",
-                    },
-                    ensure_ascii=False,
-                )
-            if source == "mission_change":
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": (
-                            "Mission-change records are created only by the confirmed Subject "
-                            "Mission/edit flow; source='mission_change' is not allowed here."
-                        ),
-                        "code": "MISSION_CHANGE_REQUIRES_CONFIRMATION",
-                        "field": "source",
-                    },
-                    ensure_ascii=False,
-                )
-            if clean_misconception is None and clean_resolution:
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": "resolution requires misconception_id.",
-                        "code": "VALIDATION_ERROR",
-                        "field": "misconception_id",
-                    },
-                    ensure_ascii=False,
-                )
-            if clean_misconception is not None and record_type != "misconception_correction":
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": "misconception_id requires record_type='misconception_correction'.",
-                        "code": "INVALID_RECORD_TYPE",
-                        "field": "record_type",
-                    },
-                    ensure_ascii=False,
-                )
-            if clean_misconception is not None and not clean_resolution:
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": "resolution is required to resolve a misconception.",
-                        "code": "RESOLUTION_REQUIRED",
-                        "field": "resolution",
-                    },
-                    ensure_ascii=False,
-                )
+            effective_session_ids = session_ids
+            no_evidence = evidence_ids is None or (
+                isinstance(evidence_ids, list) and not evidence_ids
+            )
+            no_sessions = session_ids is None or (
+                isinstance(session_ids, list) and not session_ids
+            )
+            if (
+                (record_type == "prior_knowledge" or source == "learner_requested")
+                and no_evidence
+                and no_sessions
+                and current_session_id is not None
+            ):
+                effective_session_ids = [current_session_id]
             resolved_misconception: dict[str, Any] | None = None
+            write_field: str | None = None
             try:
                 con.execute("BEGIN IMMEDIATE")
                 record = create_learning_record(
@@ -1177,15 +1148,20 @@ def build_study_tools(
                     record_type=record_type,
                     source=source,
                     evidence_ids=evidence_ids,
-                    session_ids=session_ids,
+                    session_ids=effective_session_ids,
                     subtopic_ids=subtopic_ids,
                     outcome_ids=outcome_ids,
                     author="agent",
                     provenance=provenance,
                     data=data,
                     supersedes_id=supersedes_id,
+                    allow_mission_change=False,
+                    require_support=True,
+                    misconception_id=clean_misconception,
+                    resolution=clean_resolution,
                 )
                 if clean_misconception is not None:
+                    write_field = "misconception_id"
                     resolved_misconception = resolve_misconception(
                         con,
                         subject_id,
@@ -1193,30 +1169,19 @@ def build_study_tools(
                         resolution=clean_resolution,
                         learning_record_id=record["id"],
                     )
+                    write_field = None
                 con.commit()
             except LearningRecordError as exc:
                 if con.in_transaction:
                     con.rollback()
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": exc.message,
-                        "code": exc.code,
-                        "field": exc.field,
-                    },
-                    ensure_ascii=False,
-                )
+                return _tool_error(exc.code, exc.message, exc.field)
             except sqlite3.Error:
                 if con.in_transaction:
                     con.rollback()
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": "Could not save the Learning Record; nothing was changed.",
-                        "code": "DATABASE_WRITE_FAILED",
-                        "field": "misconception_id" if clean_misconception is not None else None,
-                    },
-                    ensure_ascii=False,
+                return _tool_error(
+                    "DATABASE_WRITE_FAILED",
+                    "Could not save the Learning Record; nothing was changed.",
+                    write_field,
                 )
         acknowledgement: dict[str, Any] = {
             "status": "recorded",
