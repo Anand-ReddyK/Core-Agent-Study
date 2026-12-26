@@ -2187,6 +2187,230 @@ def _scope_tokens(text: str) -> set[str]:
     }
 
 
+def _subtopic_identity(
+    subtopic_id: str,
+    title: str,
+    subject_id: str,
+) -> tuple[set[str], str]:
+    """Return distinctive ID anchors and the normalized full title phrase."""
+    subject_tokens = set(_normalize_search_text(subject_id).split())
+    normalized_id = _normalize_search_text(
+        subtopic_id.replace(".", " ").replace("_", " ").replace("-", " ")
+    )
+    id_tokens = {
+        token
+        for token in _scope_tokens(normalized_id)
+        if token not in subject_tokens
+    }
+    title_phrase = _normalize_search_text(title)
+    if len(title_phrase.split()) < 2:
+        title_phrase = ""
+    return id_tokens, title_phrase
+
+
+def _scope_subtopic_identity_map(
+    subtopics: Sequence[Mapping[str, Any]],
+    subtopic_ids: Sequence[str],
+    subject_id: str,
+) -> dict[str, tuple[set[str], str]]:
+    by_id: dict[str, tuple[set[str], str]] = {}
+    for item in subtopics:
+        if not isinstance(item, Mapping):
+            continue
+        subtopic_id = _clean_text(item.get("id"))
+        if not subtopic_id:
+            continue
+        by_id[subtopic_id] = _subtopic_identity(
+            subtopic_id,
+            _clean_text(item.get("title")),
+            subject_id,
+        )
+    for subtopic_id in subtopic_ids:
+        if subtopic_id not in by_id:
+            by_id[subtopic_id] = _subtopic_identity(subtopic_id, "", subject_id)
+    return by_id
+
+
+def _explicit_subtopic_mentions(
+    subtopics: Sequence[Mapping[str, Any]],
+    subject_id: str,
+    text: str,
+) -> list[str]:
+    normalized = f" {_normalize_search_text(text)} "
+    if not normalized.strip():
+        return []
+    tokens = set(normalized.split())
+    mentions: list[str] = []
+    for item in subtopics:
+        if not isinstance(item, Mapping):
+            continue
+        subtopic_id = _clean_text(item.get("id"))
+        if not subtopic_id:
+            continue
+        id_tokens, title_phrase = _subtopic_identity(
+            subtopic_id,
+            _clean_text(item.get("title")),
+            subject_id,
+        )
+        named_by_id = bool(id_tokens & tokens)
+        named_by_title = bool(title_phrase and f" {title_phrase} " in normalized)
+        if (named_by_id or named_by_title) and subtopic_id not in mentions:
+            mentions.append(subtopic_id)
+    return mentions
+
+
+def _identity_subtopics_in_tokens(
+    tokens: set[str],
+    scope_ids: Sequence[str],
+    identity_by_id: Mapping[str, tuple[set[str], str]],
+) -> list[str]:
+    matched: list[str] = []
+    for subtopic_id in scope_ids:
+        id_tokens, title_phrase = identity_by_id.get(subtopic_id, (set(), ""))
+        if id_tokens & tokens:
+            matched.append(subtopic_id)
+            continue
+        if title_phrase and set(title_phrase.split()) <= tokens:
+            matched.append(subtopic_id)
+    return matched
+
+
+def _strong_subtopic_support(
+    tokens: set[str],
+    subtopic_id: str,
+    corpus: set[str],
+    identity_by_id: Mapping[str, tuple[set[str], str]],
+) -> bool:
+    if not tokens:
+        return False
+    id_tokens, title_phrase = identity_by_id.get(subtopic_id, (set(), ""))
+    if id_tokens & tokens:
+        return True
+    if title_phrase and set(title_phrase.split()) <= tokens:
+        return True
+    return len(tokens & corpus) >= 2
+
+
+def _unique_top_subtopic(scores: Mapping[str, int]) -> str | None:
+    if not scores:
+        return None
+    best_score = max(scores.values())
+    if best_score <= 0:
+        return None
+    top_ids = [subtopic_id for subtopic_id, score in scores.items() if score == best_score]
+    if len(top_ids) != 1:
+        return None
+    return top_ids[0]
+
+
+def _select_web_target(
+    *,
+    request: ResourceRequest,
+    scope_subtopics: Sequence[Mapping[str, Any]],
+    subtopic_corpora: Mapping[str, set[str]],
+    identity_by_id: Mapping[str, tuple[set[str], str]],
+    read_excerpt: str,
+    proposals: Sequence[Mapping[str, Any]],
+) -> str | None:
+    """Select one target only when question/intent, claims, and read evidence agree."""
+    scope_ids = list(subtopic_corpora.keys())
+    if not scope_ids:
+        return None
+
+    question_mentions = _explicit_subtopic_mentions(
+        scope_subtopics,
+        request.subject_id,
+        request.need,
+    )
+    intent_mentions = _explicit_subtopic_mentions(
+        scope_subtopics,
+        request.subject_id,
+        request.intent,
+    )
+    if question_mentions and intent_mentions:
+        if not any(
+            mention in intent_mentions for mention in question_mentions
+        ):
+            return None
+    mention_ids = question_mentions or intent_mentions
+    if len(mention_ids) > 1:
+        return None
+
+    claim_text = " ".join(
+        str(proposal.get("statement") or "")
+        for proposal in proposals
+        if isinstance(proposal, Mapping)
+    )
+    claim_tokens = _scope_tokens(claim_text)
+    evidence_tokens = _scope_tokens(read_excerpt)
+    asked_tokens = _scope_tokens(
+        " ".join(part for part in (request.need, request.intent) if part)
+    )
+
+    claim_scores = {
+        subtopic_id: len(claim_tokens & subtopic_corpora[subtopic_id])
+        for subtopic_id in scope_ids
+    }
+    evidence_scores = {
+        subtopic_id: len(evidence_tokens & subtopic_corpora[subtopic_id])
+        for subtopic_id in scope_ids
+    }
+    query_scores = {
+        subtopic_id: len(asked_tokens & subtopic_corpora[subtopic_id])
+        for subtopic_id in scope_ids
+    }
+    claim_top = _unique_top_subtopic(claim_scores)
+    evidence_top = _unique_top_subtopic(evidence_scores)
+    if claim_top is None or evidence_top is None or claim_top != evidence_top:
+        return None
+    claim_anchors = _identity_subtopics_in_tokens(
+        claim_tokens,
+        scope_ids,
+        identity_by_id,
+    )
+    evidence_anchors = _identity_subtopics_in_tokens(
+        evidence_tokens,
+        scope_ids,
+        identity_by_id,
+    )
+    if len(claim_anchors) > 1 or len(evidence_anchors) > 1:
+        return None
+    if claim_anchors and claim_anchors[0] != evidence_top:
+        return None
+    if evidence_anchors and evidence_anchors[0] != evidence_top:
+        return None
+    if not _strong_subtopic_support(
+        claim_tokens,
+        evidence_top,
+        subtopic_corpora[evidence_top],
+        identity_by_id,
+    ):
+        return None
+    if not _strong_subtopic_support(
+        evidence_tokens,
+        evidence_top,
+        subtopic_corpora[evidence_top],
+        identity_by_id,
+    ):
+        return None
+
+    if mention_ids:
+        target = mention_ids[0]
+        return target if target == evidence_top else None
+
+    query_top = _unique_top_subtopic(query_scores)
+    if query_top != evidence_top:
+        return None
+    if not _strong_subtopic_support(
+        asked_tokens,
+        evidence_top,
+        subtopic_corpora[evidence_top],
+        identity_by_id,
+    ):
+        return None
+    return evidence_top
+
+
 def _capture_active_pack(
     con: sqlite3.Connection,
     subject_id: str,
@@ -2364,6 +2588,11 @@ def _build_web_claim_proposals(
             raise _ResourceWebValidationError(
                 "CLAIM_VALIDATION_FAILED",
                 "Too many synthesized claims were returned.",
+            )
+        if not answer or not _claim_supported_by_excerpt(answer, excerpt):
+            raise _ResourceWebValidationError(
+                "CLAIM_VALIDATION_FAILED",
+                "The synthesized answer was not grounded in the successfully read source excerpt; no source material was changed.",
             )
         proposals: list[dict[str, Any]] = []
         for item in raw_claims:
@@ -2848,7 +3077,22 @@ async def research_resource_web(
             part for part in (request.need, request.intent) if part
         )
         asked_tokens = _scope_tokens(asked_text)
-        if not asked_tokens or not (asked_tokens & _scope_tokens(scope_text)):
+        scope_subtopics = [
+            item
+            for item in (scope_info.get("subtopics") or [])
+            if isinstance(item, Mapping) and _clean_text(item.get("id"))
+        ]
+        scope_overlap = asked_tokens & _scope_tokens(scope_text)
+        explicit_scope_mentions = _explicit_subtopic_mentions(
+            scope_subtopics,
+            request.subject_id,
+            asked_text,
+        )
+        if (
+            not asked_tokens
+            or not scope_overlap
+            or (not explicit_scope_mentions and len(scope_overlap) < 2)
+        ):
             return _web_failure(
                 "OUT_OF_SCOPE",
                 "The lookup is unrelated to the active study material; no source material was changed.",
@@ -2861,11 +3105,6 @@ async def research_resource_web(
             sid for sid in request.target_subtopic_ids if sid in active_targets
         ]
         base_packs: dict[str, dict[str, Any]] = {}
-        scope_subtopics = [
-            item
-            for item in (scope_info.get("subtopics") or [])
-            if isinstance(item, Mapping) and _clean_text(item.get("id"))
-        ]
         subtopic_corpora: dict[str, set[str]] = {}
         for subtopic in scope_subtopics:
             subtopic_id = _clean_text(subtopic.get("id"))
@@ -3055,7 +3294,6 @@ async def research_resource_web(
         citation=citation,
         score=100,
         item_type="web_read",
-        subtopic_id=mutable_candidates[0] if mutable_candidates else None,
     )
     try:
         answer, suggested, model_status, raw_claims, has_explicit_claims = (
@@ -3094,6 +3332,27 @@ async def research_resource_web(
         )
         return _web_failure(exc.code, exc.message, search_errors=search_errors)
 
+    identity_by_id = _scope_subtopic_identity_map(
+        scope_subtopics,
+        list(subtopic_corpora.keys()),
+        request.subject_id,
+    )
+    resolved_target = _select_web_target(
+        request=request,
+        scope_subtopics=scope_subtopics,
+        subtopic_corpora=subtopic_corpora,
+        identity_by_id=identity_by_id,
+        read_excerpt=read_excerpt,
+        proposals=proposals,
+    )
+    if resolved_target is not None:
+        hit["subtopic_id"] = resolved_target
+    selected_target = (
+        resolved_target
+        if resolved_target in active_targets and resolved_target in mutable_candidates
+        else None
+    )
+
     if not search_primary_ok:
         await emit_stage(
             "resource_lookup",
@@ -3109,31 +3368,6 @@ async def research_resource_web(
             model_status=model_status,
             search_errors=search_errors,
         )
-
-    selected_target: str | None = None
-    if mutable_candidates and subtopic_corpora:
-        combined_tokens = _scope_tokens(
-            " ".join(
-                part
-                for part in (request.need, request.intent, answer_neutral)
-                if part
-            )
-        )
-        scores = {
-            subtopic_id: len(combined_tokens & corpus)
-            for subtopic_id, corpus in subtopic_corpora.items()
-        }
-        best_score = max(scores.values(), default=0)
-        if best_score > 0:
-            best_ids = [
-                subtopic_id
-                for subtopic_id, score in scores.items()
-                if score == best_score
-            ]
-            if len(best_ids) == 1:
-                best_id = best_ids[0]
-                if best_id in active_targets and best_id in mutable_candidates:
-                    selected_target = best_id
 
     if selected_target is None:
         await emit_stage(
