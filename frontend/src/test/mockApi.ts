@@ -1,4 +1,7 @@
-import type { DiagnosticsSettings } from '../api/runtimeTypes'
+import type {
+  AssessmentEvidenceRecord,
+  DiagnosticsSettings,
+} from '../api/runtimeTypes'
 import type {
   CurriculumTreeResponse,
   FlashcardResponse,
@@ -6,7 +9,6 @@ import type {
   HealthResponse,
   LearningRecordDetailResponse,
   LearningRecordResponse,
-  LearningRecordSummary,
   NoteResponse,
   ResourceGapResponse,
   ResourceResponse,
@@ -16,7 +18,7 @@ import type {
   SubtopicNode,
   TopicNode,
 } from '../api/types'
-import { jsonResponse } from './fixtures'
+import { jsonResponse, learningRecordDetail } from './fixtures'
 import { normalizeMissionGoal, renderMissionMarkdown } from '../features/subjects/subjectMission'
 
 function missionChanged(existing: unknown, proposed: unknown): boolean {
@@ -41,6 +43,7 @@ export interface MockState {
   resources: Record<string, ResourceResponse[]>
   resourceGaps: Record<string, ResourceGapResponse[]>
   learningRecords: Record<string, LearningRecordResponse[]>
+  learningRecordDetails: Record<string, Record<string, LearningRecordDetailResponse>>
   sessions: SessionResponse[]
   diagnostics: DiagnosticsSettings
 }
@@ -218,6 +221,87 @@ export function createSeedState(): MockState {
     milestone_thresholds: { sub20: 2.5 },
     has_note: true,
     flashcard_count: 0,
+  }
+
+  const lrBfs1: LearningRecordResponse = {
+    id: 'lr-bfs-1',
+    subject_id: 'algorithms-lab',
+    record_number: 1,
+    number: 1,
+    slug: 'bfs-queue',
+    display_number: '0001',
+    display_id: '0001-bfs-queue',
+    title: 'BFS queue invariant',
+    what_learned: 'FIFO order keeps discovery distances minimal.',
+    teaching_implication: 'Skip queue mechanics and teach path reconstruction next.',
+    evidence_ids: ['ev-bfs-1'],
+    session_ids: ['sess-algo-1'],
+    subtopic_ids: ['algo-bfs'],
+    outcome_ids: ['o1'],
+    record_type: 'understanding',
+    source: 'agent',
+    status: 'superseded',
+    superseded_by_id: 'lr-bfs-2',
+    supersedes_id: null,
+    author: 'agent',
+    provenance: { mode: 'learn' },
+    data: {},
+    created_at: now,
+    updated_at: now,
+  }
+
+  const lrBfs2: LearningRecordResponse = {
+    id: 'lr-bfs-2',
+    subject_id: 'algorithms-lab',
+    record_number: 2,
+    number: 2,
+    slug: 'bfs-reconstruction',
+    display_number: '0002',
+    display_id: '0002-bfs-reconstruction',
+    title: 'BFS path reconstruction',
+    what_learned: 'Parent pointers recover the shortest path after BFS completes.',
+    teaching_implication: 'Start with parent-pointer reconstruction before harder graph problems.',
+    evidence_ids: ['ev-bfs-2'],
+    session_ids: ['sess-algo-1'],
+    subtopic_ids: ['algo-bfs'],
+    outcome_ids: ['o1'],
+    record_type: 'understanding',
+    source: 'agent',
+    status: 'active',
+    superseded_by_id: null,
+    supersedes_id: 'lr-bfs-1',
+    author: 'agent',
+    provenance: { mode: 'revise' },
+    data: {},
+    created_at: now,
+    updated_at: now,
+  }
+
+  const lrDijkstra3: LearningRecordResponse = {
+    id: 'lr-dijkstra-3',
+    subject_id: 'algorithms-lab',
+    record_number: 3,
+    number: 3,
+    slug: 'dijkstra-negative-edges',
+    display_number: '0003',
+    display_id: '0003-dijkstra-negative-edges',
+    title: 'Dijkstra negative edges',
+    what_learned: 'Negative edge weights break Dijkstra finalization because a later path can improve a settled vertex.',
+    teaching_implication: 'Contrast Dijkstra with Bellman-Ford when negative weights appear.',
+    evidence_ids: ['ev-dijkstra-1'],
+    session_ids: ['sess-algo-1'],
+    subtopic_ids: ['algo-dijkstra'],
+    outcome_ids: ['o2'],
+    record_type: 'prior_knowledge',
+    source: 'learner_requested',
+    status: 'active',
+    superseded_by_id: null,
+    supersedes_id: null,
+    author: 'agent',
+    provenance: { mode: 'interview' },
+    data: {},
+    created_at: now,
+    updated_at: now,
   }
 
   return {
@@ -496,87 +580,22 @@ export function createSeedState(): MockState {
       'rubiks-cube': [],
     },
     learningRecords: {
-      'algorithms-lab': [
-        {
-          id: 'lr-bfs-1',
-          subject_id: 'algorithms-lab',
-          record_number: 1,
-          number: 1,
-          slug: 'bfs-queue',
-          display_number: '0001',
-          display_id: '0001-bfs-queue',
-          title: 'BFS queue invariant',
-          what_learned: 'FIFO order keeps discovery distances minimal.',
-          teaching_implication: 'Skip queue mechanics and teach path reconstruction next.',
-          evidence_ids: ['ev-bfs-1'],
-          session_ids: ['sess-algo-1'],
-          subtopic_ids: ['algo-bfs'],
-          outcome_ids: ['o1'],
-          record_type: 'understanding',
-          source: 'agent',
-          status: 'superseded',
-          superseded_by_id: 'lr-bfs-2',
-          supersedes_id: null,
-          author: 'agent',
-          provenance: { mode: 'learn' },
-          data: {},
-          created_at: now,
-          updated_at: now,
-        },
-        {
-          id: 'lr-bfs-2',
-          subject_id: 'algorithms-lab',
-          record_number: 2,
-          number: 2,
-          slug: 'bfs-reconstruction',
-          display_number: '0002',
-          display_id: '0002-bfs-reconstruction',
-          title: 'BFS path reconstruction',
-          what_learned: 'Parent pointers recover the shortest path after BFS completes.',
-          teaching_implication: 'Start with parent-pointer reconstruction before harder graph problems.',
-          evidence_ids: ['ev-bfs-2'],
-          session_ids: ['sess-algo-1'],
-          subtopic_ids: ['algo-bfs'],
-          outcome_ids: ['o1'],
-          record_type: 'understanding',
-          source: 'agent',
-          status: 'active',
-          superseded_by_id: null,
-          supersedes_id: 'lr-bfs-1',
-          author: 'agent',
-          provenance: { mode: 'revise' },
-          data: {},
-          created_at: now,
-          updated_at: now,
-        },
-        {
-          id: 'lr-dijkstra-3',
-          subject_id: 'algorithms-lab',
-          record_number: 3,
-          number: 3,
-          slug: 'dijkstra-negative-edges',
-          display_number: '0003',
-          display_id: '0003-dijkstra-negative-edges',
-          title: 'Dijkstra negative edges',
-          what_learned: 'Negative edge weights break Dijkstra finalization because a later path can improve a settled vertex.',
-          teaching_implication: 'Contrast Dijkstra with Bellman-Ford when negative weights appear.',
-          evidence_ids: ['ev-dijkstra-1'],
-          session_ids: ['sess-algo-1'],
-          subtopic_ids: ['algo-dijkstra'],
-          outcome_ids: ['o2'],
-          record_type: 'prior_knowledge',
-          source: 'learner_requested',
-          status: 'active',
-          superseded_by_id: null,
-          supersedes_id: null,
-          author: 'agent',
-          provenance: { mode: 'interview' },
-          data: {},
-          created_at: now,
-          updated_at: now,
-        },
-      ],
+      'algorithms-lab': [lrBfs1, lrBfs2, lrDijkstra3],
       'rubiks-cube': [],
+    },
+    learningRecordDetails: {
+      'algorithms-lab': {
+        [lrBfs1.id]: learningRecordDetail(lrBfs1, {
+          superseded_by: lrBfs2,
+          chain: [lrBfs1, lrBfs2],
+        }),
+        [lrBfs2.id]: learningRecordDetail(lrBfs2, {
+          supersedes: lrBfs1,
+          chain: [lrBfs1, lrBfs2],
+        }),
+        [lrDijkstra3.id]: learningRecordDetail(lrDijkstra3),
+      },
+      'rubiks-cube': {},
     },
     diagnostics: {
       debug_mode: false,
@@ -821,6 +840,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       state.resources[created.id] = []
       state.resourceGaps[created.id] = []
       state.learningRecords[created.id] = []
+      state.learningRecordDetails[created.id] = {}
       return jsonResponse(created, 201)
     }
     if (method === 'POST' && path === '/api/subjects/import') {
@@ -877,6 +897,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       state.resources[created.id] = []
       state.resourceGaps[created.id] = []
       state.learningRecords[created.id] = []
+      state.learningRecordDetails[created.id] = {}
       return jsonResponse(created, 201)
     }
 
@@ -1133,39 +1154,82 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       const list = state.learningRecords[subjectId] ?? []
       const record = list.find((item) => item.id === recordId)
       if (!record) return jsonResponse({ detail: 'Learning Record not found' }, 404)
-      const summary = (item: LearningRecordResponse): LearningRecordSummary => ({
-        id: item.id,
-        number: item.number,
-        display_number: item.display_number,
-        display_id: item.display_id,
-        slug: item.slug,
-        title: item.title,
-        status: item.status,
-      })
-      const byId = new Map(list.map((item) => [item.id, item]))
-      let oldest = record
-      const seen = new Set([record.id])
-      while (oldest.supersedes_id && byId.has(oldest.supersedes_id) && !seen.has(oldest.supersedes_id)) {
-        seen.add(oldest.supersedes_id)
-        oldest = byId.get(oldest.supersedes_id)!
-      }
-      const chain: LearningRecordSummary[] = []
-      let cursor: LearningRecordResponse | undefined = oldest
-      const chainSeen = new Set<string>()
-      while (cursor && !chainSeen.has(cursor.id)) {
-        chainSeen.add(cursor.id)
-        chain.push(summary(cursor))
-        cursor = cursor.superseded_by_id ? byId.get(cursor.superseded_by_id) : undefined
-      }
-      const detail: LearningRecordDetailResponse = {
-        ...record,
-        superseded_by: record.superseded_by_id
-          ? summary(byId.get(record.superseded_by_id)!)
-          : null,
-        supersedes: record.supersedes_id ? summary(byId.get(record.supersedes_id)!) : null,
-        chain,
-      }
+      const detail =
+        state.learningRecordDetails[subjectId]?.[recordId] ?? learningRecordDetail(record)
       return jsonResponse(detail)
+    }
+
+    // Assessment evidence
+    const evidenceMatch = path.match(/^\/api\/subjects\/([^/]+)\/evidence$/)
+    if (method === 'GET' && evidenceMatch) {
+      const subjectId = decodeURIComponent(evidenceMatch[1])
+      if (subjectId !== 'algorithms-lab') return jsonResponse([])
+      const evidence: AssessmentEvidenceRecord[] = [
+        {
+          evidence_id: 'ev-bfs-1',
+          subject_id: subjectId,
+          subtopic_id: 'algo-bfs',
+          position: 0,
+          session_id: 'sess-algo-1',
+          timestamp: now,
+          score: 4,
+          kind: 'application',
+          context: 'formative',
+          concept: 'BFS queue order',
+          concepts: ['BFS queue order'],
+          independence: 'independent',
+          unseen_scenario: false,
+          follow_up: 'handled',
+          hints: 0,
+          answer_summary: 'Traced queue invariant.',
+          delayed: false,
+          retention_credit: false,
+          prepared_eligible: false,
+        },
+        {
+          evidence_id: 'ev-bfs-2',
+          subject_id: subjectId,
+          subtopic_id: 'algo-bfs',
+          position: 1,
+          session_id: 'sess-algo-1',
+          timestamp: now,
+          score: 4,
+          kind: 'application',
+          context: 'formative',
+          concept: 'BFS path reconstruction',
+          concepts: ['BFS path reconstruction'],
+          independence: 'independent',
+          unseen_scenario: false,
+          follow_up: 'handled',
+          hints: 0,
+          answer_summary: 'Reconstructed shortest path with parent pointers.',
+          delayed: false,
+          retention_credit: false,
+          prepared_eligible: false,
+        },
+        {
+          evidence_id: 'ev-dijkstra-1',
+          subject_id: subjectId,
+          subtopic_id: 'algo-dijkstra',
+          position: 0,
+          session_id: 'sess-algo-1',
+          timestamp: now,
+          score: 3,
+          kind: 'application',
+          context: 'interview',
+          concept: 'Dijkstra edge assumptions',
+          concepts: ['Dijkstra edge assumptions'],
+          independence: 'independent',
+          unseen_scenario: true,
+          follow_up: 'handled',
+          hints: 0,
+          answer_summary: 'Identified negative-weight limitation.',
+          delayed: false,
+          retention_credit: false,
+          prepared_eligible: false,
+        },
+      ]
+      return jsonResponse(evidence)
     }
 
     // Notes

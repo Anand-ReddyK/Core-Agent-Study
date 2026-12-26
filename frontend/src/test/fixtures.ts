@@ -1,4 +1,9 @@
-import type { VisualArtifactResponse } from '../api/types'
+import type {
+  LearningRecordDetailResponse,
+  LearningRecordResponse,
+  LearningRecordSummary,
+  VisualArtifactResponse,
+} from '../api/types'
 
 export function jsonResponse(data: unknown, status = 200): Response {
   if (status === 204) return new Response(null, { status: 204 })
@@ -6,6 +11,31 @@ export function jsonResponse(data: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   })
+}
+
+export function learningRecordDetail(
+  record: LearningRecordResponse,
+  links: {
+    supersedes?: LearningRecordResponse | null
+    superseded_by?: LearningRecordResponse | null
+    chain?: LearningRecordResponse[]
+  } = {},
+): LearningRecordDetailResponse {
+  const summary = (item: LearningRecordResponse): LearningRecordSummary => ({
+    id: item.id,
+    number: item.number,
+    display_number: item.display_number,
+    display_id: item.display_id,
+    slug: item.slug,
+    title: item.title,
+    status: item.status,
+  })
+  return {
+    ...record,
+    supersedes: links.supersedes ? summary(links.supersedes) : null,
+    superseded_by: links.superseded_by ? summary(links.superseded_by) : null,
+    chain: (links.chain ?? [record]).map(summary),
+  }
 }
 
 export const ARTIFACT_FIXTURE: VisualArtifactResponse = {
