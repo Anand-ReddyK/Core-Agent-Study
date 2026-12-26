@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from contextlib import closing
 import json
 from pathlib import Path
@@ -10,103 +9,12 @@ from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import Field
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
-
-
-def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
-    events: list[tuple[str, dict[str, Any]]] = []
-    for block in raw.split("\n\n"):
-        if not block.strip():
-            continue
-        event_name = ""
-        data_lines: list[str] = []
-        for line in block.splitlines():
-            if line.startswith("event:"):
-                event_name = line[len("event:") :].strip()
-            elif line.startswith("data:"):
-                data_lines.append(line[len("data:") :].strip())
-        if event_name and data_lines:
-            events.append((event_name, json.loads("\n".join(data_lines))))
-    return events
-
-
-class FakeStudyModel(BaseChatModel):
-    """Deterministic fake chat model capturing messages and running scripted tool calls."""
-
-    scripted_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
-    reply_text: str = "Here is the explanation grounded in your Knowledge Pack."
-    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
-    bound_tools: list[Any] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "fake-study"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeStudyModel":
-        self.bound_tools = list(tools)
-        return self.model_copy(update={"bound_tools": list(tools)})
-
-    def _build_reply(self, messages: list[BaseMessage]) -> AIMessage:
-        self.recorded_messages.append(list(messages))
-        last_human_idx = max(
-            (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)),
-            default=-1,
-        )
-        since_human = messages[last_human_idx + 1 :]
-        has_tool_result = any(isinstance(m, ToolMessage) for m in since_human)
-        if self.scripted_tool_calls and not has_tool_result:
-            return AIMessage(
-                content="Saving study artifacts.",
-                tool_calls=list(self.scripted_tool_calls),
-            )
-        if has_tool_result:
-            tool_msgs = [m for m in since_human if isinstance(m, ToolMessage)]
-            return AIMessage(content=f"{self.reply_text} (tools={len(tool_msgs)})")
-        return AIMessage(content=self.reply_text)
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: CallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        msg = self._build_reply(messages)
-        return ChatResult(generations=[ChatGeneration(message=msg)])
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: AsyncCallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        msg = self._build_reply(messages)
-        if msg.tool_calls:
-            yield ChatGenerationChunk(
-                message=AIMessageChunk(
-                    content=msg.content,
-                    tool_call_chunks=[
-                        {
-                            "name": tc["name"],
-                            "args": json.dumps(tc["args"]),
-                            "id": tc["id"],
-                            "index": idx,
-                        }
-                        for idx, tc in enumerate(msg.tool_calls)
-                    ],
-                )
-            )
-        else:
-            yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
+from study_support import FakeStudyModel, parse_sse as _parse_sse
 
 
 def _seed_provider(client: TestClient) -> None:

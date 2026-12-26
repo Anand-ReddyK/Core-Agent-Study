@@ -2302,3 +2302,159 @@ def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
         assert changed_state["draft"]["subject"]["goal"]["purpose"] == "Lead backend architecture"
         assert changed_state["grounding_ready"] is False
         assert changed_state["search_primary_ok"] is False
+
+
+def test_edit_draft_confirmed_mission_change_links_learning_record_only_on_apply_once(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        _seed_read_source_handoff(temp_db_paths["workbench_db"])
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        goal = doc["subject"]["goal"]
+        goal["success_looks_like"] = ["Explain graph traversal trade-offs"]
+        goal["constraints"] = ["Study in the evening"]
+        goal["out_of_scope"] = ["Rust compiler internals"]
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+        assert client.get("/api/subjects/algo/learning-records").json() == []
+
+        # Applying the reviewed Mission edit creates its linked record atomically.
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        records = client.get("/api/subjects/algo/learning-records").json()
+        assert len(records) == 1
+        record = records[0]
+        assert record["record_number"] == 1
+        assert record["record_type"] == "mission_change"
+        assert record["source"] == "mission_change"
+        assert record["author"] == "mission_flow"
+        assert record["status"] == "active"
+        assert record["supersedes_id"] is None
+        assert record["provenance"]["flow"] == "subject_edit"
+        assert record["provenance"]["edit_id"] == edit_id
+        assert record["data"]["flow"] == "subject_edit"
+        assert record["data"]["edit_id"] == edit_id
+        assert record["data"]["mission"]["success_looks_like"] == [
+            "Explain graph traversal trade-offs"
+        ]
+        assert record["data"]["mission"]["constraints"] == ["Study in the evening"]
+        assert record["data"]["mission"]["out_of_scope"] == ["Rust compiler internals"]
+        assert record["data"]["mission"]["why"] == "Pass interviews"
+        assert record["data"]["previous_mission"]["success_looks_like"] == []
+        assert "Explain graph traversal trade-offs" in record["data"]["mission_markdown"]
+
+        # Retrying Apply is idempotent and never creates a duplicate record.
+        retry = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["idempotent"] is True
+        assert [r["record_number"] for r in client.get("/api/subjects/algo/learning-records").json()] == [1]
+
+
+def test_non_mission_subject_edit_does_not_create_learning_record(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(
+        responses=[
+            _proposal_response(
+                "subject",
+                {"title": "Algorithms II"},
+                summary="Rename the Subject.",
+            )
+        ]
+    )
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        final = _send_edit_message(client, edit_id, "Rename the subject.")
+        accepted = client.post(
+            f"/api/subject-edits/{edit_id}/proposals/{final['proposal']['id']}/accept"
+        )
+        assert accepted.status_code == 200, accepted.text
+        applied = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": accepted.json()["revision"]},
+        )
+        assert applied.status_code == 200, applied.text
+        assert applied.json()["subject"]["title"] == "Algorithms II"
+        assert client.get("/api/subjects/algo/learning-records").json() == []
+
+
+def test_subject_edit_mission_record_failure_rolls_back_apply_atomically(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = SequenceBuilderModel(responses=["{}"])
+    app = _app_with_model(model)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        _seed_read_source_handoff(temp_db_paths["workbench_db"])
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        page = client.get(f"/api/subject-edits/{edit_id}").json()
+        doc = json.loads(json.dumps(page["draft"]))
+        goal = doc["subject"]["goal"]
+        goal["success_looks_like"] = ["Explain graph traversal trade-offs"]
+        patched = client.patch(
+            f"/api/subject-edits/{edit_id}",
+            json={"revision": page["revision"], "draft": doc},
+        )
+        assert patched.status_code == 200, patched.text
+        state = patched.json()
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_edit_mission_record_insert
+                    BEFORE INSERT ON learning_records
+                    BEGIN
+                        SELECT RAISE(ABORT, 'edit learning record insert exploded');
+                    END
+                    """
+                )
+        failed = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert failed.status_code == 500, failed.text
+        assert failed.json()["error"]["code"] == "MISSION_RECORD_WRITE_FAILED"
+        live = client.get("/api/subjects/algo").json()
+        assert live["goal"]["success_looks_like"] == []
+        live_edit = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert live_edit["status"] == "editing"
+        assert client.get("/api/subjects/algo/learning-records").json() == []
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute("DROP TRIGGER fail_edit_mission_record_insert")
+        retried = client.post(
+            f"/api/subject-edits/{edit_id}/apply",
+            json={"revision": state["revision"]},
+        )
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["idempotent"] is False
+        records = client.get("/api/subjects/algo/learning-records").json()
+        assert len(records) == 1
+        assert records[0]["data"]["mission"]["success_looks_like"] == [
+            "Explain graph traversal trade-offs"
+        ]

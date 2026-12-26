@@ -24,6 +24,7 @@ from app.runtime.chat_graph import ModelResolver
 from app.runtime.study_tools import (
     build_study_tools,
     format_milestone_lines,
+    learning_record_policy_prompt,
     resolve_session_subject_and_targets,
 )
 
@@ -241,6 +242,7 @@ def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
         "- `retention`: Delayed spaced recall check from prior teaching (>= 24h earlier).\n\n"
         "Always confirm proposed assessments by calling `record_assessment` (the learner will review, "
         "optionally override score/context/fields, or skip before anything is saved).\n\n"
+        f"{learning_record_policy_prompt()}"
         "## Target Subtopics & Context\n"
         f"{subtopics_section}"
     )
@@ -255,6 +257,7 @@ def build_interview_graph(
     """Compile the Subject-adaptive `interview` LangGraph agent."""
     shared_tools = {t.name: t for t in build_study_tools(db_path)}
     record_assessment_tool = shared_tools["record_assessment"]
+    record_learning_record_tool = shared_tools["record_learning_record"]
 
     @tool
     def get_subtopic_status(
@@ -317,7 +320,7 @@ def build_interview_graph(
             }
         )
 
-    tools = [get_subtopic_status, record_assessment_tool]
+    tools = [get_subtopic_status, record_assessment_tool, record_learning_record_tool]
 
     async def call_model(state: InterviewState) -> dict[str, Any]:
         if model_resolver is None:

@@ -383,6 +383,50 @@ export interface NoteResponse {
   updated_at: string
 }
 
+export type LearningRecordStatus = 'active' | 'superseded'
+
+export interface LearningRecordSummary {
+  id: string
+  record_number: number
+  display_number: string
+  display_id: string
+  slug: string
+  title: string
+  status: LearningRecordStatus
+}
+
+export interface LearningRecordResponse {
+  id: string
+  subject_id: string
+  record_number: number
+  slug: string
+  display_number: string
+  display_id: string
+  title: string
+  what_learned: string
+  teaching_implication: string
+  evidence_ids: string[]
+  session_ids: string[]
+  subtopic_ids: string[]
+  outcome_ids: string[]
+  record_type: string
+  source: string
+  status: LearningRecordStatus
+  superseded_by_id: string | null
+  supersedes_id: string | null
+  author: string
+  provenance: Record<string, unknown>
+  data: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+export interface LearningRecordDetailResponse extends LearningRecordResponse {
+  superseded_by: LearningRecordSummary | null
+  supersedes: LearningRecordSummary | null
+  chain: LearningRecordSummary[]
+}
+
 export interface FlashcardCreate {
   id?: string | null
   subject_id: string

@@ -3,22 +3,17 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import Field
 
 from app.db import connect_db, dump_json, init_db
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
+from study_support import FakeSummaryModel
 
 
 def _seed_subject_curriculum(
@@ -395,42 +390,6 @@ def test_load_topic_context_is_deterministic_isolated_and_vector_free(
         with pytest.raises(ApiProblem) as exc_info:
             load_topic_context(con, "music", "cn.transport.tcp")
         assert exc_info.value.status_code == 404
-
-
-class FakeSummaryModel(BaseChatModel):
-    responses: list[str] = Field(default_factory=list)
-    fail: bool = False
-    call_count: int = 0
-    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "fake-summary"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: CallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        self.call_count += 1
-        self.recorded_messages.append(list(messages))
-        if self.fail:
-            raise RuntimeError("boom from fake provider")
-        text = self.responses.pop(0) if self.responses else "{}"
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
-
-    async def _astream(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: AsyncCallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> AsyncIterator[ChatGenerationChunk]:
-        result = await self._agenerate(messages, stop=stop, **kwargs)
-        msg = result.generations[0].message
-        yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
 
 
 def _insert_session_with_turns(

@@ -21,6 +21,7 @@ from app.runtime.chat_graph import ModelResolver
 from app.runtime.study_tools import (
     build_study_tools,
     format_milestone_lines,
+    learning_record_policy_prompt,
     resolve_session_subject_and_targets,
 )
 
@@ -77,6 +78,7 @@ def _build_revise_system_prompt(
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
+        f"{learning_record_policy_prompt()}"
         f"{teaching_pacing_prompt(db_path)}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"

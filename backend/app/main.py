@@ -22,6 +22,7 @@ from app.routers import (
     flashcards,
     glossaries,
     knowledge_packs,
+    learning_records,
     lessons,
     models,
     notes,
@@ -94,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(subjects.router)
     app.include_router(curriculum.router)
     app.include_router(notes.router)
+    app.include_router(learning_records.router)
     app.include_router(flashcards.router)
     app.include_router(glossaries.router)
     app.include_router(sources.router)

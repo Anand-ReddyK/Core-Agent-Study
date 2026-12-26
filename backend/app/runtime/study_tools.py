@@ -16,6 +16,11 @@ from langgraph.types import interrupt
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
+from app.domain.learning_records import (
+    LearningRecordError,
+    create_learning_record,
+    resolve_misconception,
+)
 from app.domain.topic_context import load_topic_context
 from app.domain.visual_artifacts import (
     create_visual_artifact,
@@ -31,6 +36,50 @@ from app.features.study_history.timeline import (
 from app.routers.common import canonical_term_key, replace_list_rows
 
 VISUALIZE_SESSION_SUFFIX = ":visualize"
+
+LEARNING_RECORD_POLICY = (
+    "- Use `record_learning_record` only at qualifying moments after evidence is observed: "
+    "genuine non-trivial understanding, disclosed prior knowledge/depth, a corrected misconception, "
+    "a confirmed Mission shift, or a meaningful synthesis that changes future teaching.\n"
+    "- Never write a Learning Record for routine coverage, understood, or struggled lists, glossary "
+    "entries, or automatic session close; session summaries and session close never auto-create records.\n"
+    "- Keep each record concise: a short title (max 120 characters) plus 1-3 sentences for "
+    "`what_learned` and `teaching_implication` (max 600 characters each); never paste transcript dumps.\n"
+    "- Every study write requires validated supporting evidence_ids or session_ids from this Subject. "
+    "For learner claims (`record_type='prior_knowledge'` or `source='learner_requested'`), the "
+    "validated current session is permitted as support when no assessment evidence exists yet.\n"
+    "- Supersede rather than delete: to correct an active record, call `record_learning_record` with "
+    "`supersedes_id`; already-superseded records cannot be superseded again. Link supporting "
+    "`evidence_ids`, `session_ids`, `subtopic_ids`, and `outcome_ids`.\n"
+    "- When correcting a misconception, pass `record_type='misconception_correction'` with both "
+    "`misconception_id` and `resolution`; missing either is rejected. The record and misconception "
+    "resolution are saved atomically, and the record data extension exposes `misconception_id` and "
+    "`resolution`; never resolve a misconception without a linked Learning Record.\n"
+    "- Mission-change records are created only by the confirmed Subject Mission/edit flow; never pass "
+    "`record_type='mission_change'` or `source='mission_change'` to `record_learning_record`."
+)
+
+
+def learning_record_policy_prompt() -> str:
+    """Shared system-prompt fragment for learning-record policy across study graphs."""
+    return f"## Learning Record Policy\n{LEARNING_RECORD_POLICY}\n\n"
+
+
+def learning_record_tool_description() -> str:
+    """Tool description mirrors the shared policy so prompt and tool cannot drift."""
+    return (
+        "Use `record_learning_record` to create or supersede a Subject Learning Record only at a "
+        "qualifying moment after evidence is observed.\n\n"
+        f"{LEARNING_RECORD_POLICY}"
+    )
+
+
+def _tool_error(code: str, message: str, field: str | None = None) -> str:
+    """Serialize a structured study-tool validation error consistently."""
+    return json.dumps(
+        {"status": "error", "error": message, "code": code, "field": field},
+        ensure_ascii=False,
+    )
 
 
 def format_milestone_lines(milestones: list[Any]) -> str:
@@ -1030,6 +1079,123 @@ def build_study_tools(
             state=state,
         )
 
+    @tool(description=learning_record_tool_description())
+    def record_learning_record(
+        title: str,
+        what_learned: str,
+        teaching_implication: str,
+        record_type: str = "understanding",
+        source: str = "agent",
+        slug: str | None = None,
+        evidence_ids: list[str] | None = None,
+        session_ids: list[str] | None = None,
+        subtopic_ids: list[str] | None = None,
+        outcome_ids: list[str] | None = None,
+        misconception_id: str | None = None,
+        resolution: str | None = None,
+        data: dict[str, Any] | None = None,
+        supersedes_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Create or supersede a Subject Learning Record at a qualifying moment."""
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND", "No active subject_id available.", "subject_id"
+                )
+            session_id = str(state.get("session_id") or "").strip()
+            provenance: dict[str, Any] = {}
+            current_session_id: str | None = None
+            if session_id:
+                srow = con.execute(
+                    "SELECT mode FROM sessions WHERE id = ? AND subject_id = ?",
+                    (session_id, subject_id),
+                ).fetchone()
+                if srow is not None:
+                    current_session_id = session_id
+                    provenance = {
+                        "mode": str(srow["mode"] or ""),
+                        "session_id": session_id,
+                    }
+            clean_misconception = (misconception_id or "").strip() or None
+            clean_resolution = (resolution or "").strip()
+            effective_session_ids = session_ids
+            no_evidence = evidence_ids is None or (
+                isinstance(evidence_ids, list) and not evidence_ids
+            )
+            no_sessions = session_ids is None or (
+                isinstance(session_ids, list) and not session_ids
+            )
+            if (
+                (record_type == "prior_knowledge" or source == "learner_requested")
+                and no_evidence
+                and no_sessions
+                and current_session_id is not None
+            ):
+                effective_session_ids = [current_session_id]
+            resolved_misconception: dict[str, Any] | None = None
+            write_field: str | None = None
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                record = create_learning_record(
+                    con,
+                    subject_id,
+                    title=title,
+                    what_learned=what_learned,
+                    teaching_implication=teaching_implication,
+                    slug=slug,
+                    record_type=record_type,
+                    source=source,
+                    evidence_ids=evidence_ids,
+                    session_ids=effective_session_ids,
+                    subtopic_ids=subtopic_ids,
+                    outcome_ids=outcome_ids,
+                    author="agent",
+                    provenance=provenance,
+                    data=data,
+                    supersedes_id=supersedes_id,
+                    allow_mission_change=False,
+                    require_support=True,
+                    misconception_id=clean_misconception,
+                    resolution=clean_resolution,
+                )
+                if clean_misconception is not None:
+                    write_field = "misconception_id"
+                    resolved_misconception = resolve_misconception(
+                        con,
+                        subject_id,
+                        clean_misconception,
+                        resolution=clean_resolution,
+                        learning_record_id=record["id"],
+                    )
+                    write_field = None
+                con.commit()
+            except LearningRecordError as exc:
+                if con.in_transaction:
+                    con.rollback()
+                return _tool_error(exc.code, exc.message, exc.field)
+            except sqlite3.Error:
+                if con.in_transaction:
+                    con.rollback()
+                return _tool_error(
+                    "DATABASE_WRITE_FAILED",
+                    "Could not save the Learning Record; nothing was changed.",
+                    write_field,
+                )
+        acknowledgement: dict[str, Any] = {
+            "status": "recorded",
+            "action": "created" if record["supersedes_id"] is None else "superseded",
+            "record_id": record["id"],
+            "display_id": record["display_id"],
+            "record_number": record["record_number"],
+            "supersedes_id": record["supersedes_id"],
+        }
+        if resolved_misconception is not None:
+            acknowledgement["misconception_id"] = resolved_misconception["id"]
+            acknowledgement["misconception_status"] = resolved_misconception["status"]
+        return json.dumps(acknowledgement, ensure_ascii=False)
+
     visualize_tools = {tool.name: tool for tool in build_visualize_tools(db_path)}
     if model_resolver is not None:
         visualization_tools = [
@@ -1046,5 +1212,6 @@ def build_study_tools(
         create_flashcard,
         add_glossary_term,
         record_assessment,
+        record_learning_record,
         *visualization_tools,
     ]

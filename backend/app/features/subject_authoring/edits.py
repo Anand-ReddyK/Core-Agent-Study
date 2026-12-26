@@ -19,6 +19,7 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.learning_records import record_confirmed_mission_change
 from app.domain.mission import normalize_goal
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
@@ -774,6 +775,12 @@ def validate_edit_document(
             }
         )
     return errors
+
+
+def _goal_from_doc(doc: Mapping[str, Any]) -> dict[str, Any]:
+    subject = doc.get("subject")
+    goal = subject.get("goal") if isinstance(subject, Mapping) else {}
+    return normalize_goal(goal)
 
 
 def _apply_subject_document_tx(
@@ -2185,7 +2192,21 @@ def apply_subject_edit(
                         status_code=400,
                     )
                 _validate_edit_grounding(base_doc, work_doc, research)
+                live_goal = _goal_from_doc(live_doc)
+                work_goal = _goal_from_doc(work_doc)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
+                record_confirmed_mission_change(
+                    con,
+                    subject_id,
+                    previous_goal=live_goal,
+                    proposed_goal=work_goal,
+                    flow="subject_edit",
+                    edit_id=edit_id,
+                    failure_message=(
+                        "Could not record the confirmed Mission change; no Subject edit changes were saved."
+                    ),
+                    now_iso=ts,
+                )
                 persist_builder_read_provenance_tx(
                     con,
                     subject_id,

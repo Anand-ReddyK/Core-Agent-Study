@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import json
 from pathlib import Path
 from typing import Any
 
@@ -11,23 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
-
-
-def parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
-    events: list[tuple[str, dict[str, Any]]] = []
-    for block in raw.split("\n\n"):
-        if not block.strip():
-            continue
-        event_name = ""
-        data_lines: list[str] = []
-        for line in block.splitlines():
-            if line.startswith("event:"):
-                event_name = line[len("event:") :].strip()
-            elif line.startswith("data:"):
-                data_lines.append(line[len("data:") :].strip())
-        if event_name and data_lines:
-            events.append((event_name, json.loads("\n".join(data_lines))))
-    return events
+from study_support import parse_sse
 
 
 def seed_provider(client: TestClient) -> None:
