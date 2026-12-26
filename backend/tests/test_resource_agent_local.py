@@ -1028,7 +1028,14 @@ def test_resource_agent_neutralizes_internal_wording_variants_in_learner_text(
 
     with TestClient(app) as client:
         seed_provider(client)
-        _seed_study_subject(client, temp_db_paths["workbench_db"])
+        _seed_study_subject(
+            client,
+            temp_db_paths["workbench_db"],
+            claim_text=(
+                "MVCC snapshot visibility guarantee means row versions do not block "
+                "readers or writers."
+            ),
+        )
         session_id = _create_session(client)
         response = client.post(
             "/api/chat/stream",
