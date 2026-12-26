@@ -1,0 +1,864 @@
+"""Real-graph tests for the Learning Record study tool, validation, prompts, and close policy (#91)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import closing
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from pydantic import Field
+
+from app.db import connect_db, utc_now_iso
+from app.domain.knowledge_packs import commit_research_batch
+from app.main import create_app
+
+
+POLICY_PHRASES = (
+    "record_learning_record",
+    "qualifying",
+    "after evidence is observed",
+    "routine coverage",
+    "session close",
+    "never auto-create",
+    "Supersede rather than delete",
+    "supersedes_id",
+)
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for block in raw.split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = ""
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:") :].strip())
+        if event_name and data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+class FakeStudyModel(BaseChatModel):
+    """Deterministic model capturing prompts/bound tools and running scripted tool calls."""
+
+    scripted_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    reply_text: str = "Grounded reply."
+    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+    bound_tools: list[Any] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-study"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeStudyModel":
+        self.bound_tools = list(tools)
+        return self.model_copy(update={"bound_tools": list(tools)})
+
+    def _build_reply(self, messages: list[BaseMessage]) -> AIMessage:
+        self.recorded_messages.append(list(messages))
+        last_human_idx = max(
+            (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)),
+            default=-1,
+        )
+        since_human = messages[last_human_idx + 1 :]
+        has_tool_result = any(isinstance(m, ToolMessage) for m in since_human)
+        if self.scripted_tool_calls and not has_tool_result:
+            return AIMessage(
+                content="Recording study state.",
+                tool_calls=list(self.scripted_tool_calls),
+            )
+        if has_tool_result:
+            tool_msgs = [m for m in since_human if isinstance(m, ToolMessage)]
+            return AIMessage(content=f"{self.reply_text} (tools={len(tool_msgs)})")
+        return AIMessage(content=self.reply_text)
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        msg = self._build_reply(messages)
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        msg = self._build_reply(messages)
+        if msg.tool_calls:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=msg.content,
+                    tool_call_chunks=[
+                        {
+                            "name": tc["name"],
+                            "args": json.dumps(tc["args"]),
+                            "id": tc["id"],
+                            "index": idx,
+                        }
+                        for idx, tc in enumerate(msg.tool_calls)
+                    ],
+                )
+            )
+        else:
+            yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
+
+
+class FakeSummaryModel(BaseChatModel):
+    """Deterministic summary model capturing messages and returning a coverage recap."""
+
+    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+    then_new_records: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-summary"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.recorded_messages.append(list(messages))
+        msg = AIMessage(
+            content=json.dumps(
+                {
+                    "covered": ["MVCC snapshot visibility"],
+                    "understood": ["readers do not block writers"],
+                    "struggled": ["write skew"],
+                    "summary_text": "Covered MVCC snapshot visibility and write skew.",
+                }
+            )
+        )
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        result = await self._agenerate(messages, stop=stop, **kwargs)
+        msg = result.generations[0].message
+        yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
+
+
+def _seed_provider(client: TestClient) -> None:
+    if client.get("/api/providers/openai").status_code == 404:
+        resp = client.post(
+            "/api/providers",
+            json={
+                "id": "openai",
+                "name": "OpenAI",
+                "kind": "openai",
+                "api_key": "sk-test-learning-records",
+                "default_model": "gpt-4o-mini",
+                "is_enabled": True,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+
+
+def _seed_subject(
+    client: TestClient,
+    subject_id: str = "db",
+    *,
+    subtopic_ids: tuple[str, ...] | None = None,
+) -> None:
+    resp = client.post(
+        "/api/subjects",
+        json={
+            "id": subject_id,
+            "title": subject_id.title(),
+            "description": "Database internals study track",
+            "goal": {
+                "purpose": "Backend engineering interviews",
+                "urgency": "high",
+                "target_depth": "deep",
+                "coaching_profile": "direct",
+            },
+            "milestones": [
+                {
+                    "id": "interview-ready",
+                    "label": "Interview Ready",
+                    "description": "Explain anomalies independently",
+                    "default_level": 3,
+                }
+            ],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    topic_id = f"{subject_id}.tx"
+    assert (
+        client.post(
+            "/api/curriculum/topics",
+            json={"id": topic_id, "subject_id": subject_id, "title": "Transactions"},
+        ).status_code
+        == 201
+    )
+    subtopics = subtopic_ids or (f"{subject_id}.mvcc", f"{subject_id}.wal")
+    for idx, subtopic_id in enumerate(subtopics):
+        title = subtopic_id.rsplit(".", 1)[-1].upper()
+        created = client.post(
+            "/api/curriculum/subtopics",
+            json={
+                "id": subtopic_id,
+                "subject_id": subject_id,
+                "topic_id": topic_id,
+                "title": title,
+                "description": f"Mastering {title}",
+                "outcomes": {f"o{idx + 1}": f"Explain and apply {title} cleanly."},
+            },
+        )
+        assert created.status_code == 201, created.text
+
+
+def _seed_active_pack(
+    db_path: Path,
+    *,
+    subject_id: str = "db",
+    subtopic_id: str = "db.mvcc",
+) -> None:
+    now_iso = utc_now_iso()
+    source_id = f"src-{subject_id}-{subtopic_id.rsplit('.', 1)[-1]}"
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT OR IGNORE INTO sources (
+                    id, authority_type, evidence_quality, status, title, url, created_at, updated_at
+                ) VALUES (?, 'primary_documentation', 'primary', 'active', 'PostgreSQL MVCC Docs',
+                          'https://www.postgresql.org/docs/current/mvcc.html', ?, ?)
+                """,
+                (source_id, now_iso, now_iso),
+            )
+            con.execute(
+                "INSERT OR IGNORE INTO source_subjects (source_id, subject_id, position) VALUES (?, ?, 0)",
+                (source_id, subject_id),
+            )
+            commit_research_batch(
+                con,
+                subject_id,
+                packs=[
+                    {
+                        "pack_id": f"{subject_id}.{subtopic_id}.pack",
+                        "subtopic_id": subtopic_id,
+                        "title": subtopic_id.rsplit(".", 1)[-1].upper(),
+                        "version_scope": "PostgreSQL 16",
+                        "valid_until": None,
+                        "outcomes": {"o1": "Explain and apply MVCC cleanly."},
+                        "sources": [source_id],
+                        "claims": [
+                            {
+                                "claim_id": "c1",
+                                "statement": "MVCC keeps row versions with transaction IDs so readers do not block writers.",
+                                "claim_type": "mechanism",
+                                "source_ids": [source_id],
+                                "locators": [{"source_id": source_id, "section": "13.1"}],
+                            }
+                        ],
+                        "misconceptions": [
+                            {
+                                "misconception": "Snapshot isolation prevents all anomalies.",
+                                "correction": "Snapshot isolation still permits write skew.",
+                                "source_ids": [source_id],
+                            }
+                        ],
+                    }
+                ],
+                author="test",
+            )
+
+
+def _create_session(
+    client: TestClient,
+    *,
+    subject_id: str = "db",
+    mode: str = "learn",
+    targets: list[str] | None = None,
+) -> str:
+    resp = client.post(
+        "/api/sessions",
+        json={
+            "subject_id": subject_id,
+            "mode": mode,
+            "targets": targets if targets is not None else [f"{subject_id}.mvcc"],
+            "provider_id": "openai",
+            "model_id": "gpt-4o-mini",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
+def _seed_evidence(
+    client: TestClient,
+    *,
+    subject_id: str = "db",
+    subtopic_id: str = "db.mvcc",
+    session_id: str | None = None,
+) -> str:
+    payload: dict[str, Any] = {
+        "subtopic_id": subtopic_id,
+        "score": 3.0,
+        "context": "formative",
+        "kind": "application",
+        "independence": "independent",
+        "unseen_scenario": True,
+        "follow_up": "handled",
+        "hints": 0,
+        "answer_summary": "Explained the snapshot visibility invariant independently.",
+    }
+    if session_id is not None:
+        payload["session_id"] = session_id
+    resp = client.post(f"/api/subjects/{subject_id}/evidence", json=payload)
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["evidence"]["evidence_id"])
+
+
+def _tool_outputs(events: list[tuple[str, dict[str, Any]]], name: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(data["output"])
+        for event, data in events
+        if event == "tool:end" and data.get("name") == name
+    ]
+
+
+def _run_stream(client: TestClient, session_id: str, message: str) -> list[tuple[str, dict[str, Any]]]:
+    resp = client.post(
+        "/api/chat/stream",
+        json={"session_id": session_id, "message": message},
+    )
+    assert resp.status_code == 200, resp.text
+    return _parse_sse(resp.text)
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_prompt_and_tool_description_show_learning_record_policy(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Grounded reply.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        _run_stream(client, session_id, "Teach me MVCC")
+        assert fake.recorded_messages
+        prompt = str(fake.recorded_messages[0][0].content)
+        for phrase in POLICY_PHRASES:
+            assert phrase in prompt, f"missing {phrase!r} in {mode} system prompt"
+        tool = next(t for t in fake.bound_tools if t.name == "record_learning_record")
+        description = str(tool.description)
+        for phrase in POLICY_PHRASES:
+            assert phrase in description, f"missing {phrase!r} in tool description"
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_scripted_model_creates_learning_record_through_real_graph(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        before_evidence = client.get("/api/subjects/db/evidence").json()
+        before_progress = client.get("/api/subjects/db/curriculum").json()["topics"][0][
+            "subtopics"
+        ][0]
+
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-lr-create",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "MVCC snapshot invariant",
+                        "what_learned": (
+                            "The learner traced row versions and explained why readers see a "
+                            "consistent snapshot without blocking writers."
+                        ),
+                        "teaching_implication": (
+                            "Skip re-teaching version visibility basics and move on to write skew."
+                        ),
+                        "record_type": "understanding",
+                        "source": "agent",
+                        "evidence_ids": [evidence_id],
+                        "session_ids": [session_id],
+                        "subtopic_ids": ["db.mvcc", "db.wal"],
+                        "outcome_ids": ["o1", "o2"],
+                        "data": {"confidence": "high"},
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Because readers use my snapshot, write skew still matters.")
+
+        outputs = _tool_outputs(events, "record_learning_record")
+        assert len(outputs) == 1
+        ack = outputs[0]
+        assert set(ack) == {
+            "status",
+            "action",
+            "record_id",
+            "display_id",
+            "record_number",
+            "supersedes_id",
+        }
+        assert ack["status"] == "recorded"
+        assert ack["action"] == "created"
+        assert ack["record_id"].startswith("lr-")
+        assert ack["display_id"] == "0001-mvcc-snapshot-invariant"
+        assert ack["record_number"] == 1
+        assert ack["supersedes_id"] is None
+
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert len(records) == 1
+        record = records[0]
+        assert record["id"] == ack["record_id"]
+        assert record["record_number"] == 1
+        assert record["display_id"] == "0001-mvcc-snapshot-invariant"
+        assert record["title"] == "MVCC snapshot invariant"
+        assert record["what_learned"].startswith("The learner traced row versions")
+        assert record["teaching_implication"].startswith("Skip re-teaching")
+        assert record["evidence_ids"] == [evidence_id]
+        assert record["session_ids"] == [session_id]
+        assert record["subtopic_ids"] == ["db.mvcc", "db.wal"]
+        assert record["outcome_ids"] == ["o1", "o2"]
+        assert record["record_type"] == "understanding"
+        assert record["source"] == "agent"
+        assert record["status"] == "active"
+        assert record["author"] == "agent"
+        assert record["provenance"] == {"mode": mode, "session_id": session_id}
+        assert record["data"] == {"confidence": "high"}
+
+        # Learning Records never mutate raw evidence or derived progress.
+        assert client.get("/api/subjects/db/evidence").json() == before_evidence
+        after_progress = client.get("/api/subjects/db/curriculum").json()["topics"][0][
+            "subtopics"
+        ][0]
+        assert after_progress["mastery"] == before_progress["mastery"]
+        assert after_progress["confidence"] == before_progress["confidence"]
+        assert after_progress["assessments"] == before_progress["assessments"]
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_scripted_model_supersedes_learning_record_through_real_graph(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-lr-original",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "MVCC snapshot invariant",
+                        "what_learned": "Readers see a consistent row-version snapshot.",
+                        "teaching_implication": "Move past visibility onto write skew.",
+                        "evidence_ids": [evidence_id],
+                        "session_ids": [session_id],
+                        "subtopic_ids": ["db.mvcc"],
+                        "outcome_ids": ["o1"],
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        first_events = _run_stream(client, session_id, "Explain snapshot visibility.")
+        original = _tool_outputs(first_events, "record_learning_record")[0]
+        original_id = original["record_id"]
+
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-lr-supersede",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Corrected MVCC snapshot invariant",
+                    "what_learned": (
+                        "Clarified that snapshot isolation prevents dirty reads but still allows write skew."
+                    ),
+                    "teaching_implication": (
+                        "Emphasize predicate conflicts and serializable isolation next."
+                    ),
+                    "record_type": "misconception_correction",
+                    "source": "learner_requested",
+                    "evidence_ids": [evidence_id],
+                    "session_ids": [session_id],
+                    "subtopic_ids": ["db.mvcc"],
+                    "outcome_ids": ["o1"],
+                    "supersedes_id": original_id,
+                },
+            }
+        ]
+        second_events = _run_stream(client, session_id, "I need to correct that snapshot claim.")
+        replacement = _tool_outputs(second_events, "record_learning_record")[0]
+        assert replacement["status"] == "recorded"
+        assert replacement["action"] == "superseded"
+        assert replacement["record_id"] != original_id
+        assert replacement["display_id"] == "0002-corrected-mvcc-snapshot-invariant"
+        assert replacement["record_number"] == 2
+        assert replacement["supersedes_id"] == original_id
+
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [r["record_number"] for r in records] == [1, 2]
+        old = client.get(f"/api/subjects/db/learning-records/{original_id}").json()
+        assert old["status"] == "superseded"
+        assert old["superseded_by_id"] == replacement["record_id"]
+        assert old["title"] == "MVCC snapshot invariant"
+        assert old["what_learned"] == "Readers see a consistent row-version snapshot."
+        assert old["teaching_implication"] == "Move past visibility onto write skew."
+        assert old["record_type"] == "understanding"
+        assert old["source"] == "agent"
+        assert old["provenance"] == {"mode": mode, "session_id": session_id}
+
+        new = client.get(
+            f"/api/subjects/db/learning-records/{replacement['record_id']}"
+        ).json()
+        assert new["status"] == "active"
+        assert new["supersedes_id"] == original_id
+        assert new["superseded_by_id"] is None
+        assert new["record_type"] == "misconception_correction"
+        assert new["source"] == "learner_requested"
+        assert new["author"] == "agent"
+        assert [entry["id"] for entry in new["chain"]] == [
+            original_id,
+            replacement["record_id"],
+        ]
+
+        # An already-superseded record cannot be superseded again; state stays unchanged.
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-lr-resupersede",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Illegal second supersession",
+                    "what_learned": "Attempted duplicate supersession.",
+                    "teaching_implication": "Should be rejected.",
+                    "supersedes_id": original_id,
+                    "session_ids": [session_id],
+                },
+            }
+        ]
+        third_events = _run_stream(client, session_id, "Try correcting the old record again.")
+        rejected = _tool_outputs(third_events, "record_learning_record")
+        assert len(rejected) == 1
+        assert rejected[0]["status"] == "error"
+        assert rejected[0]["code"] == "ALREADY_SUPERSEDED"
+        assert rejected[0]["field"] == "supersedes_id"
+        assert [r["record_number"] for r in client.get("/api/subjects/db/learning-records").json()] == [1, 2]
+        assert client.get(f"/api/subjects/db/learning-records/{original_id}").json()[
+            "superseded_by_id"
+        ] == replacement["record_id"]
+        assert client.get(
+            f"/api/subjects/db/learning-records/{replacement['record_id']}"
+        ).json()["status"] == "active"
+
+
+def test_scripted_model_rejects_invalid_learning_record_references_with_unchanged_state(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_subject(client, "other", subtopic_ids=("other.t.s1",))
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode="learn")
+        other_session_id = _create_session(
+            client,
+            subject_id="other",
+            mode="revise",
+            targets=["other.t.s1"],
+        )
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        other_evidence_id = _seed_evidence(
+            client,
+            subject_id="other",
+            subtopic_id="other.t.s1",
+            session_id=other_session_id,
+        )
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-lr-baseline",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Baseline insight",
+                        "what_learned": "Baseline demonstrated understanding.",
+                        "teaching_implication": "Build on baseline insight.",
+                        "evidence_ids": [evidence_id],
+                        "session_ids": [session_id],
+                        "subtopic_ids": ["db.mvcc"],
+                        "outcome_ids": ["o1"],
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        baseline_events = _run_stream(client, session_id, "Baseline explanation.")
+        baseline = _tool_outputs(baseline_events, "record_learning_record")[0]
+        baseline_id = baseline["record_id"]
+        baseline_record = next(
+            record
+            for record in client.get("/api/subjects/db/learning-records").json()
+            if record["id"] == baseline_id
+        )
+
+        base_args: dict[str, Any] = {
+            "title": "Invalid insight",
+            "what_learned": "Should never persist.",
+            "teaching_implication": "Should never change teaching.",
+        }
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-invalid-evidence-missing",
+                "name": "record_learning_record",
+                "args": {**base_args, "evidence_ids": ["ev-missing"]},
+            },
+            {
+                "id": "call-invalid-evidence-other-subject",
+                "name": "record_learning_record",
+                "args": {**base_args, "evidence_ids": [other_evidence_id]},
+            },
+            {
+                "id": "call-invalid-session-other-subject",
+                "name": "record_learning_record",
+                "args": {**base_args, "session_ids": [other_session_id]},
+            },
+            {
+                "id": "call-invalid-subtopic",
+                "name": "record_learning_record",
+                "args": {**base_args, "subtopic_ids": ["other.t.s1"]},
+            },
+            {
+                "id": "call-invalid-outcome",
+                "name": "record_learning_record",
+                "args": {**base_args, "outcome_ids": ["missing-outcome"]},
+            },
+            {
+                "id": "call-invalid-evidence-subtopic-mismatch",
+                "name": "record_learning_record",
+                "args": {
+                    **base_args,
+                    "evidence_ids": [evidence_id],
+                    "subtopic_ids": ["db.wal"],
+                },
+            },
+            {
+                "id": "call-invalid-supersedes-missing",
+                "name": "record_learning_record",
+                "args": {**base_args, "supersedes_id": "lr-missing"},
+            },
+            {
+                "id": "call-invalid-record-type",
+                "name": "record_learning_record",
+                "args": {**base_args, "record_type": "coverage"},
+            },
+            {
+                "id": "call-invalid-title",
+                "name": "record_learning_record",
+                "args": {**base_args, "title": "   "},
+            },
+        ]
+        failure_events = _run_stream(client, session_id, "Attempt invalid Learning Records.")
+        failures = _tool_outputs(failure_events, "record_learning_record")
+        assert len(failures) == 9
+        for failure in failures:
+            assert failure["status"] == "error"
+            assert failure["error"]
+        assert {(f["code"], f["field"]) for f in failures} == {
+            ("INVALID_EVIDENCE", "evidence_ids"),
+            ("INVALID_SESSION", "session_ids"),
+            ("INVALID_SUBTOPIC", "subtopic_ids"),
+            ("INVALID_OUTCOME", "outcome_ids"),
+            ("LEARNING_RECORD_NOT_FOUND", "supersedes_id"),
+            ("INVALID_RECORD_TYPE", "record_type"),
+            ("TITLE_REQUIRED", "title"),
+        }
+
+        listed = client.get("/api/subjects/db/learning-records").json()
+        assert [record["id"] for record in listed] == [baseline_id]
+        assert listed[0] == baseline_record
+        assert client.get("/api/subjects/other/learning-records").json() == []
+
+        # Failed validations did not consume a record number.
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-lr-next",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Next valid insight",
+                    "what_learned": "Now a valid demonstrated understanding exists.",
+                    "teaching_implication": "Continue from this valid insight.",
+                    "evidence_ids": [evidence_id],
+                    "session_ids": [session_id],
+                    "subtopic_ids": ["db.mvcc"],
+                    "outcome_ids": ["o1"],
+                },
+            }
+        ]
+        next_events = _run_stream(client, session_id, "Record the valid follow-up.")
+        next_ack = _tool_outputs(next_events, "record_learning_record")[0]
+        assert next_ack["status"] == "recorded"
+        assert next_ack["record_number"] == 2
+        assert [r["record_number"] for r in client.get("/api/subjects/db/learning-records").json()] == [1, 2]
+
+
+def test_session_close_and_summary_never_auto_create_learning_records(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    summary_model = FakeSummaryModel()
+    study_model = FakeStudyModel(reply_text="Great coverage recap.")
+    app.state.model_factory = (
+        lambda provider, model_id, session_id=None: summary_model
+        if session_id and session_id.endswith(":summary")
+        else study_model
+    )
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+
+        # Routine coverage session: no record tool call and no auto record at close.
+        first_session = _create_session(client, mode="learn")
+        _run_stream(
+            client,
+            first_session,
+            "We covered snapshot visibility and I mostly followed the explanation.",
+        )
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        closed = client.post(f"/api/sessions/{first_session}/close")
+        assert closed.status_code == 200, closed.text
+        assert closed.json()["status"] == "closed"
+        assert closed.json()["session_summary"] is not None
+        assert closed.json()["session_summary"]["covered"] == ["MVCC snapshot visibility"]
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        assert summary_model.recorded_messages
+        summary_prompt = str(summary_model.recorded_messages[0][0].content)
+        assert "never auto-create Learning Records" in summary_prompt
+
+        # A session where the agent explicitly recorded one record keeps exactly that one at close.
+        second_session = _create_session(client, mode="learn")
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=second_session
+        )
+        study_model.scripted_tool_calls = [
+            {
+                "id": "call-lr-before-close",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Write skew insight",
+                    "what_learned": "Learner explained write skew under snapshot isolation.",
+                    "teaching_implication": "Move on to serializable isolation.",
+                    "evidence_ids": [evidence_id],
+                    "session_ids": [second_session],
+                    "subtopic_ids": ["db.mvcc"],
+                    "outcome_ids": ["o1"],
+                },
+            }
+        ]
+        _run_stream(client, second_session, "Snapshot isolation still allows write skew.")
+        before_close = client.get("/api/subjects/db/learning-records").json()
+        assert len(before_close) == 1
+        second_close = client.post(f"/api/sessions/{second_session}/close")
+        assert second_close.status_code == 200, second_close.text
+        assert second_close.json()["session_summary"] is not None
+        after_close = client.get("/api/subjects/db/learning-records").json()
+        assert after_close == before_close
+        assert summary_model.recorded_messages[1][0].content
+        assert "never auto-create Learning Records" in str(
+            summary_model.recorded_messages[1][0].content
+        )
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_missing_subject_through_real_graph(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.db import init_db
+    from app.runtime.revise_graph import build_revise_graph
+
+    db_path = temp_db_paths["workbench_db"]
+    init_db(db_path)
+    fake = FakeStudyModel(
+        scripted_tool_calls=[
+            {
+                "id": "call-lr-missing-subject",
+                "name": "record_learning_record",
+                "args": {
+                    "title": "Orphan insight",
+                    "what_learned": "Subject does not exist.",
+                    "teaching_implication": "Must reject.",
+                },
+            }
+        ]
+    )
+    graph = build_revise_graph(
+        None,
+        db_path=db_path,
+        model_resolver=lambda provider, model_id, session_id=None: fake,
+    )
+    result = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="Record an insight for a missing Subject.")],
+            "provider_id": "openai",
+            "model_id": "gpt-4o-mini",
+            "session_id": "",
+            "subject_id": "missing-subject",
+            "target_subtopic_ids": [],
+        }
+    )
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    payload = json.loads(str(tool_messages[0].content))
+    assert payload == {
+        "status": "error",
+        "error": "Subject 'missing-subject' not found",
+        "code": "SUBJECT_NOT_FOUND",
+        "field": "subject_id",
+    }
+    with closing(connect_db(db_path)) as con:
+        assert con.execute("SELECT COUNT(*) FROM learning_records").fetchone()[0] == 0

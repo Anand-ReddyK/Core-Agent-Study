@@ -19,6 +19,7 @@ from app.domain.topic_context import load_topic_context
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.study_tools import (
+    LEARNING_RECORD_POLICY,
     build_study_tools,
     format_milestone_lines,
     resolve_session_subject_and_targets,
@@ -77,6 +78,8 @@ def _build_revise_system_prompt(
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
+        "## Learning Record Policy\n"
+        f"{LEARNING_RECORD_POLICY}\n\n"
         f"{teaching_pacing_prompt(db_path)}"
         "## Deterministic Topic Context\n"
         f"{contexts_text}"
