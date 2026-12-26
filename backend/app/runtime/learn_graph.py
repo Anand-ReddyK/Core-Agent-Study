@@ -35,7 +35,7 @@ from app.runtime.readiness_gate import (
     format_gate_blocked_message,
     load_or_evaluate_gate,
 )
-from app.runtime.session_prefix import ensure_frozen_prefix
+from app.runtime.session_prefix import ensure_frozen_prefix, prefix_identity
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
@@ -55,6 +55,7 @@ class LearnState(TypedDict, total=False):
     pack_missing_readiness: dict[str, Any] | None
     verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
+    frozen_prefix_identity: str
 
 
 
@@ -137,8 +138,9 @@ def build_learn_graph(
         ):
             await emit_stage(PACK_GATE_STAGE, PACK_GATE_LABEL, "done")
         pointers = peek_verification_pointers(db_path, session_id)
+        identity = prefix_identity("learn", subject_id, targets)
         frozen_prefix = state.get("frozen_prefix")
-        if not frozen_prefix:
+        if not frozen_prefix or state.get("frozen_prefix_identity") != identity:
             frozen_prefix = ensure_frozen_prefix(
                 db_path,
                 session_id,
@@ -152,6 +154,7 @@ def build_learn_graph(
             "pack_missing_readiness": None,
             "verification_pointers": pointers,
             "frozen_prefix": frozen_prefix,
+            "frozen_prefix_identity": identity,
         }
 
     def route_after_gate(state: LearnState) -> str:
@@ -164,7 +167,12 @@ def build_learn_graph(
             raise RuntimeError("Model resolver is required to execute learn graph.")
         session_id = str(state.get("session_id") or "")
         frozen_prefix = state.get("frozen_prefix")
-        if not frozen_prefix:
+        identity = prefix_identity(
+            "learn",
+            str(state.get("subject_id") or ""),
+            list(state.get("target_subtopic_ids") or []),
+        )
+        if not frozen_prefix or state.get("frozen_prefix_identity") != identity:
             with closing(connect_db(db_path)) as con:
                 subject_id, targets = resolve_session_subject_and_targets(
                     con,
@@ -172,6 +180,7 @@ def build_learn_graph(
                     list(state.get("target_subtopic_ids") or []),
                     session_id,
                 )
+            identity = prefix_identity("learn", subject_id, targets)
             frozen_prefix = ensure_frozen_prefix(
                 db_path,
                 session_id,
@@ -225,7 +234,11 @@ def build_learn_graph(
                 session_id,
                 pointer_ids,
             )
-        return {"messages": [response], "frozen_prefix": frozen_prefix}
+        return {
+            "messages": [response],
+            "frozen_prefix": frozen_prefix,
+            "frozen_prefix_identity": identity,
+        }
 
     builder = StateGraph(LearnState)
     builder.add_node("check_readiness", check_readiness_node)

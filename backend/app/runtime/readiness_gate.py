@@ -13,10 +13,15 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Sequence
 
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import connect_db, utc_now_iso
 from app.domain import knowledge_packs
 from app.errors import ApiProblem
-from app.features.live_study.session_policy import SessionMutation, mutate_session_row
+from app.features.live_study.session_policy import (
+    SessionMutation,
+    load_session_data,
+    mutate_session_row,
+    update_session_record,
+)
 
 READINESS_GATE_KEY = "readiness_gate"
 READINESS_GATE_VERSION = 1
@@ -57,6 +62,8 @@ def evaluate_learn_gate(
     try:
         return knowledge_packs.check_learn_readiness(con, subject_id, targets)
     except ApiProblem as exc:
+        if exc.code == "INVALID_TARGET":
+            raise
         return {
             "ready": False,
             "code": "pack_missing",
@@ -124,31 +131,36 @@ def gate_matches(
 
 
 def _load_gate_record(db_path: Path, session_id: str) -> dict[str, Any] | None:
-    if not session_id:
+    data = load_session_data(db_path, session_id)
+    if data is None:
         return None
-    with closing(connect_db(db_path)) as con:
-        row = con.execute(
-            "SELECT data_json FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    return gate_record_from_data(load_json(row["data_json"], {}))
+    return gate_record_from_data(data)
 
 
 def persist_gate_record(db_path: Path, session_id: str, record: dict[str, Any]) -> None:
-    if not session_id:
-        return
-
-    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation | None:
-        data[READINESS_GATE_KEY] = dict(record)
-        return SessionMutation(result=dict(record))
-
-    mutate_session_row(
+    update_session_record(
         db_path,
         session_id,
-        mutate,
-        raise_if_missing=False,
+        READINESS_GATE_KEY,
+        lambda _existing: record,
+    )
+
+
+def _evaluate_gate_record(
+    db_path: Path,
+    *,
+    mode: str,
+    subject_id: str,
+    target_ids: Sequence[Any] | None,
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con:
+        readiness = evaluate_learn_gate(con, subject_id, target_ids)
+    return build_gate_record(
+        readiness=readiness,
+        mode=mode,
+        subject_id=subject_id,
+        target_ids=target_ids,
+        success_emitted=False,
     )
 
 
@@ -189,16 +201,16 @@ def load_or_evaluate_gate(
         assert cached is not None
         return cached
 
-    with closing(connect_db(db_path)) as con:
-        readiness = evaluate_learn_gate(con, subject_id, target_ids)
-    record = build_gate_record(
-        readiness=readiness,
+    record = _evaluate_gate_record(
+        db_path,
         mode=mode,
         subject_id=subject_id,
         target_ids=target_ids,
-        success_emitted=False,
     )
-    if session_id:
+    # Only persist a genuinely missing open-cycle record. A mismatched cached
+    # record (for example a transient per-turn target override) must not
+    # overwrite the session-open gate result.
+    if session_id and cached is None:
         persist_gate_record(db_path, session_id, record)
     return record
 
@@ -212,14 +224,11 @@ def recheck_gate_for_open_cycle(
     target_ids: Sequence[Any] | None,
 ) -> dict[str, Any]:
     """Force one fresh check for a new open/resume cycle and persist it."""
-    with closing(connect_db(db_path)) as con:
-        readiness = evaluate_learn_gate(con, subject_id, target_ids)
-    record = build_gate_record(
-        readiness=readiness,
+    record = _evaluate_gate_record(
+        db_path,
         mode=mode,
         subject_id=subject_id,
         target_ids=target_ids,
-        success_emitted=False,
     )
     persist_gate_record(db_path, session_id, record)
     return record

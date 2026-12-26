@@ -8,14 +8,18 @@ Dynamic corrections, tool calls, progress, and compacted summaries stay after it
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 from typing import Any
 
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import connect_db, utc_now_iso
 from app.domain.core_context import CoreContextSlices, load_core_context_slices
 from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
 from app.errors import ApiProblem
-from app.features.live_study.session_policy import SessionMutation, mutate_session_row
+from app.features.live_study.session_policy import (
+    load_session_data,
+    update_session_record,
+)
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
 from app.runtime.study_tools import (
     format_milestone_lines,
@@ -24,6 +28,19 @@ from app.runtime.study_tools import (
 
 FROZEN_PREFIX_KEY = "frozen_session_prefix"
 FROZEN_PREFIX_VERSION = 1
+
+_RESOURCE_AGENT_TOOL_RULE = (
+    "- Use `consult_resource_agent` only for related learning needs within the active subtopic scope "
+    "(for example resource details, glossary, Lesson Pages, Agent Notes, Learning Records, Teaching Anchors, "
+    "due flashcards, Visual Artifact references, or prerequisite material). State what you are teaching, "
+    "why you need the information, the concept/question/claim needed, material types, and desired depth. "
+    "Never use it for unrelated material or off-topic requests; if a lookup cannot verify a related fact, "
+    "state plainly that it could not be verified and do not guess.\n\n"
+)
+
+
+def _study_policy_suffix(db_path: Path | None) -> str:
+    return f"{_RESOURCE_AGENT_TOOL_RULE}{learning_record_policy_prompt()}{teaching_pacing_prompt(db_path)}"
 
 
 def _mission_preamble(subject: dict[str, Any], *, default_purpose: str) -> str:
@@ -58,9 +75,7 @@ def _learn_mandate(subject: dict[str, Any], db_path: Path | None) -> str:
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
         "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
-        "- Use `consult_resource_agent` only for related learning needs within the active subtopic scope (for example resource details, glossary, Lesson Pages, Agent Notes, Learning Records, Teaching Anchors, due flashcards, Visual Artifact references, or prerequisite material). State what you are teaching, why you need the information, the concept/question/claim needed, material types, and desired depth. Never use it for unrelated material or off-topic requests; if a lookup cannot verify a related fact, state plainly that it could not be verified and do not guess.\n\n"
-        f"{learning_record_policy_prompt()}"
-        f"{teaching_pacing_prompt(db_path)}"
+        f"{_study_policy_suffix(db_path)}"
     )
 
 
@@ -92,9 +107,7 @@ def _revise_mandate(
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
         "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
         "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
-        "- Use `consult_resource_agent` only for related learning needs within the active subtopic scope (for example resource details, glossary, Lesson Pages, Agent Notes, Learning Records, Teaching Anchors, due flashcards, Visual Artifact references, or prerequisite material). State what you are teaching, why you need the information, the concept/question/claim needed, material types, and desired depth. Never use it for unrelated material or off-topic requests; if a lookup cannot verify a related fact, state plainly that it could not be verified and do not guess.\n\n"
-        f"{learning_record_policy_prompt()}"
-        f"{teaching_pacing_prompt(db_path)}"
+        f"{_study_policy_suffix(db_path)}"
         f"{stale_note}"
     )
 
@@ -167,7 +180,37 @@ def make_prefix_payload(
     }
 
 
-def prefix_text_from_data(data: Any) -> str | None:
+def _normalize_target_ids(target_ids: Any) -> list[str]:
+    if not isinstance(target_ids, (list, tuple)):
+        return []
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in target_ids:
+        value = str(item).strip()
+        if value and value not in seen:
+            seen.add(value)
+            normalized.append(value)
+    return normalized
+
+
+def prefix_identity(
+    mode: str,
+    subject_id: str,
+    target_ids: Any,
+) -> str:
+    return json.dumps(
+        {
+            "mode": str(mode),
+            "subject_id": str(subject_id),
+            "target_subtopic_ids": _normalize_target_ids(target_ids),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def prefix_payload_from_data(data: Any) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     raw = data.get(FROZEN_PREFIX_KEY)
@@ -175,21 +218,48 @@ def prefix_text_from_data(data: Any) -> str | None:
         return None
     text = raw.get("text")
     if isinstance(text, str) and text.strip():
-        return text
+        return raw
     return None
 
 
+def prefix_matches(
+    payload: dict[str, Any] | None,
+    *,
+    mode: str,
+    subject_id: str,
+    target_ids: Any,
+) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    raw_targets = payload.get("target_subtopic_ids")
+    if not isinstance(raw_targets, (list, tuple)):
+        return False
+    return (
+        str(payload.get("mode") or "") == str(mode)
+        and str(payload.get("subject_id") or "") == str(subject_id)
+        and _normalize_target_ids(raw_targets) == _normalize_target_ids(target_ids)
+    )
+
+
+def prefix_text_from_data(data: Any) -> str | None:
+    payload = prefix_payload_from_data(data)
+    if payload is None:
+        return None
+    return str(payload["text"])
+
+
 def load_stored_prefix(db_path: Path, session_id: str) -> str | None:
-    if not session_id:
+    payload = load_stored_prefix_payload(db_path, session_id)
+    if payload is None:
         return None
-    with closing(connect_db(db_path)) as con:
-        row = con.execute(
-            "SELECT data_json FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-    if row is None:
+    return str(payload["text"])
+
+
+def load_stored_prefix_payload(db_path: Path, session_id: str) -> dict[str, Any] | None:
+    data = load_session_data(db_path, session_id)
+    if data is None:
         return None
-    return prefix_text_from_data(load_json(row["data_json"], {}))
+    return prefix_payload_from_data(data)
 
 
 def persist_frozen_prefix(
@@ -200,6 +270,7 @@ def persist_frozen_prefix(
     subject_id: str,
     target_ids: list[str],
     text: str,
+    overwrite: bool = False,
 ) -> None:
     payload = make_prefix_payload(
         text=text,
@@ -207,19 +278,30 @@ def persist_frozen_prefix(
         subject_id=subject_id,
         target_ids=target_ids,
     )
+    normalized_targets = _normalize_target_ids(target_ids)
 
-    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation | None:
-        if prefix_text_from_data(data) is not None:
+    def updater(existing: dict[str, Any] | None) -> dict[str, Any] | None:
+        existing_payload = (
+            prefix_payload_from_data({FROZEN_PREFIX_KEY: existing})
+            if existing is not None
+            else None
+        )
+        if existing_payload is not None and not overwrite:
             return None
-        data[FROZEN_PREFIX_KEY] = payload
-        return SessionMutation(result=text)
+        if (
+            existing_payload is not None
+            and overwrite
+            and prefix_matches(
+                existing_payload,
+                mode=mode,
+                subject_id=subject_id,
+                target_ids=normalized_targets,
+            )
+        ):
+            return None
+        return payload
 
-    mutate_session_row(
-        db_path,
-        session_id,
-        mutate,
-        raise_if_missing=False,
-    )
+    update_session_record(db_path, session_id, FROZEN_PREFIX_KEY, updater)
 
 
 def ensure_frozen_prefix(
@@ -230,10 +312,15 @@ def ensure_frozen_prefix(
     subject_id: str,
     target_ids: list[str],
 ) -> str:
-    """Return the stored prefix, building and persisting it once if absent."""
-    stored = load_stored_prefix(db_path, session_id) if session_id else None
-    if stored is not None:
-        return stored
+    """Return the stored prefix for this identity, building/replacing it once if needed."""
+    stored_payload = load_stored_prefix_payload(db_path, session_id) if session_id else None
+    if stored_payload is not None and prefix_matches(
+        stored_payload,
+        mode=mode,
+        subject_id=subject_id,
+        target_ids=target_ids,
+    ):
+        return str(stored_payload["text"])
     text = build_frozen_prefix_text(mode, db_path, subject_id, target_ids)
     if session_id:
         persist_frozen_prefix(
@@ -243,11 +330,17 @@ def ensure_frozen_prefix(
             subject_id=subject_id,
             target_ids=target_ids,
             text=text,
+            overwrite=stored_payload is not None,
         )
         # A concurrent open may have won the race; reuse its stored bytes.
-        stored_after = load_stored_prefix(db_path, session_id)
-        if stored_after is not None:
-            return stored_after
+        stored_after = load_stored_prefix_payload(db_path, session_id)
+        if stored_after is not None and prefix_matches(
+            stored_after,
+            mode=mode,
+            subject_id=subject_id,
+            target_ids=target_ids,
+        ):
+            return str(stored_after["text"])
     return text
 
 

@@ -21,7 +21,7 @@ from app.runtime.live_verification import (
     consume_verification_pointers,
     peek_verification_pointers,
 )
-from app.runtime.session_prefix import ensure_frozen_prefix
+from app.runtime.session_prefix import ensure_frozen_prefix, prefix_identity
 from app.runtime.study_tools import (
     build_study_tools,
     resolve_session_subject_and_targets,
@@ -39,6 +39,7 @@ class ReviseState(TypedDict, total=False):
     target_subtopic_ids: list[str]
     verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
+    frozen_prefix_identity: str
 
 
 def build_revise_graph(
@@ -64,7 +65,12 @@ def build_revise_graph(
             raise RuntimeError("Model resolver is required to execute revise graph.")
         session_id = str(state.get("session_id") or "")
         frozen_prefix = state.get("frozen_prefix")
-        if not frozen_prefix:
+        identity = prefix_identity(
+            "revise",
+            str(state.get("subject_id") or ""),
+            list(state.get("target_subtopic_ids") or []),
+        )
+        if not frozen_prefix or state.get("frozen_prefix_identity") != identity:
             with closing(connect_db(db_path)) as con:
                 subject_id, targets = resolve_session_subject_and_targets(
                     con,
@@ -72,6 +78,7 @@ def build_revise_graph(
                     list(state.get("target_subtopic_ids") or []),
                     session_id,
                 )
+            identity = prefix_identity("revise", subject_id, targets)
             frozen_prefix = ensure_frozen_prefix(
                 db_path,
                 session_id,
@@ -108,6 +115,7 @@ def build_revise_graph(
         return {
             "messages": [response],
             "frozen_prefix": frozen_prefix,
+            "frozen_prefix_identity": identity,
             "verification_pointers": pointers,
         }
 
