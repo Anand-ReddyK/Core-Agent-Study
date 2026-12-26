@@ -45,7 +45,7 @@ A tool result carrying a stable error code, affected field, side-effect certaint
 _Avoid_: raw error, stack trace
 
 **Verified Milestone**:
-A persisted study change confirmed by tool output during a **Run**, preserved as the last verified milestone for later runs of the same **Subject**.
+A persisted study change confirmed by tool output during a **Run**, recorded as the last verified milestone on that **Run**'s **Run Envelope** and reused by later **Runs** only within the same session and **Subject**; another session does not inherit it.
 _Avoid_: Mastery Milestone, checkpoint
 
 **Completion Check**:
