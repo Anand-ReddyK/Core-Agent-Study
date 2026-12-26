@@ -4,6 +4,9 @@ import type {
   FlashcardResponse,
   GlossaryResponse,
   HealthResponse,
+  LearningRecordDetailResponse,
+  LearningRecordResponse,
+  LearningRecordSummary,
   NoteResponse,
   ResourceGapResponse,
   ResourceResponse,
@@ -37,6 +40,7 @@ export interface MockState {
   sources: Record<string, SourceResponse[]>
   resources: Record<string, ResourceResponse[]>
   resourceGaps: Record<string, ResourceGapResponse[]>
+  learningRecords: Record<string, LearningRecordResponse[]>
   sessions: SessionResponse[]
   diagnostics: DiagnosticsSettings
 }
@@ -158,7 +162,7 @@ export function createSeedState(): MockState {
     description: 'Shortest path in unweighted graphs.',
     order_index: 0,
     tier: 'core',
-    outcomes: {},
+    outcomes: { o1: 'Trace BFS level order and queue invariants.' },
     source_ids: ['clrs-book'],
     prerequisites: [],
     mastery: 3.1,
@@ -180,7 +184,7 @@ export function createSeedState(): MockState {
     description: 'Non-negative weighted shortest paths.',
     order_index: 1,
     tier: 'prepared',
-    outcomes: {},
+    outcomes: { o2: 'Explain non-negative edge-weight requirements.' },
     source_ids: ['clrs-book'],
     prerequisites: ['algo-bfs'],
     mastery: 1.7,
@@ -491,6 +495,89 @@ export function createSeedState(): MockState {
       ],
       'rubiks-cube': [],
     },
+    learningRecords: {
+      'algorithms-lab': [
+        {
+          id: 'lr-bfs-1',
+          subject_id: 'algorithms-lab',
+          record_number: 1,
+          number: 1,
+          slug: 'bfs-queue',
+          display_number: '0001',
+          display_id: '0001-bfs-queue',
+          title: 'BFS queue invariant',
+          what_learned: 'FIFO order keeps discovery distances minimal.',
+          teaching_implication: 'Skip queue mechanics and teach path reconstruction next.',
+          evidence_ids: ['ev-bfs-1'],
+          session_ids: ['sess-algo-1'],
+          subtopic_ids: ['algo-bfs'],
+          outcome_ids: ['o1'],
+          record_type: 'understanding',
+          source: 'agent',
+          status: 'superseded',
+          superseded_by_id: 'lr-bfs-2',
+          supersedes_id: null,
+          author: 'agent',
+          provenance: { mode: 'learn' },
+          data: {},
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 'lr-bfs-2',
+          subject_id: 'algorithms-lab',
+          record_number: 2,
+          number: 2,
+          slug: 'bfs-reconstruction',
+          display_number: '0002',
+          display_id: '0002-bfs-reconstruction',
+          title: 'BFS path reconstruction',
+          what_learned: 'Parent pointers recover the shortest path after BFS completes.',
+          teaching_implication: 'Start with parent-pointer reconstruction before harder graph problems.',
+          evidence_ids: ['ev-bfs-2'],
+          session_ids: ['sess-algo-1'],
+          subtopic_ids: ['algo-bfs'],
+          outcome_ids: ['o1'],
+          record_type: 'understanding',
+          source: 'agent',
+          status: 'active',
+          superseded_by_id: null,
+          supersedes_id: 'lr-bfs-1',
+          author: 'agent',
+          provenance: { mode: 'revise' },
+          data: {},
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 'lr-dijkstra-3',
+          subject_id: 'algorithms-lab',
+          record_number: 3,
+          number: 3,
+          slug: 'dijkstra-negative-edges',
+          display_number: '0003',
+          display_id: '0003-dijkstra-negative-edges',
+          title: 'Dijkstra negative edges',
+          what_learned: 'Negative edge weights break Dijkstra finalization because a later path can improve a settled vertex.',
+          teaching_implication: 'Contrast Dijkstra with Bellman-Ford when negative weights appear.',
+          evidence_ids: ['ev-dijkstra-1'],
+          session_ids: ['sess-algo-1'],
+          subtopic_ids: ['algo-dijkstra'],
+          outcome_ids: ['o2'],
+          record_type: 'prior_knowledge',
+          source: 'learner_requested',
+          status: 'active',
+          superseded_by_id: null,
+          supersedes_id: null,
+          author: 'agent',
+          provenance: { mode: 'interview' },
+          data: {},
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      'rubiks-cube': [],
+    },
     diagnostics: {
       debug_mode: false,
       prompt_capture_enabled: false,
@@ -733,6 +820,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       state.sources[created.id] = []
       state.resources[created.id] = []
       state.resourceGaps[created.id] = []
+      state.learningRecords[created.id] = []
       return jsonResponse(created, 201)
     }
     if (method === 'POST' && path === '/api/subjects/import') {
@@ -788,6 +876,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
       state.sources[created.id] = []
       state.resources[created.id] = []
       state.resourceGaps[created.id] = []
+      state.learningRecords[created.id] = []
       return jsonResponse(created, 201)
     }
 
@@ -1018,6 +1107,65 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         }
       }
       return jsonResponse({ detail: `Subtopic '${subId}' not found` }, 404)
+    }
+
+    // Learning Records
+    const learningRecordsListMatch = path.match(
+      /^\/api\/subjects\/([^/]+)\/learning-records$/,
+    )
+    if (method === 'GET' && learningRecordsListMatch) {
+      const subjectId = decodeURIComponent(learningRecordsListMatch[1])
+      const subtopicId = parsedUrl.searchParams.get('subtopic_id')
+      const outcomeId = parsedUrl.searchParams.get('outcome_id')
+      return jsonResponse(
+        [...(state.learningRecords[subjectId] ?? [])]
+          .filter((record) => !subtopicId || record.subtopic_ids.includes(subtopicId))
+          .filter((record) => !outcomeId || record.outcome_ids.includes(outcomeId))
+          .sort((a, b) => a.number - b.number),
+      )
+    }
+    const learningRecordItemMatch = path.match(
+      /^\/api\/subjects\/([^/]+)\/learning-records\/([^/]+)$/,
+    )
+    if (method === 'GET' && learningRecordItemMatch) {
+      const subjectId = decodeURIComponent(learningRecordItemMatch[1])
+      const recordId = decodeURIComponent(learningRecordItemMatch[2])
+      const list = state.learningRecords[subjectId] ?? []
+      const record = list.find((item) => item.id === recordId)
+      if (!record) return jsonResponse({ detail: 'Learning Record not found' }, 404)
+      const summary = (item: LearningRecordResponse): LearningRecordSummary => ({
+        id: item.id,
+        number: item.number,
+        display_number: item.display_number,
+        display_id: item.display_id,
+        slug: item.slug,
+        title: item.title,
+        status: item.status,
+      })
+      const byId = new Map(list.map((item) => [item.id, item]))
+      let oldest = record
+      const seen = new Set([record.id])
+      while (oldest.supersedes_id && byId.has(oldest.supersedes_id) && !seen.has(oldest.supersedes_id)) {
+        seen.add(oldest.supersedes_id)
+        oldest = byId.get(oldest.supersedes_id)!
+      }
+      const chain: LearningRecordSummary[] = []
+      let cursor: LearningRecordResponse | undefined = oldest
+      const chainSeen = new Set<string>()
+      while (cursor && !chainSeen.has(cursor.id)) {
+        chainSeen.add(cursor.id)
+        chain.push(summary(cursor))
+        cursor = cursor.superseded_by_id ? byId.get(cursor.superseded_by_id) : undefined
+      }
+      const detail: LearningRecordDetailResponse = {
+        ...record,
+        superseded_by: record.superseded_by_id
+          ? summary(byId.get(record.superseded_by_id)!)
+          : null,
+        supersedes: record.supersedes_id ? summary(byId.get(record.supersedes_id)!) : null,
+        chain,
+      }
+      return jsonResponse(detail)
     }
 
     // Notes

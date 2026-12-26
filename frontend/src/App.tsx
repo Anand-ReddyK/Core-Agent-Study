@@ -9,6 +9,7 @@ import type {
   FlashcardResponse,
   GlossaryResponse,
   HealthResponse,
+  LearningRecordResponse,
   NoteResponse,
   ResourceGapResponse,
   ResourceResponse,
@@ -66,6 +67,7 @@ export default function App() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [curriculum, setCurriculum] = useState<CurriculumTreeResponse | null>(null)
   const [notes, setNotes] = useState<NoteResponse[]>([])
+  const [learningRecords, setLearningRecords] = useState<LearningRecordResponse[]>([])
   const [subjectCards, setSubjectCards] = useState<FlashcardResponse[]>([])
   const [glossary, setGlossary] = useState<GlossaryResponse | null>(null)
   const [sources, setSources] = useState<SourceResponse[]>([])
@@ -134,6 +136,7 @@ export default function App() {
       if (clearFirst) {
         setCurriculum(null)
         setNotes([])
+        setLearningRecords([])
         setSubjectCards([])
         setGlossary(null)
         setSources([])
@@ -143,7 +146,7 @@ export default function App() {
       }
       setWorkspaceLoading(true)
       try {
-        const [tree, noteList, cardList, gloss, srcList, resList, gapList, sessList] =
+        const [tree, noteList, cardList, gloss, srcList, resList, gapList, sessList, recordList] =
           await Promise.all([
             api.curriculum.getTree(subjectId, signal),
             api.notes.list(subjectId, signal),
@@ -153,6 +156,7 @@ export default function App() {
             api.resources.list(subjectId, true, signal),
             api.resourceGaps.list(subjectId, signal),
             api.sessions.list({ subject_id: subjectId }, signal),
+            api.learningRecords.list(subjectId, {}, signal),
           ])
         if (signal?.aborted || loadTokenRef.current !== token) return
         setCurriculum(tree)
@@ -163,6 +167,7 @@ export default function App() {
         setResources(resList)
         setResourceGaps(gapList)
         setSessions(sessList)
+        setLearningRecords(recordList)
         setGlobalError(null)
       } catch (err) {
         if (signal?.aborted || loadTokenRef.current !== token) return
@@ -221,6 +226,7 @@ export default function App() {
       loadTokenRef.current += 1
       setCurriculum(null)
       setNotes([])
+      setLearningRecords([])
       setSubjectCards([])
       setGlossary(null)
       setSources([])
@@ -435,6 +441,7 @@ export default function App() {
             notes={notes}
             flashcards={subjectCards}
             glossary={glossary}
+            learningRecords={learningRecords}
             sources={sources}
             resources={resources}
             resourceGaps={resourceGaps}

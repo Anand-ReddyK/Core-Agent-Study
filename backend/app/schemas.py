@@ -517,6 +517,51 @@ class NoteResponse(BaseModel):
     updated_at: str
 
 
+# --- Learning Records ---
+
+class LearningRecordSummary(BaseModel):
+    id: str
+    number: int
+    display_number: str
+    display_id: str
+    slug: str
+    title: str
+    status: str
+
+
+class LearningRecordResponse(BaseModel):
+    id: str
+    subject_id: str
+    record_number: int
+    number: int
+    slug: str
+    display_number: str
+    display_id: str
+    title: str
+    what_learned: str
+    teaching_implication: str
+    evidence_ids: list[str]
+    session_ids: list[str]
+    subtopic_ids: list[str]
+    outcome_ids: list[str]
+    record_type: str
+    source: str
+    status: str
+    superseded_by_id: str | None
+    supersedes_id: str | None
+    author: str
+    provenance: dict[str, Any]
+    data: dict[str, Any]
+    created_at: str
+    updated_at: str
+
+
+class LearningRecordDetailResponse(LearningRecordResponse):
+    superseded_by: LearningRecordSummary | None = None
+    supersedes: LearningRecordSummary | None = None
+    chain: list[LearningRecordSummary] = Field(default_factory=list)
+
+
 # --- Visual Artifacts ---
 
 class VisualArtifactCreate(BaseModel):
