@@ -106,6 +106,7 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
             model = build_chat_model(provider, model_id, session_id=session_id)
         from app.runtime.context_compaction import wrap_model_with_compaction
         from app.runtime.model_usage import USAGE_ROLE_SUFFIXES, wrap_model_with_usage
+        from app.runtime.run_budget import wrap_model_with_run_budget
 
         tracked = wrap_model_with_usage(
             model,
@@ -117,8 +118,8 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
         )
         has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
         if has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
-            return tracked
-        return wrap_model_with_compaction(
+            return wrap_model_with_run_budget(tracked)
+        compacted = wrap_model_with_compaction(
             tracked,
             db_path=db_path,
             session_id=session_id,
@@ -126,6 +127,7 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
             model_id=model_id,
             model_resolver=resolve,
         )
+        return wrap_model_with_run_budget(compacted)
 
     return resolve
 

@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
+from app.runtime.run_budget import RunBudgetExceeded, get_active_run_budget
 from app.runtime.streaming import emit_tool_activity
 
 
@@ -39,6 +40,7 @@ _ALLOWED_ACTIONS: dict[str, list[str]] = {
     "ARTIFACT_NOT_FOUND": ["verify_artifact_id", "retry"],
     "SESSION_CLOSED": ["open_active_session"],
     "TOOL_EXECUTION_FAILED": ["retry", "report_failure"],
+    "BUDGET_EXHAUSTED": ["report_partial", "resume_with_new_budget"],
 }
 
 
@@ -417,6 +419,8 @@ def build_learn_tool_wrapper(
         call_id = str(call.get("id") or "").strip() or f"call-{uuid.uuid4().hex[:10]}"
         raw_args = call.get("args") if isinstance(call.get("args"), Mapping) else {}
         state = request.state if isinstance(request.state, Mapping) else {}
+        budget = get_active_run_budget()
+        secrets = _provider_secrets_for_state(db_path, state)
         denial = authorize_tool_dispatch(
             db_path,
             state,
@@ -429,8 +433,15 @@ def build_learn_tool_wrapper(
             if name == "consult_resource_agent":
                 # Keep the Resource Agent contract fields on pre-dispatch denials.
                 denial = _resource_agent_denial(denial)
-            secrets = _provider_secrets_for_state(db_path, state)
             denial = _redact_payload(denial, secrets)
+            if budget is not None:
+                budget.record_tool_outcome(
+                    call_id=call_id,
+                    name=name,
+                    args=raw_args,
+                    payload=denial,
+                    is_error=True,
+                )
             await _emit_wrapper_tool_activity(
                 name=name,
                 call_id=call_id,
@@ -442,8 +453,15 @@ def build_learn_tool_wrapper(
         tool = request.tool
         validation_error = _validate_tool_arguments(tool, name, raw_args)
         if validation_error is not None:
-            secrets = _provider_secrets_for_state(db_path, state)
             validation_error = _redact_payload(validation_error, secrets)
+            if budget is not None:
+                budget.record_tool_outcome(
+                    call_id=call_id,
+                    name=name,
+                    args=raw_args,
+                    payload=validation_error,
+                    is_error=True,
+                )
             await _emit_wrapper_tool_activity(
                 name=name,
                 call_id=call_id,
@@ -452,23 +470,122 @@ def build_learn_tool_wrapper(
             )
             return _error_message(name, call_id, validation_error)
 
+        if budget is not None:
+            try:
+                budget.reserve_tool_call(call_id=call_id, name=name, args=raw_args)
+            except RunBudgetExceeded as exc:
+                payload = budget.budget_error_payload(exc.field)
+                if name == "consult_resource_agent":
+                    payload = _resource_agent_denial(payload)
+                payload = _redact_payload(payload, secrets)
+                await _emit_wrapper_tool_activity(
+                    name=name,
+                    call_id=call_id,
+                    input_data=raw_args,
+                    payload=payload,
+                )
+                return _error_message(name, call_id, payload)
+
+        stop_before_execute = budget.stop_reason if budget is not None else None
         try:
             result = await execute(request)
         except GraphBubbleUp:
             raise
+        except RunBudgetExceeded as exc:
+            if budget is None:
+                failure = tool_error_payload(
+                    "BUDGET_EXHAUSTED",
+                    f"Learn run budget exhausted before '{name}' completed.",
+                    side_effect="unknown",
+                )
+            else:
+                failure = budget.budget_error_payload(exc.field, side_effect="unknown")
+            if budget is not None:
+                budget.record_tool_outcome(
+                    call_id=call_id,
+                    name=name,
+                    args=raw_args,
+                    payload=failure,
+                    is_error=True,
+                )
+            if name == "consult_resource_agent":
+                failure = _resource_agent_denial(failure)
+            failure = _redact_payload(failure, secrets)
+            await _emit_wrapper_tool_activity(
+                name=name,
+                call_id=call_id,
+                input_data=raw_args,
+                payload=failure,
+            )
+            return _error_message(name, call_id, failure)
         except Exception as exc:
             if is_invalid_resume(exc):
                 raise
-            secrets = _provider_secrets_for_state(db_path, state)
             failure = tool_error_payload(
                 "TOOL_EXECUTION_FAILED",
                 f"Tool '{name}' failed before producing a safe outcome.",
                 side_effect="unknown",
             )
             failure = _redact_payload(failure, secrets)
+            if budget is not None:
+                budget.record_tool_outcome(
+                    call_id=call_id,
+                    name=name,
+                    args=raw_args,
+                    payload=failure,
+                    is_error=True,
+                )
             return _error_message(name, call_id, failure)
 
-        secrets = _provider_secrets_for_state(db_path, state)
-        return _normalize_result(result, name=name, call_id=call_id, secrets=secrets)
+        if (
+            budget is not None
+            and budget.stop_reason is not None
+            and budget.stop_reason != stop_before_execute
+            and budget.stop_reason != "repeated_failures"
+        ):
+            payload = budget.budget_error_payload(
+                budget.stop_reason,
+                side_effect="unknown",
+            )
+            if name == "consult_resource_agent":
+                payload = _resource_agent_denial(payload)
+            payload = _redact_payload(payload, secrets)
+            budget.record_tool_outcome(
+                call_id=call_id,
+                name=name,
+                args=raw_args,
+                payload=payload,
+                is_error=True,
+            )
+            await emit_tool_activity(
+                phase="end",
+                call_id=call_id,
+                name=name,
+                output_data=json.dumps(payload, ensure_ascii=False),
+                status="error",
+            )
+            return _error_message(name, call_id, payload)
+
+        normalized = _normalize_result(result, name=name, call_id=call_id, secrets=secrets)
+        if budget is not None:
+            parsed = _parse_json_object(getattr(normalized, "content", None))
+            outcome_payload: Mapping[str, Any]
+            if parsed is not None:
+                outcome_payload = parsed
+            else:
+                outcome_payload = {
+                    "message": str(getattr(normalized, "content", "") or ""),
+                }
+            is_error = getattr(normalized, "status", None) == "error" or (
+                parsed is not None and _is_error_payload(parsed)
+            )
+            budget.record_tool_outcome(
+                call_id=call_id,
+                name=name,
+                args=raw_args,
+                payload=outcome_payload,
+                is_error=is_error,
+            )
+        return normalized
 
     return wrap_tool_call

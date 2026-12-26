@@ -38,6 +38,7 @@ import {
   latestArtifactIdFromTurns,
   readArtifacts,
   readDurationMs,
+  readRunEnvelope,
   readStages,
   readToolCalls,
   readVerification,
@@ -612,6 +613,9 @@ export function SessionChatView({
         if (finalUsage && !mergedMetadata?.usage) {
           mergedMetadata = { ...mergedMetadata, usage: finalUsage }
         }
+        if (event.data.run_envelope && !mergedMetadata?.run_envelope) {
+          mergedMetadata = { ...mergedMetadata, run_envelope: event.data.run_envelope }
+        }
         if (liveStages.length > 0 && !Array.isArray(mergedMetadata?.stages)) {
           mergedMetadata = { ...mergedMetadata, stages: liveStages }
         }
@@ -644,6 +648,22 @@ export function SessionChatView({
         return
       }
       if (event.type === 'done') {
+        if (event.data.run_envelope) {
+          const doneEnvelope = event.data.run_envelope
+          setTurns((prev) => {
+            const index = [...prev]
+              .reverse()
+              .findIndex((turn) => turn.role === 'assistant')
+            if (index < 0) return prev
+            const targetIndex = prev.length - 1 - index
+            if (prev[targetIndex].metadata?.run_envelope) return prev
+            return prev.map((turn, turnIndex) =>
+              turnIndex === targetIndex
+                ? { ...turn, metadata: { ...turn.metadata, run_envelope: doneEnvelope } }
+                : turn,
+            )
+          })
+        }
         setStreaming(false)
         setRunStartedAt(null)
         setStopping(false)
@@ -1756,6 +1776,7 @@ export function SessionChatView({
                       artifacts={readArtifacts(turn.metadata)}
                       verification={readVerification(turn.metadata)}
                       stages={readStages(turn.metadata)}
+                      runEnvelope={readRunEnvelope(turn.metadata)}
                       durationMs={readDurationMs(turn.metadata)}
                       providerId={turn.provider_id}
                       modelId={turn.model_id}
