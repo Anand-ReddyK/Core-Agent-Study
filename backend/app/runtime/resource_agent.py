@@ -36,6 +36,7 @@ from app.domain.lesson_page_render import strip_legacy_lesson_sections
 from app.domain.learning_records import list_learning_records
 from app.domain.providers import (
     get_provider_record,
+    get_search_settings_record,
     validate_usable_provider,
 )
 from app.domain.resource_reads import (
@@ -74,6 +75,10 @@ RESOURCE_AGENT_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BUDGET_CHARS = 16_000
 # Smallest useful, fully valid cited response; lower requests clamp to this floor.
 MIN_RESPONSE_BUDGET_CHARS = 700
+# Minimum accepted budget for web results that may commit a revision before bounding.
+MIN_WEB_MUTATING_RESPONSE_BUDGET_CHARS = 2_000
+_MIN_EXCERPT_CONTENT_CHARS = 6
+_MIN_ANSWER_CONTENT_CHARS = 14
 DEFAULT_RESPONSE_BUDGET_CHARS = 5_000
 DEFAULT_DEPTH_BUDGETS: dict[str, int] = {
     "shallow": 2_000,
@@ -631,6 +636,20 @@ def prepare_resource_request(
             material_error,
             field="material_types",
         )
+
+    raw_budget = raw.get("response_budget")
+    if raw_budget is not None and not isinstance(raw_budget, bool):
+        try:
+            parsed_budget = int(raw_budget)
+        except (TypeError, ValueError):
+            parsed_budget = None
+        if parsed_budget is not None and 0 < parsed_budget < MIN_RESPONSE_BUDGET_CHARS:
+            return None, _error_response(
+                "RESOURCE_REQUEST_INVALID",
+                f"response_budget must be at least {MIN_RESPONSE_BUDGET_CHARS} characters "
+                "for an intact cited response.",
+                field="response_budget",
+            )
 
     depth, budget = _normalize_depth_and_budget(
         raw.get("depth"),
@@ -1608,40 +1627,35 @@ def lookup_local_material(
 
 
 def _local_hit_corpus_text(hit: Mapping[str, Any]) -> str:
+    """Return actual local hit content only; citation metadata must not satisfy a need."""
     parts = [str(hit.get("title") or ""), str(hit.get("excerpt") or "")]
-    citation = hit.get("_citation")
-    if isinstance(citation, Mapping):
-        parts.append(str(citation.get("title") or ""))
-        source_ids = citation.get("source_ids")
-        if isinstance(source_ids, list):
-            parts.extend(str(item) for item in source_ids)
-        source_id = citation.get("source_id")
-        if source_id:
-            parts.append(str(source_id))
-        locator = citation.get("locator")
-        if isinstance(locator, Mapping):
-            parts.append(dump_json(locator))
-    subtopic_id = hit.get("subtopic_id")
-    if subtopic_id:
-        parts.append(str(subtopic_id))
     return _normalize_search_text(" ".join(part for part in parts if part))
 
 
+_LOCAL_NEED_FILLER_WORDS: frozenset[str] = frozenset(
+    {"use", "every", "type", "types", "while"}
+)
+
+
 def _local_need_tokens(request: ResourceRequest) -> list[str]:
-    return list(dict.fromkeys(_query_tokens(request.need)))
+    """Return content tokens from the question, teaching intent, and teaching context."""
+    request_text = " ".join(
+        part
+        for part in (request.need, request.intent, request.teaching_context)
+        if part
+    )
+    return sorted(_scope_tokens(request_text) - _LOCAL_NEED_FILLER_WORDS)
 
 
-def _token_matches_corpus(token: str, corpus: str, corpus_words: set[str]) -> bool:
-    if token in corpus_words:
-        return True
-    return len(token) >= 3 and token in corpus
+def _token_matches_corpus(token: str, corpus_words: set[str]) -> bool:
+    return token in corpus_words
 
 
 def local_hits_are_sufficient(
     request: ResourceRequest,
     hits: Sequence[Mapping[str, Any]],
 ) -> bool:
-    """Return whether local hits cover enough of the requested need without web material."""
+    """Return whether local hit content covers enough of the requested teaching need."""
     if not hits:
         return False
     need_tokens = _local_need_tokens(request)
@@ -1652,7 +1666,7 @@ def local_hits_are_sufficient(
         return False
     corpus_words = set(corpus.split())
     matched = sum(
-        1 for token in need_tokens if _token_matches_corpus(token, corpus, corpus_words)
+        1 for token in need_tokens if _token_matches_corpus(token, corpus_words)
     )
     return bool(matched) and (matched / len(need_tokens)) >= 0.6
 
@@ -1816,367 +1830,181 @@ def _parse_model_answer(
     return raw, None, "accepted"
 
 
-def _clip_nested_strings(value: Any, limit: int) -> Any:
-    if isinstance(value, str):
-        return _truncate_text(value, limit)
-    if isinstance(value, list):
-        return [_clip_nested_strings(item, limit) for item in value]
-    if isinstance(value, dict):
-        return {key: _clip_nested_strings(item, limit) for key, item in value.items()}
-    return value
+def _stabilized_response_size(response: dict[str, Any]) -> int:
+    """Set budget.used_chars to the full serialized response size and return it."""
+    budget_obj = response.get("budget")
+    if not isinstance(budget_obj, dict):
+        budget_obj = {}
+        response["budget"] = budget_obj
+    for _ in range(12):
+        current = len(dump_json(response))
+        if budget_obj.get("used_chars") == current:
+            return current
+        budget_obj["used_chars"] = current
+    return len(dump_json(response))
 
 
-def _response_used_chars(response: Mapping[str, Any]) -> int:
-    answer = str(response.get("answer") or "")
-    excerpts = response.get("excerpts")
-    excerpt_chars = 0
-    if isinstance(excerpts, list):
-        excerpt_chars = sum(
-            len(str(item.get("excerpt") or ""))
-            for item in excerpts
-            if isinstance(item, Mapping)
+def _search_error_content_field(entry: Mapping[str, Any]) -> str:
+    protected = {"code", "provider", "status_code", "url", "settings_url"}
+    best = ""
+    for field, value in entry.items():
+        if field in protected or not isinstance(value, str):
+            continue
+        if len(value) > len(best):
+            best = field
+    return best
+
+
+def _shrink_once(response: dict[str, Any]) -> bool:
+    """Shrink one whole optional item/field or content string; never identifiers or URLs."""
+    status = str(response.get("status") or "")
+    match_type = str(response.get("match_type") or "")
+
+    suggested = response.get("suggested_next_step")
+    if isinstance(suggested, str):
+        if len(suggested) > 24:
+            response["suggested_next_step"] = _truncate_text(
+                suggested, max(24, len(suggested) // 2)
+            )
+            return True
+        if suggested:
+            response["suggested_next_step"] = ""
+            if status != "error" and match_type != "none":
+                response.pop("suggested_next_step", None)
+            return True
+        if status != "error" and match_type != "none":
+            response.pop("suggested_next_step", None)
+            return True
+
+    excerpt_list = response.get("excerpts")
+    if not isinstance(excerpt_list, list):
+        excerpt_list = []
+    longest_excerpt: dict[str, Any] | None = None
+    longest_len = 0
+    for item in excerpt_list:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("excerpt") or "")
+        if len(text) > _MIN_EXCERPT_CONTENT_CHARS and len(text) > longest_len:
+            longest_excerpt = item
+            longest_len = len(text)
+    if longest_excerpt is not None:
+        longest_excerpt["excerpt"] = _truncate_text(
+            str(longest_excerpt.get("excerpt") or ""),
+            max(_MIN_EXCERPT_CONTENT_CHARS, longest_len // 2),
         )
-    return len(answer) + excerpt_chars
+        return True
 
+    answer = response.get("answer")
+    min_answer = _MIN_ANSWER_CONTENT_CHARS if match_type in {"local", "web", "mixed"} else 12
+    if isinstance(answer, str) and len(answer) > min_answer:
+        response["answer"] = _truncate_text(answer, max(min_answer, len(answer) // 2))
+        return True
 
-def _shrink_nested_longest(
-    container: Any,
-    *,
-    floor: int,
-    threshold: int,
-) -> bool:
-    """Halve the longest string in a nested JSON structure in place."""
-    if isinstance(container, dict):
-        best_key: Any = None
+    search_errors = response.get("search_errors")
+    if isinstance(search_errors, list) and search_errors:
+        best_entry: dict[str, Any] | None = None
+        best_field = ""
         best_len = 0
-        for key, value in container.items():
-            if isinstance(value, str) and len(value) > threshold and len(value) > best_len:
-                best_key = key
-                best_len = len(value)
-        if best_key is not None:
-            text = str(container[best_key])
-            container[best_key] = _truncate_text(text, max(floor, len(text) // 2))
+        for entry in search_errors:
+            if not isinstance(entry, dict):
+                continue
+            field = _search_error_content_field(entry)
+            if field and len(str(entry[field])) > best_len:
+                best_entry = entry
+                best_field = field
+                best_len = len(str(entry[field]))
+        if best_entry is not None and best_len > 24:
+            best_entry[best_field] = _truncate_text(
+                str(best_entry[best_field]), max(12, best_len // 2)
+            )
             return True
-        for value in container.values():
-            if isinstance(value, (dict, list)) and _shrink_nested_longest(
-                value, floor=floor, threshold=threshold
-            ):
-                return True
-    elif isinstance(container, list):
-        best_idx: int | None = None
-        best_len = 0
-        for idx, value in enumerate(container):
-            if isinstance(value, str) and len(value) > threshold and len(value) > best_len:
-                best_idx = idx
-                best_len = len(value)
-        if best_idx is not None:
-            text = str(container[best_idx])
-            container[best_idx] = _truncate_text(text, max(floor, len(text) // 2))
+
+    error = response.get("error")
+    if isinstance(error, str) and len(error) > 12:
+        response["error"] = _truncate_text(error, max(12, len(error) // 2))
+        return True
+
+    citations = response.get("citations")
+    citation_list = citations if isinstance(citations, list) else []
+    if len(excerpt_list) > 1 and len(citation_list) > 1:
+        excerpt_list.pop()
+        citation_list.pop()
+        return True
+    if len(excerpt_list) > 1:
+        excerpt_list.pop()
+        return True
+    if len(citation_list) > 1:
+        citation_list.pop()
+        return True
+
+    if isinstance(search_errors, list) and search_errors:
+        if len(search_errors) > 1:
+            search_errors.pop()
             return True
-        for value in container:
-            if isinstance(value, (dict, list)) and _shrink_nested_longest(
-                value, floor=floor, threshold=threshold
-            ):
-                return True
+        search_errors.pop()
+        if not search_errors:
+            response.pop("search_errors", None)
+        return True
     return False
 
 
-def _shrink_search_error_details(
-    errors: Any,
+def _fit_response(
+    response: dict[str, Any],
+    budget: int,
     *,
-    floor: int,
-    threshold: int,
-) -> bool:
-    """Trim long error details while preserving stable codes and providers."""
-    if not isinstance(errors, list):
-        return False
-    protected = {"code", "provider", "status_code"}
-    best_entry: dict[str, Any] | None = None
-    best_field = ""
-    best_len = 0
-    for entry in errors:
-        if not isinstance(entry, dict):
-            continue
-        for field, value in entry.items():
-            if field in protected or not isinstance(value, str):
-                continue
-            if len(value) > threshold and len(value) > best_len:
-                best_entry = entry
-                best_field = field
-                best_len = len(value)
-    if best_entry is None:
-        return False
-    text = str(best_entry[best_field])
-    best_entry[best_field] = _truncate_text(text, max(floor, len(text) // 2))
-    return True
+    require_citation: bool,
+) -> dict[str, Any] | None:
+    """Fit a response without corrupting identifiers, URLs, or revision fields."""
+    fitted = copy.deepcopy(response)
+    budget_obj = fitted.get("budget")
+    if not isinstance(budget_obj, dict):
+        budget_obj = {}
+    budget_obj["max_chars"] = budget
+    budget_obj["used_chars"] = 0
+    fitted["budget"] = budget_obj
+    for _ in range(500):
+        size = _stabilized_response_size(fitted)
+        if size <= budget:
+            if require_citation:
+                excerpts = fitted.get("excerpts")
+                citations = fitted.get("citations")
+                if not (isinstance(excerpts, list) and excerpts):
+                    return None
+                if not (isinstance(citations, list) and citations):
+                    return None
+                if not str(fitted.get("answer") or ""):
+                    return None
+            return fitted
+        if not _shrink_once(fitted):
+            return None
+    return None
+
+
+def _budget_error_payload(message: str | None = None) -> dict[str, Any]:
+    return _error_response(
+        "RESOURCE_REQUEST_INVALID",
+        message
+        or "response_budget is too small to include an intact cited response; increase response_budget.",
+        field="response_budget",
+    )
 
 
 def _bound_response(response: dict[str, Any], budget: int) -> dict[str, Any]:
     budget = max(1, int(budget))
-    budget_obj = response.get("budget")
-    if not isinstance(budget_obj, dict):
-        budget_obj = {}
-    budget_obj["max_chars"] = budget
-    budget_obj.setdefault("used_chars", 0)
-    response["budget"] = budget_obj
-
-    answer_limit = max(80, min(2_500, budget // 2))
-    excerpt_limit = min(MAX_EXCERPT_CHARS, max(80, budget // 6))
-    suggested_limit = min(500, max(40, budget // 6))
-    error_limit = min(600, max(80, budget // 3))
-    nested_limit = min(500, max(120, budget // 4))
-
-    response["answer"] = _truncate_text(str(response.get("answer") or ""), answer_limit)
-    response["suggested_next_step"] = _truncate_text(
-        str(response.get("suggested_next_step") or ""), suggested_limit
+    success = (
+        str(response.get("status") or "") != "error"
+        and str(response.get("match_type") or "") in {"local", "web", "mixed"}
     )
-    if isinstance(response.get("error"), str):
-        response["error"] = _truncate_text(response["error"], error_limit)
-
-    excerpts = response.get("excerpts")
-    if isinstance(excerpts, list):
-        cleaned_excerpts: list[dict[str, Any]] = []
-        for item in excerpts:
-            if not isinstance(item, dict):
-                continue
-            for field in ("material_type", "item_type", "subtopic_id"):
-                if isinstance(item.get(field), str):
-                    item[field] = _truncate_text(item[field], 120)
-            for field in ("id", "title"):
-                if isinstance(item.get(field), str):
-                    item[field] = _truncate_text(item[field], 160)
-            item["excerpt"] = _truncate_text(str(item.get("excerpt") or ""), excerpt_limit)
-            cleaned_excerpts.append(item)
-        response["excerpts"] = cleaned_excerpts
-        excerpts = cleaned_excerpts
-
-    citations = response.get("citations")
-    if isinstance(citations, list):
-        cleaned_citations: list[dict[str, Any]] = []
-        for item in citations:
-            if not isinstance(item, dict):
-                continue
-            cleaned_citations.append(_clip_nested_strings(item, nested_limit))
-        response["citations"] = cleaned_citations
-        citations = cleaned_citations
-
-    for list_field in (
-        "target_subtopic_ids",
-        "scope_subtopic_ids",
-        "added_resource_ids",
-        "new_resource_ids",
-    ):
-        raw_list = response.get(list_field)
-        if isinstance(raw_list, list):
-            response[list_field] = [
-                _truncate_text(item, 160) for item in raw_list if isinstance(item, str)
-            ]
-
-    if isinstance(response.get("subject_id"), str):
-        response["subject_id"] = _truncate_text(response["subject_id"], 160)
-
-    revision = response.get("new_active_revision")
-    if isinstance(revision, dict):
-        response["new_active_revision"] = _clip_nested_strings(revision, nested_limit)
-
-    search_errors = response.get("search_errors")
-    if isinstance(search_errors, list):
-        clipped_errors: list[dict[str, Any]] = []
-        for item in search_errors[:8]:
-            if isinstance(item, Mapping):
-                clipped_errors.append(_clip_nested_strings(dict(item), nested_limit))
-        response["search_errors"] = clipped_errors
-        search_errors = clipped_errors
-
-    def refresh() -> int:
-        budget_obj["used_chars"] = _response_used_chars(response)
-        return len(dump_json(response))
-
-    approached = 0
-    while refresh() > budget and approached < 1_000:
-        approached += 1
-        answer = str(response.get("answer") or "")
-        if len(answer) > 80:
-            response["answer"] = _truncate_text(answer, max(40, len(answer) // 2))
-            continue
-
-        changed = False
-        for excerpt in sorted(
-            [item for item in (response.get("excerpts") or []) if isinstance(item, dict)],
-            key=lambda item: len(str(item.get("excerpt") or "")),
-            reverse=True,
-        ):
-            text = str(excerpt.get("excerpt") or "")
-            if len(text) > 40:
-                excerpt["excerpt"] = _truncate_text(text, max(20, len(text) // 2))
-                changed = True
-                break
-        if changed:
-            continue
-
-        error_text = str(response.get("error") or "")
-        if len(error_text) > 60:
-            response["error"] = _truncate_text(error_text, max(30, len(error_text) // 2))
-            continue
-
-        suggested = str(response.get("suggested_next_step") or "")
-        if len(suggested) > 40:
-            response["suggested_next_step"] = _truncate_text(
-                suggested, max(20, len(suggested) // 2)
-            )
-            continue
-
-        if _shrink_search_error_details(
-            response.get("search_errors"), floor=8, threshold=20
-        ):
-            continue
-        if _shrink_nested_longest(response.get("citations"), floor=8, threshold=20):
-            continue
-
-        changed = False
-        for excerpt in response.get("excerpts") or []:
-            if not isinstance(excerpt, dict):
-                continue
-            for field in (
-                "excerpt",
-                "title",
-                "id",
-                "material_type",
-                "item_type",
-                "subtopic_id",
-            ):
-                value = str(excerpt.get(field) or "")
-                if len(value) > 12:
-                    excerpt[field] = _truncate_text(value, max(6, len(value) // 2))
-                    changed = True
-                    break
-            if changed:
-                break
-        if changed:
-            continue
-
-        if _shrink_nested_longest(
-            response.get("new_active_revision"), floor=4, threshold=12
-        ):
-            continue
-
-        changed = False
-        for list_field in (
-            "target_subtopic_ids",
-            "scope_subtopic_ids",
-            "added_resource_ids",
-            "new_resource_ids",
-        ):
-            items = response.get(list_field)
-            if not isinstance(items, list):
-                continue
-            for idx, item in enumerate(items):
-                if isinstance(item, str) and len(item) > 12:
-                    items[idx] = _truncate_text(item, max(6, len(item) // 2))
-                    changed = True
-                    break
-            if changed:
-                break
-        if changed:
-            continue
-        if isinstance(response.get("subject_id"), str) and len(response["subject_id"]) > 12:
-            response["subject_id"] = _truncate_text(
-                str(response["subject_id"]), max(6, len(str(response["subject_id"])) // 2)
-            )
-            continue
-
-        errors_list = response.get("search_errors") if isinstance(response.get("search_errors"), list) else []
-        if len(errors_list) > 1:
-            errors_list.pop()
-            continue
-
-        citations_list = (
-            response.get("citations") if isinstance(response.get("citations"), list) else []
-        )
-        excerpts_list = (
-            response.get("excerpts") if isinstance(response.get("excerpts"), list) else []
-        )
-        if len(citations_list) > 1:
-            citations_list.pop()
-            if len(excerpts_list) > 1:
-                excerpts_list.pop()
-            continue
-        if len(excerpts_list) > 1:
-            excerpts_list.pop()
-            continue
-
-        answer = str(response.get("answer") or "")
-        if len(answer) > 40:
-            response["answer"] = _truncate_text(answer, max(40, len(answer) // 2))
-            continue
-        suggested = str(response.get("suggested_next_step") or "")
-        if len(suggested) > 20:
-            response["suggested_next_step"] = _truncate_text(
-                suggested, max(20, len(suggested) // 2)
-            )
-            continue
-        if excerpts_list:
-            excerpts_list.pop()
-            continue
-        if citations_list:
-            citations_list.pop()
-            continue
-        if _shrink_search_error_details(response.get("search_errors"), floor=1, threshold=1):
-            continue
-        if _shrink_nested_longest(
-            response.get("new_active_revision"), floor=1, threshold=1
-        ):
-            continue
-        changed = False
-        for list_field in (
-            "added_resource_ids",
-            "new_resource_ids",
-            "scope_subtopic_ids",
-            "target_subtopic_ids",
-        ):
-            items = response.get(list_field)
-            if isinstance(items, list) and len(items) > 1:
-                items.pop()
-                changed = True
-                break
-        if changed:
-            continue
-        answer = str(response.get("answer") or "")
-        if len(answer) > 1:
-            response["answer"] = _truncate_text(answer, max(1, len(answer) // 2))
-            continue
-        suggested = str(response.get("suggested_next_step") or "")
-        if len(suggested) > 1:
-            response["suggested_next_step"] = _truncate_text(
-                suggested, max(1, len(suggested) // 2)
-            )
-            continue
-        if isinstance(response.get("error"), str) and len(response["error"]) > 1:
-            response["error"] = _truncate_text(response["error"], max(1, len(response["error"]) // 2))
-            continue
-        if errors_list:
-            errors_list.pop()
-            continue
-        changed = False
-        for code_field in ("error_code", "field", "code", "model_status"):
-            value = response.get(code_field)
-            if isinstance(value, str) and len(value) > 24:
-                response[code_field] = _truncate_text(
-                    value, max(8, len(value) // 2)
-                )
-                changed = True
-                break
-        if changed:
-            continue
-        if isinstance(response.get("subject_id"), str) and len(response["subject_id"]) > 1:
-            response["subject_id"] = _truncate_text(
-                str(response["subject_id"]), max(1, len(str(response["subject_id"])) // 2)
-            )
-            continue
-        break
-
-    refresh()
-    return response
+    fitted = _fit_response(response, budget, require_citation=success)
+    if fitted is not None:
+        return fitted
+    error_payload = _budget_error_payload()
+    error_payload["budget"] = {"max_chars": budget, "used_chars": 0}
+    fitted_error = _fit_response(error_payload, budget, require_citation=False)
+    if fitted_error is not None:
+        return fitted_error
+    return error_payload
 
 
 def _material_excerpts_and_citations(
@@ -3657,6 +3485,12 @@ def build_resource_web_researcher(
     return _research
 
 
+def _web_mutation_possible(db_path: Path) -> bool:
+    """Return whether configured external search could commit a web revision."""
+    settings = get_search_settings_record(db_path)
+    return bool(settings and settings.is_enabled and settings.api_key)
+
+
 async def execute_resource_agent(
     db_path: Path,
     *,
@@ -3751,6 +3585,20 @@ async def execute_resource_agent(
     needs_web = web_researcher is not None and (
         not local_hits or not local_sufficient
     )
+    if (
+        needs_web
+        and request.response_budget < MIN_WEB_MUTATING_RESPONSE_BUDGET_CHARS
+        and _web_mutation_possible(db_path)
+    ):
+        error_payload = _budget_error_payload(
+            "response_budget is too small to include an intact cited web response and "
+            f"revision; use at least {MIN_WEB_MUTATING_RESPONSE_BUDGET_CHARS} characters."
+        )
+        error_payload["budget"] = {
+            "max_chars": request.response_budget,
+            "used_chars": 0,
+        }
+        return _bound_response(error_payload, request.response_budget)
     if needs_web:
         web_scope_info = dict(scope_info)
         web_scope_info["target_subtopic_ids"] = list(request.target_subtopic_ids)

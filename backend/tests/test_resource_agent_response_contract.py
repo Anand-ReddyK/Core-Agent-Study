@@ -262,9 +262,10 @@ def test_resource_agent_budget_is_realistic_and_bounds_full_success_and_error_pa
                 "response_budget": 200,
             },
         )
-        assert payload["status"] == "ok", payload
-        assert payload["budget"]["max_chars"] >= 512, payload["budget"]
-        assert payload["budget"]["max_chars"] > 200
+        assert payload["status"] == "error", payload
+        assert payload["code"] == "RESOURCE_REQUEST_INVALID", payload
+        assert payload["field"] == "response_budget", payload
+        assert payload["changed"] is False
         assert len(json.dumps(payload, ensure_ascii=False)) <= payload["budget"]["max_chars"]
 
         at_floor, _ = _run_tool(
@@ -278,7 +279,11 @@ def test_resource_agent_budget_is_realistic_and_bounds_full_success_and_error_pa
                 "response_budget": 700,
             },
         )
-        assert at_floor["status"] == "ok", at_floor
+        assert at_floor["status"] == "error", at_floor
+        assert at_floor["code"] == "RESOURCE_REQUEST_INVALID", at_floor
+        assert at_floor["field"] == "response_budget", at_floor
+        assert at_floor["excerpts"] == []
+        assert at_floor["citations"] == []
         assert len(json.dumps(at_floor, ensure_ascii=False)) <= 700, len(
             json.dumps(at_floor, ensure_ascii=False)
         )
@@ -445,7 +450,7 @@ def test_resource_agent_failed_web_for_insufficient_local_hits_returns_no_guesse
                 "intent": "Teach MVCC predicate locks accurately",
                 "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
                 "material_types": ["claims", "resource"],
-                "response_budget": 700,
+                "response_budget": 2500,
             },
         )
         assert payload["status"] == "ok", payload
@@ -459,7 +464,7 @@ def test_resource_agent_failed_web_for_insufficient_local_hits_returns_no_guesse
         assert "GUESSED_CLAIM_MARKER" not in json.dumps(payload)
         assert not resource_model.recorded_messages
         assert "could not verify" in payload["answer"].lower()
-        assert len(json.dumps(payload, ensure_ascii=False)) <= 700, len(
+        assert len(json.dumps(payload, ensure_ascii=False)) <= 2500, len(
             json.dumps(payload, ensure_ascii=False)
         )
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
