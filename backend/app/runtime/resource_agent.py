@@ -1,10 +1,10 @@
-"""Stateless Resource Agent: scoped deterministic local lookup and tool contract (#97).
+"""Stateless Resource Agent: scoped deterministic local lookup, tool contract, and web research (#97/#98).
 
 The Resource Agent receives a structured request (never the session transcript),
-searches local subject material deterministically and lexically, optionally
-synthesizes a compact bounded answer through its configurable model role, and
-returns cited material to the calling study agent. Web research and active-pack
-auto-commit hooks belong to #98 and stay behind ``web_researcher``/response slots.
+searches local subject material deterministically and lexically, falls back to
+URL-safe search/fetch/read provenance when local material misses, and can
+auto-commit a grounded active-target Knowledge Pack revision with a bounded
+Resource read excerpt.
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import closing
+import copy
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 import sqlite3
@@ -22,20 +24,28 @@ import uuid
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
-from app.domain.knowledge_packs import get_pack_detail
+from app.domain import resources as resource_domain
+from app.domain.knowledge_packs import (
+    commit_research_batch,
+    get_pack_detail,
+    list_subject_source_ids,
+    list_subject_wisdom_source_ids,
+    validate_pack_draft,
+)
 from app.domain.lesson_page_render import strip_legacy_lesson_sections
 from app.domain.learning_records import list_learning_records
 from app.domain.providers import (
     get_provider_record,
     validate_usable_provider,
 )
-from app.domain.resource_reads import resource_read_fields
+from app.domain.resource_reads import resource_read_fields, store_verified_read_tx
 from app.domain.topic_context import (
     format_glossary_prompt_line,
     load_subject_glossary_terms,
 )
 from app.errors import ApiProblem
-from app.runtime._llm_json import extract_json_payload, extract_text_content
+from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
+from app.runtime.acquisition import _EXCERPT_CHAR_LIMIT, acquire_sources
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
 RESOURCE_SESSION_SUFFIX = ":resource"
@@ -165,6 +175,66 @@ _STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
+_SCOPE_EXTRA_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "about",
+        "accurately",
+        "accurate",
+        "answer",
+        "budget",
+        "check",
+        "chunk",
+        "claim",
+        "claims",
+        "concept",
+        "content",
+        "current",
+        "depth",
+        "describe",
+        "detail",
+        "details",
+        "explain",
+        "find",
+        "general",
+        "give",
+        "information",
+        "learn",
+        "learning",
+        "local",
+        "look",
+        "lookup",
+        "material",
+        "materials",
+        "need",
+        "needed",
+        "needs",
+        "off",
+        "page",
+        "pages",
+        "plan",
+        "please",
+        "provide",
+        "question",
+        "read",
+        "related",
+        "response",
+        "search",
+        "show",
+        "source",
+        "sources",
+        "specific",
+        "stage",
+        "subject",
+        "subjects",
+        "teach",
+        "teaching",
+        "tell",
+        "topic",
+        "unrelated",
+        "web",
+    }
+)
+
 _WEB_RESEARCHER = Callable[
     [Mapping[str, Any], Mapping[str, Any], Sequence[dict[str, Any]]],
     Awaitable[dict[str, Any] | None],
@@ -182,6 +252,7 @@ class ResourceRequest:
     material_types: tuple[str, ...]
     depth: str
     response_budget: int
+    active_target_subtopic_ids: tuple[str, ...] = ()
 
     def query_text(self) -> str:
         return " ".join(part for part in (self.need, self.intent, self.teaching_context) if part)
@@ -535,6 +606,7 @@ def prepare_resource_request(
         material_types=tuple(material_types),
         depth=depth,
         response_budget=budget,
+        active_target_subtopic_ids=tuple(active_targets),
     )
     return request, None
 
@@ -646,6 +718,9 @@ def _scope_metadata(
             "title": str(subject_row["title"]) if subject_row is not None else request.subject_id,
         },
         "target_subtopic_ids": target_order,
+        "active_target_subtopic_ids": list(
+            request.active_target_subtopic_ids or request.target_subtopic_ids
+        ),
         "prerequisite_subtopic_ids": prereq_order,
         "subtopics": [
             {
@@ -1541,14 +1616,25 @@ def _build_resource_messages(
     request: ResourceRequest,
     scope_info: Mapping[str, Any],
     hits: Sequence[Mapping[str, Any]],
+    *,
+    include_claims: bool = False,
 ) -> list[SystemMessage | HumanMessage]:
+    response_shape = '{"answer": "bounded synthesized answer", "suggested_next_step": "optional next step"}'
+    if include_claims:
+        response_shape = (
+            '{"answer": "bounded synthesized answer", '
+            '"suggested_next_step": "optional next step", '
+            '"claims": [{"statement": "grounded factual claim", '
+            '"source_ids": ["SOURCE_ID"], "locators": [{"source_id": "SOURCE_ID", '
+            '"section": "Read excerpt"}]}]}'
+        )
     system = SystemMessage(
         content=(
             "You are the stateless Resource Agent. Synthesize a concise, sufficient teaching answer "
             "using ONLY the structured request and local source material provided. Do not invent facts "
             "or citations. Never mention internal tool, pack, or context names in learner-facing prose. "
             "Respond with ONLY a JSON object: "
-            '{"answer": "bounded synthesized answer", "suggested_next_step": "optional next step"}.\n'
+            f"{response_shape}.\n"
             f"Response budget: at most {request.response_budget} characters total for the answer. "
             "Desired depth: "
             f"{request.depth}."
@@ -1569,7 +1655,7 @@ def _build_resource_messages(
         _material_prompt_text(scope_info, hits),
         "",
         "## Required Response Shape",
-        'Return JSON: {"answer": "...", "suggested_next_step": "..."}',
+        f"Return JSON: {response_shape}",
     ]
     human = HumanMessage(content="\n".join(lines))
     return [system, human]
@@ -1754,6 +1840,1097 @@ def _material_excerpts_and_citations(
     return excerpts, citations
 
 
+_WEB_AGENT_AUTHOR = "agent:resource-agent"
+_WEB_AGENT_REVIEWER = "agent:resource-review"
+_WEB_READ_SOURCE_LIMIT = _EXCERPT_CHAR_LIMIT
+
+
+class _ResourceWebValidationError(Exception):
+    """Validated web-research mutation failure; nothing is persisted."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _web_cannot_verify_text() -> str:
+    return (
+        "I could not verify this from reliable source material, so I cannot verify it "
+        "or treat it as settled."
+    )
+
+
+def _sanitize_web_errors(errors: Sequence[Any] | None) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for item in errors or []:
+        if not isinstance(item, Mapping):
+            continue
+        entry: dict[str, Any] = {}
+        for key in ("code", "provider", "status_code", "message", "settings_url", "url"):
+            if key in item and item[key] is not None:
+                entry[key] = item[key]
+        if entry:
+            cleaned.append(entry)
+    return cleaned[:8]
+
+
+def _web_failure(
+    code: str,
+    message: str,
+    *,
+    search_errors: Sequence[Mapping[str, Any]] | None = None,
+    answer_text: str | None = None,
+) -> dict[str, Any]:
+    safe_message = _clean_text(message) or "Could not verify the requested material."
+    return {
+        "match_type": "none",
+        "hits": [],
+        "answer": _web_cannot_verify_text() if answer_text is None else answer_text,
+        "suggested_next_step": (
+            "I could not verify this from reliable source material; continue without changing "
+            "source material."
+            if answer_text == ""
+            else "Tell the learner this could not be verified and continue without changing source material."
+        ),
+        "changed": False,
+        "added_or_changed": False,
+        "added_resource_ids": [],
+        "new_resource_ids": [],
+        "new_active_revision": None,
+        "error_code": code,
+        "error": safe_message,
+        "search_errors": _sanitize_web_errors(search_errors),
+        "model_status": "not_called",
+    }
+
+
+def _scope_corpus_text(
+    con: sqlite3.Connection,
+    request: ResourceRequest,
+    scope_info: Mapping[str, Any],
+) -> str:
+    parts: list[str] = []
+    subject = scope_info.get("subject")
+    if isinstance(subject, Mapping):
+        parts.extend([str(subject.get("id") or ""), str(subject.get("title") or "")])
+    for subtopic in scope_info.get("subtopics") or []:
+        if not isinstance(subtopic, Mapping):
+            continue
+        parts.extend(
+            [
+                str(subtopic.get("id") or ""),
+                str(subtopic.get("title") or ""),
+                str(subtopic.get("description") or ""),
+                str(subtopic.get("topic_title") or ""),
+            ]
+        )
+        outcomes = subtopic.get("outcomes")
+        if isinstance(outcomes, Mapping):
+            for key, value in outcomes.items():
+                parts.extend([str(key), str(value)])
+    subtopic_ids = [
+        str(subtopic.get("id"))
+        for subtopic in scope_info.get("subtopics") or []
+        if isinstance(subtopic, Mapping) and str(subtopic.get("id") or "").strip()
+    ]
+    if not subtopic_ids:
+        subtopic_ids = list(request.scope_subtopic_ids)
+    for subtopic_id in subtopic_ids:
+        detail = get_pack_detail(con, request.subject_id, subtopic_id)
+        if detail is None:
+            continue
+        pack_body = detail.get("pack") if isinstance(detail.get("pack"), Mapping) else {}
+        parts.extend(
+            [
+                str(detail.get("subtopic_id") or ""),
+                str(pack_body.get("title") or ""),
+                str(pack_body.get("version_scope") or ""),
+            ]
+        )
+        outcomes = pack_body.get("outcomes")
+        if isinstance(outcomes, Mapping):
+            for key, value in outcomes.items():
+                parts.extend([str(key), str(value)])
+        for claim in detail.get("claims") or []:
+            if isinstance(claim, Mapping):
+                parts.append(str(claim.get("statement") or ""))
+        for misconception in pack_body.get("misconceptions") or []:
+            if isinstance(misconception, Mapping):
+                parts.extend(
+                    [
+                        str(misconception.get("misconception") or ""),
+                        str(misconception.get("correction") or ""),
+                    ]
+                )
+    return " ".join(part for part in parts if part)
+
+
+def _scope_tokens(text: str) -> set[str]:
+    return {
+        token
+        for token in _query_tokens(text)
+        if len(token) >= 2 and token not in _SCOPE_EXTRA_STOPWORDS
+    }
+
+
+def _capture_active_pack(
+    con: sqlite3.Connection,
+    subject_id: str,
+    subtopic_id: str,
+) -> dict[str, Any] | None:
+    detail = get_pack_detail(con, subject_id, subtopic_id)
+    if detail is None:
+        return None
+    if str(detail.get("status") or "") != "active":
+        return None
+    active_revision = detail.get("active_revision")
+    if active_revision is None or int(active_revision) < 1:
+        return None
+    return {
+        "pack_id": str(detail.get("pack_id") or ""),
+        "subtopic_id": subtopic_id,
+        "revision": int(active_revision),
+        "revision_id": str(detail.get("revision_id") or ""),
+        "content_digest": str(detail.get("content_digest") or ""),
+    }
+
+
+def _registered_subject_sources(con: sqlite3.Connection, subject_id: str) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT s.id, s.title, s.url, s.authority_type, s.evidence_quality, s.status, s.data_json
+        FROM sources s
+        JOIN source_subjects ss ON ss.source_id = s.id
+        WHERE ss.subject_id = ?
+        ORDER BY ss.position ASC, s.id ASC
+        """,
+        (subject_id,),
+    ).fetchall()
+    sources: list[dict[str, Any]] = []
+    for row in rows:
+        url = _clean_text(row["url"])
+        if not url.startswith(("http://", "https://")):
+            continue
+        data = load_json(row["data_json"], {})
+        entry: dict[str, Any] = {
+            "id": str(row["id"]),
+            "title": str(row["title"] or row["id"]),
+            "url": url,
+            "authority_type": str(row["authority_type"] or "reference"),
+            "evidence_quality": str(row["evidence_quality"] or "reference"),
+            "status": str(row["status"] or "active"),
+            "read": False,
+            "registered": True,
+        }
+        if isinstance(data, Mapping) and isinstance(data.get("local_path"), str):
+            entry["local_path"] = data["local_path"]
+        sources.append(entry)
+    return sources
+
+
+def _plan_web_source(
+    db_path: Path,
+    subject_id: str,
+    *,
+    read_source: Mapping[str, Any],
+    read_url: str,
+    read_title: str,
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con:
+        existing = con.execute(
+            """
+            SELECT s.* FROM sources s
+            JOIN source_subjects ss ON ss.source_id = s.id
+            WHERE ss.subject_id = ? AND TRIM(COALESCE(s.url, '')) = ?
+            ORDER BY ss.position ASC, s.id ASC
+            LIMIT 1
+            """,
+            (subject_id, read_url),
+        ).fetchone()
+        if existing is not None:
+            return {
+                "existing": True,
+                "source_id": str(existing["id"]),
+                "title": str(existing["title"] or read_title or existing["id"]),
+                "url": read_url,
+                "candidate": None,
+            }
+        preferred = _clean_text(
+            read_source.get("source_id") or read_source.get("id")
+        )
+        base_id = preferred or f"web-{slugify(read_title or read_url, 'source', max_len=32)}"
+        base_id = re.sub(r"[^A-Za-z0-9._:-]+", "-", base_id).strip("-") or "web-source"
+        source_id = base_id
+        if con.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone():
+            digest = hashlib.sha256(read_url.encode("utf-8")).hexdigest()[:8]
+            source_id = f"{base_id}-{digest}"
+            suffix = 1
+            while con.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone():
+                source_id = f"{base_id}-{digest}-{suffix}"
+                suffix += 1
+        return {
+            "existing": False,
+            "source_id": source_id,
+            "title": read_title or read_url,
+            "url": read_url,
+            "candidate": {
+                "id": source_id,
+                "title": read_title or read_url,
+                "url": read_url,
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "status": "active",
+            },
+        }
+
+
+def _extract_model_claims(raw_output: str) -> tuple[Any, bool]:
+    raw = (raw_output or "").strip()
+    if not raw.startswith(("{", "```")):
+        return None, False
+    parsed = extract_json_payload(raw, expect_dict=True)
+    if not isinstance(parsed, dict):
+        return None, False
+    if "claims" in parsed:
+        return parsed.get("claims"), True
+    if "claim" in parsed:
+        value = parsed.get("claim")
+        if isinstance(value, list):
+            return value, True
+        return ([value] if value is not None else []), True
+    return None, False
+
+
+def _claim_supported_by_excerpt(statement: str, excerpt: str) -> bool:
+    claim_tokens = _scope_tokens(statement)
+    excerpt_tokens = _scope_tokens(excerpt)
+    if not claim_tokens or not excerpt_tokens:
+        return False
+    overlap = claim_tokens & excerpt_tokens
+    if not overlap:
+        return False
+    return len(overlap) >= min(2, len(claim_tokens))
+
+
+def _web_read_locator(source_id: str, read_url: str) -> dict[str, Any]:
+    return {
+        "source_id": source_id,
+        "url": read_url,
+        "section": "Read excerpt",
+    }
+
+
+def _build_web_claim_proposals(
+    raw_claims: Any,
+    has_explicit_claims: bool,
+    answer: str,
+    excerpt: str,
+    *,
+    source_id: str,
+    read_url: str,
+) -> list[dict[str, Any]]:
+    if has_explicit_claims:
+        if not isinstance(raw_claims, list) or not raw_claims:
+            raise _ResourceWebValidationError(
+                "CLAIM_VALIDATION_FAILED",
+                "The synthesized claims were empty or malformed.",
+            )
+        if len(raw_claims) > 10:
+            raise _ResourceWebValidationError(
+                "CLAIM_VALIDATION_FAILED",
+                "Too many synthesized claims were returned.",
+            )
+        proposals: list[dict[str, Any]] = []
+        for item in raw_claims:
+            if not isinstance(item, Mapping):
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "Each synthesized claim must be an object.",
+                )
+            statement = _neutralize_learner_text(
+                _clean_text(item.get("statement") or item.get("claim") or item.get("text"))
+            )
+            if not statement:
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "A synthesized claim was empty.",
+                )
+            if len(statement) > 2000:
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "A synthesized claim exceeded the bounded claim length.",
+                )
+            if not _claim_supported_by_excerpt(statement, excerpt):
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "A synthesized claim was not grounded in the successfully read source excerpt.",
+                )
+            raw_sources = item.get("source_ids")
+            if raw_sources is None and isinstance(item.get("source_id"), str):
+                raw_sources = [item.get("source_id")]
+            if not isinstance(raw_sources, list) or not raw_sources:
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "A synthesized claim must cite a read source ID.",
+                )
+            source_ids = _dedupe_strings(raw_sources)
+            if not source_ids or any(sid != source_id for sid in source_ids):
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "A synthesized claim cited an unread or unknown source.",
+                )
+            raw_locators = item.get("locators")
+            if raw_locators is not None and not isinstance(raw_locators, list):
+                raise _ResourceWebValidationError(
+                    "CLAIM_VALIDATION_FAILED",
+                    "Claim locators must be a non-empty list when provided.",
+                )
+            locators: list[Any] = []
+            for locator in raw_locators or []:
+                if isinstance(locator, str):
+                    if locator.strip():
+                        locators.append(locator.strip())
+                    else:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "Claim locators must be non-empty.",
+                        )
+                elif isinstance(locator, Mapping):
+                    locator_dict = dict(locator)
+                    locator_source = locator_dict.get("source_id")
+                    if isinstance(locator_source, str) and locator_source.strip():
+                        if locator_source.strip() != source_id:
+                            raise _ResourceWebValidationError(
+                                "CLAIM_VALIDATION_FAILED",
+                                "A claim locator referenced an unread source.",
+                            )
+                    locators.append(locator_dict)
+                else:
+                    raise _ResourceWebValidationError(
+                        "CLAIM_VALIDATION_FAILED",
+                        "Claim locators must be objects or non-empty strings.",
+                    )
+            if not locators:
+                locators = [_web_read_locator(source_id, read_url)]
+            scope = item.get("scope") if isinstance(item.get("scope"), Mapping) else {}
+            claim_type = _clean_text(item.get("claim_type")) or "fact"
+            claim_id = _clean_text(item.get("claim_id")) or None
+            proposal: dict[str, Any] = {
+                "statement": statement,
+                "claim_type": claim_type,
+                "scope": copy.deepcopy(dict(scope)),
+                "source_ids": [source_id],
+                "locators": locators,
+            }
+            if claim_id is not None:
+                proposal["claim_id"] = _truncate_text(claim_id, 80)
+            proposals.append(proposal)
+        return proposals
+
+    statement = _neutralize_learner_text(_truncate_text(_clean_text(answer), 1200))
+    if not statement:
+        raise _ResourceWebValidationError(
+            "CLAIM_VALIDATION_FAILED",
+            "No grounded claim could be synthesized from the read source.",
+        )
+    if not _claim_supported_by_excerpt(statement, excerpt):
+        raise _ResourceWebValidationError(
+            "CLAIM_VALIDATION_FAILED",
+            "The synthesized answer was not grounded in the successfully read source excerpt.",
+        )
+    return [
+        {
+            "statement": statement,
+            "claim_type": "fact",
+            "scope": {},
+            "source_ids": [source_id],
+            "locators": [_web_read_locator(source_id, read_url)],
+        }
+    ]
+
+
+def _next_web_claim_id(existing_ids: set[str], offset: int) -> str:
+    index = offset + 1
+    while f"resource-claim-{index}" in existing_ids:
+        index += 1
+    return f"resource-claim-{index}"
+
+
+async def _synthesize_web_answer(
+    db_path: Path,
+    request: ResourceRequest,
+    scope_info: Mapping[str, Any],
+    hit: Mapping[str, Any],
+    *,
+    model_resolver: Any | None,
+) -> tuple[str, str | None, str, Any, bool]:
+    fallback_budget = max(80, min(1200, request.response_budget // 2))
+    if model_resolver is None:
+        return _deterministic_answer([hit], fallback_budget), None, "unavailable", None, False
+    session_context = (
+        scope_info.get("session_context")
+        if isinstance(scope_info.get("session_context"), Mapping)
+        else {}
+    )
+    session_id = _clean_text(session_context.get("session_id"))
+    fallback_provider_id = _clean_text(session_context.get("provider_id"))
+    fallback_model_id = _clean_text(session_context.get("model_id"))
+    if (not fallback_provider_id or not fallback_model_id) and session_id:
+        with closing(connect_db(db_path)) as con:
+            session_row = con.execute(
+                "SELECT provider_id, model_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        if session_row is not None:
+            fallback_provider_id = str(session_row["provider_id"] or "").strip()
+            fallback_model_id = str(session_row["model_id"] or "").strip()
+    provider_id, model_id = resolve_resource_agent_model(
+        db_path,
+        fallback_provider_id=fallback_provider_id,
+        fallback_model_id=fallback_model_id,
+    )
+    resource_session_id = f"{session_id}{RESOURCE_SESSION_SUFFIX}" if session_id else "resource"
+    messages = _build_resource_messages(
+        request,
+        scope_info,
+        [hit],
+        include_claims=True,
+    )
+    try:
+        model = model_resolver(provider_id, model_id, resource_session_id)
+        response = await asyncio.wait_for(
+            model.ainvoke(messages),
+            timeout=RESOURCE_AGENT_TIMEOUT_SECONDS,
+        )
+        raw_text = extract_text_content(response)
+        parsed_answer, parsed_suggested, status = _parse_model_answer(
+            raw_text,
+            budget=request.response_budget,
+        )
+        if not parsed_answer:
+            raise _ResourceWebValidationError(
+                "MODEL_VALIDATION_FAILED",
+                "The synthesized response was empty, oversized, or malformed; no source material was changed.",
+            )
+        claims_raw, has_claims = _extract_model_claims(raw_text)
+        return (
+            parsed_answer,
+            parsed_suggested,
+            status,
+            claims_raw if has_claims else None,
+            has_claims,
+        )
+    except _ResourceWebValidationError:
+        raise
+    except Exception as exc:
+        raise _ResourceWebValidationError(
+            "MODEL_VALIDATION_FAILED",
+            "The synthesized response could not be validated; no source material was changed.",
+        ) from exc
+
+
+def _commit_web_claim(
+    db_path: Path,
+    *,
+    request: ResourceRequest,
+    target_subtopic_id: str,
+    base_pack: Mapping[str, Any],
+    source_plan: Mapping[str, Any],
+    read_url: str,
+    read_title: str,
+    read_excerpt: str,
+    proposals: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    now_iso = utc_now_iso()
+    source_id = str(source_plan["source_id"])
+    with closing(connect_db(db_path)) as con:
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            detail = get_pack_detail(con, request.subject_id, target_subtopic_id)
+            if detail is None or str(detail.get("status") or "") != "active":
+                raise _ResourceWebValidationError(
+                    "PACK_REVISION_CHANGED",
+                    "The active source material for this topic is no longer available; no changes were saved.",
+                )
+            if (
+                str(detail.get("pack_id") or "") != str(base_pack.get("pack_id") or "")
+                or int(detail.get("active_revision") or 0) != int(base_pack.get("revision") or 0)
+                or str(detail.get("revision_id") or "") != str(base_pack.get("revision_id") or "")
+                or str(detail.get("content_digest") or "")
+                != str(base_pack.get("content_digest") or "")
+            ):
+                raise _ResourceWebValidationError(
+                    "PACK_REVISION_CHANGED",
+                    "The active source material changed while researching; retry from the latest revision.",
+                )
+            pack_body = (
+                copy.deepcopy(detail.get("pack"))
+                if isinstance(detail.get("pack"), dict)
+                else {}
+            )
+            if not pack_body:
+                raise _ResourceWebValidationError(
+                    "PACK_VALIDATION_ERROR",
+                    "The active source material could not be loaded for validation.",
+                )
+            pack_body["pack_id"] = str(detail.get("pack_id") or pack_body.get("pack_id") or "")
+            pack_body["subtopic_id"] = target_subtopic_id
+            existing_claims = (
+                pack_body.get("claims") if isinstance(pack_body.get("claims"), list) else []
+            )
+            existing_claim_ids = {
+                str(claim.get("claim_id"))
+                for claim in existing_claims
+                if isinstance(claim, Mapping) and claim.get("claim_id")
+            }
+            new_claims: list[dict[str, Any]] = []
+            for proposal in proposals:
+                requested_claim_id = _clean_text(proposal.get("claim_id"))
+                if requested_claim_id and requested_claim_id not in existing_claim_ids:
+                    claim_id = requested_claim_id
+                else:
+                    claim_id = _next_web_claim_id(existing_claim_ids, len(new_claims))
+                existing_claim_ids.add(claim_id)
+                scope_payload = copy.deepcopy(dict(proposal.get("scope") or {}))
+                scope_payload.setdefault("subtopic_id", target_subtopic_id)
+                new_claims.append(
+                    {
+                        "claim_id": claim_id,
+                        "claim_type": str(proposal.get("claim_type") or "fact"),
+                        "statement": str(proposal["statement"]),
+                        "scope": scope_payload,
+                        "source_ids": list(proposal["source_ids"]),
+                        "locators": copy.deepcopy(list(proposal["locators"])),
+                    }
+                )
+            for claim in new_claims:
+                if claim["source_ids"] != [source_id] or not claim["locators"]:
+                    raise _ResourceWebValidationError(
+                        "CLAIM_VALIDATION_FAILED",
+                        "New claims must cite only the successfully read source with non-empty locators.",
+                    )
+            pack_body["claims"] = [*copy.deepcopy(existing_claims), *new_claims]
+            pack_sources = _dedupe_strings(pack_body.get("sources") or [])
+            if source_id not in pack_sources:
+                pack_sources.append(source_id)
+            pack_body["sources"] = pack_sources
+            pack_body["author"] = _WEB_AGENT_AUTHOR
+
+            if source_plan.get("existing"):
+                source_row_now = con.execute(
+                    """
+                    SELECT s.* FROM sources s
+                    JOIN source_subjects ss ON ss.source_id = s.id
+                    WHERE ss.subject_id = ? AND s.id = ?
+                    """,
+                    (request.subject_id, source_id),
+                ).fetchone()
+                if (
+                    source_row_now is None
+                    or _clean_text(source_row_now["url"]) != read_url
+                ):
+                    raise _ResourceWebValidationError(
+                        "SOURCE_IDENTITY_CHANGED",
+                        "The registered source identity changed while researching; no changes were saved.",
+                    )
+            else:
+                if con.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone():
+                    raise _ResourceWebValidationError(
+                        "SOURCE_IDENTITY_CHANGED",
+                        "The source identity was taken while researching; no changes were saved.",
+                    )
+
+            valid_source_ids = list_subject_source_ids(con, request.subject_id) | {source_id}
+            wisdom_source_ids = list_subject_wisdom_source_ids(con, request.subject_id)
+            validation_errors = validate_pack_draft(
+                pack_body,
+                valid_source_ids=valid_source_ids,
+                wisdom_source_ids=wisdom_source_ids,
+            )
+            if validation_errors:
+                raise _ResourceWebValidationError(
+                    "PACK_VALIDATION_ERROR",
+                    "; ".join(validation_errors),
+                )
+
+            candidate_sources = (
+                [dict(source_plan["candidate"])] if source_plan.get("candidate") else []
+            )
+            committed = commit_research_batch(
+                con,
+                request.subject_id,
+                packs=[pack_body],
+                sources=candidate_sources,
+                author=_WEB_AGENT_AUTHOR,
+                reviewer_identity=_WEB_AGENT_REVIEWER,
+                reviewer_kind="agent",
+                review_note=(
+                    "Automated Resource Agent revision committed after a successful web read "
+                    "of verified source material."
+                ),
+            )
+            source_row = con.execute(
+                "SELECT * FROM sources WHERE id = ?", (source_id,)
+            ).fetchone()
+            if source_row is None:
+                raise _ResourceWebValidationError(
+                    "SOURCE_IDENTITY_CHANGED",
+                    "The source record could not be confirmed after saving.",
+                )
+            resource_row = con.execute(
+                "SELECT * FROM resources WHERE subject_id = ? AND source_id = ?",
+                (request.subject_id, source_id),
+            ).fetchone()
+            annotation = _truncate_text(
+                f"Read source: {source_plan.get('title') or read_title or source_id}",
+                500,
+            ) or source_id
+            when_to_use = _truncate_text(
+                f"Use when teaching: {request.need}",
+                500,
+            ) or None
+            if resource_row is None:
+                resource_row = resource_domain.create_resource(
+                    con,
+                    request.subject_id,
+                    source_id=source_id,
+                    kind="knowledge",
+                    annotation=annotation,
+                    when_to_use=when_to_use,
+                    community_opt_out_note=None,
+                    order_index=None,
+                    archived=False,
+                    now_iso=now_iso,
+                )
+            else:
+                resource_id = str(resource_row["id"])
+                con.execute(
+                    """
+                    UPDATE resources
+                    SET archived = 0,
+                        annotation = CASE
+                            WHEN TRIM(COALESCE(annotation, '')) = '' THEN ?
+                            ELSE annotation
+                        END,
+                        when_to_use = COALESCE(when_to_use, ?),
+                        updated_at = ?
+                    WHERE id = ? AND subject_id = ?
+                    """,
+                    (annotation, when_to_use, now_iso, resource_id, request.subject_id),
+                )
+            resource_id = str(resource_row["id"])
+            stored = store_verified_read_tx(
+                con,
+                resource_id,
+                source_id,
+                location={"url": read_url, "local_path": None},
+                excerpt=read_excerpt,
+                fetched_at=now_iso,
+                now_iso=now_iso,
+            )
+            if stored is None:
+                raise _ResourceWebValidationError(
+                    "READ_PROVENANCE_FAILED",
+                    "The verified read excerpt could not be persisted; no changes were saved.",
+                )
+            committed_pack = committed["packs"][0]
+            revision_info = {
+                **committed_pack,
+                "active_revision": committed_pack["revision"],
+                "created_at": now_iso,
+            }
+            con.commit()
+            return {
+                "resource_id": resource_id,
+                "source_id": source_id,
+                "new_active_revision": revision_info,
+            }
+        except _ResourceWebValidationError as exc:
+            if con.in_transaction:
+                con.rollback()
+            return {"error_code": exc.code, "error": exc.message}
+        except ApiProblem as exc:
+            if con.in_transaction:
+                con.rollback()
+            return {"error_code": exc.code, "error": exc.message}
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            if con.in_transaction:
+                con.rollback()
+            return {
+                "error_code": "PACK_VALIDATION_ERROR",
+                "error": "Could not save verified source material; no changes were made.",
+            }
+
+
+async def research_resource_web(
+    db_path: Path,
+    *,
+    request: ResourceRequest,
+    scope_info: Mapping[str, Any],
+    model_resolver: Any | None = None,
+    http_transport: Any | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> dict[str, Any]:
+    """Search/read the web under provenance rules, then auto-commit active-target ground truth."""
+    with closing(connect_db(db_path)) as con:
+        scope_text = _scope_corpus_text(con, request, scope_info)
+        query_tokens = _scope_tokens(request.query_text())
+        if not (query_tokens & _scope_tokens(scope_text)):
+            return _web_failure(
+                "OUT_OF_SCOPE",
+                "The lookup is unrelated to the active study material; no source material was changed.",
+                answer_text="",
+            )
+        active_targets = set(
+            request.active_target_subtopic_ids or request.target_subtopic_ids
+        )
+        mutable_candidates = [
+            sid for sid in request.target_subtopic_ids if sid in active_targets
+        ]
+        base_packs: dict[str, dict[str, Any]] = {}
+        target_corpora: dict[str, set[str]] = {}
+        for target_id in mutable_candidates:
+            base_pack = _capture_active_pack(con, request.subject_id, target_id)
+            if base_pack is not None:
+                base_packs[target_id] = base_pack
+            target_corpora[target_id] = _scope_tokens(
+                _scope_corpus_text(
+                    con,
+                    request,
+                    {
+                        "subject": scope_info.get("subject"),
+                        "subtopics": [
+                            item
+                            for item in (scope_info.get("subtopics") or [])
+                            if isinstance(item, Mapping) and item.get("id") == target_id
+                        ],
+                    },
+                )
+            )
+        registered_sources = _registered_subject_sources(con, request.subject_id)
+
+    await emit_stage(
+        "resource_lookup",
+        "Checking source material",
+        "running",
+        "Searching external sources.",
+    )
+    try:
+        acquired = await acquire_sources(
+            db_path=db_path,
+            query=request.need or request.intent,
+            use_web_search=True,
+            seed_sources=registered_sources,
+            source_id_prefix="web-",
+            max_search_results=5,
+            max_fetch_urls=3,
+            excerpt_chars=_WEB_READ_SOURCE_LIMIT,
+            http_transport=http_transport,
+            allowed_roots=allowed_roots,
+            include_context_sections=False,
+            local_source_status="active",
+            on_tool_activity=emit_tool_activity,
+            stop_on_search_failure=True,
+        )
+    except Exception:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify external source material.",
+        )
+        return _web_failure(
+            "web_research_failed",
+            "External source research could not be completed; no source material was changed.",
+        )
+
+    search_errors = _sanitize_web_errors(acquired.get("search_errors") or [])
+    search_ok = bool(acquired.get("search_primary_ok") or acquired.get("used_fallback"))
+    if acquired.get("search_attempted") and not search_ok:
+        provider_error = next(
+            (
+                error
+                for error in search_errors
+                if error.get("provider") not in {"fetch", "local_document"}
+            ),
+            None,
+        )
+        code = str(provider_error.get("code") if provider_error else "network_error")
+        message = str(
+            provider_error.get("message")
+            if provider_error
+            else "Web search failed; no source material was changed."
+        )
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify external source material.",
+        )
+        return _web_failure(code, message, search_errors=search_errors)
+
+    read_candidates: list[dict[str, Any]] = []
+    for item in acquired.get("read_sources") or []:
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("kind") or "") != "web_page":
+            continue
+        url = _clean_text(item.get("url"))
+        excerpt = str(item.get("excerpt") or "").strip()
+        if not url.startswith(("http://", "https://")) or not excerpt:
+            continue
+        read_candidates.append(dict(item))
+    if not read_candidates:
+        fetch_errors = [
+            error for error in search_errors if error.get("provider") == "fetch"
+        ]
+        discovered_urls = [
+            str(source.get("url") or "").strip()
+            for source in acquired.get("sources") or []
+            if isinstance(source, Mapping) and not source.get("registered")
+        ]
+        target_fetch_errors = [
+            error for error in fetch_errors if str(error.get("url") or "") in discovered_urls
+        ]
+        fetch_error = (
+            target_fetch_errors[-1]
+            if target_fetch_errors
+            else (fetch_errors[-1] if fetch_errors and not discovered_urls else None)
+        )
+        if fetch_error is not None:
+            code = str(fetch_error.get("code") or "network_error")
+            message = str(
+                fetch_error.get("message")
+                or "The source page could not be read; no source material was changed."
+            )
+        else:
+            code = "read_failed"
+            message = (
+                "No reliable source page could be successfully read; no source material was changed."
+            )
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify external source material.",
+        )
+        return _web_failure(code, message, search_errors=search_errors)
+
+    read_source = read_candidates[0]
+    read_url = _clean_text(read_source.get("url"))
+    read_title = _clean_text(read_source.get("title")) or read_url
+    read_excerpt = str(read_source.get("excerpt") or "").strip()[:_WEB_READ_SOURCE_LIMIT]
+    if not read_excerpt:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify external source material.",
+        )
+        return _web_failure(
+            "read_failed",
+            "The source read returned no usable excerpt; no source material was changed.",
+            search_errors=search_errors,
+        )
+    source_plan = _plan_web_source(
+        db_path,
+        request.subject_id,
+        read_source=read_source,
+        read_url=read_url,
+        read_title=read_title,
+    )
+    source_id = str(source_plan["source_id"])
+    if not _clean_text(source_plan.get("title")):
+        source_plan["title"] = read_title or source_id
+    citation = {
+        "material_type": "resource",
+        "title": source_plan["title"],
+        "source_id": source_id,
+        "source_ids": [source_id],
+        "url": read_url,
+        "locator": _web_read_locator(source_id, read_url),
+    }
+    hit = _make_hit(
+        material_type="resource",
+        item_id=source_id,
+        title=source_plan["title"],
+        excerpt=_bounded_excerpt(read_excerpt, 2000),
+        citation=citation,
+        score=100,
+        item_type="web_read",
+        subtopic_id=mutable_candidates[0] if mutable_candidates else None,
+    )
+    try:
+        answer, suggested, model_status, raw_claims, has_explicit_claims = (
+            await _synthesize_web_answer(
+                db_path,
+                request,
+                scope_info,
+                hit,
+                model_resolver=model_resolver,
+            )
+        )
+    except _ResourceWebValidationError as exc:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify a grounded synthesis from the read source.",
+        )
+        return _web_failure(exc.code, exc.message, search_errors=search_errors)
+    answer_neutral = _neutralize_learner_text(answer)
+    try:
+        proposals = _build_web_claim_proposals(
+            raw_claims,
+            has_explicit_claims,
+            answer_neutral,
+            read_excerpt,
+            source_id=source_id,
+            read_url=read_url,
+        )
+    except _ResourceWebValidationError as exc:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify a grounded claim from the read source.",
+        )
+        return _web_failure(exc.code, exc.message, search_errors=search_errors)
+
+    selected_target: str | None = None
+    if mutable_candidates:
+        combined_tokens = _scope_tokens(request.query_text() + " " + answer_neutral)
+        best_score = -1
+        for target_id in mutable_candidates:
+            score = len(combined_tokens & target_corpora.get(target_id, set()))
+            if score > best_score:
+                best_score = score
+                selected_target = target_id
+
+    if selected_target is None:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            f"Read external source material from {len(read_candidates)} page(s).",
+        )
+        return {
+            "match_type": "web",
+            "hits": [hit],
+            "answer": answer_neutral,
+            "suggested_next_step": suggested
+            or "Use this cited material as a suggestion only; no active source material was changed.",
+            "changed": False,
+            "added_or_changed": False,
+            "added_resource_ids": [],
+            "new_resource_ids": [],
+            "new_active_revision": None,
+            "model_status": model_status,
+            "search_errors": search_errors,
+        }
+
+    base_pack = base_packs.get(selected_target)
+    if base_pack is None:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            f"Read external source material from {len(read_candidates)} page(s).",
+        )
+        return {
+            "match_type": "web",
+            "hits": [hit],
+            "answer": answer_neutral,
+            "suggested_next_step": suggested
+            or "Run research for this topic before treating new material as settled ground truth.",
+            "changed": False,
+            "added_or_changed": False,
+            "added_resource_ids": [],
+            "new_resource_ids": [],
+            "new_active_revision": None,
+            "model_status": model_status,
+            "search_errors": search_errors,
+        }
+
+    commit_result = _commit_web_claim(
+        db_path,
+        request=request,
+        target_subtopic_id=selected_target,
+        base_pack=base_pack,
+        source_plan=source_plan,
+        read_url=read_url,
+        read_title=read_title,
+        read_excerpt=read_excerpt,
+        proposals=proposals,
+    )
+    if commit_result.get("error_code"):
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            "Could not verify or save new source material.",
+        )
+        return _web_failure(
+            str(commit_result["error_code"]),
+            str(commit_result.get("error") or "Validation failed; no source material was changed."),
+            search_errors=search_errors,
+        )
+    await emit_stage(
+        "resource_lookup",
+        "Checking source material",
+        "done",
+        f"Read external source material from {len(read_candidates)} page(s) and saved a grounded revision.",
+    )
+    resource_id = str(commit_result["resource_id"])
+    return {
+        "match_type": "web",
+        "hits": [hit],
+        "answer": answer_neutral,
+        "suggested_next_step": suggested
+        or "Use the cited source material to continue teaching.",
+        "changed": True,
+        "added_or_changed": True,
+        "added_resource_ids": [resource_id],
+        "new_resource_ids": [resource_id],
+        "new_active_revision": commit_result["new_active_revision"],
+        "model_status": model_status,
+        "search_errors": search_errors,
+    }
+
+
+def build_resource_web_researcher(
+    db_path: Path,
+    *,
+    model_resolver: Any | None = None,
+    http_transport: Any | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> _WEB_RESEARCHER:
+    """Build the default web fallback for the Resource Agent seam."""
+
+    async def _research(
+        request: Mapping[str, Any] | ResourceRequest,
+        scope_info: Mapping[str, Any],
+        existing_hits: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        del existing_hits
+        if not isinstance(request, ResourceRequest):
+            return _web_failure(
+                "RESOURCE_REQUEST_INVALID",
+                "Invalid Resource Agent request.",
+            )
+        return await research_resource_web(
+            db_path,
+            request=request,
+            scope_info=scope_info,
+            model_resolver=model_resolver,
+            http_transport=http_transport,
+            allowed_roots=allowed_roots,
+        )
+
+    return _research
+
+
 async def execute_resource_agent(
     db_path: Path,
     *,
@@ -1890,10 +3067,21 @@ async def execute_resource_agent(
                 model_status = "unavailable"
                 answer = _deterministic_answer(hits, max(80, request.response_budget // 2))
 
+    web_failure_fields: dict[str, Any] = {}
     # #98 extension seam: only after local lookup misses and web fallback is wired in.
     if not hits and web_researcher is not None:
+        web_scope_info = dict(scope_info)
+        web_scope_info["target_subtopic_ids"] = list(request.target_subtopic_ids)
+        web_scope_info["active_target_subtopic_ids"] = list(
+            request.active_target_subtopic_ids or request.target_subtopic_ids
+        )
+        web_scope_info["session_context"] = {
+            "session_id": _clean_text(state.get("session_id")),
+            "provider_id": _clean_text(state.get("provider_id")),
+            "model_id": _clean_text(state.get("model_id")),
+        }
         try:
-            web_result = await web_researcher(request, scope_info, [])
+            web_result = await web_researcher(request, web_scope_info, [])
         except Exception:
             web_result = None
         if isinstance(web_result, dict):
@@ -1905,12 +3093,16 @@ async def execute_resource_agent(
                     max_chars=min(MAX_EXCERPT_CHARS, max(160, request.response_budget // 6)),
                 )
                 excerpts, citations = web_excerpts, web_citations
+            if web_result.get("model_status"):
+                model_status = str(web_result["model_status"])
             if web_result.get("answer"):
                 answer = str(web_result["answer"])
             if web_result.get("suggested_next_step"):
                 suggested_next_step = str(web_result["suggested_next_step"])
             if web_result.get("match_type") in {"web", "mixed"}:
                 match_type = str(web_result["match_type"])
+            elif not hits:
+                match_type = "none"
             added_resource_ids = [
                 str(item) for item in (web_result.get("added_resource_ids") or []) if str(item)
             ]
@@ -1920,7 +3112,10 @@ async def execute_resource_agent(
                 else None
             )
             changed = bool(web_result.get("changed"))
-            added_or_changed = changed
+            added_or_changed = bool(web_result.get("added_or_changed", changed))
+            for field in ("error_code", "error", "search_errors"):
+                if field in web_result and web_result.get(field) is not None:
+                    web_failure_fields[field] = web_result[field]
         elif not hits:
             match_type = "none"
 
@@ -1944,6 +3139,7 @@ async def execute_resource_agent(
             "max_chars": request.response_budget,
             "used_chars": len(answer) + sum(len(item["excerpt"]) for item in excerpts),
         },
+        **web_failure_fields,
     }
     response_payload["answer"] = _neutralize_learner_text(
         str(response_payload.get("answer") or "")
@@ -1964,10 +3160,12 @@ __all__ = [
     "RESOURCE_AGENT_MODEL_SETTING_KEY",
     "RESOURCE_SESSION_SUFFIX",
     "ResourceRequest",
+    "build_resource_web_researcher",
     "execute_resource_agent",
     "get_resource_agent_model_settings",
     "lookup_local_material",
     "prepare_resource_request",
+    "research_resource_web",
     "resolve_resource_agent_model",
     "set_resource_agent_model_settings",
 ]

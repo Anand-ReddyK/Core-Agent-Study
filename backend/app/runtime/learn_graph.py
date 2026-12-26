@@ -65,6 +65,8 @@ def build_learn_graph(
     *,
     db_path: Path,
     model_resolver: ModelResolver | None = None,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
 ) -> CompiledStateGraph:
     """Compile the Knowledge-Pack-gated `learn` LangGraph agent."""
     tools = build_study_tools(
@@ -72,6 +74,8 @@ def build_learn_graph(
         model_resolver=model_resolver,
         include_topic_context=False,
         include_resource_agent=True,
+        http_transport=http_transport,
+        allowed_roots=allowed_roots,
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
