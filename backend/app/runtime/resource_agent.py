@@ -53,6 +53,22 @@ from app.runtime.acquisition import _EXCERPT_CHAR_LIMIT, acquire_sources
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
 RESOURCE_SESSION_SUFFIX = ":resource"
+_RESOURCE_REQUEST_ALIAS_FIELDS: tuple[str, ...] = (
+    "purpose",
+    "concept",
+    "claim",
+    "query",
+    "need",
+    "stage",
+    "teaching_stage",
+    "plan_chunk",
+    "desired_material_types",
+    "desired_types",
+    "desired_depth",
+    "response_budget_chars",
+    "max_chars",
+    "subtopic_ids",
+)
 RESOURCE_AGENT_MODEL_SETTING_KEY = "resource_agent_model"
 RESOURCE_AGENT_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BUDGET_CHARS = 16_000
@@ -429,31 +445,72 @@ def _error_response(
     }
 
 
+def _alias_has_payload(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
+
+
 def prepare_resource_request(
     con: sqlite3.Connection,
     raw: Mapping[str, Any],
     state: Mapping[str, Any],
 ) -> tuple[ResourceRequest | None, dict[str, Any] | None]:
-    """Validate and normalize the structured tool request against subject scope."""
-    subject_id = (
-        _clean_text(raw.get("subject_id"))
-        or _clean_text(state.get("subject_id"))
-        or ""
-    )
+    """Validate and normalize the structured tool request against trusted session scope."""
+    for alias_field in _RESOURCE_REQUEST_ALIAS_FIELDS:
+        if alias_field in raw and _alias_has_payload(raw.get(alias_field)):
+            return None, _error_response(
+                "RESOURCE_REQUEST_INVALID",
+                f"'{alias_field}' is not a supported Resource Agent request field; "
+                "use the canonical request fields.",
+                field=alias_field,
+            )
     session_id = _clean_text(state.get("session_id"))
-    if not subject_id and session_id:
+    state_subject_id = _clean_text(state.get("subject_id"))
+    session_subject_id = ""
+    session_targets: list[str] = []
+    if session_id:
         session_row = con.execute(
-            "SELECT subject_id FROM sessions WHERE id = ?",
+            "SELECT subject_id, targets_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session_row is not None:
-            subject_id = str(session_row["subject_id"])
+            session_subject_id = _clean_text(session_row["subject_id"])
+            loaded_targets = load_json(session_row["targets_json"], [])
+            if isinstance(loaded_targets, list):
+                session_targets = _dedupe_strings(loaded_targets)
+    if state_subject_id and session_subject_id and state_subject_id != session_subject_id:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "The session subject does not match the trusted graph subject.",
+            field="subject_id",
+        )
+    subject_id = state_subject_id or session_subject_id
     if not subject_id:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
             "subject_id is required for a Resource Agent lookup.",
             field="subject_id",
         )
+    raw_subject = raw.get("subject_id")
+    if raw_subject is not None:
+        if not isinstance(raw_subject, str):
+            return None, _error_response(
+                "RESOURCE_REQUEST_INVALID",
+                "subject_id must be a string.",
+                field="subject_id",
+            )
+        requested_subject = raw_subject.strip()
+        if requested_subject and requested_subject != subject_id:
+            return None, _error_response(
+                "OUT_OF_SCOPE",
+                f"Requested subject '{requested_subject}' is not the active subject.",
+                field="subject_id",
+            )
     subject_row = con.execute(
         "SELECT id, title FROM subjects WHERE id = ?",
         (subject_id,),
@@ -471,30 +528,30 @@ def prepare_resource_request(
         if isinstance(state_targets_raw, (list, tuple))
         else []
     )
-    if not state_targets and session_id:
-        session_row = con.execute(
-            "SELECT targets_json FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session_row is not None:
-            loaded = load_json(session_row["targets_json"], [])
-            if isinstance(loaded, list):
-                state_targets = _dedupe_strings(loaded)
+    active_targets = state_targets or session_targets
+    if not active_targets:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "No active target subtopic is bound to the trusted session context.",
+            field="target_subtopic_ids",
+        )
 
+    if raw.get("subtopic_ids") is not None:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "Use target_subtopic_ids; subtopic_ids is not a supported request alias.",
+            field="target_subtopic_ids",
+        )
     explicit_raw = raw.get("target_subtopic_ids")
-    if explicit_raw is None:
-        explicit_raw = raw.get("subtopic_ids")
     explicit_targets: list[str] = []
     if isinstance(explicit_raw, (list, tuple)):
         explicit_targets = _dedupe_strings(explicit_raw)
     elif isinstance(explicit_raw, str) and explicit_raw.strip():
         explicit_targets = _dedupe_strings([explicit_raw])
-
-    active_targets = state_targets or explicit_targets
-    if not active_targets:
+    elif explicit_raw is not None:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
-            "target_subtopic_ids must identify at least one active target subtopic.",
+            "target_subtopic_ids must be a list or string of subtopic IDs.",
             field="target_subtopic_ids",
         )
 
@@ -502,8 +559,6 @@ def prepare_resource_request(
     prerequisite_ids = _prerequisite_closure(active_targets, edges)
     allowed_scope = set(active_targets) | set(prerequisite_ids)
     target_scope_ids = explicit_targets or active_targets
-    if explicit_targets and not state_targets:
-        active_targets = explicit_targets
 
     check_ids = _dedupe_strings([*active_targets, *explicit_targets])
     if check_ids:
@@ -522,7 +577,7 @@ def prepare_resource_request(
                 f"Subtopic(s) not found in subject '{subject_id}': {', '.join(invalid)}",
                 field="target_subtopic_ids",
             )
-    if explicit_targets and state_targets:
+    if explicit_targets:
         out_of_scope = [item for item in explicit_targets if item not in allowed_scope]
         if out_of_scope:
             return None, _error_response(
@@ -532,22 +587,12 @@ def prepare_resource_request(
                 field="target_subtopic_ids",
             )
 
-    need = " ".join(
-        part
-        for part in (
-            _clean_text(raw.get("question")),
-            _clean_text(raw.get("concept")),
-            _clean_text(raw.get("claim")),
-            _clean_text(raw.get("query")),
-            _clean_text(raw.get("need")),
-        )
-        if part
-    )
-    intent = _clean_text(raw.get("intent")) or _clean_text(raw.get("purpose"))
+    need = _clean_text(raw.get("question"))
+    intent = _clean_text(raw.get("intent"))
     if not need and not intent:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
-            "A concept, question, or claim is required for a Resource Agent lookup.",
+            "A question or intent is required for a Resource Agent lookup.",
             field="question",
         )
     if not intent:
@@ -555,22 +600,9 @@ def prepare_resource_request(
     if not need:
         need = intent
 
-    teaching_context = " ".join(
-        part
-        for part in (
-            _clean_text(raw.get("teaching_context")),
-            _clean_text(raw.get("teaching_stage")),
-            _clean_text(raw.get("stage")),
-            _clean_text(raw.get("plan_chunk")),
-        )
-        if part
-    )
+    teaching_context = _clean_text(raw.get("teaching_context"))
 
     material_input = raw.get("material_types")
-    if material_input is None:
-        material_input = raw.get("desired_material_types")
-    if material_input is None:
-        material_input = raw.get("desired_types")
     material_types, material_error = _normalize_material_types(material_input)
     if material_error is not None:
         return None, _error_response(
@@ -579,17 +611,11 @@ def prepare_resource_request(
             field="material_types",
         )
 
-    depth = (
-        _clean_text(raw.get("depth")) or _clean_text(raw.get("desired_depth")) or "standard"
-    ).casefold()
+    depth = (_clean_text(raw.get("depth")) or "standard").casefold()
     if depth not in DEFAULT_DEPTH_BUDGETS:
         depth = "standard"
 
     raw_budget = raw.get("response_budget")
-    if raw_budget is None:
-        raw_budget = raw.get("response_budget_chars")
-    if raw_budget is None:
-        raw_budget = raw.get("max_chars")
     budget = DEFAULT_DEPTH_BUDGETS.get(depth, DEFAULT_RESPONSE_BUDGET_CHARS)
     if raw_budget is not None and not isinstance(raw_budget, bool):
         try:
