@@ -21,6 +21,7 @@ from spec5_support import (
     seed_provider,
     seed_subject_curriculum,
 )
+from study_support import FakeStudyModel
 
 
 class RecordingLearnModel(BaseChatModel):
@@ -75,6 +76,7 @@ class RecordingLearnModel(BaseChatModel):
 
 
 class RecordingVerifierModel(BaseChatModel):
+    payloads: list[dict[str, Any]] = Field(default_factory=list)
     recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
 
     @property
@@ -89,12 +91,16 @@ class RecordingVerifierModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         self.recorded_messages.append(list(messages))
-        payload = {
-            "status": "verified",
-            "note": "Matches the current source material.",
-            "claim_id": "c1",
-            "source_ids": ["src-pg-docs"],
-        }
+        if self.payloads:
+            index = min(len(self.recorded_messages) - 1, len(self.payloads) - 1)
+            payload = self.payloads[index]
+        else:
+            payload = {
+                "status": "verified",
+                "note": "Matches the current source material.",
+                "claim_id": "c1",
+                "source_ids": ["src-pg-docs"],
+            }
         return ChatResult(
             generations=[
                 ChatGeneration(
@@ -347,3 +353,262 @@ def test_opening_prompt_endpoint_reports_missing_session(temp_db_paths: dict[str
         response = client.get("/api/sessions/missing/opening-prompt")
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+
+def test_later_learn_request_updates_latest_capture_without_replacing_opening(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    learn, _verifier = _seed_models(app)
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_learn_session(client)
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach MVCC"},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        opening_before = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert opening_before["captured"] is True
+        opening_raw = opening_before["raw_text"]
+        assert opening_raw != ""
+
+        later = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Clarify visibility."},
+        )
+        assert later.status_code == 200, later.text
+        parse_sse(later.text)
+        actual_later = learn.recorded_messages[-1]
+        assert [getattr(message, "type", "") for message in actual_later] == [
+            "system",
+            "human",
+            "ai",
+            "human",
+        ]
+
+        captured = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert captured["captured"] is True
+        assert captured["raw_text"] == opening_raw
+        latest = captured["latest"]
+        assert latest["captured"] is True
+        assert [message["role"] for message in latest["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert latest["messages"][0]["content"] == str(actual_later[0].content)
+        assert latest["messages"][1]["content"] == "Teach MVCC"
+        assert latest["messages"][2]["content"] == learn.replies[-1]
+        assert latest["messages"][3]["content"] == "Clarify visibility."
+        sections = {section["title"]: section for section in latest["sections"]}
+        assert set(sections) >= {
+            "Frozen Session Prefix",
+            "Tail Corrections",
+            "Tool Schemas",
+            "Transcript",
+        }
+        assert "Teach MVCC" in sections["Transcript"]["content"]
+        assert learn.replies[-1] in sections["Transcript"]["content"]
+        assert "Clarify visibility." in sections["Transcript"]["content"]
+        assert [section["id"] for section in latest["sections"]] == [
+            "frozen-session-prefix",
+            "tail-corrections",
+            "tool-schemas",
+            "transcript",
+        ]
+
+
+def test_later_capture_separates_and_redacts_tail_corrections_from_transcript(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    secret = "sk-capture-secret-54321"
+    learn = RecordingLearnModel(
+        replies=["First reply.", "Second reply."],
+    )
+    verifier = RecordingVerifierModel(
+        payloads=[
+            {
+                "status": "correction_needed",
+                "note": "Readers never see uncommitted writes.",
+                "claim_id": "c1",
+                "source_ids": ["src-pg-docs"],
+                "pointer": f"TAIL_POINTER_MARKER address {secret}",
+            },
+            {"status": "verified", "note": "ok"},
+        ]
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: (
+        verifier if session_id and str(session_id).endswith(":verification") else learn
+    )
+    with TestClient(app) as client:
+        seed_provider(client)
+        assert client.patch(
+            "/api/providers/openai",
+            json={"api_key": secret},
+        ).status_code == 200
+        seed_subject_curriculum(client)
+        assert client.patch(
+            "/api/subjects/db",
+            json={"description": f"Database internals; never store {secret}"},
+        ).status_code == 200
+        seed_active_pack(temp_db_paths["workbench_db"])
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_learn_session(client)
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach MVCC"},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+
+        second = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": session_id,
+                "message": f"Clarify visibility for {secret}",
+            },
+        )
+        assert second.status_code == 200, second.text
+        parse_sse(second.text)
+        actual = learn.recorded_messages[-1]
+        assert [getattr(message, "type", "") for message in actual] == [
+            "system",
+            "human",
+            "ai",
+            "human",
+            "human",
+        ]
+        assert "TAIL_POINTER_MARKER" in str(actual[-1].content)
+        assert secret in str(actual[-1].content)
+
+        captured = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        latest = captured["latest"]
+        assert latest["captured"] is True
+        assert [message["role"] for message in latest["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "user",
+        ]
+        assert "TAIL_POINTER_MARKER" in latest["messages"][-1]["content"]
+        sections = latest["sections"]
+        assert [section["id"] for section in sections] == [
+            "frozen-session-prefix",
+            "tail-corrections",
+            "tool-schemas",
+            "transcript",
+        ]
+        by_id = {section["id"]: section["content"] for section in sections}
+        assert "TAIL_POINTER_MARKER" in by_id["tail-corrections"]
+        assert "TAIL_POINTER_MARKER" not in by_id["transcript"]
+        assert "Source-Material Corrections From Previous Reply" not in by_id["transcript"]
+        assert "Source-Material Corrections From Previous Reply" in by_id["tail-corrections"]
+        assert "Clarify visibility" in by_id["transcript"]
+        assert "Teach MVCC" in by_id["transcript"]
+        assert "[REDACTED]" in by_id["frozen-session-prefix"]
+        assert "[REDACTED]" in by_id["tail-corrections"]
+        assert "[REDACTED]" in by_id["transcript"]
+        assert "save_teaching_anchor" in by_id["tool-schemas"]
+        assert secret not in json.dumps(captured, ensure_ascii=False)
+
+
+def test_resumed_session_with_existing_tool_history_captures_latest_without_opening(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fake = FakeStudyModel(
+        reply_text="Grounded resumed reply.",
+        scripted_tool_calls=[
+            {
+                "id": "call-resume-anchor",
+                "name": "save_teaching_anchor",
+                "args": {
+                    "subtopic_id": "db.mvcc",
+                    "title": "Resumed Tool Anchor",
+                    "scenario": "Snapshot example.",
+                    "explanation_hook": "Stable head.",
+                    "mental_model": "Captured resumed request.",
+                },
+            }
+        ],
+    )
+    verifier = RecordingVerifierModel()
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: (
+        verifier if session_id and str(session_id).endswith(":verification") else fake
+    )
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_learn_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach MVCC with a tool."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        assert len(fake.recorded_messages) == 2
+        assert any(
+            getattr(message, "type", "") == "tool"
+            for message in fake.recorded_messages[-1]
+        )
+
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+        assert client.post(f"/api/sessions/{session_id}/pause").status_code == 200
+        assert client.post(f"/api/sessions/{session_id}/resume").status_code == 200
+
+    # Reload against the same temporary databases, then send a resumed request.
+    fake.scripted_tool_calls = []
+    app2 = create_app()
+    app2.state.model_factory = lambda provider, model_id, session_id=None: (
+        verifier if session_id and str(session_id).endswith(":verification") else fake
+    )
+    with TestClient(app2) as client2:
+        resumed = client2.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Continue after reload."},
+        )
+        assert resumed.status_code == 200, resumed.text
+        parse_sse(resumed.text)
+        actual = fake.recorded_messages[-1]
+        assert "tool" in [getattr(message, "type", "") for message in actual]
+        assert actual[-1].content == "Continue after reload."
+
+        captured = client2.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert captured["captured"] is False
+        latest = captured["latest"]
+        assert latest["captured"] is True
+        assert [message["role"] for message in latest["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "user",
+        ]
+        assert latest["messages"][-1]["content"] == "Continue after reload."
+        sections = {section["id"]: section["content"] for section in latest["sections"]}
+        assert "Teach MVCC with a tool." in sections["transcript"]
+        assert "[tool]" in sections["transcript"]
+        assert "Continue after reload." in sections["transcript"]
+        assert "Resumed Tool Anchor" in sections["transcript"]

@@ -780,6 +780,7 @@ class UsageCallbackHandler(AsyncCallbackHandler):
             provider_id=self._provider_id,
             model_id=self._model_id,
             secrets=self._secrets,
+            update_latest=False,
         )
 
     async def on_llm_new_token(self, token: str, **kwargs: Any) -> None:
