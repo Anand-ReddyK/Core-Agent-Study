@@ -23,7 +23,7 @@ export function learningRecordDetail(
 ): LearningRecordDetailResponse {
   const summary = (item: LearningRecordResponse): LearningRecordSummary => ({
     id: item.id,
-    number: item.number,
+    record_number: item.record_number,
     display_number: item.display_number,
     display_id: item.display_id,
     slug: item.slug,

@@ -19,7 +19,6 @@ function missionChangeRecord(
     id: 'lr-mission-4',
     subject_id: 'algorithms-lab',
     record_number: 4,
-    number: 4,
     slug: 'mission-shift-systems',
     display_number: '0004',
     display_id: '0004-mission-shift-systems',
@@ -222,7 +221,6 @@ describe('Subject Learning Records read-only UI', () => {
       missionChangeRecord({
         id: 'lr-mission-cleared',
         record_number: 5,
-        number: 5,
         slug: 'mission-cleared',
         display_number: '0005',
         display_id: '0005-mission-cleared',
@@ -266,7 +264,6 @@ describe('Subject Learning Records read-only UI', () => {
       id: 'lr-misconception-4',
       subject_id: 'algorithms-lab',
       record_number: 4,
-      number: 4,
       slug: 'udp-reliability-trap',
       display_number: '0004',
       display_id: '0004-udp-reliability-trap',

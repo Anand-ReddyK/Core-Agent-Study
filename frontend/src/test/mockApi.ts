@@ -227,7 +227,6 @@ export function createSeedState(): MockState {
     id: 'lr-bfs-1',
     subject_id: 'algorithms-lab',
     record_number: 1,
-    number: 1,
     slug: 'bfs-queue',
     display_number: '0001',
     display_id: '0001-bfs-queue',
@@ -254,7 +253,6 @@ export function createSeedState(): MockState {
     id: 'lr-bfs-2',
     subject_id: 'algorithms-lab',
     record_number: 2,
-    number: 2,
     slug: 'bfs-reconstruction',
     display_number: '0002',
     display_id: '0002-bfs-reconstruction',
@@ -281,7 +279,6 @@ export function createSeedState(): MockState {
     id: 'lr-dijkstra-3',
     subject_id: 'algorithms-lab',
     record_number: 3,
-    number: 3,
     slug: 'dijkstra-negative-edges',
     display_number: '0003',
     display_id: '0003-dijkstra-negative-edges',
@@ -1142,7 +1139,7 @@ export function installMockFetch(initial: MockState = createSeedState()) {
         [...(state.learningRecords[subjectId] ?? [])]
           .filter((record) => !subtopicId || record.subtopic_ids.includes(subtopicId))
           .filter((record) => !outcomeId || record.outcome_ids.includes(outcomeId))
-          .sort((a, b) => a.number - b.number),
+          .sort((a, b) => a.record_number - b.record_number),
       )
     }
     const learningRecordItemMatch = path.match(

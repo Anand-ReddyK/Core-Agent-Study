@@ -758,10 +758,42 @@ def test_confirmed_mission_updates_link_learning_records_without_bypass_or_dupli
         assert cleared_record["teaching_implication"]
         assert records[2]["status"] == "superseded"
         assert records[2]["superseded_by_id"] == cleared_record["id"]
-        assert [r["number"] for r in records if r["status"] == "active"] == [4]
+        assert [r["record_number"] for r in records if r["status"] == "active"] == [4]
 
         # Records are isolated by Subject.
         assert client.get("/api/subjects/other/learning-records").status_code == 404
+
+
+def test_confirmed_long_valid_mission_generates_record_within_study_limits(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        _seed_subject(client)
+        long_why = "W" * 4000
+        long_bullet = "S" * 1000
+        confirmed = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": long_why,
+                "success_looks_like": [long_bullet],
+                "constraints": ["C" * 1000],
+                "out_of_scope": ["O" * 1000],
+                "confirm": True,
+            },
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert len(records) == 1
+        record = records[0]
+        assert record["record_type"] == "mission_change"
+        assert record["source"] == "mission_change"
+        assert len(record["title"]) <= 120
+        assert record["title"].endswith("…")
+        assert len(record["what_learned"]) <= 600
+        assert record["what_learned"].endswith("…")
+        assert len(record["teaching_implication"]) <= 600
+        assert record["data"]["mission"]["why"] == long_why
+        assert record["data"]["mission"]["success_looks_like"] == [long_bullet]
 
 
 def test_confirmed_mission_record_write_failure_rolls_back_subject_mission(
