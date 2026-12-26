@@ -400,7 +400,7 @@ describe('Live verification UI badge and note', () => {
         metadata: {
           verification: {
             status: 'verified',
-            note: 'Grounded in the active Knowledge Pack.',
+            note: 'Grounded in the current source material.',
           },
         },
         position: 1,
@@ -429,7 +429,7 @@ describe('Live verification UI badge and note', () => {
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
     render(<SessionChatView session={session} />)
 
-    expect(await screen.findByText('Grounded in the active Knowledge Pack.')).toBeInTheDocument()
+    expect(await screen.findByText('Grounded in the current source material.')).toBeInTheDocument()
     const badges = await screen.findAllByTestId('verification-badge')
     expect(badges.map((el) => el.textContent)).toEqual(['Verified', 'Caution'])
     expect(

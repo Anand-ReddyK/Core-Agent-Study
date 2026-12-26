@@ -116,7 +116,8 @@ export function readStages(metadata: Record<string, unknown>): StageEvent[] {
     }))
 }
 
-export const VERIFICATION_RUNNING_NOTE = 'Verifying this reply against the active Knowledge Pack…'
+export const VERIFICATION_RUNNING_NOTE =
+  'Verifying this reply against the current source material…'
 
 function isVerificationStatus(value: unknown): value is VerificationStatus {
   return (

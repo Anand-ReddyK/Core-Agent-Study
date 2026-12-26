@@ -91,7 +91,7 @@ class RecordingVerifierModel(BaseChatModel):
         self.recorded_messages.append(list(messages))
         payload = {
             "status": "verified",
-            "note": "Matches the active Knowledge Pack.",
+            "note": "Matches the current source material.",
             "claim_id": "c1",
             "source_ids": ["src-pg-docs"],
         }
