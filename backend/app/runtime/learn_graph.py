@@ -22,7 +22,12 @@ from app.features.live_study.diagnostics import (
     serialize_tool_schemas,
 )
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
+from app.runtime.live_verification import (
+    build_verification_tail_messages,
+    consume_verification_pointers,
+    format_verification_corrections,
+    peek_verification_pointers,
+)
 from app.runtime.readiness_gate import (
     PACK_GATE_LABEL,
     PACK_GATE_STAGE,
@@ -52,40 +57,7 @@ class LearnState(TypedDict, total=False):
     frozen_prefix: str
 
 
-def _format_verification_pointer_lines(pointers: list[dict[str, Any]] | None) -> str:
-    if not pointers:
-        return ""
-    lines: list[str] = []
-    for pointer in pointers:
-        if not isinstance(pointer, dict):
-            continue
-        instruction = str(pointer.get("pointer") or pointer.get("note") or "").strip()
-        if not instruction:
-            continue
-        status = str(pointer.get("status") or "caution").strip()
-        details: list[str] = []
-        note = str(pointer.get("note") or "").strip()
-        if note and note != instruction:
-            details.append(f"note: {note}")
-        claim_id = pointer.get("claim_id")
-        if isinstance(claim_id, str) and claim_id.strip():
-            details.append(f"claim_id: {claim_id.strip()}")
-        source_ids = pointer.get("source_ids")
-        if isinstance(source_ids, list) and source_ids:
-            details.append(f"sources: {', '.join(str(s) for s in source_ids if str(s).strip())}")
-        locator = pointer.get("locator")
-        if locator not in (None, "", [], {}):
-            details.append(f"locator: {locator}")
-        suffix = f" ({'; '.join(details)})" if details else ""
-        lines.append(f"- [{status}] {instruction}{suffix}")
-    if not lines:
-        return ""
-    return (
-        "\n\n## Live Verification Corrections From Previous Turn\n"
-        "The live verifier flagged claims in your previous assistant turn against the active "
-        "Knowledge Pack. Address these corrective pointers transparently in this turn before continuing:\n"
-        + "\n".join(lines)
-    )
+
 
 
 def build_learn_graph(
@@ -202,12 +174,15 @@ def build_learn_graph(
                 subject_id=subject_id,
                 target_ids=targets,
             )
-        correction_block = _format_verification_pointer_lines(
-            list(state.get("verification_pointers") or [])
-        )
-        sys_prompt = frozen_prefix + correction_block
+        pointers = list(state.get("verification_pointers") or [])
+        correction_text = format_verification_corrections(pointers)
+        sys_prompt = frozen_prefix
         transcript_messages = list(state.get("messages") or [])
-        messages = [SystemMessage(content=sys_prompt), *transcript_messages]
+        messages = [
+            SystemMessage(content=sys_prompt),
+            *transcript_messages,
+            *build_verification_tail_messages(pointers),
+        ]
         model = model_resolver(
             str(state["provider_id"]),
             str(state["model_id"]),
@@ -229,7 +204,7 @@ def build_learn_graph(
                 secrets=provider_secrets(provider),
                 tool_schemas=serialize_tool_schemas(tools),
                 frozen_prefix=frozen_prefix,
-                tail_corrections=correction_block,
+                tail_corrections=correction_text,
             )
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
         response = await runnable.ainvoke(messages)
