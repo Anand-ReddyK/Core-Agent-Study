@@ -15,7 +15,6 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from app.main import create_app
-from app.policy import DEFAULT_COMPACTION_POLICY
 from spec5_support import parse_sse, seed_provider, seed_subject_curriculum
 
 
@@ -92,13 +91,39 @@ def _create_session(client: TestClient, *, mode: str = "study", targets: list[st
     return session.json()["id"]
 
 
+def _set_compaction_policy(
+    client: TestClient,
+    *,
+    trigger_input_tokens: int = 1_000,
+    reserved_output_tokens: int = 2_048,
+    keep_recent_turns: int = 3,
+    summary_max_tokens: int = 1_024,
+) -> dict[str, Any]:
+    response = client.put(
+        "/api/settings/policy",
+        json={
+            "compaction": {
+                "trigger_input_tokens": trigger_input_tokens,
+                "reserved_output_tokens": reserved_output_tokens,
+                "keep_recent_turns": keep_recent_turns,
+                "summary_max_tokens": summary_max_tokens,
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    compaction = response.json()["compaction"]
+    assert compaction["trigger_input_tokens"] == trigger_input_tokens
+    assert compaction["reserved_output_tokens"] == reserved_output_tokens
+    assert compaction["keep_recent_turns"] == keep_recent_turns
+    assert compaction["summary_max_tokens"] == summary_max_tokens
+    return compaction
+
+
 def test_compaction_summarizes_old_turns_preserving_transcript_and_usage(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     example_text = "Library checkout queue with overdue books keeps its place as the teaching example."
-    filler = " ".join(f"detail{i}" for i in range(420))
+    filler = " ".join(f"detail{i}" for i in range(800))
     tutor = FakeCompactionModel(reply_text="Grounded tutor reply.")
     compressor = FakeCompactionModel(
         reply_text=(
@@ -128,6 +153,7 @@ def test_compaction_summarizes_old_turns_preserving_transcript_and_usage(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         first = client.post(
@@ -323,12 +349,10 @@ def test_model_switch_to_smaller_window_lowers_trigger_and_preserves_identity(
 
 def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = FakeCompactionModel(
         reply_text="Tutor reply.",
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 20, "total_tokens": 520},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 20, "total_tokens": 1_520},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nWorking memory vN with retained example."
@@ -344,6 +368,7 @@ def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         messages = [
@@ -395,7 +420,6 @@ def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
 
 def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
     from langchain_core.tools import tool
     from langgraph.types import interrupt
@@ -406,7 +430,6 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
         answer = interrupt({"question": question})
         return f"approved:{answer}"
 
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = ScriptedCompactionModel(
         script=[
             {"content": "First turn reply."},
@@ -423,7 +446,7 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
             },
             {"content": "Approved response."},
         ],
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 20, "total_tokens": 520},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 20, "total_tokens": 1_520},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nCompacted working memory with approval context."
@@ -440,6 +463,7 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         first = client.post("/api/chat/stream", json={"session_id": sid, "message": "First turn about queues."})
@@ -500,12 +524,10 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
 
 def test_side_question_history_quote_and_group_survive_compaction(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = FakeCompactionModel(
         reply_text="MVCC keeps row versions with transaction IDs.",
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 25, "total_tokens": 525},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 25, "total_tokens": 1_525},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nWorking memory keeps MVCC and the side detour."
@@ -521,6 +543,7 @@ def test_side_question_history_quote_and_group_survive_compaction(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         main = client.post("/api/chat/stream", json={"session_id": sid, "message": "Teach me MVCC."})
@@ -584,7 +607,6 @@ def test_side_question_history_quote_and_group_survive_compaction(
 
 def test_mid_tool_loop_budget_triggers_compaction_before_non_human_model_call(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
     from langchain_core.tools import tool
 
@@ -593,8 +615,6 @@ def test_mid_tool_loop_budget_triggers_compaction_before_non_human_model_call(
         """Look up a reference fact for the current lesson."""
         return f"TOOL_RESULT_HEAD {'tool detail ' * 400} TOOL_RESULT_TAIL"
 
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "summary_max_tokens", 120)
     tutor = ScriptedCompactionModel(
         script=[
             {"content": "First turn reply."},
@@ -627,6 +647,7 @@ def test_mid_tool_loop_budget_triggers_compaction_before_non_human_model_call(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client, summary_max_tokens=120)
         sid = _create_session(client)
 
         first = client.post(
@@ -949,7 +970,6 @@ def test_recent_turns_are_retained_when_policy_overrides_trigger_compaction(
 
 def test_repeated_compaction_is_duplicate_free_and_keeps_learn_frozen_prefix_and_transcript(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
     from contextlib import closing
     import json as _json
@@ -958,8 +978,6 @@ def test_repeated_compaction_is_duplicate_free_and_keeps_learn_frozen_prefix_and
     from spec5_support import seed_active_pack
     from study_support import FakeStudyModel
 
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "summary_max_tokens", 120)
     tutor = FakeStudyModel(
         reply_text="Grounded reply.",
         scripted_tool_calls=[
@@ -996,6 +1014,7 @@ def test_repeated_compaction_is_duplicate_free_and_keeps_learn_frozen_prefix_and
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
+        _set_compaction_policy(client, summary_max_tokens=120)
         sid = _create_session(client, mode="learn", targets=["db.mvcc"])
         with closing(connect_db(db_path)) as con:
             row = con.execute(
@@ -1086,7 +1105,6 @@ def test_repeated_compaction_is_duplicate_free_and_keeps_learn_frozen_prefix_and
 
 def test_compaction_keeps_transient_tail_correction_outside_active_turn_compaction(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
     from contextlib import closing
 
@@ -1094,8 +1112,6 @@ def test_compaction_keeps_transient_tail_correction_outside_active_turn_compacti
     from spec5_support import seed_active_pack
     from study_support import FakeStudyModel
 
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "summary_max_tokens", 120)
     tutor = FakeStudyModel(reply_text="Grounded reply.")
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nFolded only the first completed turn."
@@ -1117,6 +1133,7 @@ def test_compaction_keeps_transient_tail_correction_outside_active_turn_compacti
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
+        _set_compaction_policy(client, summary_max_tokens=120)
         sid = _create_session(client, mode="learn", targets=["db.mvcc"])
         with closing(connect_db(db_path)) as con:
             row = con.execute(
@@ -1185,10 +1202,6 @@ def test_compaction_keeps_transient_tail_correction_outside_active_turn_compacti
 def test_compaction_policy_config_and_max_input_limit_are_honored(
     temp_db_paths: dict[str, Path],
 ) -> None:
-    from contextlib import closing
-
-    from app.db import connect_db
-
     filler = " ".join(f"limit{i}" for i in range(700))
     tutor = FakeCompactionModel(reply_text="Bounded reply.")
     tutor.max_input_tokens = 120
@@ -1206,16 +1219,8 @@ def test_compaction_policy_config_and_max_input_limit_are_honored(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client, keep_recent_turns=2)
         sid = _create_session(client)
-        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
-            with con:
-                con.execute(
-                    """
-                    INSERT INTO policy_config (key, value_json, updated_at)
-                    VALUES ('compaction', '{"trigger_input_tokens": 300, "keep_recent_turns": 2}', '2026-12-24T00:00:00Z')
-                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
-                    """
-                )
 
         first = client.post(
             "/api/chat/stream",
@@ -1240,9 +1245,7 @@ def test_compaction_policy_config_and_max_input_limit_are_honored(
 
 def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 800)
     tutor = FakeCompactionModel(
         reply_text="Learn reply.",
         usage_metadata_field={"input_tokens": 1500, "output_tokens": 30, "total_tokens": 1530},
@@ -1268,6 +1271,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
         from spec5_support import seed_active_pack
 
         seed_active_pack(temp_db_paths["workbench_db"])
+        _set_compaction_policy(client)
         sid = _create_session(client, mode="learn", targets=["db.mvcc"])
 
         first = client.post(
