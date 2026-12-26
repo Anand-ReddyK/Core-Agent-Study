@@ -26,7 +26,6 @@ from app.features.live_study.session_policy import (
     transition_session_status,
 )
 from app.features.side_questions import list_side_question_groups
-from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
 from app.features.study_history.timeline import record_lesson_page_event
@@ -40,6 +39,15 @@ from app.routers.common import (
 )
 from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.readiness_gate import (
+    READINESS_GATE_KEY,
+    build_gate_data_for_new_session,
+    build_gate_record,
+    evaluate_learn_gate,
+    format_gate_blocked_message,
+    load_or_evaluate_gate,
+    recheck_gate_for_open_cycle,
+)
 from app.runtime.session_prefix import (
     build_prefix_data_for_new_session,
     ensure_frozen_prefix,
@@ -275,6 +283,13 @@ def create_session(
                             subject_id=payload.subject_id,
                             target_ids=existing_targets,
                         )
+                        load_or_evaluate_gate(
+                            db_path,
+                            existing_id,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=existing_targets,
+                        )
                         existing_row = _fetch_session_row(con, existing_id)
                         assert existing_row is not None
                         existing_response = _row_to_session(existing_row, now_iso=now_iso)
@@ -282,18 +297,17 @@ def create_session(
                             content=existing_response.model_dump(mode="json"),
                             status_code=status.HTTP_200_OK,
                         )
-                if payload.mode == "learn" and payload.targets:
-                    readiness = check_learn_readiness(con, payload.subject_id, payload.targets)
-                    if not readiness["ready"]:
+                learn_readiness: dict[str, Any] | None = None
+                if payload.mode == "learn":
+                    learn_readiness = evaluate_learn_gate(
+                        con, payload.subject_id, payload.targets
+                    )
+                    if payload.targets and not learn_readiness["ready"]:
                         return api_error_response(
                             status.HTTP_409_CONFLICT,
                             "pack_missing",
-                            (
-                                f"Cannot start learn session: missing active Knowledge Pack for "
-                                f"'{readiness['subtopic_id']}'. Run research for topic "
-                                f"'{readiness['topic_title']}' first."
-                            ),
-                            extra={"readiness": readiness},
+                            format_gate_blocked_message(learn_readiness),
+                            extra={"readiness": learn_readiness},
                         )
                 session_data: dict[str, Any] = {}
                 if payload.mode in {"learn", "revise"}:
@@ -302,6 +316,15 @@ def create_session(
                         mode=payload.mode,
                         subject_id=payload.subject_id,
                         target_ids=payload.targets,
+                    )
+                if payload.mode == "learn" and learn_readiness is not None:
+                    session_data.update(
+                        build_gate_data_for_new_session(
+                            readiness=learn_readiness,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=payload.targets,
+                        )
                     )
                 con.execute(
                     """
@@ -362,40 +385,65 @@ def update_session(
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
             updates = payload.model_dump(exclude_unset=True)
+            previous_mode = str(row["mode"])
+            previous_targets = load_json(row["targets_json"], [])
             next_mode = updates.get("mode", row["mode"])
             next_targets = (
                 updates["targets"]
                 if "targets" in updates and payload.targets is not None
-                else load_json(row["targets_json"], [])
+                else previous_targets
             )
-            if next_mode == "learn" and next_targets:
-                readiness = check_learn_readiness(con, str(row["subject_id"]), next_targets)
-                if not readiness["ready"]:
-                    return api_error_response(
-                        status.HTTP_409_CONFLICT,
-                        "pack_missing",
-                        (
-                            f"Cannot switch session to learn: missing active Knowledge Pack for "
-                            f"'{readiness['subtopic_id']}'. Run research for topic "
-                            f"'{readiness['topic_title']}' first."
-                        ),
-                        extra={"readiness": readiness},
+            mode_changed = str(next_mode) != previous_mode
+            targets_changed = "targets" in updates and next_targets != previous_targets
+            next_data = load_json(row["data_json"], {})
+            next_data = next_data if isinstance(next_data, dict) else {}
+            data_changed = False
+            if mode_changed or targets_changed:
+                if next_mode == "learn":
+                    readiness = evaluate_learn_gate(
+                        con, str(row["subject_id"]), next_targets
                     )
+                    if next_targets and not readiness["ready"]:
+                        return api_error_response(
+                            status.HTTP_409_CONFLICT,
+                            "pack_missing",
+                            format_gate_blocked_message(readiness),
+                            extra={"readiness": readiness},
+                        )
+                    next_data[READINESS_GATE_KEY] = build_gate_record(
+                        readiness=readiness,
+                        mode="learn",
+                        subject_id=str(row["subject_id"]),
+                        target_ids=next_targets,
+                        success_emitted=False,
+                    )
+                    data_changed = True
+                elif mode_changed:
+                    next_data.pop(READINESS_GATE_KEY, None)
+                    data_changed = True
+            set_clauses = [
+                "mode = ?",
+                "targets_json = ?",
+                "summary = ?",
+                "provider_id = ?",
+                "model_id = ?",
+                "updated_at = ?",
+            ]
+            params: list[Any] = [
+                next_mode,
+                dump_json(next_targets),
+                updates["summary"] if "summary" in updates else row["summary"],
+                updates["provider_id"] if "provider_id" in updates else row["provider_id"],
+                updates["model_id"] if "model_id" in updates else row["model_id"],
+                now_iso,
+            ]
+            if data_changed:
+                set_clauses.append("data_json = ?")
+                params.append(dump_json(next_data))
+            params.append(session_id)
             con.execute(
-                """
-                UPDATE sessions
-                SET mode = ?, targets_json = ?, summary = ?, provider_id = ?, model_id = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    next_mode,
-                    dump_json(next_targets),
-                    updates["summary"] if "summary" in updates else row["summary"],
-                    updates["provider_id"] if "provider_id" in updates else row["provider_id"],
-                    updates["model_id"] if "model_id" in updates else row["model_id"],
-                    now_iso,
-                    session_id,
-                ),
+                f"UPDATE sessions SET {', '.join(set_clauses)} WHERE id = ?",
+                tuple(params),
             )
             updated = _fetch_session_row(con, session_id)
             assert updated is not None
@@ -593,7 +641,53 @@ def pause_session(session_id: str, db_path: Path = Depends(get_db_path)) -> Sess
 
 
 @router.post("/{session_id}/resume", response_model=SessionResponse)
-def resume_session(session_id: str, db_path: Path = Depends(get_db_path)) -> SessionResponse:
+def resume_session(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> SessionResponse | JSONResponse:
+    with closing(connect_db(db_path)) as con:
+        cached_row = con.execute(
+            "SELECT status, mode, subject_id, targets_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if (
+        cached_row is not None
+        and str(cached_row["status"]) == "paused"
+        and str(cached_row["mode"]) == "learn"
+    ):
+        subject_id = str(cached_row["subject_id"])
+        targets = [
+            str(item).strip()
+            for item in load_json(cached_row["targets_json"], [])
+            if str(item).strip()
+        ]
+        record = recheck_gate_for_open_cycle(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        )
+        readiness = record["readiness"]
+        if not record.get("ready"):
+            return api_error_response(
+                status.HTTP_409_CONFLICT,
+                "pack_missing",
+                format_gate_blocked_message(readiness),
+                extra={"readiness": readiness},
+            )
+        response = _transition(
+            db_path, session_id, allowed_from={"paused"}, target_status="active"
+        )
+        ensure_frozen_prefix(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        )
+        return response
+
     response = _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
     with closing(connect_db(db_path)) as con:
         row = con.execute(

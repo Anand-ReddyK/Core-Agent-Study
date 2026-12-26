@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
+import asyncio
 
 from langchain_core.messages import BaseMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -15,6 +16,11 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.live_verification import (
+    build_verification_tail_messages,
+    consume_verification_pointers,
+    peek_verification_pointers,
+)
 from app.runtime.session_prefix import ensure_frozen_prefix
 from app.runtime.study_tools import (
     build_study_tools,
@@ -31,6 +37,7 @@ class ReviseState(TypedDict, total=False):
     session_id: str
     subject_id: str
     target_subtopic_ids: list[str]
+    verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
 
 
@@ -69,10 +76,36 @@ def build_revise_graph(
                 target_ids=targets,
             )
         model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
+        transcript_messages = list(state.get("messages") or [])
+        pointers = list(state.get("verification_pointers") or [])
+        last_message = transcript_messages[-1] if transcript_messages else None
+        last_type = str(getattr(last_message, "type", "") or "").lower()
+        if last_message is None or last_type in {"human", "user"}:
+            pointers = peek_verification_pointers(db_path, session_id)
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
-        messages = [SystemMessage(content=frozen_prefix), *list(state.get("messages") or [])]
+        messages = [
+            SystemMessage(content=frozen_prefix),
+            *transcript_messages,
+            *build_verification_tail_messages(pointers),
+        ]
         response = await runnable.ainvoke(messages)
-        return {"messages": [response], "frozen_prefix": frozen_prefix}
+        pointer_ids = [
+            str(pointer.get("id") or "")
+            for pointer in pointers
+            if isinstance(pointer, dict) and str(pointer.get("id") or "").strip()
+        ]
+        if pointer_ids and session_id:
+            await asyncio.to_thread(
+                consume_verification_pointers,
+                db_path,
+                session_id,
+                pointer_ids,
+            )
+        return {
+            "messages": [response],
+            "frozen_prefix": frozen_prefix,
+            "verification_pointers": pointers,
+        }
 
     builder = StateGraph(ReviseState)
     builder.add_node("model", call_model)

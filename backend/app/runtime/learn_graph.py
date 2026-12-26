@@ -16,15 +16,25 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
-from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.providers import get_provider_record, provider_secrets
-from app.errors import ApiProblem
 from app.features.live_study.diagnostics import (
     capture_opening_learn_prompt,
     serialize_tool_schemas,
 )
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
+from app.runtime.live_verification import (
+    build_verification_tail_messages,
+    consume_verification_pointers,
+    format_verification_corrections,
+    peek_verification_pointers,
+)
+from app.runtime.readiness_gate import (
+    PACK_GATE_LABEL,
+    PACK_GATE_STAGE,
+    claim_gate_success_emission,
+    format_gate_blocked_message,
+    load_or_evaluate_gate,
+)
 from app.runtime.session_prefix import ensure_frozen_prefix
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
@@ -47,56 +57,7 @@ class LearnState(TypedDict, total=False):
     frozen_prefix: str
 
 
-def _format_verification_pointer_lines(pointers: list[dict[str, Any]] | None) -> str:
-    if not pointers:
-        return ""
-    lines: list[str] = []
-    for pointer in pointers:
-        if not isinstance(pointer, dict):
-            continue
-        instruction = str(pointer.get("pointer") or pointer.get("note") or "").strip()
-        if not instruction:
-            continue
-        status = str(pointer.get("status") or "caution").strip()
-        details: list[str] = []
-        note = str(pointer.get("note") or "").strip()
-        if note and note != instruction:
-            details.append(f"note: {note}")
-        claim_id = pointer.get("claim_id")
-        if isinstance(claim_id, str) and claim_id.strip():
-            details.append(f"claim_id: {claim_id.strip()}")
-        source_ids = pointer.get("source_ids")
-        if isinstance(source_ids, list) and source_ids:
-            details.append(f"sources: {', '.join(str(s) for s in source_ids if str(s).strip())}")
-        locator = pointer.get("locator")
-        if locator not in (None, "", [], {}):
-            details.append(f"locator: {locator}")
-        suffix = f" ({'; '.join(details)})" if details else ""
-        lines.append(f"- [{status}] {instruction}{suffix}")
-    if not lines:
-        return ""
-    return (
-        "\n\n## Live Verification Corrections From Previous Turn\n"
-        "The live verifier flagged claims in your previous assistant turn against the active "
-        "Knowledge Pack. Address these corrective pointers transparently in this turn before continuing:\n"
-        + "\n".join(lines)
-    )
 
-
-def _format_pack_missing_message(readiness: dict[str, Any]) -> str:
-    missing = readiness.get("missing_subtopics") or []
-    if not missing:
-        return (
-            "Cannot start teaching (`pack_missing`): no target subtopic is selected for this learn session. "
-            "Select a target subtopic and run Topic-batch `research` for its Topic first so teaching stays "
-            "grounded in an active Knowledge Pack."
-        )
-    topic_title = str(readiness.get("topic_title") or missing[0].get("topic_title") or "this topic")
-    labels = ", ".join(f"{item.get('title') or item.get('id')} (`{item.get('id')}`)" for item in missing)
-    return (
-        f"Cannot teach ungrounded content (`pack_missing`): active Knowledge Pack missing or expired for {labels}. "
-        f"Run Topic-batch `research` for Topic **{topic_title}** first, then resume this `learn` session."
-    )
 
 
 def build_learn_graph(
@@ -114,47 +75,37 @@ def build_learn_graph(
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
+        session_id = str(state.get("session_id") or "")
         with closing(connect_db(db_path)) as con:
             subject_id, targets = resolve_session_subject_and_targets(
                 con,
                 str(state.get("subject_id") or ""),
                 list(state.get("target_subtopic_ids") or []),
-                str(state.get("session_id") or ""),
+                session_id,
             )
-            if not targets:
-                readiness: dict[str, Any] = {
-                    "ready": False,
-                    "code": "pack_missing",
-                    "reason": "no_target_subtopic",
-                    "subject_id": subject_id,
-                    "subtopic_id": None,
-                    "topic_id": None,
-                    "topic_title": None,
-                    "missing_subtopics": [],
-                    "sibling_unpacked": [],
-                }
-            else:
-                try:
-                    readiness = check_learn_readiness(con, subject_id, targets)
-                except ApiProblem as exc:
-                    readiness = {
-                        "ready": False,
-                        "code": "pack_missing",
-                        "reason": exc.code,
-                        "subject_id": subject_id,
-                        "subtopic_id": targets[0],
-                        "topic_id": None,
-                        "topic_title": None,
-                        "missing_subtopics": [{"id": targets[0], "title": targets[0]}],
-                        "sibling_unpacked": [],
-                    }
+        record = load_or_evaluate_gate(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        )
+        readiness = record.get("readiness")
+        if not isinstance(readiness, dict):
+            readiness = {
+                "ready": False,
+                "code": "pack_missing",
+                "subject_id": subject_id,
+                "missing_subtopics": [],
+                "sibling_unpacked": [],
+            }
 
-        if not readiness.get("ready"):
+        if not record.get("ready"):
             call_id = f"gate-{uuid.uuid4().hex[:8]}"
-            msg = _format_pack_missing_message(readiness)
+            msg = format_gate_blocked_message(readiness)
             await emit_stage(
-                "pack_gate",
-                "Knowledge Pack Gate",
+                PACK_GATE_STAGE,
+                PACK_GATE_LABEL,
                 "error",
                 detail="pack_missing",
             )
@@ -173,13 +124,20 @@ def build_learn_graph(
                 "messages": [AIMessage(content=msg)],
             }
 
-        await emit_stage("pack_gate", "Knowledge Pack Gate", "done")
-        pointers = peek_verification_pointers(db_path, str(state.get("session_id") or ""))
+        if claim_gate_success_emission(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        ):
+            await emit_stage(PACK_GATE_STAGE, PACK_GATE_LABEL, "done")
+        pointers = peek_verification_pointers(db_path, session_id)
         frozen_prefix = state.get("frozen_prefix")
         if not frozen_prefix:
             frozen_prefix = ensure_frozen_prefix(
                 db_path,
-                str(state.get("session_id") or ""),
+                session_id,
                 mode="learn",
                 subject_id=subject_id,
                 target_ids=targets,
@@ -217,12 +175,15 @@ def build_learn_graph(
                 subject_id=subject_id,
                 target_ids=targets,
             )
-        correction_block = _format_verification_pointer_lines(
-            list(state.get("verification_pointers") or [])
-        )
-        sys_prompt = frozen_prefix + correction_block
+        pointers = list(state.get("verification_pointers") or [])
+        correction_text = format_verification_corrections(pointers)
+        sys_prompt = frozen_prefix
         transcript_messages = list(state.get("messages") or [])
-        messages = [SystemMessage(content=sys_prompt), *transcript_messages]
+        messages = [
+            SystemMessage(content=sys_prompt),
+            *transcript_messages,
+            *build_verification_tail_messages(pointers),
+        ]
         model = model_resolver(
             str(state["provider_id"]),
             str(state["model_id"]),
@@ -244,7 +205,7 @@ def build_learn_graph(
                 secrets=provider_secrets(provider),
                 tool_schemas=serialize_tool_schemas(tools),
                 frozen_prefix=frozen_prefix,
-                tail_corrections=correction_block,
+                tail_corrections=correction_text,
             )
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
         response = await runnable.ainvoke(messages)

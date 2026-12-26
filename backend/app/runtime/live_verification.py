@@ -29,16 +29,16 @@ VERIFICATION_POINTERS_KEY = "verification_pointers"
 VERIFICATION_TIMEOUT_SECONDS = 20.0
 VALID_VERIFICATION_STATUSES = frozenset({"verified", "caution", "correction_needed"})
 DEFAULT_CAUTION_NOTE = (
-    "This turn may drift from the active Knowledge Pack; review the flagged claim."
+    "This turn may drift from the current source material; review the flagged claim."
 )
 DEFAULT_CAUTION_POINTER = (
-    "Recheck the flagged claim against the active Knowledge Pack and restate it accurately."
+    "Recheck the flagged claim against the current source material and restate it accurately."
 )
 DEFAULT_CORRECTION_NOTE = (
-    "A claim in this turn appears unsupported by or contradicts the active Knowledge Pack."
+    "A claim in this turn appears unsupported by or contradicts the current source material."
 )
 DEFAULT_CORRECTION_POINTER = (
-    "Correct the flagged claim in your next turn using the Active Knowledge Pack claims and sources."
+    "Correct the flagged claim in your next turn using the current source material and cited sources."
 )
 VERIFICATION_FAILURE_NOTES = {
     "RATE_LIMITED": "Live verification was rate limited by the provider; this reply was not checked.",
@@ -48,6 +48,55 @@ VERIFICATION_FAILURE_NOTES = {
     "INVALID_OUTPUT": "Live verification returned an unusable response; this reply was not checked.",
     "VERIFIER_ERROR": "Live verification failed before checking this reply; this reply was not checked.",
 }
+
+
+def format_verification_corrections(pointers: Sequence[dict[str, Any]] | None) -> str:
+    """Render pending corrective pointers with neutral source-material wording."""
+    if not pointers:
+        return ""
+    lines: list[str] = []
+    for pointer in pointers:
+        if not isinstance(pointer, dict):
+            continue
+        instruction = str(pointer.get("pointer") or pointer.get("note") or "").strip()
+        if not instruction:
+            continue
+        status = str(pointer.get("status") or "caution").strip()
+        details: list[str] = []
+        note = str(pointer.get("note") or "").strip()
+        if note and note != instruction:
+            details.append(f"note: {note}")
+        claim_id = pointer.get("claim_id")
+        if isinstance(claim_id, str) and claim_id.strip():
+            details.append(f"claim_id: {claim_id.strip()}")
+        source_ids = pointer.get("source_ids")
+        if isinstance(source_ids, list) and source_ids:
+            details.append(
+                f"sources: {', '.join(str(s) for s in source_ids if str(s).strip())}"
+            )
+        locator = pointer.get("locator")
+        if locator not in (None, "", [], {}):
+            details.append(f"locator: {locator}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        lines.append(f"- [{status}] {instruction}{suffix}")
+    if not lines:
+        return ""
+    return (
+        "## Source-Material Corrections From Previous Reply\n"
+        "Your previous reply was checked against the current source material. "
+        "Address these points transparently in this turn before continuing:\n"
+        + "\n".join(lines)
+    )
+
+
+def build_verification_tail_messages(
+    pointers: Sequence[dict[str, Any]] | None,
+) -> list[HumanMessage]:
+    """Build transient trailing model input for pending corrective pointers."""
+    text = format_verification_corrections(pointers)
+    if not text:
+        return []
+    return [HumanMessage(content=text)]
 
 
 @dataclass(frozen=True)
