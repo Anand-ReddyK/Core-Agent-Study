@@ -42,6 +42,10 @@ from app.runtime.study_tools import (
     build_study_tools,
     resolve_session_subject_and_targets,
 )
+from app.runtime.tool_outcomes import (
+    build_learn_tool_wrapper,
+    handle_tool_validation_error,
+)
 
 
 class LearnState(TypedDict, total=False):
@@ -57,9 +61,7 @@ class LearnState(TypedDict, total=False):
     verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
     frozen_prefix_identity: str
-
-
-
+    run_envelope: dict[str, Any]
 
 
 def build_learn_graph(
@@ -78,6 +80,10 @@ def build_learn_graph(
         include_resource_agent=True,
         http_transport=http_transport,
         allowed_roots=allowed_roots,
+    )
+    learn_tool_wrapper = build_learn_tool_wrapper(
+        db_path,
+        allowed_tool_names=[tool.name for tool in tools],
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
@@ -250,7 +256,14 @@ def build_learn_graph(
     builder = StateGraph(LearnState)
     builder.add_node("check_readiness", check_readiness_node)
     builder.add_node("model", call_model)
-    builder.add_node("tools", ToolNode(tools))
+    builder.add_node(
+        "tools",
+        ToolNode(
+            tools,
+            awrap_tool_call=learn_tool_wrapper,
+            handle_tool_errors=handle_tool_validation_error,
+        ),
+    )
     builder.add_edge(START, "check_readiness")
     builder.add_conditional_edges(
         "check_readiness",

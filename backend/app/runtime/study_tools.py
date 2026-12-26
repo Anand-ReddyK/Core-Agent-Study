@@ -153,7 +153,11 @@ def propose_and_record_assessment(
                 (subtopic_id,),
             ).fetchone()
         if sub_row is None:
-            return json.dumps({"error": f"Subtopic '{subtopic_id}' not found."})
+            return _tool_error(
+                "SUBTOPIC_NOT_FOUND",
+                f"Subtopic '{subtopic_id}' not found.",
+                "subtopic_id",
+            )
         resolved_subject_id = str(sub_row["subject_id"])
         subtopic_title = str(sub_row["title"])
 
@@ -245,7 +249,7 @@ def propose_and_record_assessment(
                 session_id=final_session_id,
             )
         except ValueError as exc:
-            return json.dumps({"status": "error", "error": str(exc)})
+            return _tool_error("ASSESSMENT_INVALID", str(exc))
 
     recorded_fields = {
         "score": float(final_score),
@@ -391,20 +395,22 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps({"error": "No active subject_id available."})
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND",
+                    "No active subject_id available.",
+                    "subject_id",
+                )
             try:
                 if clean_artifact_id is not None:
                     existing = fetch_visual_artifact(
                         con, clean_artifact_id, subject_id=subject_id
                     )
                     if existing is None:
-                        return json.dumps(
-                            {
-                                "error": (
-                                    f"Visual artifact '{clean_artifact_id}' not found "
-                                    f"in subject '{subject_id}'."
-                                )
-                            }
+                        return _tool_error(
+                            "ARTIFACT_NOT_FOUND",
+                            f"Visual artifact '{clean_artifact_id}' not found "
+                            f"in subject '{subject_id}'.",
+                            "artifact_id",
                         )
                     updates: dict[str, Any] = {
                         "title": title,
@@ -428,13 +434,11 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
                 else:
                     resolved_subtopic = requested_subtopic or _default_visual_subtopic(state)
                     if not resolved_subtopic:
-                        return json.dumps(
-                            {
-                                "error": (
-                                    "subtopic_id is required to create a Visual Artifact "
-                                    "when the session has no active target subtopic."
-                                )
-                            }
+                        return _tool_error(
+                            "VALIDATION_ERROR",
+                            "subtopic_id is required to create a Visual Artifact "
+                            "when the session has no active target subtopic.",
+                            "subtopic_id",
                         )
                     artifact = create_visual_artifact(
                         con,
@@ -449,7 +453,7 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
                     )
                     action = "created"
             except ValueError as exc:
-                return json.dumps({"error": str(exc)})
+                return _tool_error("ARTIFACT_INVALID", str(exc))
         record_visual_artifact_event(
             db_path,
             session_id=state.get("session_id"),
@@ -470,15 +474,23 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
         """Embed an existing Visual Artifact by ID inline in the current session."""
         clean_id = (artifact_id or "").strip()
         if not clean_id:
-            return json.dumps({"error": "artifact_id is required."})
+            return _tool_error(
+                "VALIDATION_ERROR", "artifact_id is required.", "artifact_id"
+            )
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps({"error": "No active subject_id available."})
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND",
+                    "No active subject_id available.",
+                    "subject_id",
+                )
             existing = fetch_visual_artifact(con, clean_id, subject_id=subject_id)
             if existing is None:
-                return json.dumps(
-                    {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
+                return _tool_error(
+                    "ARTIFACT_NOT_FOUND",
+                    f"Visual artifact '{clean_id}' not found in subject '{subject_id}'.",
+                    "artifact_id",
                 )
         record_visual_artifact_event(
             db_path,
@@ -500,15 +512,23 @@ def build_visualize_tools(db_path: Path) -> list[Any]:
         """Read the current content of an existing Visual Artifact before updating it."""
         clean_id = (artifact_id or "").strip()
         if not clean_id:
-            return json.dumps({"error": "artifact_id is required."})
+            return _tool_error(
+                "VALIDATION_ERROR", "artifact_id is required.", "artifact_id"
+            )
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps({"error": "No active subject_id available."})
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND",
+                    "No active subject_id available.",
+                    "subject_id",
+                )
             existing = fetch_visual_artifact(con, clean_id, subject_id=subject_id)
             if existing is None:
-                return json.dumps(
-                    {"error": f"Visual artifact '{clean_id}' not found in subject '{subject_id}'."}
+                return _tool_error(
+                    "ARTIFACT_NOT_FOUND",
+                    f"Visual artifact '{clean_id}' not found in subject '{subject_id}'.",
+                    "artifact_id",
                 )
         return json.dumps(existing, ensure_ascii=False)
 
@@ -533,11 +553,15 @@ def build_visualize_agent_tool(db_path: Path, model_resolver: Any) -> Any:
         """
         clean_concept = (concept or "").strip()
         if not clean_concept:
-            return json.dumps({"error": "concept is required."})
+            return _tool_error("VALIDATION_ERROR", "concept is required.", "concept")
         provider_id = str(state.get("provider_id") or "").strip()
         model_id = str(state.get("model_id") or "").strip()
         if not provider_id or not model_id:
-            return json.dumps({"error": "Provider and model are required to run visualize."})
+            return _tool_error(
+                "VALIDATION_ERROR",
+                "Provider and model are required to run visualize.",
+                "provider_id",
+            )
         session_id = str(state.get("session_id") or "").strip()
         subject_id = str(state.get("subject_id") or "").strip()
         targets = [
@@ -596,7 +620,13 @@ def build_visualize_agent_tool(db_path: Path, model_resolver: Any) -> Any:
                     break
         return json.dumps(
             {
+                "status": "error",
                 "error": "The visualize agent did not produce a Visual Artifact.",
+                "message": "The visualize agent did not produce a Visual Artifact.",
+                "code": "VISUALIZE_FAILED",
+                "field": None,
+                "side_effect": "none",
+                "allowed_actions": ["retry", "report_failure"],
                 "reply": reply,
             },
             ensure_ascii=False,
@@ -688,11 +718,15 @@ def build_study_tools(
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps({"error": "No active subject_id available."})
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND",
+                    "No active subject_id available.",
+                    "subject_id",
+                )
             try:
                 ctx = load_topic_context(con, subject_id, subtopic_id)
             except ApiProblem as exc:
-                return json.dumps({"error": exc.message, "code": exc.code})
+                return _tool_error(exc.code, exc.message, exc.field)
             return json.dumps(ctx.to_dict(), ensure_ascii=False)
 
     @tool
@@ -707,19 +741,31 @@ def build_study_tools(
         """Persist a concrete Teaching Anchor (example/analogy/mental model) for future revision."""
         clean_title = (title or "").strip()
         if not clean_title:
-            return json.dumps({"error": "Teaching anchor title is required."})
+            return _tool_error(
+                "VALIDATION_ERROR",
+                "Teaching anchor title is required.",
+                "title",
+            )
         now_iso = utc_now_iso()
         anchor_id = f"anc-{uuid.uuid4().hex[:12]}"
         with closing(connect_db(db_path)) as con:
             with con:
                 subject_id = _resolve_subject_id(con, state)
+                if not subject_id:
+                    return _tool_error(
+                        "SUBJECT_NOT_FOUND",
+                        "No active subject_id available.",
+                        "subject_id",
+                    )
                 sub_row = con.execute(
                     "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
                     (subtopic_id, subject_id),
                 ).fetchone()
                 if sub_row is None:
-                    return json.dumps(
-                        {"error": f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'."}
+                    return _tool_error(
+                        "SUBTOPIC_NOT_FOUND",
+                        f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'.",
+                        "subtopic_id",
                     )
                 session_id = _resolve_optional_session_id(con, subject_id, state)
                 con.execute(
@@ -776,13 +822,21 @@ def build_study_tools(
         with closing(connect_db(db_path)) as con:
             with con:
                 subject_id = _resolve_subject_id(con, state)
+                if not subject_id:
+                    return _tool_error(
+                        "SUBJECT_NOT_FOUND",
+                        "No active subject_id available.",
+                        "subject_id",
+                    )
                 sub_row = con.execute(
                     "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
                     (subtopic_id, subject_id),
                 ).fetchone()
                 if sub_row is None:
-                    return json.dumps(
-                        {"error": f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'."}
+                    return _tool_error(
+                        "SUBTOPIC_NOT_FOUND",
+                        f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'.",
+                        "subtopic_id",
                     )
                 existing = con.execute(
                     "SELECT id, title, content_markdown FROM notes WHERE subject_id = ? AND subtopic_id = ?",
@@ -848,15 +902,21 @@ def build_study_tools(
             with con:
                 subject_id = _resolve_subject_id(con, state)
                 if not subject_id:
-                    return json.dumps({"error": "No active subject_id available."})
+                    return _tool_error(
+                        "SUBJECT_NOT_FOUND",
+                        "No active subject_id available.",
+                        "subject_id",
+                    )
                 if clean_subtopic is not None:
                     sub_row = con.execute(
                         "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
                         (clean_subtopic, subject_id),
                     ).fetchone()
                     if sub_row is None:
-                        return json.dumps(
-                            {"error": f"Subtopic '{clean_subtopic}' not found in subject '{subject_id}'."}
+                        return _tool_error(
+                            "SUBTOPIC_NOT_FOUND",
+                            f"Subtopic '{clean_subtopic}' not found in subject '{subject_id}'.",
+                            "subtopic_id",
                         )
                 con.execute(
                     """
@@ -906,7 +966,9 @@ def build_study_tools(
         """
         clean_term = (term or "").strip()
         if not clean_term:
-            return json.dumps({"error": "Glossary term is required."})
+            return _tool_error(
+                "VALIDATION_ERROR", "Glossary term is required.", "term"
+            )
         clean_tier = tier if tier in {"must-know", "recognise", "incidental"} else "must-know"
         clean_cluster = _clean_optional_glossary_text(cluster)
         clean_ambiguity = _clean_optional_glossary_text(ambiguity_note)
@@ -918,7 +980,11 @@ def build_study_tools(
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
             if not subject_id:
-                return json.dumps({"error": "No active subject_id available."})
+                return _tool_error(
+                    "SUBJECT_NOT_FOUND",
+                    "No active subject_id available.",
+                    "subject_id",
+                )
             try:
                 con.execute("BEGIN IMMEDIATE")
                 con.execute(
