@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import closing
 import json
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
+from app.db import connect_db, dump_json, load_json
 from app.main import create_app
 from spec5_support import (
     parse_sse,
@@ -124,6 +126,21 @@ def _create_learn_session(client: TestClient) -> str:
         json={
             "subject_id": "db",
             "mode": "learn",
+            "targets": ["db.mvcc"],
+            "provider_id": "openai",
+            "model_id": "gpt-4o-mini",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _create_revise_session(client: TestClient) -> str:
+    response = client.post(
+        "/api/sessions",
+        json={
+            "subject_id": "db",
+            "mode": "revise",
             "targets": ["db.mvcc"],
             "provider_id": "openai",
             "model_id": "gpt-4o-mini",
@@ -612,3 +629,219 @@ def test_resumed_session_with_existing_tool_history_captures_latest_without_open
         assert "[tool]" in sections["transcript"]
         assert "Continue after reload." in sections["transcript"]
         assert "Resumed Tool Anchor" in sections["transcript"]
+
+
+def test_revise_prompt_capture_redacts_opening_latest_and_transient_tail(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    secret = "sk-revise-prompt-secret-24680"
+    revise = RecordingLearnModel(replies=["Grounded revision reply."])
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: revise
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        assert client.patch(
+            "/api/providers/openai",
+            json={"api_key": secret},
+        ).status_code == 200
+        seed_subject_curriculum(client)
+        assert client.patch(
+            "/api/subjects/db",
+            json={"description": f"Database internals; never store {secret}"},
+        ).status_code == 200
+        seed_active_pack(db_path)
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_revise_session(client)
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "First revise question."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        assert len(revise.recorded_messages) == 1
+        first_call = revise.recorded_messages[0]
+        assert [getattr(message, "type", "") for message in first_call] == ["system", "human"]
+        prefix = str(first_call[0].content)
+        assert "## Revision Rules" in prefix
+        assert secret in prefix
+
+        opening = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert opening["captured"] is True
+        assert opening["provider_id"] == "openai"
+        assert opening["model_id"] == "gpt-4o-mini"
+        assert [message["role"] for message in opening["messages"]] == ["system", "user"]
+        assert [section["id"] for section in opening["sections"]] == [
+            "frozen-session-prefix",
+            "tail-corrections",
+            "tool-schemas",
+            "transcript",
+        ]
+        opening_by_id = {section["id"]: section["content"] for section in opening["sections"]}
+        assert opening_by_id["frozen-session-prefix"] == prefix.replace(secret, "[REDACTED]")
+        assert opening_by_id["tail-corrections"] == "No corrective pointers applied."
+        assert "get_topic_context" not in opening_by_id["tool-schemas"]
+        assert "save_teaching_anchor" in opening_by_id["tool-schemas"]
+        assert "First revise question." in opening_by_id["transcript"]
+        assert "[REDACTED]" in opening_by_id["frozen-session-prefix"]
+        assert secret not in json.dumps(opening, ensure_ascii=False)
+        opening_raw = opening["raw_text"]
+
+        pointer = {
+            "id": "revise-ptr-1",
+            "status": "correction_needed",
+            "note": f"Correct the revision wording for {secret}",
+            "pointer": f"REVISE_TRANSIENT_TAIL_MARKER address {secret}",
+            "claim_id": "c1",
+            "source_ids": ["src-pg-docs"],
+        }
+        with closing(connect_db(db_path)) as con:
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            data = load_json(row["data_json"], {})
+            data["verification_pointers"] = [pointer]
+            with con:
+                con.execute(
+                    "UPDATE sessions SET data_json = ? WHERE id = ?",
+                    (dump_json(data), session_id),
+                )
+
+        second = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": session_id,
+                "message": f"Second revise question {secret}.",
+            },
+        )
+        assert second.status_code == 200, second.text
+        parse_sse(second.text)
+        assert len(revise.recorded_messages) == 2
+        second_call = revise.recorded_messages[-1]
+        assert [getattr(message, "type", "") for message in second_call] == [
+            "system",
+            "human",
+            "ai",
+            "human",
+            "human",
+        ]
+        assert str(second_call[0].content) == prefix
+        assert "REVISE_TRANSIENT_TAIL_MARKER" in str(second_call[-1].content)
+        assert secret in str(second_call[-1].content)
+
+        captured = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert captured["captured"] is True
+        assert captured["raw_text"] == opening_raw
+        latest = captured["latest"]
+        assert latest["captured"] is True
+        assert [message["role"] for message in latest["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "user",
+        ]
+        assert [section["id"] for section in latest["sections"]] == [
+            "frozen-session-prefix",
+            "tail-corrections",
+            "tool-schemas",
+            "transcript",
+        ]
+        latest_by_id = {section["id"]: section["content"] for section in latest["sections"]}
+        assert "REVISE_TRANSIENT_TAIL_MARKER" in latest_by_id["tail-corrections"]
+        assert "Source-Material Corrections From Previous Reply" in latest_by_id[
+            "tail-corrections"
+        ]
+        assert "REVISE_TRANSIENT_TAIL_MARKER" not in latest_by_id["transcript"]
+        assert "Source-Material Corrections From Previous Reply" not in latest_by_id[
+            "transcript"
+        ]
+        assert "First revise question." in latest_by_id["transcript"]
+        assert "Grounded revision reply." in latest_by_id["transcript"]
+        assert "Second revise question [REDACTED]." in latest_by_id["transcript"]
+        assert "get_topic_context" not in latest_by_id["tool-schemas"]
+        assert "save_teaching_anchor" in latest_by_id["tool-schemas"]
+        assert "[REDACTED]" in latest_by_id["frozen-session-prefix"]
+        assert "[REDACTED]" in latest_by_id["tail-corrections"]
+        assert "[REDACTED]" in latest_by_id["transcript"]
+        assert secret not in json.dumps(captured, ensure_ascii=False)
+        assert "REVISE_TRANSIENT_TAIL_MARKER" not in json.dumps(
+            opening,
+            ensure_ascii=False,
+        )
+
+    app2 = create_app()
+    with TestClient(app2) as client2:
+        reloaded = client2.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert reloaded["captured"] is True
+        assert reloaded["latest"]["captured"] is True
+        reloaded_by_id = {
+            section["id"]: section["content"] for section in reloaded["latest"]["sections"]
+        }
+        assert "REVISE_TRANSIENT_TAIL_MARKER" in reloaded_by_id["tail-corrections"]
+        assert "REVISE_TRANSIENT_TAIL_MARKER" not in reloaded_by_id["transcript"]
+        assert "Second revise question [REDACTED]." in reloaded_by_id["transcript"]
+        assert secret not in json.dumps(reloaded, ensure_ascii=False)
+
+
+def test_revise_latest_prompt_capture_refreshes_during_tool_loop(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    fake = FakeStudyModel(
+        reply_text="Grounded revision reply.",
+        scripted_tool_calls=[
+            {
+                "id": "call-revise-capture-anchor",
+                "name": "save_teaching_anchor",
+                "args": {
+                    "subtopic_id": "db.mvcc",
+                    "title": "Revise Capture Anchor",
+                    "scenario": "Snapshot example.",
+                    "explanation_hook": "Stable head.",
+                    "mental_model": "Tool loop capture.",
+                },
+            }
+        ],
+    )
+    app = create_app()
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_revise_session(client)
+        response = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Revise MVCC with a tool."},
+        )
+        assert response.status_code == 200, response.text
+        parse_sse(response.text)
+        assert len(fake.recorded_messages) == 2
+
+        captured = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert captured["captured"] is True
+        assert [message["role"] for message in captured["messages"]] == ["system", "user"]
+        latest = captured["latest"]
+        assert latest["captured"] is True
+        assert [message["role"] for message in latest["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+        ]
+        sections = {section["id"]: section["content"] for section in latest["sections"]}
+        assert "Revise MVCC with a tool." in sections["transcript"]
+        assert "[tool]" in sections["transcript"]
+        assert "save_teaching_anchor" in sections["tool-schemas"]
+        assert "get_topic_context" not in sections["tool-schemas"]

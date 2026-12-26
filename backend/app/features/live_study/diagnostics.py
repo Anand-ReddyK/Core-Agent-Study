@@ -1,4 +1,4 @@
-"""Opt-in opening Learn prompt capture, diagnostics settings, and inspector API."""
+"""Opt-in opening Learn/Revise prompt capture, diagnostics settings, and inspector API."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from app.features.live_study.session_policy import SessionMutation, mutate_sessi
 from app.runtime.json_safe import json_safe as _json_safe_value
 
 PROMPT_CAPTURE_KEY = "opening_prompt_capture"
+# Stored key retained from the Learn-only implementation for existing snapshots.
 LATEST_PROMPT_CAPTURE_KEY = "latest_learn_prompt_capture"
 DEBUG_MODE_META_KEY = "debug_mode"
 PROMPT_CAPTURE_META_KEY = "prompt_capture_enabled"
@@ -168,7 +169,7 @@ def _serialize_capture_transcript(
     return transcript
 
 
-def capture_opening_learn_prompt(
+def capture_opening_prompt(
     db_path: Path,
     *,
     session_id: str,
@@ -183,7 +184,7 @@ def capture_opening_learn_prompt(
     capture_opening: bool = True,
     update_latest: bool = True,
 ) -> bool:
-    """Persist the exact foreground Learn request when prompt capture is opted in.
+    """Persist the exact foreground Learn/Revise request when prompt capture is opted in.
 
     The opening snapshot is never overwritten. When update_latest is true, each
     actual foreground request refreshes the latest-request snapshot. Capture
@@ -205,7 +206,7 @@ def capture_opening_learn_prompt(
         con: Any,
     ) -> SessionMutation | None:
         nonlocal stored
-        if str(row["mode"]) != "learn":
+        if str(row["mode"]) not in {"learn", "revise"}:
             return None
         if not _meta_bool(con, PROMPT_CAPTURE_META_KEY):
             return None
@@ -269,6 +270,10 @@ def capture_opening_learn_prompt(
     except Exception:
         return False
     return stored
+
+
+# Backwards-compatible name for existing Learn-only callers.
+capture_opening_learn_prompt = capture_opening_prompt
 
 
 def _message_text(message: Mapping[str, Any]) -> str:

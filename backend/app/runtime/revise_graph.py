@@ -15,10 +15,17 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
+from app.domain.providers import get_provider_record, provider_secrets
+from app.features.live_study.diagnostics import (
+    capture_opening_prompt,
+    serialize_prompt_messages,
+    serialize_tool_schemas,
+)
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.live_verification import (
     build_verification_tail_messages,
     consume_verification_pointers,
+    format_verification_corrections,
     peek_verification_pointers,
 )
 from app.runtime.session_prefix import ensure_frozen_prefix
@@ -92,6 +99,30 @@ def build_revise_graph(
             *transcript_messages,
             *build_verification_tail_messages(pointers),
         ]
+        if session_id:
+            provider = get_provider_record(db_path, str(state.get("provider_id") or ""))
+            secret_values = provider_secrets(provider)
+            prior_types = {
+                str(getattr(message, "type", "") or getattr(message, "role", "")).lower()
+                for message in transcript_messages
+            }
+            await asyncio.to_thread(
+                capture_opening_prompt,
+                db_path,
+                session_id=session_id,
+                messages=messages,
+                provider_id=str(state.get("provider_id") or ""),
+                model_id=str(state.get("model_id") or ""),
+                secrets=secret_values,
+                tool_schemas=serialize_tool_schemas(tools),
+                frozen_prefix=frozen_prefix,
+                tail_corrections=format_verification_corrections(pointers),
+                transcript=serialize_prompt_messages(
+                    transcript_messages,
+                    secrets=secret_values,
+                ),
+                capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
+            )
         response = await runnable.ainvoke(messages)
         pointer_ids = [
             str(pointer.get("id") or "")
