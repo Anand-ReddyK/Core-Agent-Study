@@ -9,6 +9,7 @@ import sqlite3
 import uuid
 
 from app.db import dump_json, load_json, utc_now_iso
+from app.domain.mission import mission_fields, mission_is_defined, render_mission_markdown
 
 RECORD_TYPES = (
     "understanding",
@@ -277,11 +278,31 @@ def create_learning_record(
             f"source must be one of: {', '.join(RECORD_SOURCES)}",
             field="source",
         )
+    if record_type == "mission_change" and source != "mission_change":
+        raise LearningRecordError(
+            "INVALID_SOURCE",
+            "record_type 'mission_change' requires source 'mission_change'.",
+            field="source",
+        )
+    if source == "mission_change" and record_type != "mission_change":
+        raise LearningRecordError(
+            "INVALID_RECORD_TYPE",
+            "source 'mission_change' requires record_type 'mission_change'.",
+            field="record_type",
+        )
     cleaned_author = _clean_text(
         author, field="author", required=False, code="VALIDATION_ERROR", max_length=120
     ) or "agent"
     cleaned_provenance = _json_object(provenance, field="provenance")
     cleaned_data = _json_object(data, field="data")
+    if record_type == "mission_change":
+        mission_snapshot = cleaned_data.get("mission")
+        if not isinstance(mission_snapshot, dict) or not mission_is_defined(mission_snapshot):
+            raise LearningRecordError(
+                "MISSION_SNAPSHOT_REQUIRED",
+                "mission_change records require a Mission snapshot in data.mission.",
+                field="data",
+            )
     cleaned_evidence = _clean_ids(evidence_ids, field="evidence_ids")
     cleaned_sessions = _clean_ids(session_ids, field="session_ids")
     cleaned_subtopics = _clean_ids(subtopic_ids, field="subtopic_ids")
@@ -477,3 +498,190 @@ def get_learning_record_detail(
         "supersedes": _summary(supersedes) if supersedes else None,
         "chain": chain,
     }
+
+
+def resolve_misconception(
+    con: sqlite3.Connection,
+    subject_id: str,
+    misconception_id: str,
+    *,
+    resolution: str,
+    learning_record_id: str,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Mark an open misconception resolved with its resolution note and Learning Record link."""
+    _ensure_subject(con, subject_id)
+    clean_id = (misconception_id or "").strip() if isinstance(misconception_id, str) else ""
+    if not clean_id:
+        raise LearningRecordError(
+            "MISCONCEPTION_NOT_FOUND", "misconception_id is required.", field="misconception_id"
+        )
+    clean_resolution = _clean_text(
+        resolution,
+        field="resolution",
+        required=True,
+        code="RESOLUTION_REQUIRED",
+        max_length=_MAX_TEXT,
+    )
+    record_ref = (learning_record_id or "").strip() if isinstance(learning_record_id, str) else ""
+    if not record_ref:
+        raise LearningRecordError(
+            "LEARNING_RECORD_NOT_FOUND",
+            "learning_record_id is required to resolve a misconception.",
+            field="learning_record_id",
+        )
+    row = con.execute(
+        "SELECT * FROM misconceptions WHERE id = ? AND subject_id = ?",
+        (clean_id, subject_id),
+    ).fetchone()
+    if row is None:
+        raise LearningRecordError(
+            "MISCONCEPTION_NOT_FOUND",
+            f"Misconception '{clean_id}' not found in subject '{subject_id}'",
+            field="misconception_id",
+        )
+    if row["status"] == "resolved":
+        raise LearningRecordError(
+            "MISCONCEPTION_ALREADY_RESOLVED",
+            f"Misconception '{clean_id}' is already resolved.",
+            field="misconception_id",
+        )
+    record = con.execute(
+        "SELECT * FROM learning_records WHERE id = ? AND subject_id = ?",
+        (record_ref, subject_id),
+    ).fetchone()
+    if record is None:
+        raise LearningRecordError(
+            "LEARNING_RECORD_NOT_FOUND",
+            f"Learning Record '{record_ref}' not found in subject '{subject_id}'",
+            field="learning_record_id",
+        )
+    if record["status"] != "active":
+        raise LearningRecordError(
+            "LEARNING_RECORD_NOT_ACTIVE",
+            f"Learning Record '{record_ref}' is not active.",
+            field="learning_record_id",
+        )
+    if record["record_type"] != "misconception_correction":
+        raise LearningRecordError(
+            "INVALID_MISCONCEPTION_RECORD",
+            "A resolved misconception must link to a misconception_correction Learning Record.",
+            field="learning_record_id",
+        )
+    record_subtopics = load_json(record["subtopic_ids_json"], [])
+    if (
+        isinstance(record_subtopics, list)
+        and record_subtopics
+        and row["subtopic_id"] not in record_subtopics
+    ):
+        raise LearningRecordError(
+            "MISCONCEPTION_SUBTOPIC_MISMATCH",
+            (
+                f"Misconception '{clean_id}' belongs to subtopic '{row['subtopic_id']}' "
+                "which is not referenced by the linked Learning Record"
+            ),
+            field="misconception_id",
+        )
+    now = now_iso or utc_now_iso()
+    updated = con.execute(
+        """
+        UPDATE misconceptions
+        SET status = 'resolved', resolved_at = ?, resolution = ?,
+            learning_record_id = ?, updated_at = ?
+        WHERE id = ? AND subject_id = ? AND status = 'open'
+        """,
+        (now, clean_resolution, record_ref, now, clean_id, subject_id),
+    )
+    if updated.rowcount != 1:
+        raise LearningRecordError(
+            "MISCONCEPTION_ALREADY_RESOLVED",
+            f"Misconception '{clean_id}' is already resolved.",
+            field="misconception_id",
+        )
+    return {
+        "id": clean_id,
+        "subject_id": subject_id,
+        "subtopic_id": str(row["subtopic_id"]),
+        "text": str(row["text"]),
+        "status": "resolved",
+        "remediation": row["remediation"],
+        "resolution": clean_resolution,
+        "resolved_at": now,
+        "learning_record_id": record_ref,
+        "created_at": str(row["created_at"]),
+        "updated_at": now,
+    }
+
+
+def _summarize_mission_shift(previous: dict[str, Any], proposed: dict[str, Any]) -> str:
+    previous_fields = mission_fields(previous)
+    proposed_fields = mission_fields(proposed)
+    parts: list[str] = []
+    if previous_fields["why"] != proposed_fields["why"]:
+        parts.append(
+            f"Mission why shifted from '{previous_fields['why'] or 'not yet recorded'}' "
+            f"to '{proposed_fields['why'] or 'not yet recorded'}'."
+        )
+    labels = {
+        "success_looks_like": "Success looks like",
+        "constraints": "Constraints",
+        "out_of_scope": "Out of scope",
+    }
+    for field, label in labels.items():
+        if previous_fields[field] != proposed_fields[field]:
+            if proposed_fields[field]:
+                parts.append(f"{label} now includes: {'; '.join(proposed_fields[field])}.")
+            else:
+                parts.append(f"{label} is now empty.")
+    if not parts:
+        parts.append("Mission fields were confirmed with updated direction.")
+    text = " ".join(parts)
+    return text if len(text) <= _MAX_TEXT else text[: _MAX_TEXT - 1].rstrip() + "…"
+
+
+def create_mission_change_record(
+    con: sqlite3.Connection,
+    subject_id: str,
+    *,
+    previous_goal: dict[str, Any],
+    proposed_goal: dict[str, Any],
+    flow: str,
+    edit_id: str | None = None,
+    now_iso: str | None = None,
+) -> dict[str, Any] | None:
+    """Persist the Learning Record for a confirmed Subject Mission shift."""
+    if not mission_is_defined(proposed_goal):
+        return None
+    proposed_fields = mission_fields(proposed_goal)
+    previous_fields = mission_fields(previous_goal)
+    why = proposed_fields["why"] or "updated Mission"
+    title = f"Mission shift: {why}"
+    if len(title) > _MAX_TITLE:
+        title = title[: _MAX_TITLE - 1].rstrip() + "…"
+    provenance: dict[str, Any] = {"flow": flow, "subject_id": subject_id}
+    if edit_id:
+        provenance["edit_id"] = edit_id
+    data: dict[str, Any] = {
+        "flow": flow,
+        "mission": proposed_fields,
+        "previous_mission": previous_fields,
+        "mission_markdown": render_mission_markdown(proposed_goal),
+    }
+    if edit_id:
+        data["edit_id"] = edit_id
+    return create_learning_record(
+        con,
+        subject_id,
+        title=title,
+        what_learned=_summarize_mission_shift(previous_goal, proposed_goal),
+        teaching_implication=(
+            "Future teaching follows the updated Mission: prioritize the new success criteria, "
+            "respect constraints, and keep out-of-scope material excluded."
+        ),
+        record_type="mission_change",
+        source="mission_change",
+        author="mission_flow",
+        provenance=provenance,
+        data=data,
+        now_iso=now_iso,
+    )

@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -814,4 +814,15 @@ CREATE INDEX IF NOT EXISTS idx_learning_records_subject_number
     ON learning_records (subject_id, record_number);
 CREATE INDEX IF NOT EXISTS idx_learning_records_subject_status
     ON learning_records (subject_id, status, record_number);
+"""
+
+
+SCHEMA_V11_SQL = """
+-- Spec 09 (#92): resolved misconceptions link to their Learning Record while
+-- preserving legacy misconception rows and resolution notes.
+ALTER TABLE misconceptions ADD COLUMN learning_record_id TEXT
+    REFERENCES learning_records(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_misconceptions_learning_record
+    ON misconceptions (learning_record_id);
 """

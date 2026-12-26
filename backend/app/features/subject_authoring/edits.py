@@ -19,7 +19,11 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
-from app.domain.mission import normalize_goal
+from app.domain.learning_records import (
+    LearningRecordError,
+    create_mission_change_record,
+)
+from app.domain.mission import mission_changed, normalize_goal
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.features.subject_authoring.drafts import (
@@ -2185,7 +2189,35 @@ def apply_subject_edit(
                         status_code=400,
                     )
                 _validate_edit_grounding(base_doc, work_doc, research)
+                live_goal = normalize_goal(
+                    (live_doc.get("subject") or {}).get("goal")
+                    if isinstance(live_doc.get("subject"), Mapping)
+                    else {}
+                )
+                work_goal = normalize_goal(
+                    (work_doc.get("subject") or {}).get("goal")
+                    if isinstance(work_doc.get("subject"), Mapping)
+                    else {}
+                )
+                mission_shift = mission_changed(live_goal, work_goal)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
+                if mission_shift:
+                    try:
+                        create_mission_change_record(
+                            con,
+                            subject_id,
+                            previous_goal=live_goal,
+                            proposed_goal=work_goal,
+                            flow="subject_edit",
+                            edit_id=edit_id,
+                            now_iso=ts,
+                        )
+                    except (LearningRecordError, sqlite3.Error) as exc:
+                        raise ApiProblem(
+                            500,
+                            "MISSION_RECORD_WRITE_FAILED",
+                            "Could not record the confirmed Mission change; no Subject edit changes were saved.",
+                        ) from exc
                 persist_builder_read_provenance_tx(
                     con,
                     subject_id,

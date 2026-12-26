@@ -578,3 +578,207 @@ def test_goal_extension_keys_survive_public_import_and_validation(
         )
         assert invalid_import.status_code == 422, invalid_import.text
         assert client.get("/api/subjects/invalid-extension-import").status_code == 404
+
+
+def test_confirmed_mission_updates_link_learning_records_without_bypass_or_duplicates(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        _seed_subject(client)
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+        # Unconfirmed changes reject and create no record.
+        unconfirmed = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Design reliable transactional storage",
+                "success_looks_like": ["Explain MVCC isolation"],
+            },
+        )
+        assert unconfirmed.status_code == 409, unconfirmed.text
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        assert client.get("/api/subjects/db/mission").json()["mission"]["why"] == (
+            "Be ready for backend systems interviews"
+        )
+
+        # Confirmed Mission update creates exactly one linked mission_change record.
+        confirmed = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {
+                    "why": "Design reliable transactional storage",
+                    "success_looks_like": [
+                        "Explain MVCC isolation and write skew",
+                        "Implement a working B-tree page split",
+                    ],
+                    "constraints": ["Study 30 minutes on weekdays"],
+                    "out_of_scope": ["Distributed consensus internals"],
+                },
+                "confirm_mission_change": True,
+            },
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert len(records) == 1
+        record = records[0]
+        assert record["record_number"] == 1
+        assert record["record_type"] == "mission_change"
+        assert record["source"] == "mission_change"
+        assert record["author"] == "mission_flow"
+        assert record["status"] == "active"
+        assert record["title"].startswith("Mission shift:")
+        assert "Design reliable transactional storage" in record["title"]
+        assert record["what_learned"]
+        assert record["teaching_implication"]
+        assert record["provenance"]["flow"] == "mission_update"
+        assert record["data"]["flow"] == "mission_update"
+        assert record["data"]["mission"]["why"] == "Design reliable transactional storage"
+        assert record["data"]["mission"]["success_looks_like"] == [
+            "Explain MVCC isolation and write skew",
+            "Implement a working B-tree page split",
+        ]
+        assert record["data"]["mission"]["constraints"] == ["Study 30 minutes on weekdays"]
+        assert record["data"]["mission"]["out_of_scope"] == ["Distributed consensus internals"]
+        assert record["data"]["previous_mission"]["why"] == "Be ready for backend systems interviews"
+        assert "Design reliable transactional storage" in record["data"]["mission_markdown"]
+
+        # Confirmed no-op and legacy-only edits do not create extra records.
+        noop = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "mission": {
+                    "why": "Design reliable transactional storage",
+                    "success_looks_like": [
+                        "Explain MVCC isolation and write skew",
+                        "Implement a working B-tree page split",
+                    ],
+                    "constraints": ["Study 30 minutes on weekdays"],
+                    "out_of_scope": ["Distributed consensus internals"],
+                },
+                "confirm": True,
+            },
+        )
+        assert noop.status_code == 200, noop.text
+        legacy_only = client.patch(
+            "/api/subjects/db", json={"goal": {"urgency": "low"}}
+        )
+        assert legacy_only.status_code == 200, legacy_only.text
+        assert len(client.get("/api/subjects/db/learning-records").json()) == 1
+
+        # Invalid Mission writes reject without recording.
+        invalid = client.patch(
+            "/api/subjects/db/mission",
+            json={"why": "   ", "success_looks_like": ["Do a thing"], "confirm": True},
+        )
+        assert invalid.status_code == 422
+        assert len(client.get("/api/subjects/db/learning-records").json()) == 1
+
+        # Subject-goal PATCH uses the same gate and linked record flow.
+        blocked = client.patch(
+            "/api/subjects/db",
+            json={"goal": {"why": "Become a DBA", "success_looks_like": ["Operate replicas"]}},
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert len(client.get("/api/subjects/db/learning-records").json()) == 1
+        patched = client.patch(
+            "/api/subjects/db",
+            json={
+                "goal": {
+                    "why": "Become a DBA",
+                    "success_looks_like": ["Operate replicas"],
+                },
+                "confirm_mission_change": True,
+            },
+        )
+        assert patched.status_code == 200, patched.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [r["record_number"] for r in records] == [1, 2]
+        assert records[1]["record_type"] == "mission_change"
+        assert records[1]["data"]["mission"]["why"] == "Become a DBA"
+        assert records[1]["data"]["previous_mission"]["why"] == (
+            "Design reliable transactional storage"
+        )
+
+        # PUT Mission also records once on confirmed change.
+        put = client.put(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Lead platform reliability",
+                "success_looks_like": ["Run production failovers"],
+                "confirm": True,
+            },
+        )
+        assert put.status_code == 200, put.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [r["record_number"] for r in records] == [1, 2, 3]
+        assert records[2]["data"]["mission"]["why"] == "Lead platform reliability"
+        assert records[2]["data"]["previous_mission"]["why"] == "Become a DBA"
+
+        # Clearing the Mission entirely is allowed and does not invent a mission record.
+        cleared = client.patch(
+            "/api/subjects/db",
+            json={
+                "goal": {
+                    "why": "",
+                    "purpose": "",
+                    "success_looks_like": [],
+                    "constraints": [],
+                    "out_of_scope": [],
+                },
+                "confirm_mission_change": True,
+            },
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert len(client.get("/api/subjects/db/learning-records").json()) == 3
+
+        # Records are isolated by Subject.
+        assert client.get("/api/subjects/other/learning-records").status_code == 404
+
+
+def test_confirmed_mission_record_write_failure_rolls_back_subject_mission(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with _client() as client:
+        _seed_subject(client)
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_learning_record_insert
+                    BEFORE INSERT ON learning_records
+                    BEGIN
+                        SELECT RAISE(ABORT, 'learning record insert exploded');
+                    END
+                    """
+                )
+        failed = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Design reliable transactional storage",
+                "success_looks_like": ["Explain MVCC isolation"],
+                "confirm": True,
+            },
+        )
+        assert failed.status_code == 500, failed.text
+        assert failed.json()["error"]["code"] == "MISSION_RECORD_WRITE_FAILED"
+        assert client.get("/api/subjects/db/mission").json()["mission"]["why"] == (
+            "Be ready for backend systems interviews"
+        )
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute("DROP TRIGGER fail_learning_record_insert")
+        retried = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Design reliable transactional storage",
+                "success_looks_like": ["Explain MVCC isolation"],
+                "confirm": True,
+            },
+        )
+        assert retried.status_code == 200, retried.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert len(records) == 1
+        assert records[0]["record_number"] == 1
+        assert records[0]["data"]["mission"]["why"] == "Design reliable transactional storage"

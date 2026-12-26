@@ -16,7 +16,11 @@ from langgraph.types import interrupt
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
-from app.domain.learning_records import LearningRecordError, create_learning_record
+from app.domain.learning_records import (
+    LearningRecordError,
+    create_learning_record,
+    resolve_misconception,
+)
 from app.domain.topic_context import load_topic_context
 from app.domain.visual_artifacts import (
     create_visual_artifact,
@@ -41,7 +45,12 @@ LEARNING_RECORD_POLICY = (
     "entries, or automatic session close; session summaries and session close never auto-create records.\n"
     "- Supersede rather than delete: to correct an active record, call `record_learning_record` with "
     "`supersedes_id`; already-superseded records cannot be superseded again. Link supporting "
-    "`evidence_ids`, `session_ids`, `subtopic_ids`, and `outcome_ids`."
+    "`evidence_ids`, `session_ids`, `subtopic_ids`, and `outcome_ids`.\n"
+    "- When correcting a misconception, pass `record_type='misconception_correction'`, "
+    "`misconception_id`, and `resolution` to `record_learning_record` so the record and misconception "
+    "resolution are saved atomically; never resolve a misconception without a linked Learning Record.\n"
+    "- Mission-change records are created only by the confirmed Subject Mission/edit flow; never pass "
+    "`record_type='mission_change'` or `source='mission_change'` to `record_learning_record`."
 )
 
 
@@ -1054,6 +1063,8 @@ def build_study_tools(
         session_ids: list[str] | None = None,
         subtopic_ids: list[str] | None = None,
         outcome_ids: list[str] | None = None,
+        misconception_id: str | None = None,
+        resolution: str | None = None,
         data: dict[str, Any] | None = None,
         supersedes_id: str | None = None,
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
@@ -1066,8 +1077,11 @@ def build_study_tools(
         session close; session summaries and session close never auto-create records. Supersede rather than delete
         by passing `supersedes_id` to replace an active record; already-superseded records
         cannot be superseded again. Link supporting evidence_ids, session_ids, subtopic_ids, and
-        outcome_ids. Returns a compact acknowledgement or a structured validation error with unchanged
-        state.
+        outcome_ids. To resolve a corrected misconception atomically with its record, pass
+        `misconception_id` and `resolution` with record_type="misconception_correction". Mission-change
+        records are created only by the confirmed Subject Mission/edit flow; never pass
+        record_type="mission_change" or source="mission_change" here. Returns a compact
+        acknowledgement or a structured validation error with unchanged state.
         """
         with closing(connect_db(db_path)) as con:
             subject_id = _resolve_subject_id(con, state)
@@ -1092,7 +1106,67 @@ def build_study_tools(
                         "mode": str(srow["mode"] or ""),
                         "session_id": session_id,
                     }
+            clean_misconception = (misconception_id or "").strip() or None
+            clean_resolution = (resolution or "").strip()
+            if record_type == "mission_change":
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": (
+                            "Mission-change records are created only by the confirmed Subject "
+                            "Mission/edit flow; do not bypass confirmation through this tool."
+                        ),
+                        "code": "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+                        "field": "record_type",
+                    },
+                    ensure_ascii=False,
+                )
+            if source == "mission_change":
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": (
+                            "Mission-change records are created only by the confirmed Subject "
+                            "Mission/edit flow; source='mission_change' is not allowed here."
+                        ),
+                        "code": "MISSION_CHANGE_REQUIRES_CONFIRMATION",
+                        "field": "source",
+                    },
+                    ensure_ascii=False,
+                )
+            if clean_misconception is None and clean_resolution:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": "resolution requires misconception_id.",
+                        "code": "VALIDATION_ERROR",
+                        "field": "misconception_id",
+                    },
+                    ensure_ascii=False,
+                )
+            if clean_misconception is not None and record_type != "misconception_correction":
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": "misconception_id requires record_type='misconception_correction'.",
+                        "code": "INVALID_RECORD_TYPE",
+                        "field": "record_type",
+                    },
+                    ensure_ascii=False,
+                )
+            if clean_misconception is not None and not clean_resolution:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": "resolution is required to resolve a misconception.",
+                        "code": "RESOLUTION_REQUIRED",
+                        "field": "resolution",
+                    },
+                    ensure_ascii=False,
+                )
+            resolved_misconception: dict[str, Any] | None = None
             try:
+                con.execute("BEGIN IMMEDIATE")
                 record = create_learning_record(
                     con,
                     subject_id,
@@ -1111,7 +1185,18 @@ def build_study_tools(
                     data=data,
                     supersedes_id=supersedes_id,
                 )
+                if clean_misconception is not None:
+                    resolved_misconception = resolve_misconception(
+                        con,
+                        subject_id,
+                        clean_misconception,
+                        resolution=clean_resolution,
+                        learning_record_id=record["id"],
+                    )
+                con.commit()
             except LearningRecordError as exc:
+                if con.in_transaction:
+                    con.rollback()
                 return json.dumps(
                     {
                         "status": "error",
@@ -1121,17 +1206,30 @@ def build_study_tools(
                     },
                     ensure_ascii=False,
                 )
-        return json.dumps(
-            {
-                "status": "recorded",
-                "action": "created" if record["supersedes_id"] is None else "superseded",
-                "record_id": record["id"],
-                "display_id": record["display_id"],
-                "record_number": record["number"],
-                "supersedes_id": record["supersedes_id"],
-            },
-            ensure_ascii=False,
-        )
+            except sqlite3.Error:
+                if con.in_transaction:
+                    con.rollback()
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": "Could not save the Learning Record; nothing was changed.",
+                        "code": "DATABASE_WRITE_FAILED",
+                        "field": "misconception_id" if clean_misconception is not None else None,
+                    },
+                    ensure_ascii=False,
+                )
+        acknowledgement: dict[str, Any] = {
+            "status": "recorded",
+            "action": "created" if record["supersedes_id"] is None else "superseded",
+            "record_id": record["id"],
+            "display_id": record["display_id"],
+            "record_number": record["number"],
+            "supersedes_id": record["supersedes_id"],
+        }
+        if resolved_misconception is not None:
+            acknowledgement["misconception_id"] = resolved_misconception["id"]
+            acknowledgement["misconception_status"] = resolved_misconception["status"]
+        return json.dumps(acknowledgement, ensure_ascii=False)
 
     visualize_tools = {tool.name: tool for tool in build_visualize_tools(db_path)}
     if model_resolver is not None:
