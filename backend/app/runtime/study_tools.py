@@ -618,34 +618,22 @@ def build_resource_agent_tool(
     async def consult_resource_agent(
         intent: str = "",
         question: str = "",
-        concept: str = "",
-        claim: str = "",
         teaching_context: str = "",
         material_types: list[str] | None = None,
         depth: str = "standard",
         response_budget: int | None = None,
         subject_id: str | None = None,
         target_subtopic_ids: list[str] | None = None,
-        query: str = "",
-        purpose: str = "",
-        stage: str = "",
-        desired_material_types: list[str] | None = None,
-        desired_types: list[str] | None = None,
-        desired_depth: str = "",
-        response_budget_chars: int | None = None,
-        need: str = "",
-        teaching_stage: str = "",
-        plan_chunk: str = "",
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
     ) -> str:
         """Consult the stateless Resource Agent for local cited teaching material.
 
         Use this tool only for related learning needs within the active subtopic scope; never use
-        it for unrelated material or to add off-topic material. Pass the teaching intent/purpose,
-        the concept/question/claim needed, the current teaching stage or plan chunk, desired
-        material types (claims, glossary, resource excerpt, lesson_page, notes, record, anchor,
-        card, artifact reference), desired depth, and a response budget in characters. Never pass
-        or expect session transcript content.
+        it for unrelated material or to add off-topic material. Pass the teaching intent, the
+        question or concept needed, the current teaching context, desired material types (claims,
+        glossary, resource excerpt, lesson_page, notes, record, anchor, card, artifact reference),
+        desired depth, and a response budget in characters. Never pass or expect session transcript
+        content.
         """
         from app.runtime.resource_agent import (
             build_resource_web_researcher,
@@ -653,32 +641,12 @@ def build_resource_agent_tool(
         )
 
         raw_request: dict[str, Any] = {
-            "intent": purpose if purpose.strip() else intent,
-            "question": " ".join(
-                part for part in (question, concept, claim, query, need) if part.strip()
-            ),
-            "concept": concept,
-            "claim": claim,
-            "query": query,
-            "need": need,
-            "teaching_context": " ".join(
-                part
-                for part in (teaching_context, stage, teaching_stage, plan_chunk)
-                if part.strip()
-            ),
-            "material_types": (
-                material_types
-                if material_types is not None
-                else desired_material_types
-                if desired_material_types is not None
-                else desired_types
-            ),
-            "depth": depth if depth.strip() and depth != "standard" else desired_depth or depth,
-            "response_budget": (
-                response_budget
-                if response_budget is not None
-                else response_budget_chars
-            ),
+            "intent": intent,
+            "question": question,
+            "teaching_context": teaching_context,
+            "material_types": material_types,
+            "depth": depth,
+            "response_budget": response_budget,
             "subject_id": subject_id,
             "target_subtopic_ids": target_subtopic_ids,
         }
