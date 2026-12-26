@@ -125,7 +125,7 @@ def test_verification_emits_alert_and_injects_pointer_into_next_learn_turn(
             },
             {
                 "status": "verified",
-                "note": "Corrected turn matches the active Knowledge Pack claim c1.",
+                "note": "Corrected turn matches the current source material claim c1.",
                 "claim_id": "c1",
                 "source_ids": ["src-pg-docs"],
             },
@@ -223,7 +223,7 @@ def test_verification_emits_alert_and_injects_pointer_into_next_learn_turn(
         verifications2 = [data for name, data in events2 if name == "verification"]
         assert len(verifications2) == 1
         assert verifications2[0]["status"] == "verified"
-        assert verifications2[0]["note"] == "Corrected turn matches the active Knowledge Pack claim c1."
+        assert verifications2[0]["note"] == "Corrected turn matches the current source material claim c1."
 
 
 def test_token_streaming_is_not_delayed_by_pending_verification(
@@ -239,7 +239,7 @@ def test_token_streaming_is_not_delayed_by_pending_verification(
                 content=json.dumps(
                     {
                         "status": "verified",
-                        "note": "Matches active Knowledge Pack claim c1.",
+                        "note": "Matches current source material claim c1.",
                         "claim_id": "c1",
                         "source_ids": ["src-pg-docs"],
                     }
@@ -375,7 +375,7 @@ def test_verification_progress_is_inspectable_and_reconnectable(
                 content=json.dumps(
                     {
                         "status": "verified",
-                        "note": "Matches active Knowledge Pack claim c1.",
+                        "note": "Matches current source material claim c1.",
                         "claim_id": "c1",
                         "source_ids": ["src-pg-docs"],
                     }
@@ -471,7 +471,7 @@ def test_verification_progress_is_inspectable_and_reconnectable(
             if stage.get("stage") == "verification"
         ]
         assert final_stages and final_stages[0]["status"] == "done"
-        assert final_stages[0]["detail"] == "Matches active Knowledge Pack claim c1."
+        assert final_stages[0]["detail"] == "Matches current source material claim c1."
 
 
 def test_late_verification_attaches_to_original_turn_and_pointer_survives_overlap(
@@ -710,7 +710,7 @@ def test_final_and_turn_persistence_complete_before_verifier_released(
                 content=json.dumps(
                     {
                         "status": "verified",
-                        "note": "Matches active Knowledge Pack claim c1.",
+                        "note": "Matches current source material claim c1.",
                         "claim_id": "c1",
                         "source_ids": ["src-pg-docs"],
                     }
@@ -793,7 +793,7 @@ def test_stop_during_verification_does_not_corrupt_completed_turn_or_drop_event(
                 content=json.dumps(
                     {
                         "status": "verified",
-                        "note": "Matches active Knowledge Pack claim c1.",
+                        "note": "Matches current source material claim c1.",
                         "claim_id": "c1",
                         "source_ids": ["src-pg-docs"],
                     }
