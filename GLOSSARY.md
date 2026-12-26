@@ -16,6 +16,46 @@ _Avoid_: RAG, embeddings
 A single persisted learner or agent message within a study session, stored so past conversations can be revisited.
 _Avoid_: raw event, transcript blob
 
+**Run**:
+A bounded execution toward a learner-visible objective under a versioned **Workflow**, persisted independently of **Session Turns** across interrupts and resumes.
+_Avoid_: Session Turn, request, attempt
+
+**Workflow**:
+A named, versioned agent process—fixed, corrective, or autonomous—that defines its objective, permitted tools, **Completion Check**, and **Recovery Policy**.
+_Avoid_: agent mode, planner
+
+**Run Envelope**:
+The durable record of a **Run**'s objective, **Subject**, workflow version, provider selection, remaining **Run Budget** allowances, last **Verified Milestone**, and lifecycle status.
+_Avoid_: checkpoint, session state
+
+**Run Budget**:
+The finite independent allowances for model calls, tool calls, tokens, estimated cost, active time, repairs, and repeated failures that a **Run** can consume before stopping.
+_Avoid_: turn limit, timer
+
+**Active Run Time**:
+Elapsed execution time of a **Run** across resumes, excluding **Learner Waits**, measured against the **Run Budget** deadline.
+_Avoid_: wall time, session duration
+
+**Learner Wait**:
+A paused **Run** waiting for learner input or confirmation, which consumes neither **Active Run Time** nor a repair attempt.
+_Avoid_: timeout, retry wait
+
+**Typed Tool Outcome**:
+A tool result carrying a stable error code, affected field, side-effect certainty, and allowed next actions so a model can correct or stop without exposing secrets.
+_Avoid_: raw error, stack trace
+
+**Verified Milestone**:
+A persisted study change confirmed by tool output during a **Run**, preserved as the last verified milestone for later runs of the same **Subject**.
+_Avoid_: Mastery Milestone, checkpoint
+
+**Completion Check**:
+A workflow-owned verification before accepting completion that returns specific defects for bounded repair instead of trusting a new model response as progress.
+_Avoid_: self-report, done message
+
+**Recovery Policy**:
+The rule that routes a **Run** failure or defect by stable error code, side-effect certainty, allowed next actions, and progress to retry, repair, wait, or terminate.
+_Avoid_: retry loop, generic error handling
+
 **Session Summary**:
 A compact, end-of-session recap of what was covered, understood, and struggled with, used to brief later revision or relearning sessions.
 _Avoid_: compressed chat, memory dump
