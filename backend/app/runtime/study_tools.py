@@ -1188,7 +1188,7 @@ def build_study_tools(
             "action": "created" if record["supersedes_id"] is None else "superseded",
             "record_id": record["id"],
             "display_id": record["display_id"],
-            "record_number": record["number"],
+            "record_number": record["record_number"],
             "supersedes_id": record["supersedes_id"],
         }
         if resolved_misconception is not None:

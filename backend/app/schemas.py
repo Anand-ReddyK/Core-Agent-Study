@@ -521,7 +521,7 @@ class NoteResponse(BaseModel):
 
 class LearningRecordSummary(BaseModel):
     id: str
-    number: int
+    record_number: int
     display_number: str
     display_id: str
     slug: str
@@ -533,7 +533,6 @@ class LearningRecordResponse(BaseModel):
     id: str
     subject_id: str
     record_number: int
-    number: int
     slug: str
     display_number: str
     display_id: str

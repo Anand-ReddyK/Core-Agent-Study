@@ -387,7 +387,7 @@ export type LearningRecordStatus = 'active' | 'superseded'
 
 export interface LearningRecordSummary {
   id: string
-  number: number
+  record_number: number
   display_number: string
   display_id: string
   slug: string
@@ -399,7 +399,6 @@ export interface LearningRecordResponse {
   id: string
   subject_id: string
   record_number: number
-  number: number
   slug: string
   display_number: string
   display_id: string

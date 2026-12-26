@@ -187,8 +187,9 @@ def test_create_through_internal_seam_and_read_list_detail_with_numbering_and_li
         listed = client.get("/api/subjects/algos/learning-records")
         assert listed.status_code == 200, listed.text
         items = listed.json()
-        assert [item["number"] for item in items] == [1, 2]
+        assert [item["record_number"] for item in items] == [1, 2]
         body = items[0]
+        assert "number" not in body
         assert body["display_id"] == "0001-bfs-queue-invariant"
         assert body["display_number"] == "0001"
         assert body["title"] == "BFS queue invariant"
@@ -212,9 +213,12 @@ def test_create_through_internal_seam_and_read_list_detail_with_numbering_and_li
         assert detail.status_code == 200, detail.text
         detail_body = detail.json()
         assert detail_body["id"] == first["id"]
+        assert "number" not in detail_body
         assert detail_body["superseded_by"] is None
         assert detail_body["supersedes"] is None
         assert [entry["id"] for entry in detail_body["chain"]] == [first["id"]]
+        assert detail_body["chain"][0]["record_number"] == 1
+        assert "number" not in detail_body["chain"][0]
 
         # Numbering and filtering are isolated per Subject.
         assert client.get("/api/subjects/other/learning-records").json() == []
@@ -439,9 +443,12 @@ def test_supersession_keeps_history_links_chains_and_never_reuses_numbers(
         assert old_detail["status"] == "superseded"
         assert old_detail["superseded_by_id"] == second["id"]
         assert old_detail["superseded_by"]["id"] == second["id"]
+        assert old_detail["superseded_by"]["record_number"] == 2
+        assert "number" not in old_detail["superseded_by"]
         assert old_detail["superseded_by"]["display_id"] == "0002-corrected-bfs-insight"
         assert old_detail["supersedes"] is None
         assert [entry["id"] for entry in old_detail["chain"]] == [first["id"], second["id"]]
+        assert [entry["record_number"] for entry in old_detail["chain"]] == [1, 2]
         # Supersession preserves the historical record content.
         for key in (
             "title",
@@ -464,6 +471,7 @@ def test_supersession_keeps_history_links_chains_and_never_reuses_numbers(
             f"/api/subjects/algos/learning-records/{second['id']}"
         ).json()
         assert new_detail["supersedes"]["id"] == first["id"]
+        assert new_detail["supersedes"]["record_number"] == 1
         assert new_detail["superseded_by"] is None
         assert [entry["id"] for entry in new_detail["chain"]] == [first["id"], second["id"]]
 

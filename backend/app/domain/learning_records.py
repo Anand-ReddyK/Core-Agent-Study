@@ -241,7 +241,6 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["id"],
         "subject_id": row["subject_id"],
         "record_number": number,
-        "number": number,
         "slug": slug,
         "display_number": f"{number:04d}",
         "display_id": f"{number:04d}-{slug}",
@@ -265,10 +264,10 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _summary(record: dict[str, Any]) -> dict[str, Any]:
+def _record_summary(record: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": record["id"],
-        "number": record["number"],
+        "record_number": record["record_number"],
         "display_number": record["display_number"],
         "display_id": record["display_id"],
         "slug": record["slug"],
@@ -613,14 +612,14 @@ def get_learning_record_detail(
     chain_seen: set[str] = set()
     while cursor is not None and str(cursor["id"]) not in chain_seen:
         chain_seen.add(str(cursor["id"]))
-        chain.append(_summary(cursor))
+        chain.append(_record_summary(cursor))
         next_id = cursor["superseded_by_id"]
         cursor = by_id.get(str(next_id)) if next_id else None
 
     return {
         **record,
-        "superseded_by": _summary(superseded_by) if superseded_by else None,
-        "supersedes": _summary(supersedes) if supersedes else None,
+        "superseded_by": _record_summary(superseded_by) if superseded_by else None,
+        "supersedes": _record_summary(supersedes) if supersedes else None,
         "chain": chain,
     }
 
