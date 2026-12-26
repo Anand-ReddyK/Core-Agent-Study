@@ -4,6 +4,7 @@ from __future__ import annotations
 
 USAGE_ROLE_SUFFIXES: tuple[tuple[str, str, str], ...] = (
     (":verification", "verifier", "background"),
+    (":resource", "resource", "background"),
     (":summary", "summary", "background"),
     (":visualize", "visualize", "background"),
     (":title", "title", "background"),

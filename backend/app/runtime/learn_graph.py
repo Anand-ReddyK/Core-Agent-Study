@@ -110,6 +110,7 @@ def build_learn_graph(
         db_path,
         model_resolver=model_resolver,
         include_topic_context=False,
+        include_resource_agent=True,
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
