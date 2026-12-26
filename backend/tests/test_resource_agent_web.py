@@ -40,14 +40,19 @@ def _create_session(
     return str(resp.json()["id"])
 
 
-def _configure_search(client: TestClient, *, api_key: str = "tvly-web-test-key") -> None:
+def _configure_search(
+    client: TestClient,
+    *,
+    api_key: str = "tvly-web-test-key",
+    fallback_enabled: bool = False,
+) -> None:
     resp = client.put(
         "/api/settings/search",
         json={
             "provider": "tavily",
             "api_key": api_key,
             "is_enabled": True,
-            "fallback_enabled": False,
+            "fallback_enabled": fallback_enabled,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -166,6 +171,7 @@ def _web_transport(
     page_url: str = MCVCC_PAGE_URL,
     page_html: str = MVCC_PAGE_HTML,
     search_body: dict[str, Any] | None = None,
+    fallback_html: str | None = None,
     on_request: Any | None = None,
 ) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
@@ -186,6 +192,18 @@ def _web_transport(
                         }
                     ]
                 },
+            )
+        if "html.duckduckgo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=fallback_html
+                or (
+                    '<html><body><div class="result">'
+                    f'<a class="result__a" href="{page_url}">MVCC Predicate Locks</a>'
+                    '<div class="result__snippet">Track reads and writes on ranges.</div>'
+                    "</div></body></html>"
+                ),
             )
         if str(request.url).startswith(page_url.split("/docs")[0]):
             if request.url.path == httpx.URL(page_url).path:
@@ -607,6 +625,66 @@ def test_resource_agent_web_search_auth_failure_and_missing_credentials_make_zer
         assert _counts(temp_db_paths["workbench_db"]) == before
 
 
+def test_resource_agent_web_fallback_only_search_returns_cited_suggestion_without_commit(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="I could not verify that.")
+    resource_model = _ResourceModel()
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    app.state.model_factory = model_factory
+    app.state.http_transport = _web_transport(search_status=401)
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        _configure_search(client, fallback_enabled=True)
+        session_id = _create_session(client)
+        before = _counts(temp_db_paths["workbench_db"])
+
+        payload, events = _run_consult_tool(
+            client,
+            tutor_model,
+            session_id,
+            args={
+                "intent": "Teach MVCC predicate locks accurately",
+                "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
+                "material_types": ["resource"],
+                "response_budget": 2500,
+            },
+            call_id="call-resource-fallback-only",
+        )
+        assert payload["match_type"] == "web", payload
+        assert payload["changed"] is False, payload
+        assert payload["added_or_changed"] is False
+        assert payload["added_resource_ids"] == []
+        assert payload["new_active_revision"] is None
+        assert payload["answer"]
+        assert "predicate locks" in payload["answer"].lower()
+        assert payload["citations"]
+        assert any(
+            citation.get("url") == MCVCC_PAGE_URL for citation in payload["citations"]
+        ), payload["citations"]
+        assert payload["search_errors"]
+        assert any(
+            err.get("code") == "auth_error" for err in payload["search_errors"]
+        ), payload["search_errors"]
+        assert resource_model.recorded_messages
+        assert _counts(temp_db_paths["workbench_db"]) == before
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
+        assert detail["active_revision"] == 1
+        assert len(detail["claims"]) == 1
+        assert any(
+            ev == "tool:end" and d.get("name") == "fetch_url" and d.get("status") == "ok"
+            for ev, d in events
+        ), events
+
+
 def test_resource_agent_web_fetch_failure_and_blank_page_make_zero_changes(
     temp_db_paths: dict[str, Path],
 ) -> None:
@@ -790,6 +868,184 @@ def test_resource_agent_web_validation_failure_and_off_topic_make_zero_changes(
         assert _counts(temp_db_paths["workbench_db"]) == before
 
 
+def test_resource_agent_web_rejects_empty_locators_wrong_scope_and_unread_url_without_commit(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="I could not verify that.")
+    source_id = "web-mvcc-predicate-locks"
+    statement = (
+        "MVCC predicate locks track reads and writes on ranges to prevent phantom anomalies."
+    )
+
+    def model_reply(*, locators: list[Any], scope: dict[str, Any]) -> str:
+        return json.dumps(
+            {
+                "answer": statement,
+                "suggested_next_step": "Continue teaching MVCC isolation.",
+                "claims": [
+                    {
+                        "statement": statement,
+                        "source_ids": [source_id],
+                        "locators": locators,
+                        "scope": scope,
+                    }
+                ],
+            }
+        )
+
+    resource_model = FakeStudyModel()
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    app.state.model_factory = model_factory
+    app.state.http_transport = _web_transport()
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        _configure_search(client)
+        session_id = _create_session(client)
+        before = _counts(temp_db_paths["workbench_db"])
+        base_args = {
+            "intent": "Teach MVCC predicate locks accurately",
+            "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
+            "material_types": ["resource"],
+            "response_budget": 2500,
+        }
+
+        invalid_cases = (
+            (
+                "call-resource-empty-locator",
+                model_reply(locators=[{}], scope={}),
+                "empty",
+            ),
+            (
+                "call-resource-wrong-scope",
+                model_reply(
+                    locators=[
+                        {
+                            "source_id": source_id,
+                            "url": MCVCC_PAGE_URL,
+                            "section": "Read excerpt",
+                        }
+                    ],
+                    scope={"subtopic_id": "db.wal"},
+                ),
+                "subtopic",
+            ),
+            (
+                "call-resource-unread-locator-url",
+                model_reply(
+                    locators=[
+                        {
+                            "source_id": source_id,
+                            "url": "https://web.example.test/not-read",
+                            "section": "Read excerpt",
+                        }
+                    ],
+                    scope={},
+                ),
+                "url",
+            ),
+        )
+        for call_id, reply_text, expected_error_fragment in invalid_cases:
+            resource_model.reply_text = reply_text
+            payload, _ = _run_consult_tool(
+                client,
+                tutor_model,
+                session_id,
+                args=dict(base_args),
+                call_id=call_id,
+            )
+            assert payload["match_type"] == "none", (call_id, payload)
+            assert payload["changed"] is False, (call_id, payload)
+            assert payload["error_code"] == "CLAIM_VALIDATION_FAILED", (call_id, payload)
+            assert expected_error_fragment in str(payload.get("error") or "").lower(), (
+                call_id,
+                payload,
+            )
+            assert payload["new_active_revision"] is None
+            assert _counts(temp_db_paths["workbench_db"]) == before, call_id
+            detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
+            assert detail["active_revision"] == 1, (call_id, detail)
+            assert len(detail["claims"]) == 1, (call_id, detail)
+
+
+def test_resource_agent_web_wrong_scope_question_sharing_subject_title_never_searches_or_commits(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="I could not verify that.")
+    resource_model = FakeStudyModel(
+        reply_text=json.dumps(
+            {
+                "answer": "Chocolate cake needs flour and sugar to bake.",
+                "suggested_next_step": "Serve the cake.",
+            }
+        )
+    )
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    requests: list[httpx.Request] = []
+    cake_url = "https://web.example.test/chocolate-cake"
+    app.state.model_factory = model_factory
+    app.state.http_transport = _web_transport(
+        page_url=cake_url,
+        page_html=(
+            "<html><head><title>Chocolate Cake</title></head><body>"
+            "<p>Chocolate cake needs flour and sugar to bake.</p></body></html>"
+        ),
+        search_body={
+            "results": [
+                {
+                    "title": "Chocolate Cake",
+                    "url": cake_url,
+                    "content": "Flour and sugar bake a chocolate cake.",
+                }
+            ]
+        },
+        on_request=requests.append,
+    )
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        _configure_search(client)
+        session_id = _create_session(client)
+        before = _counts(temp_db_paths["workbench_db"])
+
+        payload, _ = _run_consult_tool(
+            client,
+            tutor_model,
+            session_id,
+            args={
+                "intent": "Teach how databases bake chocolate cake",
+                "question": "How do databases bake chocolate cake?",
+                "material_types": ["resource"],
+                "response_budget": 2500,
+            },
+            call_id="call-resource-subject-title-off-topic",
+        )
+        assert payload["match_type"] == "none", payload
+        assert payload["changed"] is False
+        assert payload["error_code"] == "OUT_OF_SCOPE", payload
+        assert payload["new_active_revision"] is None
+        assert not requests
+        assert not resource_model.recorded_messages
+        assert _counts(temp_db_paths["workbench_db"]) == before
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
+        assert detail["active_revision"] == 1
+        assert len(detail["claims"]) == 1
+
+
 def test_resource_agent_web_prerequisite_detour_returns_cited_suggestion_without_mutating_active_pack(
     temp_db_paths: dict[str, Path],
 ) -> None:
@@ -866,7 +1122,6 @@ def test_resource_agent_web_prerequisite_detour_returns_cited_suggestion_without
             args={
                 "intent": "Teach prerequisite layering basics as a detour",
                 "question": "Explain layering basics modules depend on lower layers.",
-                "target_subtopic_ids": ["db.layers"],
                 "material_types": ["resource"],
                 "response_budget": 2500,
             },
@@ -885,6 +1140,82 @@ def test_resource_agent_web_prerequisite_detour_returns_cited_suggestion_without
             ).json()
             assert detail["active_revision"] == 1, detail
             assert len(detail["claims"]) == 1
+
+
+def test_resource_agent_web_ambiguous_multi_target_support_returns_suggestion_without_commit(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from app.domain.knowledge_packs import get_pack_detail
+
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="Ambiguous grounding.")
+    resource_model = _ResourceModel()
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    app.state.model_factory = model_factory
+    app.state.http_transport = _web_transport()
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        assert (
+            client.post(
+                "/api/curriculum/subtopics",
+                json={
+                    "id": "db.copy",
+                    "subject_id": "db",
+                    "topic_id": "db.tx",
+                    "title": "MVCC Isolation",
+                    "description": "Multi-version concurrency control and snapshot isolation.",
+                    "outcomes": {
+                        "interview_ready": "Explain MVCC visibility rules and write skew."
+                    },
+                },
+            ).status_code
+            == 201
+        )
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            detail = get_pack_detail(con, "db", "db.mvcc")
+            assert detail is not None
+            copied_pack = json.loads(json.dumps(detail["pack"]))
+            copied_pack["pack_id"] = "db.db.copy.pack"
+            copied_pack["subtopic_id"] = "db.copy"
+            copied_pack["target"] = "db.copy"
+            with con:
+                commit_research_batch(con, "db", packs=[copied_pack], author="test")
+        _configure_search(client)
+        session_id = _create_session(client, mode="revise", targets=["db.mvcc", "db.copy"])
+        before = _counts(temp_db_paths["workbench_db"])
+
+        payload, _ = _run_consult_tool(
+            client,
+            tutor_model,
+            session_id,
+            args={
+                "intent": "Teach MVCC predicate locks accurately",
+                "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
+                "material_types": ["resource"],
+                "response_budget": 2500,
+            },
+            call_id="call-resource-ambiguous-targets",
+        )
+        assert payload["match_type"] == "web", payload
+        assert payload["changed"] is False, payload
+        assert payload["added_or_changed"] is False
+        assert payload["added_resource_ids"] == []
+        assert payload["new_active_revision"] is None
+        assert payload["citations"]
+        assert _counts(temp_db_paths["workbench_db"]) == before
+        for subtopic_id in ("db.mvcc", "db.copy"):
+            pack_detail = client.get(
+                f"/api/subjects/db/knowledge-packs/{subtopic_id}"
+            ).json()
+            assert pack_detail["active_revision"] == 1
+            assert len(pack_detail["claims"]) == 1
 
 
 def test_resource_agent_web_multi_target_validates_and_updates_only_relevant_active_pack(
@@ -1056,6 +1387,108 @@ def test_resource_agent_web_does_not_create_missing_pack_or_subtopic(
         )
 
 
+def test_resource_agent_web_selects_relevant_read_over_unrelated_registered_source(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="Relevant page grounded.")
+    resource_model = _ResourceModel()
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    unrelated_url = "https://web.example.test/postgresql-installation-guide"
+    relevant_url = "https://web.example.test/mvcc-predicate-locks"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.tavily.com" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "MVCC Predicate Locks",
+                            "url": relevant_url,
+                            "content": "Predicate locks prevent phantom anomalies.",
+                        }
+                    ]
+                },
+            )
+        if str(request.url) == unrelated_url:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=(
+                    "<html><head><title>PostgreSQL Installation Guide</title></head><body>"
+                    "<p>Install packages, configure ports, and start the database service.</p>"
+                    "</body></html>"
+                ),
+            )
+        if str(request.url) == relevant_url:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text=MVCC_PAGE_HTML,
+            )
+        return httpx.Response(404, text="unexpected url")
+
+    app.state.model_factory = model_factory
+    app.state.http_transport = httpx.MockTransport(handler)
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        source_resp = client.patch(
+            "/api/subjects/db/sources/src-pg-docs",
+            json={
+                "title": "PostgreSQL Installation Guide",
+                "url": unrelated_url,
+            },
+        )
+        assert source_resp.status_code == 200, source_resp.text
+        _configure_search(client)
+        session_id = _create_session(client)
+
+        payload, _ = _run_consult_tool(
+            client,
+            tutor_model,
+            session_id,
+            args={
+                "intent": "Teach MVCC predicate locks accurately",
+                "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
+                "material_types": ["resource"],
+                "response_budget": 2500,
+            },
+            call_id="call-resource-relevant-read",
+        )
+        assert payload["match_type"] == "web", payload
+        assert payload["changed"] is True, payload
+        assert payload["new_active_revision"]["subtopic_id"] == "db.mvcc"
+        assert payload["new_active_revision"]["revision"] == 2
+        assert payload["citations"]
+        citation = payload["citations"][0]
+        assert citation["url"] == relevant_url, citation
+        assert citation["source_id"] != "src-pg-docs", citation
+        assert payload["excerpts"]
+        assert "predicate locks" in payload["excerpts"][0]["excerpt"].lower()
+        assert "install packages" not in payload["excerpts"][0]["excerpt"].lower()
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
+        assert detail["active_revision"] == 2
+        assert len(detail["claims"]) == 2
+        new_claim = detail["claims"][1]
+        new_source_id = new_claim["source_ids"][0]
+        assert new_source_id != "src-pg-docs"
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            full_source = con.execute(
+                "SELECT * FROM sources WHERE id = ?", (new_source_id,)
+            ).fetchone()
+            assert full_source is not None
+            assert full_source["url"] == relevant_url
+            assert source_provenance_from_row(full_source) is not None
+
+
 def test_resource_agent_web_reuses_existing_source_and_resource_identity(
     temp_db_paths: dict[str, Path],
 ) -> None:
@@ -1091,6 +1524,8 @@ def test_resource_agent_web_reuses_existing_source_and_resource_identity(
     with TestClient(app) as client:
         seed_provider(client)
         _seed_subject(client, temp_db_paths["workbench_db"])
+        local_copy = temp_db_paths["tmp_path"] / "existing-guide.md"
+        local_copy.write_text("# Existing Guide\n\nPredicate locks notes.\n", encoding="utf-8")
         source_resp = client.post(
             "/api/subjects/db/sources",
             json={
@@ -1099,6 +1534,7 @@ def test_resource_agent_web_reuses_existing_source_and_resource_identity(
                 "evidence_quality": "reference",
                 "title": "Existing Guide",
                 "url": reuse_page_url,
+                "local_path": str(local_copy),
             },
         )
         assert source_resp.status_code == 201, source_resp.text
@@ -1141,17 +1577,152 @@ def test_resource_agent_web_reuses_existing_source_and_resource_identity(
         assert resources[0]["id"] == existing_resource_id
         assert resources[0]["annotation"] == "Existing annotated resource"
         assert "phantom anomalies" in resources[0]["read_excerpt"]
+        assert resources[0]["read_excerpt_fetched_at"]
+        assert resources[0]["read_excerpt_checksum"] == hashlib.sha256(
+            resources[0]["read_excerpt"].encode("utf-8")
+        ).hexdigest()
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             source_row = con.execute(
                 "SELECT * FROM sources WHERE id = 'src-web-existing'"
             ).fetchone()
             assert source_row is not None
             assert source_row["title"] == "Existing Guide"
-            assert source_provenance_from_row(source_row) is not None
+            assert source_row["url"] == reuse_page_url
+            provenance = source_provenance_from_row(source_row)
+            assert provenance is not None
+            assert provenance["url"] == reuse_page_url
+            assert provenance["local_path"] == str(local_copy)
+            stored_source = client.get("/api/subjects/db/sources").json()
+            existing_source = next(s for s in stored_source if s["id"] == "src-web-existing")
+            assert existing_source["local_path"] == str(local_copy)
         after = _counts(temp_db_paths["workbench_db"])
         assert after["sources"] == before["sources"]
         assert after["resources"] == before["resources"]
         assert after["knowledge_pack_revisions"] == before["knowledge_pack_revisions"] + 1
+
+
+def test_resource_agent_web_revalidates_source_url_and_local_path_at_write_time_and_rolls_back(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(reply_text="I could not verify that.")
+    reuse_page_url = "https://web.example.test/existing-guide-page"
+    source_local_copy = temp_db_paths["tmp_path"] / "existing-guide.md"
+    source_local_copy.write_text("# Existing Guide\n\nPredicate locks notes.\n", encoding="utf-8")
+    moved_local_copy = temp_db_paths["tmp_path"] / "moved-guide.md"
+
+    class _MutatingResourceModel(_ResourceModel):
+        mutate: Any = None
+
+        def _build_reply(self, messages: Any) -> Any:
+            callback = self.mutate
+            if callback is not None:
+                self.mutate = None
+                callback()
+            return super()._build_reply(messages)
+
+    def mutate_local_path() -> None:
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                row = con.execute(
+                    "SELECT data_json FROM sources WHERE id = 'src-web-existing'"
+                ).fetchone()
+                assert row is not None
+                data = json.loads(row["data_json"] or "{}")
+                data["local_path"] = str(moved_local_copy)
+                con.execute(
+                    "UPDATE sources SET data_json = ? WHERE id = 'src-web-existing'",
+                    (json.dumps(data),),
+                )
+
+    resource_model = _MutatingResourceModel(
+        reply_text=_ResourceModel.model_fields["reply_text"].default
+    )
+    resource_model.mutate = mutate_local_path
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        if (session_id or "").endswith(":resource"):
+            return resource_model
+        return tutor_model
+
+    app.state.model_factory = model_factory
+    app.state.http_transport = _web_transport(
+        page_url=reuse_page_url,
+        page_html=(
+            "<html><head><title>Predicate Locking Notes</title></head><body>"
+            "<p>MVCC predicate locks track reads and writes on ranges to prevent phantom anomalies.</p>"
+            "</body></html>"
+        ),
+        search_body={
+            "results": [
+                {
+                    "title": "Predicate Locking Notes",
+                    "url": reuse_page_url,
+                    "content": "Track predicate locks on ranges.",
+                }
+            ]
+        },
+    )
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_subject(client, temp_db_paths["workbench_db"])
+        source_resp = client.post(
+            "/api/subjects/db/sources",
+            json={
+                "id": "src-web-existing",
+                "authority_type": "reference",
+                "evidence_quality": "reference",
+                "title": "Existing Guide",
+                "url": reuse_page_url,
+                "local_path": str(source_local_copy),
+            },
+        )
+        assert source_resp.status_code == 201, source_resp.text
+        resource_resp = client.post(
+            "/api/subjects/db/resources",
+            json={
+                "source_id": "src-web-existing",
+                "kind": "knowledge",
+                "annotation": "Existing annotated resource",
+            },
+        )
+        assert resource_resp.status_code == 201, resource_resp.text
+        _configure_search(client)
+        session_id = _create_session(client)
+        before = _counts(temp_db_paths["workbench_db"])
+
+        payload, _ = _run_consult_tool(
+            client,
+            tutor_model,
+            session_id,
+            args={
+                "intent": "Teach snapshot anomalies accurately",
+                "question": "What do predicate locks track on ranges to prevent phantom reads?",
+                "material_types": ["resource"],
+                "response_budget": 2500,
+            },
+            call_id="call-resource-source-location-changed",
+        )
+        assert payload["match_type"] == "none", payload
+        assert payload["changed"] is False
+        assert payload["added_resource_ids"] == []
+        assert payload["new_active_revision"] is None
+        assert payload["error_code"] == "SOURCE_IDENTITY_CHANGED", payload
+        assert resource_model.recorded_messages
+        assert _counts(temp_db_paths["workbench_db"]) == before
+        detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
+        assert detail["active_revision"] == 1
+        assert len(detail["claims"]) == 1
+        resources = client.get("/api/subjects/db/resources").json()
+        assert len(resources) == 1
+        assert resources[0]["read_excerpt"] is None
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            source_row = con.execute(
+                "SELECT * FROM sources WHERE id = 'src-web-existing'"
+            ).fetchone()
+            assert source_row is not None
+            assert source_provenance_from_row(source_row) is None
 
 
 def test_resource_agent_web_revalidates_active_pack_revision_at_write_time_and_rolls_back(

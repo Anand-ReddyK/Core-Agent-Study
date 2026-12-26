@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
@@ -41,6 +42,7 @@ DEFAULT_CORRECTION_NOTE = (
 DEFAULT_CORRECTION_POINTER = (
     "Correct the flagged claim in your next turn using the current source material and cited sources."
 )
+DEFAULT_VERIFIED_NOTE = "Verified against the current source material."
 VERIFICATION_FAILURE_NOTES = {
     "RATE_LIMITED": "Live verification was rate limited by the provider; this reply was not checked.",
     "TIMEOUT": "Live verification timed out before checking this reply; this reply was not checked.",
@@ -51,6 +53,36 @@ VERIFICATION_FAILURE_NOTES = {
 }
 
 
+_INTERNAL_WORDING_PATTERNS = (
+    (re.compile(r"\bactive\s+knowledge[-\s]+packs?\b", re.IGNORECASE), "current source material"),
+    (re.compile(r"\bknowledge[-\s]+packs?\b", re.IGNORECASE), "source material"),
+    (re.compile(r"\btopic[-\s]+context\b", re.IGNORECASE), "source material"),
+    (
+        re.compile(r"\bfrozen[-\s]+(?:session[-\s]+)?prefix\b", re.IGNORECASE),
+        "established lesson material",
+    ),
+    (re.compile(r"\bactive[-\s]+packs?\b", re.IGNORECASE), "current source material"),
+    (re.compile(r"\bpacks?\b", re.IGNORECASE), "source material"),
+)
+
+
+def _preserve_leading_case(match: str, replacement: str) -> str:
+    if match[:1].isupper() and replacement[:1].islower():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
+
+
+def neutralize_source_material_wording(text: str) -> str:
+    """Replace internal pack/context names with plain source-material wording."""
+    neutral = str(text or "")
+    for pattern, replacement in _INTERNAL_WORDING_PATTERNS:
+        neutral = pattern.sub(
+            lambda match, repl=replacement: _preserve_leading_case(match.group(0), repl),
+            neutral,
+        )
+    return neutral
+
+
 def format_verification_corrections(pointers: Sequence[dict[str, Any]] | None) -> str:
     """Render pending corrective pointers with neutral source-material wording."""
     if not pointers:
@@ -59,12 +91,14 @@ def format_verification_corrections(pointers: Sequence[dict[str, Any]] | None) -
     for pointer in pointers:
         if not isinstance(pointer, dict):
             continue
-        instruction = str(pointer.get("pointer") or pointer.get("note") or "").strip()
+        instruction = neutralize_source_material_wording(
+            str(pointer.get("pointer") or pointer.get("note") or "").strip()
+        )
         if not instruction:
             continue
         status = str(pointer.get("status") or "caution").strip()
         details: list[str] = []
-        note = str(pointer.get("note") or "").strip()
+        note = neutralize_source_material_wording(str(pointer.get("note") or "").strip())
         if note and note != instruction:
             details.append(f"note: {note}")
         claim_id = pointer.get("claim_id")
@@ -112,19 +146,21 @@ class PackGrounding:
 
 _VERIFIER_SYSTEM_PROMPT = (
     "You are the live verification sidecar for a `learn` interactive teaching agent.\n"
-    "Compare ONLY the assistant turn against the Active Knowledge Pack claims, scope boundaries, "
+    "Compare ONLY the assistant turn against the source material claims, scope boundaries, "
     "misconceptions, locators, and registered sources provided below.\n"
-    "Do not teach the learner and do not invent sources outside the pack.\n"
+    "Do not teach the learner and do not invent sources outside the provided material.\n"
+    "Use plain source material wording in every learner-facing field. "
+    "Never mention internal pack, context, prompt, or tool names in your output.\n"
     "Respond with ONLY a valid JSON object containing these keys:\n"
     '- "status": one of "verified", "caution", or "correction_needed"\n'
     '  (use "verified" for grounded in-scope claims, "caution" for minor imprecision or scope risk, '
-    '"correction_needed" for a claim contradicting or unsupported by the pack)\n'
-    '- "note": concise 1-2 sentence learner-facing note\n'
-    '- "claim_id": relevant Knowledge Pack claim_id or null\n'
+    '"correction_needed" for a claim contradicting or unsupported by the source material)\n'
+    '- "note": concise 1-2 sentence learner-facing note in neutral source material wording\n'
+    '- "claim_id": relevant claim id from the provided source material or null\n'
     '- "source_ids": list of supporting registered source ids (empty when none)\n'
     '- "locator": supporting locator object/string or null\n'
     '- "pointer": concise corrective instruction for the teaching agent\'s next turn '
-    '(only when caution or correction_needed; null when verified)\n'
+    'in neutral source material wording (only when caution or correction_needed; null when verified)\n'
 )
 
 
@@ -390,7 +426,7 @@ def _build_pack_grounding(
                     parts.append(f"{key}={value.strip()}")
             lines.append(" | ".join(parts))
     else:
-        lines.append("- No source ids declared in the active Knowledge Pack.")
+        lines.append("- No source ids declared in the source material.")
 
     return PackGrounding(
         prompt_text="\n".join(lines),
@@ -543,7 +579,7 @@ async def verify_learn_turn(
         SystemMessage(content=_VERIFIER_SYSTEM_PROMPT),
         HumanMessage(
             content=(
-                "## Active Knowledge Pack Grounding\n"
+                "## Source Material Grounding (internal)\n"
                 f"{grounding_text}\n\n"
                 "## Assistant Turn to Verify\n"
                 f"{text}"
@@ -586,8 +622,12 @@ async def verify_learn_turn(
         )
         return _unavailable_result("INVALID_OUTPUT")
 
-    note = str(parsed.get("note") or parsed.get("message") or "").strip()
-    raw_pointer = str(parsed.get("pointer") or "").strip()
+    note = neutralize_source_material_wording(
+        str(parsed.get("note") or parsed.get("message") or "").strip()
+    )
+    raw_pointer = neutralize_source_material_wording(
+        str(parsed.get("pointer") or "").strip()
+    )
     pointer: str | None = None
     if status != "verified":
         pointer = raw_pointer or note or None
@@ -607,7 +647,7 @@ async def verify_learn_turn(
         elif not note and pointer:
             note = pointer
     if not note and status == "verified":
-        note = "Verified against the active Knowledge Pack."
+        note = DEFAULT_VERIFIED_NOTE
 
     raw_claim_id = parsed.get("claim_id")
     claim_id = (

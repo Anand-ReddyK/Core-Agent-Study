@@ -843,10 +843,10 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
         if (body.mode === 'learn' && body.targets?.includes('cn.transport.tcp')) {
           return makeJsonResponse(
             {
-              detail: 'Cannot start learn session: missing active Knowledge Pack.',
+              detail: "I can't start teaching yet because the source material for TCP Reliability is missing or out of date. Run research for topic Transport Layer first, then try again.",
               error: {
                 code: 'pack_missing',
-                message: 'Cannot start learn session: missing active Knowledge Pack.',
+                message: "I can't start teaching yet because the source material for TCP Reliability is missing or out of date. Run research for topic Transport Layer first, then try again.",
               },
               readiness: {
                 ready: false,
