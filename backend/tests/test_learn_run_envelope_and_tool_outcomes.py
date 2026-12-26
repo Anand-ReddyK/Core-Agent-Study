@@ -500,3 +500,87 @@ def test_learn_provider_secrets_never_reach_events_or_persisted_turns(
         turns = client.get(f"/api/sessions/{session_id}/turns").json()["turns"]
         assert secret not in json.dumps(turns)
         assert secret not in json.dumps(_session_data(db_path, session_id))
+
+
+def test_learn_plural_subject_references_are_rejected_centrally_with_zero_writes(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        _seed_other_subject(client)
+        db_session_id = _create_session(client)
+        ml_session_id = _create_session(
+            client,
+            subject_id="ml",
+            mode="revise",
+            targets=["ml.regression"],
+        )
+        evidence_resp = client.post(
+            "/api/subjects/ml/evidence",
+            json={
+                "subtopic_id": "ml.regression",
+                "score": 3.0,
+                "context": "formative",
+                "answer_summary": "Other subject evidence.",
+                "session_id": ml_session_id,
+            },
+        )
+        assert evidence_resp.status_code == 201, evidence_resp.text
+        ml_evidence_id = str(evidence_resp.json()["evidence"]["evidence_id"])
+        curriculum = client.get("/api/subjects/ml/curriculum").json()
+        ml_outcome = next(
+            key
+            for topic in curriculum.get("topics", [])
+            for subtopic in topic.get("subtopics", [])
+            if subtopic.get("id") == "ml.regression"
+            for key in (subtopic.get("outcomes") or {})
+        )
+        before = _table_counts(db_path)
+        base_args: dict[str, Any] = {
+            "title": "Plural ownership probe",
+            "what_learned": "Must never persist cross-subject references.",
+            "teaching_implication": "Reject before dispatch.",
+            "session_ids": [db_session_id],
+        }
+        cases = [
+            ({"subtopic_ids": ["ml.regression"]}, "subtopic_ids"),
+            ({"session_ids": [ml_session_id]}, "session_ids"),
+            ({"evidence_ids": [ml_evidence_id]}, "evidence_ids"),
+            ({"outcome_ids": [ml_outcome]}, "outcome_ids"),
+        ]
+        # Re-run each case as its own Learn run so repeated policy denials cannot
+        # mask one another and every case starts with full allowances.
+        for override, field in cases:
+            case_model = FakeStudyModel(
+                scripted_tool_calls=[
+                    {
+                        "id": f"call-plural-{field}",
+                        "name": "record_learning_record",
+                        "args": {**base_args, **override},
+                    }
+                ],
+                reply_text="Rejected.",
+            )
+            app.state.model_factory = (
+                lambda provider, model_id, session_id=None, current=case_model: current
+            )
+            response = client.post(
+                "/api/chat/stream",
+                json={"session_id": db_session_id, "message": f"Probe {field}."},
+            )
+            assert response.status_code == 200, response.text
+            events = _parse_sse(response.text)
+            tool_end = _tool_end(events, "record_learning_record")
+            payload = json.loads(tool_end["output"])
+            assert payload["status"] == "error"
+            assert payload["code"] == "OUT_OF_SCOPE", (field, payload)
+            assert payload["field"] == field
+            assert payload["side_effect"] == "none"
+        assert _table_counts(db_path) == before
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        assert client.get("/api/subjects/ml/learning-records").json() == []

@@ -16,6 +16,7 @@ from pydantic import Field
 
 from app.db import connect_db, load_json
 from app.main import create_app
+from app.runtime.run_budget import get_active_run_budget
 from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse as _parse_sse
 
@@ -664,3 +665,551 @@ def test_learn_tool_call_cap_is_independent_and_denies_extra_dispatches(
         assert budget_denials[0]["code"] == "BUDGET_EXHAUSTED"
         assert budget_denials[0]["field"] == "tool_calls"
         assert "report_partial" in budget_denials[0]["allowed_actions"]
+
+
+def test_learn_parallel_committed_write_is_preserved_when_sibling_hits_tool_limit(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    first_model = FakeStudyModel(
+        scripted_tool_calls=[_assessment_interrupt_tool_call()],
+        reply_text="Done.",
+    )
+    resume_model = _SequenceModel(
+        replies=[
+            AIMessage(
+                content="Save one anchor and a sibling note.",
+                tool_calls=[
+                    {
+                        "id": "call-parallel-anchor",
+                        "name": "save_teaching_anchor",
+                        "args": {
+                            "subtopic_id": "db.mvcc",
+                            "title": "Parallel Commit Anchor",
+                            "scenario": "Two siblings run; one commits.",
+                        },
+                    },
+                    {
+                        "id": "call-parallel-note",
+                        "name": "upsert_note",
+                        "args": {
+                            "subtopic_id": "db.mvcc",
+                            "title": "Rejected sibling note",
+                            "content_markdown": "This sibling is over the tool limit.",
+                        },
+                    },
+                ],
+            ),
+            AIMessage(content="Done."),
+        ]
+    )
+    holder: dict[str, Any] = {"model": first_model}
+    app.state.model_factory = lambda provider, model_id, session_id=None: holder["model"]
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        session_id = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Check my understanding."},
+        )
+        assert first.status_code == 200, first.text
+        waiting = _done(_parse_sse(first.text))["run_envelope"]
+        assert waiting["status"] == "waiting"
+        assert any(
+            key.startswith("call-assess")
+            for key in waiting["progress"]["pending_tool_calls"]
+        )
+
+        def limit_tool_calls(envelope: dict[str, Any]) -> None:
+            envelope["remaining_allowances"]["tool_calls"] = 1
+            envelope["allowance_limits"]["tool_calls"] = 1
+
+        _mutate_envelope(db_path, session_id, limit_tool_calls)
+        holder["model"] = resume_model
+        resumed = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": session_id,
+                "value": {"action": "confirm", "score": 3},
+            },
+        )
+        assert resumed.status_code == 200, resumed.text
+        events = _parse_sse(resumed.text)
+        envelope = _done(events)["run_envelope"]
+
+        anchors = client.get(
+            "/api/subjects/db/teaching-anchors?subtopic_id=db.mvcc"
+        ).json()
+        assert len(anchors) == 1
+        assert envelope["status"] == "exhausted"
+        assert envelope["status_detail"] == "tool_calls"
+        assert envelope["remaining_allowances"]["tool_calls"] == 0
+        milestone = envelope["last_verified_milestone"]
+        assert milestone is not None
+        assert milestone["tool"] == "save_teaching_anchor"
+        assert milestone["entity_type"] == "teaching_anchor"
+        assert milestone["entity_id"] == anchors[0]["id"]
+
+        anchor_ends = [
+            data
+            for name, data in events
+            if name == "tool:end" and data.get("name") == "save_teaching_anchor"
+        ]
+        assert anchor_ends
+        assert all(data.get("status") == "ok" for data in anchor_ends)
+        assert any(
+            json.loads(data["output"]).get("entity_id") == anchors[0]["id"]
+            for data in anchor_ends
+            if isinstance(data.get("output"), str)
+        )
+
+
+def test_learn_rejected_sibling_batch_stops_before_extra_validation_events_and_dispatch(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    invalid_calls = [
+        {
+            "id": f"call-invalid-sibling-{index}",
+            "name": "upsert_note",
+            "args": {"subtopic_id": "db.mvcc"},
+        }
+        for index in range(12)
+    ]
+    tool_calls = [
+        *invalid_calls[:3],
+        {
+            "id": "call-rejected-valid-sibling",
+            "name": "save_teaching_anchor",
+            "args": {
+                "subtopic_id": "db.mvcc",
+                "title": "Must Not Dispatch After Stop",
+            },
+        },
+        *invalid_calls[3:],
+    ]
+    model = _SequenceModel(replies=[AIMessage(content="Rejected batch.", tool_calls=tool_calls)])
+    app.state.model_factory = lambda provider, model_id, session_id=None: model
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        session_id = _create_session(client)
+
+        response = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Emit a rejected batch."},
+        )
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        envelope = _done(events)["run_envelope"]
+
+        assert envelope["status"] == "exhausted"
+        assert envelope["status_detail"] == "repeated_failures"
+        assert envelope["remaining_allowances"]["repeated_failures"] == 0
+        anchors = client.get(
+            "/api/subjects/db/teaching-anchors?subtopic_id=db.mvcc"
+        ).json()
+        assert anchors == []
+        starts = [data for name, data in events if name == "tool:start"]
+        ends = [data for name, data in events if name == "tool:end"]
+        assert 1 <= len(starts) <= 3
+        assert 1 <= len(ends) <= 3
+        assert not any(
+            data.get("call_id") == "call-rejected-valid-sibling"
+            for name, data in events
+            if name in {"tool:start", "tool:end"}
+        )
+
+
+def test_learn_zero_token_and_cost_caps_block_normal_model_dispatch(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    models: dict[str, FakeStudyModel] = {}
+    zero_caps: dict[str, str] = {}
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None):
+        key = str(session_id or "")
+        model = models.get(key)
+        if model is None:
+            model = FakeStudyModel(reply_text="Fallback verification reply.")
+        cap = zero_caps.get(key)
+        if cap is not None:
+            budget = get_active_run_budget()
+            if budget is not None:
+                budget.allowances[cap] = 0
+                budget.limits[cap] = 0
+        return model
+
+    app.state.model_factory = model_factory
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        for field in ("tokens", "estimated_cost_usd"):
+            session_id = _create_session(client)
+            model = FakeStudyModel(reply_text="Must not be dispatched.")
+            models[session_id] = model
+            zero_caps[session_id] = field
+
+            response = client.post(
+                "/api/chat/stream",
+                json={"session_id": session_id, "message": f"Zero {field} cap."},
+            )
+            assert response.status_code == 200, response.text
+            envelope = _done(_parse_sse(response.text))["run_envelope"]
+            assert envelope["status"] == "exhausted"
+            assert envelope["status_detail"] == field
+            assert envelope["remaining_allowances"][field] == 0
+            assert envelope["usage_accounting"]["model_calls_started"] == 0
+            assert model.recorded_messages == []
+
+
+def test_learn_zero_token_and_cost_caps_block_resumed_model_dispatch(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    holder: dict[str, Any] = {}
+    app.state.model_factory = lambda provider, model_id, session_id=None: holder["model"]
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        for field in ("tokens", "estimated_cost_usd"):
+            session_id = _create_session(client)
+            holder["model"] = FakeStudyModel(
+                scripted_tool_calls=[_assessment_interrupt_tool_call()],
+                reply_text="Waiting.",
+            )
+            first = client.post(
+                "/api/chat/stream",
+                json={"session_id": session_id, "message": "Check understanding."},
+            )
+            assert first.status_code == 200, first.text
+            assert _done(_parse_sse(first.text))["run_envelope"]["status"] == "waiting"
+
+            def zero_cap(envelope: dict[str, Any], target: str = field) -> None:
+                envelope["remaining_allowances"][target] = 0
+                envelope["allowance_limits"][target] = 0
+
+            _mutate_envelope(db_path, session_id, zero_cap)
+            second_model = FakeStudyModel(reply_text="Must not be dispatched on resume.")
+            holder["model"] = second_model
+            resumed = client.post(
+                "/api/chat/resume",
+                json={
+                    "session_id": session_id,
+                    "value": {"action": "confirm", "score": 3},
+                },
+            )
+            assert resumed.status_code == 200, resumed.text
+            envelope = _done(_parse_sse(resumed.text))["run_envelope"]
+            assert envelope["status"] == "exhausted"
+            assert envelope["status_detail"] == field
+            assert envelope["remaining_allowances"][field] == 0
+            assert second_model.recorded_messages == []
+
+
+def test_learn_pack_missing_preserves_blocked_remaining_requirements(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    fake = FakeStudyModel(reply_text="Must not be called without a pack.")
+    app.state.model_factory = lambda provider, model_id, session_id=None: fake
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        session_id = _create_session(client)
+        with closing(connect_db(db_path)) as con:
+            con.execute(
+                "UPDATE knowledge_pack_revisions SET valid_until = '2020-01-01' "
+                "WHERE pack_id = 'db.db.mvcc.pack'"
+            )
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            data = load_json(row["data_json"], {})
+            data["readiness_gate"]["ready"] = False
+            con.execute(
+                "UPDATE sessions SET data_json = ? WHERE id = ?",
+                (json.dumps(data, ensure_ascii=False), session_id),
+            )
+            con.commit()
+
+        response = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach me MVCC."},
+        )
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        envelope = _done(events)["run_envelope"]
+        assert envelope["status"] == "blocked"
+        assert envelope["status_detail"] == "pack_missing"
+        requirements = envelope["remaining_requirements"]
+        assert any(
+            item.get("code") == "PACK_MISSING" and item.get("field") == "pack_missing"
+            for item in requirements
+            if isinstance(item, dict)
+        )
+        final = next(data for name, data in events if name == "final")
+        assert (
+            final["turn"]["metadata"]["run_envelope"]["remaining_requirements"]
+            == requirements
+        )
+        persisted = _session_data(db_path, session_id)["run_envelope"]
+        assert persisted["status"] == "blocked"
+        assert persisted["remaining_requirements"] == requirements
+        assert fake.recorded_messages == []
+
+
+def test_learn_unresolved_policy_defect_survives_unrelated_tool_success(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    models: dict[str, Any] = {}
+    app.state.model_factory = lambda provider, model_id, session_id=None: models["model"]
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+
+        session_id = _create_session(client)
+        models["model"] = _SequenceModel(
+            replies=[
+                AIMessage(
+                    content="Try forbidden tool.",
+                    tool_calls=[
+                        {
+                            "id": "call-policy-delete",
+                            "name": "delete_subject",
+                            "args": {"subject_id": "db"},
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="Save unrelated anchor.",
+                    tool_calls=[
+                        {
+                            "id": "call-policy-anchor",
+                            "name": "save_teaching_anchor",
+                            "args": {
+                                "subtopic_id": "db.mvcc",
+                                "title": "Saved Despite Policy Defect",
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(content="Everything is done."),
+            ]
+        )
+        response = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Try denied tool then anchor."},
+        )
+        assert response.status_code == 200, response.text
+        envelope = _done(_parse_sse(response.text))["run_envelope"]
+        assert envelope["status"] == "blocked"
+        assert envelope["status_detail"] == "TOOL_NOT_ALLOWED"
+        defects = envelope["progress"]["unresolved_defects"]
+        assert any(
+            defect.get("code") == "TOOL_NOT_ALLOWED"
+            and defect.get("tool") == "delete_subject"
+            for defect in defects
+        )
+        assert any(
+            item.get("code") == "TOOL_NOT_ALLOWED"
+            for item in envelope["remaining_requirements"]
+        )
+        milestone = envelope["last_verified_milestone"]
+        assert milestone is not None
+        assert milestone["entity_type"] == "teaching_anchor"
+        anchors = client.get(
+            "/api/subjects/db/teaching-anchors?subtopic_id=db.mvcc"
+        ).json()
+        assert len(anchors) == 1
+
+        # A later unrelated tool failure must not erase the unresolved policy defect either.
+        failure_session_id = _create_session(client)
+        models["model"] = _SequenceModel(
+            replies=[
+                AIMessage(
+                    content="Try forbidden tool.",
+                    tool_calls=[
+                        {
+                            "id": "call-policy-delete-2",
+                            "name": "delete_subject",
+                            "args": {"subject_id": "db"},
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="Try invalid note.",
+                    tool_calls=[
+                        {
+                            "id": "call-policy-invalid",
+                            "name": "upsert_note",
+                            "args": {"subtopic_id": "db.mvcc"},
+                        }
+                    ],
+                ),
+                AIMessage(content="Everything is done."),
+            ]
+        )
+        failed = client.post(
+            "/api/chat/stream",
+            json={"session_id": failure_session_id, "message": "Try denied then invalid."},
+        )
+        assert failed.status_code == 200, failed.text
+        failed_envelope = _done(_parse_sse(failed.text))["run_envelope"]
+        assert failed_envelope["status"] == "blocked"
+        failed_defects = failed_envelope["progress"]["unresolved_defects"]
+        assert any(
+            defect.get("code") == "TOOL_NOT_ALLOWED"
+            and defect.get("tool") == "delete_subject"
+            for defect in failed_defects
+        )
+        assert any(
+            defect.get("code") == "VALIDATION_ERROR" for defect in failed_defects
+        )
+
+
+def test_learn_pending_tool_reservation_replays_once_with_digest_safety(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    holder: dict[str, Any] = {}
+    app.state.model_factory = lambda provider, model_id, session_id=None: holder["model"]
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+
+        session_id = _create_session(client)
+        holder["model"] = FakeStudyModel(
+            scripted_tool_calls=[_assessment_interrupt_tool_call()],
+            reply_text="Waiting.",
+        )
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Check understanding."},
+        )
+        assert first.status_code == 200, first.text
+        waiting = _done(_parse_sse(first.text))["run_envelope"]
+        pending = waiting["progress"]["pending_tool_calls"]
+        assert len(pending) == 1
+        assert waiting["remaining_allowances"]["tool_calls"] == 14
+        holder["model"] = FakeStudyModel(reply_text="Completed after replay.")
+        resumed = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": session_id,
+                "value": {"action": "confirm", "score": 3},
+            },
+        )
+        assert resumed.status_code == 200, resumed.text
+        completed = _done(_parse_sse(resumed.text))["run_envelope"]
+        assert completed["status"] == "completed"
+        assert completed["remaining_allowances"]["tool_calls"] == 14
+        assert completed["progress"]["pending_tool_calls"] == {}
+
+        changed_session_id = _create_session(client)
+        holder["model"] = FakeStudyModel(
+            scripted_tool_calls=[_assessment_interrupt_tool_call()],
+            reply_text="Waiting.",
+        )
+        changed_first = client.post(
+            "/api/chat/stream",
+            json={"session_id": changed_session_id, "message": "Check understanding."},
+        )
+        assert changed_first.status_code == 200, changed_first.text
+        changed_waiting = _done(_parse_sse(changed_first.text))["run_envelope"]
+        pending_call_id = next(iter(changed_waiting["progress"]["pending_tool_calls"]))
+
+        def change_pending_digest(envelope: dict[str, Any]) -> None:
+            envelope["progress"]["pending_tool_calls"][pending_call_id][
+                "args_digest"
+            ] = "changed-arguments"
+
+        _mutate_envelope(db_path, changed_session_id, change_pending_digest)
+        holder["model"] = FakeStudyModel(reply_text="Completed changed arguments.")
+        changed_resumed = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": changed_session_id,
+                "value": {"action": "confirm", "score": 3},
+            },
+        )
+        assert changed_resumed.status_code == 200, changed_resumed.text
+        changed_completed = _done(_parse_sse(changed_resumed.text))["run_envelope"]
+        assert changed_completed["status"] == "completed"
+        assert changed_completed["remaining_allowances"]["tool_calls"] == 13
+        assert changed_completed["progress"]["pending_tool_calls"] == {}
+
+
+def test_learn_pending_tool_replay_is_blocked_when_deadline_exhausted(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    holder: dict[str, Any] = {}
+    app.state.model_factory = lambda provider, model_id, session_id=None: holder["model"]
+    db_path = temp_db_paths["workbench_db"]
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        session_id = _create_session(client)
+        holder["model"] = FakeStudyModel(
+            scripted_tool_calls=[_assessment_interrupt_tool_call()],
+            reply_text="Waiting.",
+        )
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Check understanding."},
+        )
+        assert first.status_code == 200, first.text
+        assert _done(_parse_sse(first.text))["run_envelope"]["status"] == "waiting"
+
+        def exhaust_deadline(envelope: dict[str, Any]) -> None:
+            envelope["remaining_allowances"]["deadline_seconds"] = 0
+            envelope["allowance_limits"]["deadline_seconds"] = 0
+
+        _mutate_envelope(db_path, session_id, exhaust_deadline)
+        second_model = FakeStudyModel(reply_text="Must not dispatch after deadline.")
+        holder["model"] = second_model
+        resumed = client.post(
+            "/api/chat/resume",
+            json={
+                "session_id": session_id,
+                "value": {"action": "confirm", "score": 3},
+            },
+        )
+        assert resumed.status_code == 200, resumed.text
+        events = _parse_sse(resumed.text)
+        envelope = _done(events)["run_envelope"]
+        assert envelope["status"] == "exhausted"
+        assert envelope["status_detail"] == "deadline_seconds"
+        assert envelope["remaining_allowances"]["deadline_seconds"] == 0
+        assert envelope["progress"]["pending_tool_calls"] == {}
+        assert client.get("/api/subjects/db/evidence?subtopic_id=db.mvcc").json() == []
+        assert second_model.recorded_messages == []
