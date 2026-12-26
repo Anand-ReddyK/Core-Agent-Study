@@ -444,9 +444,11 @@ describe('ModelPickerPopover', () => {
     const maxWords = within(dialog).getByLabelText(/ordinary answer max words/i)
     const studyCap = within(dialog).getByLabelText(/max credited interval/i)
     const keepTurns = within(dialog).getByLabelText(/keep recent turns/i)
+    const summaryMax = within(dialog).getByLabelText(/summary max tokens/i)
     expect(maxWords).toHaveValue(250)
     expect(studyCap).toHaveValue(300)
     expect(keepTurns).toHaveValue(3)
+    expect(summaryMax).toHaveValue(1024)
 
     await user.clear(minWords)
     await user.type(minWords, '180')
@@ -454,6 +456,8 @@ describe('ModelPickerPopover', () => {
     await user.type(studyCap, '240')
     await user.clear(keepTurns)
     await user.type(keepTurns, '4')
+    await user.clear(summaryMax)
+    await user.type(summaryMax, '900')
     await user.click(within(dialog).getByRole('button', { name: /save policy/i }))
 
     await waitFor(() => {
@@ -470,6 +474,7 @@ describe('ModelPickerPopover', () => {
           trigger_input_tokens: 150_000,
           reserved_output_tokens: 2_048,
           keep_recent_turns: 4,
+          summary_max_tokens: 900,
         },
       })
     })

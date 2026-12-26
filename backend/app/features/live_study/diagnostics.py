@@ -1,9 +1,10 @@
-"""Opt-in opening Learn prompt capture, diagnostics settings, and inspector API."""
+"""Opt-in opening Learn/Revise prompt capture, diagnostics settings, and inspector API."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import closing
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from app.features.live_study.session_policy import SessionMutation, mutate_sessi
 from app.runtime.json_safe import json_safe as _json_safe_value
 
 PROMPT_CAPTURE_KEY = "opening_prompt_capture"
+# Stored key retained from the Learn-only implementation for existing snapshots.
+LATEST_PROMPT_CAPTURE_KEY = "latest_learn_prompt_capture"
 DEBUG_MODE_META_KEY = "debug_mode"
 PROMPT_CAPTURE_META_KEY = "prompt_capture_enabled"
 DIAGNOSTICS_META_KEYS = (DEBUG_MODE_META_KEY, PROMPT_CAPTURE_META_KEY)
@@ -119,7 +122,54 @@ def serialize_prompt_messages(
     return serialized
 
 
-def capture_opening_learn_prompt(
+def serialize_tool_schemas(tools: Iterable[Any]) -> list[dict[str, Any]]:
+    """Serialize bound tool names, descriptions, and JSON schemas for prompt inspection."""
+    serialized: list[dict[str, Any]] = []
+    for tool in tools or []:
+        name = str(getattr(tool, "name", "") or "")
+        if not name:
+            continue
+        entry: dict[str, Any] = {
+            "name": name,
+            "description": str(getattr(tool, "description", "") or ""),
+        }
+        schema = getattr(tool, "args_schema", None)
+        if schema is not None:
+            try:
+                if callable(getattr(schema, "model_json_schema", None)):
+                    entry["parameters"] = _json_safe_value(schema.model_json_schema())
+                else:
+                    entry["parameters"] = _json_safe_value(schema)
+            except Exception:
+                entry["parameters"] = str(schema)
+        else:
+            args = getattr(tool, "args", None)
+            if args is not None:
+                entry["parameters"] = _json_safe_value(args)
+        serialized.append(entry)
+    return serialized
+
+
+def _serialize_capture_transcript(
+    messages: Iterable[Any],
+    *,
+    secrets: Iterable[str | None] = (),
+    tail_corrections: str | None = None,
+) -> list[dict[str, Any]]:
+    serialized = serialize_prompt_messages(messages, secrets=secrets)
+    transcript = [item for item in serialized if item.get("role") != "system"]
+    if isinstance(tail_corrections, str) and tail_corrections.strip():
+        tail_text = redact_secrets(tail_corrections, secrets)
+        while (
+            transcript
+            and transcript[-1].get("role") == "user"
+            and transcript[-1].get("content") == tail_text
+        ):
+            transcript.pop()
+    return transcript
+
+
+def capture_opening_prompt(
     db_path: Path,
     *,
     session_id: str,
@@ -127,16 +177,24 @@ def capture_opening_learn_prompt(
     provider_id: str | None,
     model_id: str | None,
     secrets: Iterable[str | None] = (),
+    tool_schemas: list[dict[str, Any]] | None = None,
+    frozen_prefix: str | None = None,
+    tail_corrections: str | None = None,
+    transcript: list[dict[str, Any]] | None = None,
+    capture_opening: bool = True,
+    update_latest: bool = True,
 ) -> bool:
-    """Persist the exact first foreground Learn request when prompt capture is opted in.
+    """Persist the exact foreground Learn/Revise request when prompt capture is opted in.
 
-    Returns True only when this call stored a new snapshot. Capture never overwrites an
-    existing snapshot and never stores credentials.
+    The opening snapshot is never overwritten. When update_latest is true, each
+    actual foreground request refreshes the latest-request snapshot. Capture
+    never stores credentials.
     """
     if not session_id:
         return False
     secret_values = tuple(secret for secret in secrets if secret)
-    serialized = serialize_prompt_messages(messages, secrets=secret_values)
+    raw_messages = list(messages)
+    serialized = serialize_prompt_messages(raw_messages, secrets=secret_values)
     if not serialized:
         return False
     now_iso = utc_now_iso()
@@ -148,20 +206,58 @@ def capture_opening_learn_prompt(
         con: Any,
     ) -> SessionMutation | None:
         nonlocal stored
-        if str(row["mode"]) != "learn":
+        if str(row["mode"]) not in {"learn", "revise"}:
             return None
         if not _meta_bool(con, PROMPT_CAPTURE_META_KEY):
             return None
-        if isinstance(data.get(PROMPT_CAPTURE_KEY), dict):
+        has_opening = isinstance(data.get(PROMPT_CAPTURE_KEY), dict)
+        if has_opening and not update_latest:
             return None
-        data[PROMPT_CAPTURE_KEY] = {
+        if not capture_opening and not update_latest:
+            return None
+        snapshot: dict[str, Any] = {
             "captured_at": now_iso,
             "provider_id": provider_id,
             "model_id": model_id,
             "messages": serialized,
         }
-        stored = True
-        return SessionMutation(result=True)
+        if frozen_prefix is not None:
+            if tool_schemas is None:
+                normalized_schemas: list[dict[str, Any]] = []
+            elif tool_schemas and isinstance(tool_schemas[0], dict):
+                normalized_schemas = list(tool_schemas)
+            else:
+                normalized_schemas = serialize_tool_schemas(tool_schemas)
+            snapshot["frozen_prefix"] = redact_secrets(frozen_prefix, secret_values)
+            snapshot["tail_corrections"] = (
+                redact_secrets(tail_corrections, secret_values)
+                if isinstance(tail_corrections, str)
+                else ""
+            )
+            snapshot["tool_schemas"] = _redact_value(
+                _json_safe_value(normalized_schemas),
+                secret_values,
+            )
+            raw_transcript = (
+                transcript
+                if transcript is not None
+                else _serialize_capture_transcript(
+                    raw_messages,
+                    secrets=secret_values,
+                    tail_corrections=tail_corrections,
+                )
+            )
+            snapshot["transcript"] = _redact_value(
+                _json_safe_value(raw_transcript),
+                secret_values,
+            )
+        if capture_opening and not has_opening:
+            data[PROMPT_CAPTURE_KEY] = snapshot
+            stored = True
+        if update_latest and (has_opening or not capture_opening):
+            data[LATEST_PROMPT_CAPTURE_KEY] = snapshot
+            stored = True
+        return SessionMutation(result=True) if stored else None
 
     try:
         mutate_session_row(
@@ -176,6 +272,20 @@ def capture_opening_learn_prompt(
     return stored
 
 
+# Backwards-compatible name for existing Learn-only callers.
+capture_opening_learn_prompt = capture_opening_prompt
+
+
+def clear_prompt_captures(data: dict[str, Any]) -> bool:
+    """Drop prompt-inspector snapshots tied to a previous session identity."""
+    cleared = False
+    for key in (PROMPT_CAPTURE_KEY, LATEST_PROMPT_CAPTURE_KEY):
+        if key in data:
+            data.pop(key, None)
+            cleared = True
+    return cleared
+
+
 def _message_text(message: Mapping[str, Any]) -> str:
     content = message.get("content")
     if isinstance(content, str):
@@ -188,8 +298,56 @@ def _slug(value: str, fallback: str) -> str:
     return slug[:64] or fallback
 
 
-def build_prompt_sections(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Split the captured opening request into readable sections without DB reconstruction."""
+def _render_tool_schemas(schemas: Any) -> str:
+    if not isinstance(schemas, list) or not schemas:
+        return "No tools bound."
+    return json.dumps(schemas, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _render_capture_transcript(transcript: Any) -> str:
+    if not isinstance(transcript, list) or not transcript:
+        return "No transcript at session open."
+    lines: list[str] = []
+    for item in transcript:
+        if not isinstance(item, Mapping):
+            continue
+        role = str(item.get("role") or "message")
+        content = _message_text(item)
+        lines.append(f"[{role}] {content}")
+    return "\n\n".join(lines) if lines else "No transcript at session open."
+
+
+def build_prompt_sections(
+    messages: list[dict[str, Any]],
+    capture: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Split the captured request into cache-inspectable sections without DB reconstruction."""
+    if capture is not None and isinstance(capture.get("frozen_prefix"), str):
+        return [
+            {
+                "id": "frozen-session-prefix",
+                "title": "Frozen Session Prefix",
+                "content": capture["frozen_prefix"],
+            },
+            {
+                "id": "tail-corrections",
+                "title": "Tail Corrections",
+                "content": (
+                    str(capture.get("tail_corrections") or "").strip()
+                    or "No corrective pointers applied."
+                ),
+            },
+            {
+                "id": "tool-schemas",
+                "title": "Tool Schemas",
+                "content": _render_tool_schemas(capture.get("tool_schemas")),
+            },
+            {
+                "id": "transcript",
+                "title": "Transcript",
+                "content": _render_capture_transcript(capture.get("transcript")),
+            },
+        ]
     sections: list[dict[str, str]] = []
     for index, message in enumerate(messages):
         role = str(message.get("role") or "message")
@@ -278,21 +436,7 @@ def build_prompt_sections(messages: list[dict[str, Any]]) -> list[dict[str, str]
     return sections
 
 
-def build_prompt_capture_response(
-    session_id: str,
-    capture: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    if not isinstance(capture, Mapping) or not isinstance(capture.get("messages"), list):
-        return {
-            "session_id": session_id,
-            "captured": False,
-            "captured_at": None,
-            "provider_id": None,
-            "model_id": None,
-            "messages": [],
-            "raw_text": "",
-            "sections": [],
-        }
+def _capture_payload(capture: Mapping[str, Any]) -> dict[str, Any]:
     messages = [
         dict(item)
         for item in capture["messages"]
@@ -307,15 +451,41 @@ def build_prompt_capture_response(
             for message, part in zip(messages, raw_parts)
         )
     return {
-        "session_id": session_id,
         "captured": True,
         "captured_at": capture.get("captured_at"),
         "provider_id": capture.get("provider_id"),
         "model_id": capture.get("model_id"),
         "messages": messages,
         "raw_text": raw_text,
-        "sections": build_prompt_sections(messages),
+        "sections": build_prompt_sections(messages, capture=capture),
     }
+
+
+def build_prompt_capture_response(
+    session_id: str,
+    capture: Mapping[str, Any] | None,
+    *,
+    latest: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(capture, Mapping) or not isinstance(capture.get("messages"), list):
+        response: dict[str, Any] = {
+            "session_id": session_id,
+            "captured": False,
+            "captured_at": None,
+            "provider_id": None,
+            "model_id": None,
+            "messages": [],
+            "raw_text": "",
+            "sections": [],
+        }
+    else:
+        response = {
+            "session_id": session_id,
+            **_capture_payload(capture),
+        }
+    if isinstance(latest, Mapping) and isinstance(latest.get("messages"), list):
+        response["latest"] = _capture_payload(latest)
+    return response
 
 
 def get_opening_prompt_capture(db_path: Path, session_id: str) -> dict[str, Any] | None:
@@ -328,4 +498,9 @@ def get_opening_prompt_capture(db_path: Path, session_id: str) -> dict[str, Any]
         return None
     data = load_json(row["data_json"], {})
     capture = data.get(PROMPT_CAPTURE_KEY) if isinstance(data, dict) else None
-    return build_prompt_capture_response(session_id, capture)
+    latest = data.get(LATEST_PROMPT_CAPTURE_KEY) if isinstance(data, dict) else None
+    return build_prompt_capture_response(
+        session_id,
+        capture,
+        latest=latest if isinstance(latest, Mapping) else None,
+    )

@@ -299,6 +299,14 @@ def _load_glossary_terms(
     ]
 
 
+def load_subject_glossary_terms(
+    con: sqlite3.Connection,
+    subject_id: str,
+) -> list[dict[str, Any]]:
+    """Load all non-archived glossary terms for a Subject in deterministic order."""
+    return _load_glossary_terms(con, subject_id, limit=1_000_000)
+
+
 def load_topic_context(
     con: sqlite3.Connection,
     subject_id: str,

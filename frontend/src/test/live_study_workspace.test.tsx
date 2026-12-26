@@ -308,7 +308,7 @@ describe('Focused live study workspace and bounded timer', () => {
         model_id: 'gpt-4o-mini',
         current_stage: {
           stage: 'pack_gate',
-          label: 'Knowledge Pack Gate',
+          label: 'Checking source material',
           status: 'running',
           timestamp: '2026-12-22T12:00:01Z',
         },
@@ -338,6 +338,9 @@ describe('Focused live study workspace and bounded timer', () => {
     expect(await screen.findByTestId('live-study-workspace')).toBeInTheDocument()
     await waitFor(() => expect(pushRun).not.toBeNull())
     expect(chatOpeners).toBe(0)
+    const liveCard = await screen.findByTestId('live-progress-card')
+    expect(within(liveCard).getByText('Checking source material')).toBeInTheDocument()
+    expect(screen.queryByText('Knowledge Pack Gate')).not.toBeInTheDocument()
 
     pushRun!(
       sseEvent('final', {
@@ -548,4 +551,67 @@ describe('Focused live study workspace and bounded timer', () => {
     })
     expect(screen.getByTestId('bounded-timer')).toHaveTextContent('5m')
   })
+  it('shows the neutral readiness stage label once in archived workspace history', async () => {
+    const controller = installRuntimeMockFetch()
+    controller.baseState.subjects = [SUBJECT]
+    controller.baseState.curriculum['cn'] = CURRICULUM
+    controller.baseState.notes['cn'] = []
+    controller.baseState.sources['cn'] = []
+    controller.baseState.glossaries['cn'] = {
+      subject_id: 'cn',
+      schema_version: 1,
+      updated_at: null,
+      terms: [],
+    }
+    const session = makeSession({ status: 'active' })
+    controller.runtime.turnsBySession[session.id] = [
+      {
+        id: 'turn-first',
+        session_id: session.id,
+        role: 'assistant',
+        content: 'First grounded answer.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {
+          duration_ms: 1200,
+          stages: [
+            {
+              stage: 'pack_gate',
+              label: 'Checking source material',
+              status: 'done',
+              timestamp: '2026-12-22T12:00:01Z',
+            },
+          ],
+        },
+        position: 0,
+        created_at: '2026-12-22T12:00:02Z',
+      },
+      {
+        id: 'turn-second',
+        session_id: session.id,
+        role: 'assistant',
+        content: 'Second grounded answer.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: { duration_ms: 800, stages: [] },
+        position: 1,
+        created_at: '2026-12-22T12:00:04Z',
+      },
+    ]
+    const wrapped = setupBase(controller)
+    controller.baseState.sessions = [session]
+    vi.stubGlobal('fetch', vi.fn(wrapped))
+
+    window.location.hash = `#/subjects/cn/live/${session.id}`
+    render(<App />)
+    expect(await screen.findByText('First grounded answer.')).toBeInTheDocument()
+    expect(await screen.findByText('Second grounded answer.')).toBeInTheDocument()
+    expect(screen.getAllByText('Checking source material')).toHaveLength(1)
+    expect(screen.queryByText('Knowledge Pack Gate')).not.toBeInTheDocument()
+  })
+
 })

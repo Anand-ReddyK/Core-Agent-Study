@@ -24,6 +24,7 @@ def test_policy_endpoints_override_defaults_and_drive_study_time(
         assert body["response"]["ordinary_answer"] == {"min_words": 150, "max_words": 250}
         assert body["study_time"]["max_credited_interval_seconds"] == 300
         assert body["compaction"]["trigger_input_tokens"] == 150_000
+        assert body["compaction"]["summary_max_tokens"] == 1_024
 
         updated = client.put(
             "/api/settings/policy",
@@ -37,6 +38,7 @@ def test_policy_endpoints_override_defaults_and_drive_study_time(
                     "trigger_input_tokens": 80_000,
                     "reserved_output_tokens": 1_024,
                     "keep_recent_turns": 4,
+                    "summary_max_tokens": 640,
                 },
             },
         )
@@ -49,6 +51,7 @@ def test_policy_endpoints_override_defaults_and_drive_study_time(
         assert result["response"]["worked_example"] == {"max_words": 420}
         assert result["study_time"]["max_credited_interval_seconds"] == 90
         assert result["compaction"]["trigger_input_tokens"] == 80_000
+        assert result["compaction"]["summary_max_tokens"] == 640
 
         patched = client.patch(
             "/api/settings/policy",
@@ -66,5 +69,10 @@ def test_policy_endpoints_override_defaults_and_drive_study_time(
             json={"response": {"unknown": {}}},
         )
         assert invalid.status_code == 422
+        invalid_summary = client.put(
+            "/api/settings/policy",
+            json={"compaction": {"summary_max_tokens": 0}},
+        )
+        assert invalid_summary.status_code == 422
         empty = client.put("/api/settings/policy", json={})
         assert empty.status_code == 422

@@ -95,6 +95,47 @@ def mutate_session_row(
             raise
 
 
+def load_session_data(db_path: Path, session_id: str) -> dict[str, Any] | None:
+    """Load one session's ``data_json`` object; None only when the session is missing."""
+    if not session_id:
+        return None
+    with closing(connect_db(db_path)) as con:
+        row = con.execute(
+            "SELECT data_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    raw = load_json(row["data_json"], {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def update_session_record(
+    db_path: Path,
+    session_id: str,
+    key: str,
+    updater: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+) -> Any:
+    """Atomically replace one dict record under ``key`` in session ``data_json``."""
+    if not session_id:
+        return None
+
+    def mutate(data: dict[str, Any], _row: Any, _con: Any) -> SessionMutation | None:
+        existing = data.get(key)
+        next_record = updater(existing if isinstance(existing, dict) else None)
+        if next_record is None:
+            return None
+        data[key] = dict(next_record)
+        return SessionMutation(result=dict(next_record))
+
+    return mutate_session_row(
+        db_path,
+        session_id,
+        mutate,
+        raise_if_missing=False,
+    )
+
+
 @dataclass(frozen=True)
 class SessionTransition:
     outcome: str  # "ok", "not_found", or "conflict"

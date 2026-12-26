@@ -121,6 +121,7 @@ export function SessionsTab({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+  const [blockedMessage, setBlockedMessage] = useState<string | null>(null)
   const [knowledgePackStatuses, setKnowledgePackStatuses] = useState<
     Record<string, KnowledgePackStatusItem>
   >({})
@@ -195,6 +196,7 @@ export function SessionsTab({
     setBusy(true)
     setError(null)
     setBlockedReadiness(null)
+    setBlockedMessage(null)
     try {
       const created = await api.sessions.create({
         subject_id: subject.id,
@@ -217,6 +219,7 @@ export function SessionsTab({
     } catch (err) {
       if (err instanceof ApiError && err.code === 'pack_missing' && err.readiness) {
         setBlockedReadiness(err.readiness)
+        setBlockedMessage(err.detail)
       } else {
         setError(getErrorMessage(err))
       }
@@ -257,12 +260,16 @@ export function SessionsTab({
       {blockedReadiness && (
         <PackMissingBanner
           readiness={blockedReadiness}
-          title="Cannot start learn session: Knowledge Pack missing"
+          title="Cannot start learn session: source material missing"
+          message={blockedMessage ?? undefined}
           testId="session-pack-missing-prompt"
           onLaunchResearch={
             onLaunchResearchBatch ? (ctx) => void onLaunchResearchBatch(ctx) : undefined
           }
-          onDismiss={() => setBlockedReadiness(null)}
+          onDismiss={() => {
+            setBlockedReadiness(null)
+            setBlockedMessage(null)
+          }}
         />
       )}
 

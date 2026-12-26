@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -15,7 +16,6 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from app.main import create_app
-from app.policy import DEFAULT_COMPACTION_POLICY
 from spec5_support import parse_sse, seed_provider, seed_subject_curriculum
 
 
@@ -92,13 +92,39 @@ def _create_session(client: TestClient, *, mode: str = "study", targets: list[st
     return session.json()["id"]
 
 
+def _set_compaction_policy(
+    client: TestClient,
+    *,
+    trigger_input_tokens: int = 1_000,
+    reserved_output_tokens: int = 2_048,
+    keep_recent_turns: int = 3,
+    summary_max_tokens: int = 1_024,
+) -> dict[str, Any]:
+    response = client.put(
+        "/api/settings/policy",
+        json={
+            "compaction": {
+                "trigger_input_tokens": trigger_input_tokens,
+                "reserved_output_tokens": reserved_output_tokens,
+                "keep_recent_turns": keep_recent_turns,
+                "summary_max_tokens": summary_max_tokens,
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    compaction = response.json()["compaction"]
+    assert compaction["trigger_input_tokens"] == trigger_input_tokens
+    assert compaction["reserved_output_tokens"] == reserved_output_tokens
+    assert compaction["keep_recent_turns"] == keep_recent_turns
+    assert compaction["summary_max_tokens"] == summary_max_tokens
+    return compaction
+
+
 def test_compaction_summarizes_old_turns_preserving_transcript_and_usage(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     example_text = "Library checkout queue with overdue books keeps its place as the teaching example."
-    filler = " ".join(f"detail{i}" for i in range(420))
+    filler = " ".join(f"detail{i}" for i in range(800))
     tutor = FakeCompactionModel(reply_text="Grounded tutor reply.")
     compressor = FakeCompactionModel(
         reply_text=(
@@ -128,6 +154,7 @@ def test_compaction_summarizes_old_turns_preserving_transcript_and_usage(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         first = client.post(
@@ -323,12 +350,10 @@ def test_model_switch_to_smaller_window_lowers_trigger_and_preserves_identity(
 
 def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = FakeCompactionModel(
         reply_text="Tutor reply.",
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 20, "total_tokens": 520},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 20, "total_tokens": 1_520},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nWorking memory vN with retained example."
@@ -344,6 +369,7 @@ def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         messages = [
@@ -395,7 +421,6 @@ def test_repeated_compaction_folds_previous_summary_and_keeps_full_history(
 
 def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
     from langchain_core.tools import tool
     from langgraph.types import interrupt
@@ -406,7 +431,6 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
         answer = interrupt({"question": question})
         return f"approved:{answer}"
 
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = ScriptedCompactionModel(
         script=[
             {"content": "First turn reply."},
@@ -423,7 +447,7 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
             },
             {"content": "Approved response."},
         ],
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 20, "total_tokens": 520},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 20, "total_tokens": 1_520},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nCompacted working memory with approval context."
@@ -440,6 +464,7 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         first = client.post("/api/chat/stream", json={"session_id": sid, "message": "First turn about queues."})
@@ -500,12 +525,10 @@ def test_pending_tool_approval_is_not_compacted_in_flight_or_on_resume(
 
 def test_side_question_history_quote_and_group_survive_compaction(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 300)
     tutor = FakeCompactionModel(
         reply_text="MVCC keeps row versions with transaction IDs.",
-        usage_metadata_field={"input_tokens": 500, "output_tokens": 25, "total_tokens": 525},
+        usage_metadata_field={"input_tokens": 1_500, "output_tokens": 25, "total_tokens": 1_525},
     )
     compressor = FakeCompactionModel(
         reply_text="## Current lesson position\nWorking memory keeps MVCC and the side detour."
@@ -521,6 +544,7 @@ def test_side_question_history_quote_and_group_survive_compaction(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client)
         sid = _create_session(client)
 
         main = client.post("/api/chat/stream", json={"session_id": sid, "message": "Teach me MVCC."})
@@ -582,13 +606,892 @@ def test_side_question_history_quote_and_group_survive_compaction(
         assert len(body["turns"]) == 6
 
 
-def test_compaction_policy_config_and_max_input_limit_are_honored(
+def test_mid_tool_loop_budget_triggers_compaction_before_non_human_model_call(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from langchain_core.tools import tool
+
+    @tool
+    def lookup_fact(topic: str) -> str:
+        """Look up a reference fact for the current lesson."""
+        return f"TOOL_RESULT_HEAD {'tool detail ' * 400} TOOL_RESULT_TAIL"
+
+    tutor = ScriptedCompactionModel(
+        script=[
+            {"content": "First turn reply."},
+            {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "name": "lookup_fact",
+                        "args": {"topic": "queues"},
+                        "id": "tc-lookup-1",
+                        "type": "tool_call",
+                    }
+                ],
+            },
+            {"content": "Answer after tool.", "usage_metadata": None},
+        ]
+    )
+    compressor = FakeCompactionModel(
+        reply_text="## Current lesson position\nWorking memory after mid-loop compaction."
+    )
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    app.state.chat_tools = [lookup_fact]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        _set_compaction_policy(client, summary_max_tokens=120)
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "First turn about queues."},
+        )
+        assert first.status_code == 200, first.text
+        assert next(data["turn"] for name, data in parse_sse(first.text) if name == "final")["content"] == "First turn reply."
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Ask a tool question."},
+        )
+        assert second.status_code == 200, second.text
+        final = next(data["turn"] for name, data in parse_sse(second.text) if name == "final")
+        assert final["content"] == "Answer after tool."
+
+        assert len(tutor.recorded_messages) == 3
+        turn_two_first_call = tutor.recorded_messages[1]
+        turn_two_first_text = "\n".join(str(message.content) for message in turn_two_first_call)
+        assert "Compacted Conversation Working Memory" not in turn_two_first_text
+        assert "Ask a tool question." in turn_two_first_text
+
+        tool_loop_input = tutor.recorded_messages[2]
+        tool_loop_text = "\n".join(str(message.content) for message in tool_loop_input)
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "First turn about queues." in compaction_prompt
+        assert "First turn reply." in compaction_prompt
+        assert "TOOL_RESULT_HEAD" not in compaction_prompt
+        assert "Compacted Conversation Working Memory" in tool_loop_text
+        assert "Working memory after mid-loop compaction." in tool_loop_text
+        assert "Ask a tool question." in tool_loop_text
+        assert "TOOL_RESULT_HEAD" in tool_loop_text
+        assert "First turn about queues." not in tool_loop_text
+        assert "First turn reply." not in tool_loop_text
+        assert getattr(tool_loop_input[-1], "type", "") == "tool"
+        assert any(
+            getattr(message, "type", "") == "ai" and getattr(message, "tool_calls", None)
+            for message in tool_loop_input
+        )
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            "First turn about queues.",
+            "First turn reply.",
+            "Ask a tool question.",
+            "Answer after tool.",
+        ]
+
+
+class FailingCompactionModel(FakeCompactionModel):
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.recorded_messages.append(list(messages))
+        raise RuntimeError("compaction provider unavailable")
+
+
+def test_fallback_summary_is_deterministic_recap_and_respects_summary_cap(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    filler = " ".join(f"fallbackdetail{i}" for i in range(900)) + " FALLBACK_TAIL_MUST_BE_TRUNCATED"
+    tutor = FakeCompactionModel(reply_text="Tutor reply.")
+    compressor = FailingCompactionModel()
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        updated = client.put(
+            "/api/settings/policy",
+            json={
+                "compaction": {
+                    "trigger_input_tokens": 1_000,
+                    "reserved_output_tokens": 2_048,
+                    "keep_recent_turns": 3,
+                    "summary_max_tokens": 80,
+                }
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": f"FALLBACK_OLD_MARKER {filler}"},
+        )
+        assert first.status_code == 200, first.text
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Continue after fallback compaction."},
+        )
+        assert second.status_code == 200, second.text
+        assert len(compressor.recorded_messages) == 1
+        second_input = tutor.recorded_messages[-1]
+        summary_content = str(second_input[0].content)
+        assert summary_content.count("## Compacted Conversation Working Memory") == 1
+        summary_body = summary_content.split("\n\n", 1)[1]
+        assert len(summary_body) <= 80 * 4
+        assert "Deterministic fallback recap" in summary_body
+        assert "FALLBACK_OLD_MARKER" in summary_body
+        assert "FALLBACK_TAIL_MUST_BE_TRUNCATED" not in summary_body
+        assert summary_body.endswith("…")
+        joined = "\n".join(str(message.content) for message in second_input)
+        assert "Continue after fallback compaction." in joined
+        assert "FALLBACK_TAIL_MUST_BE_TRUNCATED" not in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert len(turns) == 4
+        assert "FALLBACK_TAIL_MUST_BE_TRUNCATED" in turns[0]["content"]
+
+        third = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": "FOLD_OLD_MARKER "
+                + " ".join(f"folddetail{i}" for i in range(950)),
+            },
+        )
+        assert third.status_code == 200, third.text
+        assert len(compressor.recorded_messages) == 2
+        folded_content = str(tutor.recorded_messages[-1][0].content)
+        folded_body = folded_content.split("\n\n", 1)[1]
+        assert len(folded_body) <= 80 * 4
+        assert folded_body.count("Deterministic fallback recap") == 1
+        assert folded_body.count("## Current lesson position") == 1
+        assert "## Previous working memory" not in folded_body
+        assert "folddetail900" not in folded_body
+        turns_after_fold = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert len(turns_after_fold) == 6
+        assert turns_after_fold[2]["content"] == "Continue after fallback compaction."
+        assert "FOLD_OLD_MARKER" in turns_after_fold[4]["content"]
+
+
+def test_generated_summary_respects_summary_cap_policy_override(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    filler = " ".join(f"summarycap{i}" for i in range(800))
+    tutor = FakeCompactionModel(reply_text="Tutor reply.")
+    compressor = FakeCompactionModel(
+        reply_text=(
+            "## Current lesson position\n"
+            + "Generated detail marker. " * 180
+            + "GENERATED_TAIL_MARKER"
+        )
+    )
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        updated = client.put(
+            "/api/settings/policy",
+            json={
+                "compaction": {
+                    "trigger_input_tokens": 1_000,
+                    "reserved_output_tokens": 2_048,
+                    "keep_recent_turns": 3,
+                    "summary_max_tokens": 40,
+                }
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["compaction"]["summary_max_tokens"] == 40
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": f"Long first turn: {filler}"},
+        )
+        assert first.status_code == 200, first.text
+        assert compressor.recorded_messages == []
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Continue after long turn."},
+        )
+        assert second.status_code == 200, second.text
+        assert len(compressor.recorded_messages) == 1
+        second_input = tutor.recorded_messages[-1]
+        assert getattr(second_input[0], "type", "") == "system"
+        summary_content = str(second_input[0].content)
+        assert summary_content.count("## Compacted Conversation Working Memory") == 1
+        summary_body = summary_content.split("\n\n", 1)[1]
+        assert len(summary_body) <= 40 * 4
+        assert summary_body.startswith("## Current lesson position")
+        assert summary_body.endswith("…")
+        assert "Generated detail marker." in summary_body
+        assert "GENERATED_TAIL_MARKER" not in summary_body
+        joined = "\n".join(str(message.content) for message in second_input)
+        assert "Continue after long turn." in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert len(turns) == 4
+        assert filler in turns[0]["content"]
+        assert turns[2]["content"] == "Continue after long turn."
+
+
+@pytest.mark.parametrize("summary_max_tokens", [None, 1_000_000])
+def test_compaction_bounds_summary_by_input_budget_at_minimum_trigger_with_default_and_large_caps(
+    temp_db_paths: dict[str, Path],
+    summary_max_tokens: int | None,
+) -> None:
+    first_message = "FIRST_TURN_MARKER " + " ".join(
+        f"firstturn{i}" for i in range(900)
+    )
+    active_message = (
+        "ACTIVE_TURN_START "
+        + " ".join(f"active{i}" for i in range(80))
+        + " ACTIVE_TURN_END"
+    )
+    long_generated_summary = (
+        "## Current lesson position\n"
+        "SUMMARY_HEAD_MARKER "
+        + "Generated compaction detail. " * 300
+        + "SUMMARY_TAIL_MUST_NOT_APPEAR"
+    )
+    tutor = FakeCompactionModel(reply_text="Bounded reply.")
+    compressor = FakeCompactionModel(reply_text=long_generated_summary)
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        payload: dict[str, Any] = {"trigger_input_tokens": 1_000}
+        if summary_max_tokens is not None:
+            payload["summary_max_tokens"] = summary_max_tokens
+        updated = client.put("/api/settings/policy", json={"compaction": payload})
+        assert updated.status_code == 200, updated.text
+        expected_cap = 1_024 if summary_max_tokens is None else summary_max_tokens
+        assert updated.json()["compaction"]["summary_max_tokens"] == expected_cap
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": first_message},
+        )
+        assert first.status_code == 200, first.text
+        assert compressor.recorded_messages == []
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": active_message},
+        )
+        assert second.status_code == 200, second.text
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "FIRST_TURN_MARKER" in compaction_prompt
+        assert "ACTIVE_TURN_START" not in compaction_prompt
+
+        second_input = tutor.recorded_messages[-1]
+        joined = "\n".join(str(message.content) for message in second_input)
+        assert len(joined) <= 1_000 * 4
+        assert "SUMMARY_HEAD_MARKER" in joined
+        assert "SUMMARY_TAIL_MUST_NOT_APPEAR" not in joined
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == active_message
+            for message in second_input
+        )
+        assert "FIRST_TURN_MARKER" not in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            first_message,
+            "Bounded reply.",
+            active_message,
+            "Bounded reply.",
+        ]
+
+
+def test_summary_cap_uses_remaining_budget_after_retained_turns_and_tool_schema(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from langchain_core.tools import StructuredTool
+
+    def lookup_reference(topic: str) -> str:
+        """Look up a reference fact for the current lesson."""
+        return topic
+
+    large_schema_tool = StructuredTool.from_function(
+        lookup_reference,
+        name="large_schema_tool",
+        description=(
+            "Look up a reference fact for the current lesson. "
+            + ("schema detail word " * 60)
+        ),
+    )
+    first_message = "TURN1_OLD_MARKER " + " ".join(f"old{i}" for i in range(230))
+    recent_message = "TURN2_RECENT_MARKER " + " ".join(
+        f"recent{i}" for i in range(85)
+    )
+    active_message = "TURN3_ACTIVE_MARKER " + " ".join(
+        f"active{i}" for i in range(150)
+    )
+    long_generated_summary = (
+        "## Current lesson position\n"
+        "SUMMARY_HEAD_MARKER "
+        + "Generated compaction detail. " * 120
+        + "SUMMARY_TAIL_MUST_NOT_APPEAR"
+    )
+    tutor = FakeCompactionModel(reply_text="Bounded reply.")
+    compressor = FakeCompactionModel(reply_text=long_generated_summary)
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    app.state.chat_tools = [large_schema_tool]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        _set_compaction_policy(
+            client,
+            keep_recent_turns=2,
+            summary_max_tokens=1_000_000,
+        )
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": first_message},
+        )
+        assert first.status_code == 200, first.text
+        assert compressor.recorded_messages == []
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": recent_message},
+        )
+        assert second.status_code == 200, second.text
+        assert compressor.recorded_messages == []
+
+        third = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": active_message},
+        )
+        assert third.status_code == 200, third.text
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "TURN1_OLD_MARKER" in compaction_prompt
+        assert "TURN2_RECENT_MARKER" not in compaction_prompt
+        assert "TURN3_ACTIVE_MARKER" not in compaction_prompt
+
+        # Retained recent/active turns plus the bound tool schema leave 39 of
+        # the 1,000-token budget for the summary, below a quarter of the cap.
+        third_input = tutor.recorded_messages[-1]
+        summary_message = next(
+            message
+            for message in third_input
+            if getattr(message, "type", "") == "system"
+            and "## Compacted Conversation Working Memory" in str(message.content)
+        )
+        summary_body = str(summary_message.content).split("\n\n", 1)[1]
+        assert summary_body.startswith("## Current lesson position")
+        assert "SUMMARY_HEAD_MARKER" in summary_body
+        assert "SUMMARY_TAIL_MUST_NOT_APPEAR" not in summary_body
+        assert len(summary_body) <= 39 * 4
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == recent_message
+            for message in third_input
+        )
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == active_message
+            for message in third_input
+        )
+        joined = "\n".join(str(message.content) for message in third_input)
+        assert "TURN1_OLD_MARKER" not in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            first_message,
+            "Bounded reply.",
+            recent_message,
+            "Bounded reply.",
+            active_message,
+            "Bounded reply.",
+        ]
+
+
+def test_unavoidable_overrun_preserves_memory_and_active_recent_turns(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    first_message = "FIRST_OVERRUN_TURN " + " ".join(
+        f"firstoverrun{i}" for i in range(900)
+    )
+    recent_message = "SECOND_RECENT_TURN_MARKER " + " ".join(
+        f"recentkeep{i}" for i in range(10)
+    )
+    active_message = "THIRD_ACTIVE_TURN_MARKER " + " ".join(
+        f"activeoverrun{i}" for i in range(40)
+    )
+    memory_summary = (
+        "## Current lesson position\n"
+        + "Ongoing context detail. " * 20
+        + "OVERRUN_MEMORY_SURVIVES"
+    )
+    tutor = FakeCompactionModel(reply_text="Bounded reply.")
+    overrun_model = FakeCompactionModel(
+        reply_text="Overrun reply.",
+        max_input_tokens=120,
+    )
+    compressor = FakeCompactionModel(reply_text=memory_summary)
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        if model_id == "overrun-model":
+            return overrun_model
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        _set_compaction_policy(
+            client,
+            keep_recent_turns=1,
+            summary_max_tokens=1_024,
+        )
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": first_message},
+        )
+        assert first.status_code == 200, first.text
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": recent_message},
+        )
+        assert second.status_code == 200, second.text
+        assert len(compressor.recorded_messages) == 1
+
+        third = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": active_message,
+                "model_id": "overrun-model",
+            },
+        )
+        assert third.status_code == 200, third.text
+        assert len(compressor.recorded_messages) == 2
+        second_compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[1]
+        )
+        assert "OVERRUN_MEMORY_SURVIVES" in second_compaction_prompt
+        assert "SECOND_RECENT_TURN_MARKER" in second_compaction_prompt
+
+        third_input = overrun_model.recorded_messages[-1]
+        joined = "\n".join(str(message.content) for message in third_input)
+        assert "OVERRUN_MEMORY_SURVIVES" in joined
+        assert "## Compacted Conversation Working Memory" in joined
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == active_message
+            for message in third_input
+        )
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            first_message,
+            "Bounded reply.",
+            recent_message,
+            "Bounded reply.",
+            active_message,
+            "Overrun reply.",
+        ]
+
+
+def test_recent_turns_are_retained_when_policy_overrides_trigger_compaction(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    def filler(marker: str) -> str:
+        return f"{marker} " + " ".join(f"{marker.lower()}{i}" for i in range(110))
+
+    tutor = ScriptedCompactionModel(
+        script=[
+            {"content": "Reply one."},
+            {"content": "Reply two."},
+            {"content": "Reply three."},
+            {"content": "Reply four."},
+            {"content": "Reply five."},
+        ]
+    )
+    compressor = FakeCompactionModel(
+        reply_text="## Current lesson position\nWorking memory keeps recent turns."
+    )
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        updated = client.put(
+            "/api/settings/policy",
+            json={
+                "compaction": {
+                    "trigger_input_tokens": 1_000,
+                    "reserved_output_tokens": 2_048,
+                    "keep_recent_turns": 2,
+                    "summary_max_tokens": 120,
+                }
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        policy = client.get("/api/settings/policy").json()["compaction"]
+        assert policy["trigger_input_tokens"] == 1_000
+        assert policy["keep_recent_turns"] == 2
+        assert policy["summary_max_tokens"] == 120
+        sid = _create_session(client)
+
+        messages = [
+            "TURN1_MARKER " + filler("TURN1"),
+            "TURN2_MARKER " + filler("TURN2"),
+            "TURN3_MARKER " + filler("TURN3"),
+            "TURN4_MARKER " + filler("TURN4"),
+            "TURN5_MARKER " + filler("TURN5"),
+        ]
+        for message in messages[:4]:
+            resp = client.post("/api/chat/stream", json={"session_id": sid, "message": message})
+            assert resp.status_code == 200, resp.text
+            assert compressor.recorded_messages == []
+        assert len(tutor.recorded_messages) == 4
+
+        fifth = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": messages[4]},
+        )
+        assert fifth.status_code == 200, fifth.text
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "TURN1_MARKER" in compaction_prompt
+        assert "TURN2_MARKER" in compaction_prompt
+        assert "TURN3_MARKER" in compaction_prompt
+        assert "TURN4_MARKER" not in compaction_prompt
+        assert "TURN5_MARKER" not in compaction_prompt
+
+        last_input = tutor.recorded_messages[-1]
+        joined = "\n".join(str(message.content) for message in last_input)
+        assert joined.count("Compacted Conversation Working Memory") == 1
+        assert "Working memory keeps recent turns." in joined
+        assert "TURN4_MARKER" in joined
+        assert "Reply four." in joined
+        assert "TURN5_MARKER" in joined
+        assert "TURN1_MARKER" not in joined
+        assert "Reply one." not in joined
+        assert "TURN2_MARKER" not in joined
+        assert "TURN3_MARKER" not in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            messages[0],
+            "Reply one.",
+            messages[1],
+            "Reply two.",
+            messages[2],
+            "Reply three.",
+            messages[3],
+            "Reply four.",
+            messages[4],
+            "Reply five.",
+        ]
+
+
+def test_repeated_compaction_is_duplicate_free_and_keeps_learn_frozen_prefix_and_transcript(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from contextlib import closing
+    import json as _json
+
+    from app.db import connect_db
+    from spec5_support import seed_active_pack
+    from study_support import FakeStudyModel
+
+    tutor = FakeStudyModel(
+        reply_text="Grounded reply.",
+        scripted_tool_calls=[
+            {
+                "id": "call-compaction-anchor",
+                "name": "save_teaching_anchor",
+                "args": {
+                    "subtopic_id": "db.mvcc",
+                    "title": "Compaction Stability Anchor",
+                    "scenario": "Snapshot example.",
+                    "explanation_hook": "Stable head.",
+                    "mental_model": "Frozen system bytes.",
+                },
+            }
+        ],
+    )
+    compressor = FakeCompactionModel(
+        reply_text="## Current lesson position\nWorking memory vN retained row versions."
+    )
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":verification"):
+            return FakeCompactionModel(
+                reply_text='{"status": "verified", "note": "Grounded.", "claim_id": null, "source_ids": [], "locator": null, "pointer": null}'
+            )
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        _set_compaction_policy(client, summary_max_tokens=120)
+        sid = _create_session(client, mode="learn", targets=["db.mvcc"])
+        with closing(connect_db(db_path)) as con:
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (sid,),
+            ).fetchone()
+        stored_prefix = _json.loads(row["data_json"])["frozen_session_prefix"]["text"]
+
+        def learn_calls() -> list[list[Any]]:
+            return [
+                messages
+                for messages in tutor.recorded_messages
+                if messages
+                and "You are the `learn`" in str(messages[0].content)
+            ]
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "First lesson turn about MVCC."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        assert len(compressor.recorded_messages) == 0
+        assert len(learn_calls()) == 2
+        tutor.scripted_tool_calls = []
+
+        for message in (
+            "Second lesson turn about write skew.",
+            "Third lesson turn about snapshots.",
+            "Fourth lesson turn about isolation.",
+        ):
+            resp = client.post(
+                "/api/chat/stream",
+                json={"session_id": sid, "message": message},
+            )
+            assert resp.status_code == 200, resp.text
+            parse_sse(resp.text)
+
+        assert len(compressor.recorded_messages) == 3
+        calls = learn_calls()
+        assert len(calls) == 5
+        assert all(str(messages[0].content) == stored_prefix for messages in calls)
+        assert all(
+            "## Compacted Conversation Working Memory" not in str(item.content)
+            for messages in calls[:2]
+            for item in messages
+        )
+        for messages in calls[2:]:
+            assert sum(
+                1
+                for item in messages
+                if getattr(item, "type", "") == "system"
+                and "## Compacted Conversation Working Memory" in str(item.content)
+            ) == 1
+
+        last_input = calls[-1]
+        last_text = "\n".join(str(message.content) for message in last_input)
+        assert last_text.count("## Compacted Conversation Working Memory") == 1
+        assert last_text.count("Working memory vN retained row versions.") == 1
+        assert "Fourth lesson turn about isolation." in last_text
+        assert "First lesson turn about MVCC." not in last_text
+        assert "Second lesson turn about write skew." not in last_text
+        assert "Third lesson turn about snapshots." not in last_text
+
+        # Later compactions fold the previous summary rather than duplicating it.
+        second_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[1]
+        )
+        assert "Existing working memory:" in second_prompt
+        assert "Working memory vN retained row versions." in second_prompt
+        assert "Second lesson turn about write skew." in second_prompt
+        assert "First lesson turn about MVCC." not in second_prompt
+
+        with closing(connect_db(db_path)) as con:
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (sid,),
+            ).fetchone()
+        assert _json.loads(row["data_json"])["frozen_session_prefix"]["text"] == stored_prefix
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert len(turns) == 8
+        assert turns[0]["content"] == "First lesson turn about MVCC."
+        assert turns[2]["content"] == "Second lesson turn about write skew."
+        assert turns[4]["content"] == "Third lesson turn about snapshots."
+        assert turns[6]["content"] == "Fourth lesson turn about isolation."
+
+
+def test_compaction_keeps_transient_tail_correction_outside_active_turn_compaction(
     temp_db_paths: dict[str, Path],
 ) -> None:
     from contextlib import closing
 
-    from app.db import connect_db
+    from app.db import connect_db, dump_json, load_json
+    from spec5_support import seed_active_pack
+    from study_support import FakeStudyModel
 
+    tutor = FakeStudyModel(reply_text="Grounded reply.")
+    compressor = FakeCompactionModel(
+        reply_text="## Current lesson position\nFolded only the first completed turn."
+    )
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":verification"):
+            return FakeCompactionModel(
+                reply_text='{"status": "verified", "note": "Grounded.", "claim_id": null, "source_ids": [], "locator": null, "pointer": null}'
+            )
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        _set_compaction_policy(client, summary_max_tokens=120)
+        sid = _create_session(client, mode="learn", targets=["db.mvcc"])
+        with closing(connect_db(db_path)) as con:
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (sid,),
+            ).fetchone()
+        stored_prefix = load_json(row["data_json"], {})["frozen_session_prefix"]["text"]
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "First lesson question."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        with closing(connect_db(db_path)) as con:
+            row = con.execute(
+                "SELECT data_json FROM sessions WHERE id = ?",
+                (sid,),
+            ).fetchone()
+            data = load_json(row["data_json"], {})
+            data["verification_pointers"] = [
+                {
+                    "id": "ptr-tail-active",
+                    "status": "correction_needed",
+                    "note": "Clarify the source boundary.",
+                    "pointer": "TAIL_POINTER_TEXT",
+                    "claim_id": "c1",
+                    "source_ids": ["src-pg-docs"],
+                }
+            ]
+            con.execute(
+                "UPDATE sessions SET data_json = ? WHERE id = ?",
+                (dump_json(data), sid),
+            )
+            con.commit()
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": "Turn two active question."},
+        )
+        assert second.status_code == 200, second.text
+        parse_sse(second.text)
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "First lesson question." in compaction_prompt
+        assert "Turn two active question." not in compaction_prompt
+        assert "TAIL_POINTER_TEXT" not in compaction_prompt
+
+        calls = [
+            messages
+            for messages in tutor.recorded_messages
+            if messages and "You are the `learn`" in str(messages[0].content)
+        ]
+        assert len(calls) == 2
+        second_call = calls[1]
+        assert str(second_call[0].content) == stored_prefix
+        second_text = "\n".join(str(message.content) for message in second_call)
+        assert "## Compacted Conversation Working Memory" in second_text
+        assert "Turn two active question." in second_text
+        assert "TAIL_POINTER_TEXT" in str(second_call[-1].content)
+        assert str(second_call[-1].content) != "Turn two active question."
+
+
+def test_compaction_policy_config_and_max_input_limit_are_honored(
+    temp_db_paths: dict[str, Path],
+) -> None:
     filler = " ".join(f"limit{i}" for i in range(700))
     tutor = FakeCompactionModel(reply_text="Bounded reply.")
     tutor.max_input_tokens = 120
@@ -606,16 +1509,8 @@ def test_compaction_policy_config_and_max_input_limit_are_honored(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
+        _set_compaction_policy(client, keep_recent_turns=2)
         sid = _create_session(client)
-        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
-            with con:
-                con.execute(
-                    """
-                    INSERT INTO policy_config (key, value_json, updated_at)
-                    VALUES ('compaction', '{"trigger_input_tokens": 300, "keep_recent_turns": 2}', '2026-12-24T00:00:00Z')
-                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
-                    """
-                )
 
         first = client.post(
             "/api/chat/stream",
@@ -640,9 +1535,7 @@ def test_compaction_policy_config_and_max_input_limit_are_honored(
 
 def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
     temp_db_paths: dict[str, Path],
-    monkeypatch,
 ) -> None:
-    monkeypatch.setitem(DEFAULT_COMPACTION_POLICY, "trigger_input_tokens", 800)
     tutor = FakeCompactionModel(
         reply_text="Learn reply.",
         usage_metadata_field={"input_tokens": 1500, "output_tokens": 30, "total_tokens": 1530},
@@ -668,6 +1561,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
         from spec5_support import seed_active_pack
 
         seed_active_pack(temp_db_paths["workbench_db"])
+        _set_compaction_policy(client)
         sid = _create_session(client, mode="learn", targets=["db.mvcc"])
 
         first = client.post(
@@ -677,7 +1571,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
         assert first.status_code == 200, first.text
         first_input = tutor.recorded_messages[0]
         assert any(
-            "Deterministic Topic Context" in str(message.content)
+            "Frozen Session Context" in str(message.content)
             and "You are the `learn`" in str(message.content)
             for message in first_input
         )
@@ -696,7 +1590,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
             for message in second_input
             if getattr(message, "type", "") == "system" and "You are the `learn`" in str(message.content)
         )
-        assert "Deterministic Topic Context" in system_text
+        assert "Frozen Session Context" in system_text
         assert "MVCC keeps row versions with transaction IDs" in system_text
         joined = "\n".join(str(message.content) for message in second_input)
         assert "Learn working memory keeps row versions." in joined

@@ -41,6 +41,7 @@ class CompactionPolicyUpdate(BaseModel):
     trigger_input_tokens: int | None = Field(default=None, ge=1_000)
     reserved_output_tokens: int | None = Field(default=None, ge=128)
     keep_recent_turns: int | None = Field(default=None, ge=0, le=50)
+    summary_max_tokens: int | None = Field(default=None, ge=1, le=1_000_000)
 
 
 class ApplicationPolicyUpdate(BaseModel):

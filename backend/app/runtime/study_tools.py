@@ -605,10 +605,77 @@ def build_visualize_agent_tool(db_path: Path, model_resolver: Any) -> Any:
     return visualize
 
 
+def build_resource_agent_tool(
+    db_path: Path,
+    model_resolver: Any | None,
+    *,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
+) -> Any:
+    """Create the stateless Resource Agent study tool bound to local subject material."""
+
+    @tool
+    async def consult_resource_agent(
+        intent: str = "",
+        question: str = "",
+        teaching_context: str = "",
+        material_types: list[str] | None = None,
+        depth: str = "standard",
+        response_budget: int | None = None,
+        subject_id: str | None = None,
+        target_subtopic_ids: list[str] | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Consult the stateless Resource Agent for local cited teaching material.
+
+        Use this tool only for related learning needs within the active subtopic scope; never use
+        it for unrelated material or to add off-topic material. Pass the teaching intent, the
+        question or concept needed, the current teaching context, desired material types (claims,
+        glossary, resource excerpt, lesson_page, notes, record, anchor, card, artifact reference),
+        desired depth, and a response budget in characters. Never pass or expect session transcript
+        content.
+        """
+        from app.runtime.resource_agent import (
+            build_resource_web_researcher,
+            execute_resource_agent,
+        )
+
+        raw_request: dict[str, Any] = {
+            "intent": intent,
+            "question": question,
+            "teaching_context": teaching_context,
+            "material_types": material_types,
+            "depth": depth,
+            "response_budget": response_budget,
+            "subject_id": subject_id,
+            "target_subtopic_ids": target_subtopic_ids,
+        }
+        payload = await execute_resource_agent(
+            db_path,
+            raw_request=raw_request,
+            state=state,
+            model_resolver=model_resolver,
+            web_researcher=build_resource_web_researcher(
+                db_path,
+                model_resolver=model_resolver,
+                http_transport=http_transport,
+                allowed_roots=allowed_roots,
+            ),
+        )
+        return json.dumps(payload, ensure_ascii=False)
+
+
+    return consult_resource_agent
+
+
 def build_study_tools(
     db_path: Path,
     *,
     model_resolver: Any | None = None,
+    include_topic_context: bool = True,
+    include_resource_agent: bool = False,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
 ) -> list[Any]:
     """Create direct-Python LangGraph study tools bound to db_path."""
 
@@ -1206,7 +1273,19 @@ def build_study_tools(
         visualization_tools = list(visualize_tools.values())
 
     return [
-        get_topic_context,
+        *([get_topic_context] if include_topic_context else []),
+        *(
+            [
+                build_resource_agent_tool(
+                    db_path,
+                    model_resolver,
+                    http_transport=http_transport,
+                    allowed_roots=allowed_roots,
+                )
+            ]
+            if include_resource_agent
+            else []
+        ),
         save_teaching_anchor,
         upsert_note,
         create_flashcard,

@@ -178,6 +178,8 @@ def build_request_graph(
             checkpointer,
             db_path=resolved_db,
             model_resolver=model_resolver,
+            http_transport=getattr(request.app.state, "http_transport", None),
+            allowed_roots=get_allowed_doc_roots(request),
         )
     if mode == "revise":
         from app.runtime.revise_graph import build_revise_graph
@@ -187,6 +189,8 @@ def build_request_graph(
             checkpointer,
             db_path=resolved_db,
             model_resolver=model_resolver,
+            http_transport=getattr(request.app.state, "http_transport", None),
+            allowed_roots=get_allowed_doc_roots(request),
         )
     if mode == "interview":
         from app.runtime.interview_graph import build_interview_graph

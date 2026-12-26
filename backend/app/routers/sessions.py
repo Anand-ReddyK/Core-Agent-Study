@@ -19,6 +19,7 @@ from app.db import (
     session_is_non_empty_sql,
     utc_now_iso,
 )
+from app.features.live_study.diagnostics import clear_prompt_captures
 from app.features.live_study.session_policy import (
     compute_active_seconds,
     find_resumable_learn_session,
@@ -26,7 +27,6 @@ from app.features.live_study.session_policy import (
     transition_session_status,
 )
 from app.features.side_questions import list_side_question_groups
-from app.domain.knowledge_packs import check_learn_readiness
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
 from app.features.study_history.timeline import record_lesson_page_event
@@ -40,6 +40,20 @@ from app.routers.common import (
 )
 from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.readiness_gate import (
+    READINESS_GATE_KEY,
+    build_gate_data_for_new_session,
+    build_gate_record,
+    evaluate_learn_gate,
+    format_gate_blocked_message,
+    normalize_target_ids,
+    recheck_gate_for_open_cycle,
+)
+from app.runtime.session_prefix import (
+    FROZEN_PREFIX_KEY,
+    build_prefix_data_for_new_session,
+    ensure_frozen_prefix,
+)
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
 from app.schemas import (
@@ -258,33 +272,79 @@ def create_session(
                         payload.targets,
                     )
                     if existing is not None:
-                        existing_row = _fetch_session_row(con, str(existing["id"]))
+                        existing_id = str(existing["id"])
+                        existing_targets = [
+                            str(item).strip()
+                            for item in load_json(existing["targets_json"], [])
+                            if str(item).strip()
+                        ]
+                        record = recheck_gate_for_open_cycle(
+                            db_path,
+                            existing_id,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=existing_targets,
+                        )
+                        readiness = record.get("readiness")
+                        if not isinstance(readiness, dict):
+                            readiness = {}
+                        if not record.get("ready"):
+                            return api_error_response(
+                                status.HTTP_409_CONFLICT,
+                                "pack_missing",
+                                format_gate_blocked_message(readiness),
+                                extra={"readiness": readiness},
+                            )
+                        ensure_frozen_prefix(
+                            db_path,
+                            existing_id,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=existing_targets,
+                        )
+                        existing_row = _fetch_session_row(con, existing_id)
                         assert existing_row is not None
                         existing_response = _row_to_session(existing_row, now_iso=now_iso)
                         return JSONResponse(
                             content=existing_response.model_dump(mode="json"),
                             status_code=status.HTTP_200_OK,
                         )
-                if payload.mode == "learn" and payload.targets:
-                    readiness = check_learn_readiness(con, payload.subject_id, payload.targets)
-                    if not readiness["ready"]:
+                learn_readiness: dict[str, Any] | None = None
+                if payload.mode == "learn":
+                    learn_readiness = evaluate_learn_gate(
+                        con, payload.subject_id, payload.targets
+                    )
+                    if payload.targets and not learn_readiness["ready"]:
                         return api_error_response(
                             status.HTTP_409_CONFLICT,
                             "pack_missing",
-                            (
-                                f"Cannot start learn session: missing active Knowledge Pack for "
-                                f"'{readiness['subtopic_id']}'. Run research for topic "
-                                f"'{readiness['topic_title']}' first."
-                            ),
-                            extra={"readiness": readiness},
+                            format_gate_blocked_message(learn_readiness),
+                            extra={"readiness": learn_readiness},
                         )
+                session_data: dict[str, Any] = {}
+                if payload.mode in {"learn", "revise"}:
+                    session_data = build_prefix_data_for_new_session(
+                        db_path,
+                        mode=payload.mode,
+                        subject_id=payload.subject_id,
+                        target_ids=payload.targets,
+                    )
+                if payload.mode == "learn" and learn_readiness is not None:
+                    session_data.update(
+                        build_gate_data_for_new_session(
+                            readiness=learn_readiness,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=payload.targets,
+                        )
+                    )
                 con.execute(
                     """
                     INSERT INTO sessions (
                         id, subject_id, mode, targets_json, status,
                         provider_id, model_id, thread_id,
-                        started_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
+                        data_json, started_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session_id,
@@ -294,6 +354,7 @@ def create_session(
                         payload.provider_id,
                         payload.model_id,
                         session_id,
+                        dump_json(session_data),
                         now_iso,
                         now_iso,
                         now_iso,
@@ -323,6 +384,109 @@ def get_session(
         return _row_to_session(row, registry)
 
 
+def _prepare_session_identity_data(
+    con: sqlite3.Connection,
+    db_path: Path,
+    *,
+    subject_id: str,
+    previous_mode: str,
+    next_mode: str,
+    next_targets: list[str],
+    current_data: Any,
+) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
+    """Build gate/prefix metadata for a new session mode/target identity.
+
+    Returns (next_data, changed, blocked_readiness). When blocked_readiness is
+    not None the caller must not persist the identity change.
+    """
+    next_data = dict(current_data) if isinstance(current_data, dict) else {}
+    data_changed = False
+    if next_mode == "learn":
+        readiness = evaluate_learn_gate(con, subject_id, next_targets)
+        if next_targets and not readiness["ready"]:
+            return next_data, False, readiness
+        next_data[READINESS_GATE_KEY] = build_gate_record(
+            readiness=readiness,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=next_targets,
+            success_emitted=False,
+        )
+        data_changed = True
+    elif str(next_mode) != str(previous_mode):
+        if next_data.pop(READINESS_GATE_KEY, None) is not None:
+            data_changed = True
+    # Prompt-inspector snapshots belong to the mode/targets identity; drop any
+    # stale opening/latest snapshot before the new identity can capture again.
+    if clear_prompt_captures(next_data):
+        data_changed = True
+    if str(next_mode) in {"learn", "revise"}:
+        # Treat an explicit mode/target change as a new open: replace the old
+        # frozen prefix with one for the new identity.
+        next_data.pop(FROZEN_PREFIX_KEY, None)
+        next_data.update(
+            build_prefix_data_for_new_session(
+                db_path,
+                mode=str(next_mode),
+                subject_id=subject_id,
+                target_ids=next_targets,
+            )
+        )
+        data_changed = True
+    elif next_data.pop(FROZEN_PREFIX_KEY, None) is not None:
+        data_changed = True
+    return next_data, data_changed, None
+
+
+def apply_session_target_override(
+    db_path: Path,
+    session_id: str,
+    *,
+    targets: list[str],
+) -> None:
+    """Apply a per-turn target override as a session target update/new open."""
+    requested_targets = normalize_target_ids(targets)
+    with closing(connect_db(db_path)) as con:
+        with con:
+            row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+            previous_targets = [
+                str(item).strip()
+                for item in load_json(row["targets_json"], [])
+                if str(item).strip()
+            ]
+            if normalize_target_ids(requested_targets) == normalize_target_ids(previous_targets):
+                return
+            next_data, data_changed, blocked = _prepare_session_identity_data(
+                con,
+                db_path,
+                subject_id=str(row["subject_id"]),
+                previous_mode=str(row["mode"]),
+                next_mode=str(row["mode"]),
+                next_targets=requested_targets,
+                current_data=load_json(row["data_json"], {}),
+            )
+            if blocked is not None:
+                raise ApiProblem(
+                    409,
+                    "pack_missing",
+                    format_gate_blocked_message(blocked),
+                    extra={"readiness": blocked},
+                )
+            now_iso = utc_now_iso()
+            set_clauses = ["targets_json = ?", "updated_at = ?"]
+            params: list[Any] = [dump_json(requested_targets), now_iso]
+            if data_changed:
+                set_clauses.append("data_json = ?")
+                params.append(dump_json(next_data))
+            params.append(session_id)
+            con.execute(
+                f"UPDATE sessions SET {', '.join(set_clauses)} WHERE id = ?",
+                tuple(params),
+            )
+
+
 @router.patch("/{session_id}", response_model=SessionResponse)
 def update_session(
     session_id: str,
@@ -336,40 +500,59 @@ def update_session(
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
             updates = payload.model_dump(exclude_unset=True)
+            previous_mode = str(row["mode"])
+            previous_targets = load_json(row["targets_json"], [])
             next_mode = updates.get("mode", row["mode"])
             next_targets = (
                 updates["targets"]
                 if "targets" in updates and payload.targets is not None
-                else load_json(row["targets_json"], [])
+                else previous_targets
             )
-            if next_mode == "learn" and next_targets:
-                readiness = check_learn_readiness(con, str(row["subject_id"]), next_targets)
-                if not readiness["ready"]:
+            mode_changed = str(next_mode) != previous_mode
+            targets_changed = "targets" in updates and next_targets != previous_targets
+            next_data = load_json(row["data_json"], {})
+            next_data = next_data if isinstance(next_data, dict) else {}
+            data_changed = False
+            if mode_changed or targets_changed:
+                next_data, data_changed, blocked = _prepare_session_identity_data(
+                    con,
+                    db_path,
+                    subject_id=str(row["subject_id"]),
+                    previous_mode=previous_mode,
+                    next_mode=str(next_mode),
+                    next_targets=next_targets,
+                    current_data=next_data,
+                )
+                if blocked is not None:
                     return api_error_response(
                         status.HTTP_409_CONFLICT,
                         "pack_missing",
-                        (
-                            f"Cannot switch session to learn: missing active Knowledge Pack for "
-                            f"'{readiness['subtopic_id']}'. Run research for topic "
-                            f"'{readiness['topic_title']}' first."
-                        ),
-                        extra={"readiness": readiness},
+                        format_gate_blocked_message(blocked),
+                        extra={"readiness": blocked},
                     )
+            set_clauses = [
+                "mode = ?",
+                "targets_json = ?",
+                "summary = ?",
+                "provider_id = ?",
+                "model_id = ?",
+                "updated_at = ?",
+            ]
+            params: list[Any] = [
+                next_mode,
+                dump_json(next_targets),
+                updates["summary"] if "summary" in updates else row["summary"],
+                updates["provider_id"] if "provider_id" in updates else row["provider_id"],
+                updates["model_id"] if "model_id" in updates else row["model_id"],
+                now_iso,
+            ]
+            if data_changed:
+                set_clauses.append("data_json = ?")
+                params.append(dump_json(next_data))
+            params.append(session_id)
             con.execute(
-                """
-                UPDATE sessions
-                SET mode = ?, targets_json = ?, summary = ?, provider_id = ?, model_id = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    next_mode,
-                    dump_json(next_targets),
-                    updates["summary"] if "summary" in updates else row["summary"],
-                    updates["provider_id"] if "provider_id" in updates else row["provider_id"],
-                    updates["model_id"] if "model_id" in updates else row["model_id"],
-                    now_iso,
-                    session_id,
-                ),
+                f"UPDATE sessions SET {', '.join(set_clauses)} WHERE id = ?",
+                tuple(params),
             )
             updated = _fetch_session_row(con, session_id)
             assert updated is not None
@@ -567,8 +750,73 @@ def pause_session(session_id: str, db_path: Path = Depends(get_db_path)) -> Sess
 
 
 @router.post("/{session_id}/resume", response_model=SessionResponse)
-def resume_session(session_id: str, db_path: Path = Depends(get_db_path)) -> SessionResponse:
-    return _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
+def resume_session(
+    session_id: str,
+    db_path: Path = Depends(get_db_path),
+) -> SessionResponse | JSONResponse:
+    with closing(connect_db(db_path)) as con:
+        cached_row = con.execute(
+            "SELECT status, mode, subject_id, targets_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if (
+        cached_row is not None
+        and str(cached_row["status"]) == "paused"
+        and str(cached_row["mode"]) == "learn"
+    ):
+        subject_id = str(cached_row["subject_id"])
+        targets = [
+            str(item).strip()
+            for item in load_json(cached_row["targets_json"], [])
+            if str(item).strip()
+        ]
+        record = recheck_gate_for_open_cycle(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        )
+        readiness = record["readiness"]
+        if not record.get("ready"):
+            return api_error_response(
+                status.HTTP_409_CONFLICT,
+                "pack_missing",
+                format_gate_blocked_message(readiness),
+                extra={"readiness": readiness},
+            )
+        response = _transition(
+            db_path, session_id, allowed_from={"paused"}, target_status="active"
+        )
+        ensure_frozen_prefix(
+            db_path,
+            session_id,
+            mode="learn",
+            subject_id=subject_id,
+            target_ids=targets,
+        )
+        return response
+
+    response = _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
+    with closing(connect_db(db_path)) as con:
+        row = con.execute(
+            "SELECT mode, subject_id, targets_json, data_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if row is not None and str(row["mode"]) in {"learn", "revise"}:
+        targets = [
+            str(item).strip()
+            for item in load_json(row["targets_json"], [])
+            if str(item).strip()
+        ]
+        ensure_frozen_prefix(
+            db_path,
+            session_id,
+            mode=str(row["mode"]),
+            subject_id=str(row["subject_id"]),
+            target_ids=targets,
+        )
+    return response
 
 
 class SessionCloseResponse(SessionResponse):

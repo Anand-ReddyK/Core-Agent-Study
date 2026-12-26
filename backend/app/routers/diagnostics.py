@@ -1,4 +1,4 @@
-"""REST endpoints for diagnostics settings and opening Learn prompt inspection."""
+"""REST endpoints for diagnostics settings and opening Learn/Revise prompt inspection."""
 
 from __future__ import annotations
 

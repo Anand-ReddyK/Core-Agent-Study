@@ -39,7 +39,9 @@ from app.routers.common import (
     make_model_resolver,
     resolve_provider_and_model,
 )
+from app.routers.sessions import apply_session_target_override
 from app.runtime.live_verification import verify_learn_turn
+from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -166,6 +168,17 @@ async def chat_stream(
     )
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
+    raw_targets = _session_targets(session)
+    override_targets: list[str] | None = None
+    if body.subtopic_ids is not None and session_mode in {"learn", "revise"}:
+        override_targets = normalize_target_ids(body.subtopic_ids)
+        if override_targets != normalize_target_ids(raw_targets):
+            apply_session_target_override(
+                db_path,
+                body.session_id,
+                targets=override_targets,
+            )
+        raw_targets = override_targets
     # Reserve the session run before any await or session mutation so concurrent
     # main/side sends cannot both append turns and one strand orphaned state.
     run = registry.reserve_run(
@@ -179,10 +192,9 @@ async def chat_stream(
     try:
         config = {"configurable": {"thread_id": thread_id}}
         graph = _build_graph(request, db_path, mode=session_mode)
-        raw_targets = _session_targets(session)
         effective_targets = (
             [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
-            if body.subtopic_ids is not None
+            if override_targets is None and body.subtopic_ids is not None
             else raw_targets
         )
 
