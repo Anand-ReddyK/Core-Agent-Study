@@ -199,6 +199,7 @@ export function CurriculumTab({
     () => new Map(),
   )
   const [blockedReadiness, setBlockedReadiness] = useState<ReadinessResult | null>(null)
+  const [blockedMessage, setBlockedMessage] = useState<string | null>(null)
   const [drawerSubtopic, setDrawerSubtopic] = useState<{
     subtopicId: string
     subtopicTitle: string
@@ -229,6 +230,7 @@ export function CurriculumTab({
   const handleLearnClick = async (sub: SubtopicNode, topic: TopicNode) => {
     setError(null)
     setBlockedReadiness(null)
+    setBlockedMessage(null)
     setBusy(true)
     try {
       const readiness = await api.knowledgePacks.readiness(subject.id, 'learn', [sub.id])
@@ -247,6 +249,7 @@ export function CurriculumTab({
     } catch (err) {
       if (err instanceof ApiError && err.code === 'pack_missing' && err.readiness) {
         setBlockedReadiness(err.readiness)
+        setBlockedMessage(err.detail)
       } else {
         setError(getErrorMessage(err))
       }
@@ -261,6 +264,7 @@ export function CurriculumTab({
   ) => {
     if (!onStartResearch) return
     setBlockedReadiness(null)
+    setBlockedMessage(null)
     const unpackedIds =
       overrideSubtopicIds ??
       topic.subtopics
@@ -586,10 +590,14 @@ export function CurriculumTab({
       {blockedReadiness && (
         <PackMissingBanner
           readiness={blockedReadiness}
-          title="Knowledge Pack required before learning"
+          title="Source material required before learning"
+          message={blockedMessage ?? undefined}
           testId="pack-missing-prompt"
           onLaunchResearch={onStartResearch ? (ctx) => void onStartResearch(ctx) : undefined}
-          onDismiss={() => setBlockedReadiness(null)}
+          onDismiss={() => {
+            setBlockedReadiness(null)
+            setBlockedMessage(null)
+          }}
         />
       )}
 

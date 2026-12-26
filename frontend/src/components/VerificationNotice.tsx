@@ -1,4 +1,5 @@
 import type { VerificationItem, VerificationStatus } from '../api/runtimeTypes'
+import { neutralizeSourceMaterialWording } from '../lib/sourceMaterialWording'
 
 const VERIFICATION_STYLES: Record<
   VerificationStatus,
@@ -38,7 +39,7 @@ const VERIFICATION_STYLES: Record<
 
 export function VerificationNotice({ verification }: { verification: VerificationItem }) {
   const styles = VERIFICATION_STYLES[verification.status]
-  const detail = verification.note || verification.pointer || ''
+  const detail = neutralizeSourceMaterialWording(verification.note || verification.pointer || '')
   return (
     <div
       data-testid="verification-note"

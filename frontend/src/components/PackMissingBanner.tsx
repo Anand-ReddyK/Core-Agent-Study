@@ -1,9 +1,11 @@
 import { AlertTriangle, Sparkles } from 'lucide-react'
 import type { ReadinessResult, ResearchBatchContext } from '../api/runtimeTypes'
+import { neutralizeSourceMaterialWording } from '../lib/sourceMaterialWording'
 
 interface PackMissingBannerProps {
   readiness: ReadinessResult
   title?: string
+  message?: string
   testId?: string
   onLaunchResearch?: (ctx: ResearchBatchContext) => void
   onDismiss: () => void
@@ -11,7 +13,8 @@ interface PackMissingBannerProps {
 
 export function PackMissingBanner({
   readiness,
-  title = 'Knowledge Pack required before learning',
+  title = 'Source material required before learning',
+  message,
   testId = 'pack-missing-prompt',
   onLaunchResearch,
   onDismiss,
@@ -39,9 +42,14 @@ export function PackMissingBanner({
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
         <div className="space-y-1">
           <p className="font-semibold text-warning-text-darkest">{title}</p>
+          {message && (
+            <p className="text-warning-text-darker">
+              {neutralizeSourceMaterialWording(message).replace(/\*\*/g, '')}
+            </p>
+          )}
           <p className="text-warning-text-darker">
             Topic <strong>{readiness.topic_title || readiness.topic_id}</strong> is missing
-            active Knowledge Packs for:{' '}
+            current source material for:{' '}
             {missingNames.join(', ') || readiness.subtopic_id}.
           </p>
         </div>
