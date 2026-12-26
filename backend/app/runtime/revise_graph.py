@@ -46,6 +46,8 @@ def build_revise_graph(
     *,
     db_path: Path,
     model_resolver: ModelResolver | None = None,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
 ) -> CompiledStateGraph:
     """Compile the anchor-continuity `revise` LangGraph agent."""
     tools = build_study_tools(
@@ -53,6 +55,8 @@ def build_revise_graph(
         model_resolver=model_resolver,
         include_topic_context=False,
         include_resource_agent=True,
+        http_transport=http_transport,
+        allowed_roots=allowed_roots,
     )
 
     async def call_model(state: ReviseState) -> dict[str, Any]:

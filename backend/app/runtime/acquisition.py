@@ -1087,6 +1087,7 @@ async def acquire_sources(
     include_context_sections: bool = False,
     local_source_status: str = "draft",
     on_tool_activity: Callable[..., Awaitable[None]] | None = None,
+    stop_on_search_failure: bool = False,
 ) -> dict[str, Any]:
     """Shared search, local read, URL fetch, provenance marking, and grounding gate."""
     import asyncio
@@ -1312,7 +1313,12 @@ async def acquire_sources(
         if src_url and src_id and src_url not in source_id_by_url:
             source_id_by_url[src_url] = src_id
 
-    for url in urls_to_fetch:
+    skip_fetch_after_search_failure = bool(
+        stop_on_search_failure
+        and search_attempted
+        and not (primary_ok or used_fallback)
+    )
+    for url in ([] if skip_fetch_after_search_failure else urls_to_fetch):
         call_id = f"fetch-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1362,6 +1368,7 @@ async def acquire_sources(
             err_dict = exc.to_dict()
             err_dict["provider"] = err_dict.get("provider") or "fetch"
             err_dict["settings_url"] = None
+            err_dict["url"] = url
             search_errors.append(err_dict)
             await tool_event(
                 phase="end",

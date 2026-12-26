@@ -605,7 +605,13 @@ def build_visualize_agent_tool(db_path: Path, model_resolver: Any) -> Any:
     return visualize
 
 
-def build_resource_agent_tool(db_path: Path, model_resolver: Any | None) -> Any:
+def build_resource_agent_tool(
+    db_path: Path,
+    model_resolver: Any | None,
+    *,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
+) -> Any:
     """Create the stateless Resource Agent study tool bound to local subject material."""
 
     @tool
@@ -641,7 +647,10 @@ def build_resource_agent_tool(db_path: Path, model_resolver: Any | None) -> Any:
         card, artifact reference), desired depth, and a response budget in characters. Never pass
         or expect session transcript content.
         """
-        from app.runtime.resource_agent import execute_resource_agent
+        from app.runtime.resource_agent import (
+            build_resource_web_researcher,
+            execute_resource_agent,
+        )
 
         raw_request: dict[str, Any] = {
             "intent": purpose if purpose.strip() else intent,
@@ -678,6 +687,12 @@ def build_resource_agent_tool(db_path: Path, model_resolver: Any | None) -> Any:
             raw_request=raw_request,
             state=state,
             model_resolver=model_resolver,
+            web_researcher=build_resource_web_researcher(
+                db_path,
+                model_resolver=model_resolver,
+                http_transport=http_transport,
+                allowed_roots=allowed_roots,
+            ),
         )
         return json.dumps(payload, ensure_ascii=False)
 
@@ -691,6 +706,8 @@ def build_study_tools(
     model_resolver: Any | None = None,
     include_topic_context: bool = True,
     include_resource_agent: bool = False,
+    http_transport: Any | None = None,
+    allowed_roots: Any | None = None,
 ) -> list[Any]:
     """Create direct-Python LangGraph study tools bound to db_path."""
 
@@ -1289,7 +1306,18 @@ def build_study_tools(
 
     return [
         *([get_topic_context] if include_topic_context else []),
-        *([build_resource_agent_tool(db_path, model_resolver)] if include_resource_agent else []),
+        *(
+            [
+                build_resource_agent_tool(
+                    db_path,
+                    model_resolver,
+                    http_transport=http_transport,
+                    allowed_roots=allowed_roots,
+                )
+            ]
+            if include_resource_agent
+            else []
+        ),
         save_teaching_anchor,
         upsert_note,
         create_flashcard,
