@@ -65,6 +65,8 @@ import type {
   HealthResponse,
   LessonPageListItem,
   LessonPageResponse,
+  LearningRecordDetailResponse,
+  LearningRecordResponse,
   NoteResponse,
   NoteUpsert,
   ResourceCreate,
@@ -432,6 +434,33 @@ export const api = {
       return request<void>(`/api/subjects/${enc(subjectId)}/notes/${enc(subtopicId)}`, {
         method: 'DELETE',
       })
+    },
+  },
+
+  learningRecords: {
+    list(
+      subjectId: string,
+      filters: { subtopic_id?: string; outcome_id?: string } = {},
+      signal?: AbortSignal,
+    ): Promise<LearningRecordResponse[]> {
+      const search = new URLSearchParams()
+      if (filters.subtopic_id) search.set('subtopic_id', filters.subtopic_id)
+      if (filters.outcome_id) search.set('outcome_id', filters.outcome_id)
+      const qs = search.toString()
+      return request<LearningRecordResponse[]>(
+        `/api/subjects/${enc(subjectId)}/learning-records${qs ? `?${qs}` : ''}`,
+        { signal },
+      )
+    },
+    get(
+      subjectId: string,
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<LearningRecordDetailResponse> {
+      return request<LearningRecordDetailResponse>(
+        `/api/subjects/${enc(subjectId)}/learning-records/${enc(recordId)}`,
+        { signal },
+      )
     },
   },
 

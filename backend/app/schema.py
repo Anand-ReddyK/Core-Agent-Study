@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -769,4 +769,49 @@ SET goal_json = json_set(
          THEN json(json_extract(goal_json, '$.out_of_scope'))
          ELSE json('[]') END
 );
+"""
+
+SCHEMA_V10_SQL = """
+-- Spec 09 (#90): Learner Memory and Learning Records.
+CREATE TABLE IF NOT EXISTS learning_records (
+    id TEXT PRIMARY KEY,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    record_number INTEGER NOT NULL CHECK (record_number >= 1),
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    what_learned TEXT NOT NULL,
+    teaching_implication TEXT NOT NULL,
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    session_ids_json TEXT NOT NULL DEFAULT '[]',
+    subtopic_ids_json TEXT NOT NULL DEFAULT '[]',
+    outcome_ids_json TEXT NOT NULL DEFAULT '[]',
+    record_type TEXT NOT NULL CHECK (
+        record_type IN (
+            'understanding',
+            'prior_knowledge',
+            'misconception_correction',
+            'mission_change',
+            'synthesis'
+        )
+    ),
+    source TEXT NOT NULL CHECK (
+        source IN ('agent', 'learner_requested', 'mission_change')
+    ),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded')),
+    superseded_by_id TEXT REFERENCES learning_records(id) ON DELETE SET NULL,
+    supersedes_id TEXT REFERENCES learning_records(id) ON DELETE SET NULL,
+    author TEXT NOT NULL DEFAULT '',
+    provenance_json TEXT NOT NULL DEFAULT '{}',
+    data_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (subject_id, record_number),
+    CHECK (superseded_by_id IS NULL OR superseded_by_id <> id),
+    CHECK (supersedes_id IS NULL OR supersedes_id <> id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_learning_records_subject_number
+    ON learning_records (subject_id, record_number);
+CREATE INDEX IF NOT EXISTS idx_learning_records_subject_status
+    ON learning_records (subject_id, status, record_number);
 """

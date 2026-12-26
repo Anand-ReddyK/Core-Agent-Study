@@ -8,6 +8,7 @@ export type WorkspaceTab =
   | 'lessons'
   | 'artifacts'
   | 'sessions'
+  | 'learning-records'
 
 export type EditPane = 'draft' | 'changes' | 'chat'
 
@@ -30,6 +31,7 @@ const VALID_TABS = new Set<WorkspaceTab>([
   'lessons',
   'artifacts',
   'sessions',
+  'learning-records',
 ])
 
 function safeDecode(segment: string): string {

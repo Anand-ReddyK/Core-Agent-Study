@@ -24,6 +24,7 @@ import type {
   CurriculumTreeResponse,
   FlashcardResponse,
   GlossaryResponse,
+  LearningRecordResponse,
   NoteResponse,
   ResourceGapResponse,
   ResourceResponse,
@@ -41,6 +42,7 @@ import { GlossarySourcesTab } from './GlossarySourcesTab'
 import { ResourcesTab } from './ResourcesTab'
 import { TeachingAnchorsTab } from '../features/study_material/TeachingAnchorsTab'
 import { LessonPageTab } from './LessonPageTab'
+import { LearningRecordsTab } from './LearningRecordsTab'
 import { NotesTab } from './NotesTab'
 import { SessionsTab } from './SessionsTab'
 import { SubjectSettingsDrawer } from '../features/subjects/SubjectSettingsDrawer'
@@ -56,6 +58,7 @@ interface SubjectWorkspaceProps {
   notes: NoteResponse[]
   flashcards: FlashcardResponse[]
   glossary: GlossaryResponse | null
+  learningRecords?: LearningRecordResponse[]
   sources: SourceResponse[]
   resources?: ResourceResponse[]
   resourceGaps?: ResourceGapResponse[]
@@ -81,6 +84,7 @@ export function SubjectWorkspace({
   notes,
   flashcards,
   glossary,
+  learningRecords = [],
   sources,
   resources = [],
   resourceGaps = [],
@@ -255,6 +259,7 @@ export function SubjectWorkspace({
           {[
             { value: 'curriculum', label: 'Curriculum', icon: BookMarked },
             { value: 'notes', label: `Agent Notes (${notes.length})`, icon: FileText },
+            { value: 'learning-records', label: `Learning Records (${learningRecords.length})`, icon: BookOpen },
             { value: 'flashcards', label: `Flashcards (${flashcards.length})`, icon: Layers },
             { value: 'glossary', label: 'Glossary & Sources', icon: BookText },
             { value: 'resources', label: 'Resources', icon: BookMarked },
@@ -311,6 +316,14 @@ export function SubjectWorkspace({
             notes={notes}
             initialSubtopicId={tab === 'notes' ? initialSubtopicId : undefined}
             onRefresh={onRefreshWorkspace}
+          />
+        </Tabs.Panel>
+
+        <Tabs.Panel value="learning-records">
+          <LearningRecordsTab
+            subject={subject}
+            curriculum={curriculum}
+            records={learningRecords}
           />
         </Tabs.Panel>
 
