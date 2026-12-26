@@ -235,6 +235,16 @@ export function SessionInspector({
   const prompt = promptData
   const latestPrompt = prompt?.latest?.captured ? prompt.latest : null
   const notCaptured = !loading && prompt ? !prompt.captured : false
+  const captureEligible = session.mode === 'learn' || session.mode === 'revise'
+  const captureModeLabel =
+    session.mode === 'learn' ? 'Learn' : session.mode === 'revise' ? 'Revise' : 'Learn/Revise'
+  const capturePromptLabel = `Capture opening ${captureModeLabel} prompt`
+  const latestPromptTitle =
+    session.mode === 'revise'
+      ? 'Latest Revise request'
+      : session.mode === 'learn'
+        ? 'Latest Learn request'
+        : 'Latest request'
 
   return (
     <Dialog.Root
@@ -348,7 +358,7 @@ export function SessionInspector({
                       <input
                         id="inspector-prompt-capture"
                         type="checkbox"
-                        aria-label="Capture opening Learn prompt"
+                        aria-label={capturePromptLabel}
                         checked={captureChecked}
                         disabled={captureSaving}
                         onChange={(event) => void handleCaptureToggle(event.target.checked)}
@@ -356,12 +366,12 @@ export function SessionInspector({
                       />
                       <span className="min-w-0 space-y-0.5">
                         <span className="block text-xs font-semibold text-ink">
-                          Capture opening Learn prompt
+                          {capturePromptLabel}
                         </span>
                         <span className="block text-[11px] text-ink-muted">
-                          Opt-in snapshots of actual Learn requests sent to the model: the opening
-                          request and the latest request are kept separately. Existing snapshots
-                          persist when capture is turned off.
+                          Opt-in snapshots of actual Learn and Revise requests sent to the model:
+                          the opening request and the latest request are kept separately. Existing
+                          snapshots persist when capture is turned off.
                         </span>
                       </span>
                     </label>
@@ -395,7 +405,7 @@ export function SessionInspector({
                           onViewChange={setLatestPromptView}
                           testIdPrefix="latest-prompt"
                           viewLabel="Latest request view"
-                          title="Latest Learn request"
+                          title={latestPromptTitle}
                         />
                       )}
 
@@ -408,16 +418,16 @@ export function SessionInspector({
                             No opening prompt snapshot captured
                           </p>
                           <p className="text-xs leading-relaxed text-ink-subtle">
-                            Turn on <strong>Capture opening Learn prompt</strong> before starting a
-                            new Learn session. The opening snapshot is taken at the model-call seam
-                            from the exact request sent and is never reconstructed from later
-                            database state; the latest request snapshot is refreshed while capture
-                            is enabled.
+                            Turn on <strong>{capturePromptLabel}</strong> before starting a new{' '}
+                            {captureEligible ? captureModeLabel : 'Learn or Revise'} session. The
+                            opening snapshot is taken at the model-call seam from the exact request
+                            sent and is never reconstructed from later database state; the latest
+                            request snapshot is refreshed while capture is enabled.
                           </p>
-                          {session.mode !== 'learn' && (
+                          {!captureEligible && (
                             <p className="text-xs text-ink-faint">
-                              This {session.mode} session is not eligible — only Learn sessions
-                              capture an opening prompt.
+                              This {session.mode} session is not eligible — only Learn and Revise
+                              sessions capture an opening prompt.
                             </p>
                           )}
                         </div>
