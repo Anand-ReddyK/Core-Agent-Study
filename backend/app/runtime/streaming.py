@@ -29,6 +29,12 @@ from app.runtime.model_usage import (
     begin_usage_tracking,
     end_usage_tracking,
 )
+from app.runtime.run_budget import (
+    RunBudget,
+    RunBudgetExceeded,
+    reset_active_run_budget,
+    set_active_run_budget,
+)
 from app.runtime.run_envelope import (
     RUN_ENVELOPE_METADATA_KEY,
     mark_run_envelope_status,
@@ -585,6 +591,19 @@ def _extract_trailing_ai_text(
     return extract_text_content(last).strip()
 
 
+def _extract_stop_notice_text(state_snapshot: Any) -> str:
+    values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        return ""
+    messages = values.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return ""
+    last = messages[-1]
+    if getattr(last, "name", None) != "learn_run_stop":
+        return ""
+    return extract_text_content(last).strip()
+
+
 async def stream_graph_event_frames(
     graph: Any,
     graph_input: Any,
@@ -617,6 +636,8 @@ async def stream_graph_event_frames(
     current_run_envelope = (
         copy.deepcopy(run_envelope) if isinstance(run_envelope, dict) else None
     )
+    budget = RunBudget(current_run_envelope) if isinstance(current_run_envelope, dict) else None
+    budget_token = set_active_run_budget(budget)
     usage_context, usage_token = begin_usage_tracking(session_id, assistant_turn_id)
     frame_scope = (
         {"turn_id": assistant_turn_id} if session_id is not None else {"thread_id": thread_id}
@@ -679,13 +700,21 @@ async def stream_graph_event_frames(
 
     async def _set_run_envelope(status: str, *, detail: str | None = None) -> None:
         nonlocal current_run_envelope
-        if current_run_envelope is None:
+        if budget is not None:
+            if status == "waiting":
+                current_run_envelope = budget.mark_waiting(detail=detail)
+            elif status in {"failed", "cancelled"}:
+                current_run_envelope = budget.mark_existing_status(status, detail=detail)
+            else:
+                current_run_envelope = budget.mark_terminal(status=status, detail=detail)
+        elif current_run_envelope is None:
             return
-        current_run_envelope = mark_run_envelope_status(
-            current_run_envelope,
-            status,
-            detail=detail,
-        )
+        else:
+            current_run_envelope = mark_run_envelope_status(
+                current_run_envelope,
+                status,
+                detail=detail,
+            )
         if persist_turns and db_path is not None and session_id is not None:
             try:
                 await asyncio.to_thread(
@@ -1004,6 +1033,8 @@ async def stream_graph_event_frames(
             yield frame
 
         async def _run_verification(content: str) -> dict[str, Any] | None:
+            # Background verification is not part of the Learn run budget.
+            set_active_run_budget(None)
             if verification_runner is None:
                 return None
             try:
@@ -1084,11 +1115,23 @@ async def stream_graph_event_frames(
                 return None
             return asyncio.create_task(_run_verification(content))
 
-        def _verification_applicable(content: str, state_snapshot: Any) -> bool:
+        def _verification_applicable(
+            content: str,
+            state_snapshot: Any,
+            *,
+            status: str | None = None,
+        ) -> bool:
             values = getattr(state_snapshot, "values", None)
             pack_missing = isinstance(values, dict) and bool(
                 values.get("pack_missing_readiness")
             )
+            envelope_status = status or (
+                current_run_envelope.get("status")
+                if isinstance(current_run_envelope, dict)
+                else None
+            )
+            if envelope_status in {"exhausted", "partial", "blocked", "failed", "cancelled"}:
+                return False
             return (
                 verification_runner is not None
                 and persist_turns
@@ -1195,17 +1238,36 @@ async def stream_graph_event_frames(
                 content_parts.append(trailing_text)
                 final_content = trailing_text
                 yield StreamEvent("token", {"text": trailing_text, **frame_scope})
+        else:
+            stop_notice = _extract_stop_notice_text(state_snapshot)
+            if stop_notice:
+                stop_notice = redact_secrets(stop_notice, secrets)
+                if not final_content.endswith(stop_notice):
+                    separator = "" if final_content.endswith(("\n", " ")) else "\n\n"
+                    appended = separator + stop_notice
+                    content_parts.append(appended)
+                    final_content += appended
+                    yield StreamEvent("token", {"text": appended, **frame_scope})
 
         if pre_final_frames_builder is not None:
             for event_name, payload in pre_final_frames_builder(state_snapshot) or ():
                 yield StreamEvent(event_name, _redact_value(payload, secrets))
 
+        final_status = "completed"
+        final_detail = None
+        if budget is not None:
+            budget.sync_active_time()
+            final_status, final_detail = budget.resolve_terminal_status()
         verification_stage = (
             _mark_verification_running()
-            if _verification_applicable(final_content, state_snapshot)
+            if _verification_applicable(
+                final_content,
+                state_snapshot,
+                status=final_status,
+            )
             else None
         )
-        await _set_run_envelope("completed")
+        await _set_run_envelope(final_status, detail=final_detail)
         if final_payload_builder is not None:
             if verification_stage is not None:
                 yield StreamEvent("stage", {**verification_stage, **frame_scope})
@@ -1299,6 +1361,7 @@ async def stream_graph_event_frames(
                 **extra_meta,
             )
         end_usage_tracking(usage_token)
+        reset_active_run_budget(budget_token)
 
 
 async def stream_graph_events(

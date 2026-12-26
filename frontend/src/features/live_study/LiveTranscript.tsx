@@ -3,6 +3,8 @@ import { ChevronRight, FileCode2, Wrench } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import type {
   ArtifactItem,
+  ChatRunEnvelope,
+  RunRemainingRequirement,
   SessionTurnOut,
   StageEvent,
   ToolCallSummary,
@@ -127,6 +129,96 @@ function isVerificationStatus(value: unknown): value is VerificationStatus {
     value === 'correction_needed' ||
     value === 'unavailable'
   )
+}
+
+function readRemainingRequirement(value: unknown): RunRemainingRequirement | null {
+  if (!value || typeof value !== 'object') return null
+  const item = value as Record<string, unknown>
+  const message =
+    typeof item.message === 'string'
+      ? item.message
+      : typeof item.error === 'string'
+        ? item.error
+        : undefined
+  return {
+    code: typeof item.code === 'string' ? item.code : undefined,
+    field: typeof item.field === 'string' ? item.field : null,
+    message,
+    allowed_actions: Array.isArray(item.allowed_actions)
+      ? item.allowed_actions.filter((action): action is string => typeof action === 'string')
+      : undefined,
+  }
+}
+
+export function readRunEnvelope(metadata: Record<string, unknown>): ChatRunEnvelope | null {
+  const raw = metadata.run_envelope
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  if (typeof item.status !== 'string' || !item.status.trim()) return null
+  const requirements = Array.isArray(item.remaining_requirements)
+    ? item.remaining_requirements
+        .map(readRemainingRequirement)
+        .filter((requirement): requirement is RunRemainingRequirement => requirement !== null)
+    : []
+  return {
+    version: typeof item.version === 'number' ? item.version : 1,
+    run_id: typeof item.run_id === 'string' ? item.run_id : '',
+    workflow:
+      item.workflow && typeof item.workflow === 'object'
+        ? (item.workflow as ChatRunEnvelope['workflow'])
+        : undefined,
+    objective: typeof item.objective === 'string' ? item.objective : undefined,
+    subject_id: typeof item.subject_id === 'string' ? item.subject_id : undefined,
+    target_subtopic_ids: Array.isArray(item.target_subtopic_ids)
+      ? item.target_subtopic_ids.filter(
+          (target): target is string => typeof target === 'string',
+        )
+      : undefined,
+    provider_selection:
+      item.provider_selection && typeof item.provider_selection === 'object'
+        ? (item.provider_selection as ChatRunEnvelope['provider_selection'])
+        : undefined,
+    remaining_allowances:
+      item.remaining_allowances && typeof item.remaining_allowances === 'object'
+        ? (item.remaining_allowances as Record<string, number>)
+        : undefined,
+    allowance_limits:
+      item.allowance_limits && typeof item.allowance_limits === 'object'
+        ? (item.allowance_limits as Record<string, number>)
+        : undefined,
+    last_verified_milestone:
+      item.last_verified_milestone && typeof item.last_verified_milestone === 'object'
+        ? (item.last_verified_milestone as Record<string, unknown>)
+        : null,
+    status: item.status,
+    status_detail: typeof item.status_detail === 'string' ? item.status_detail : null,
+    started_at: typeof item.started_at === 'string' ? item.started_at : undefined,
+    updated_at: typeof item.updated_at === 'string' ? item.updated_at : undefined,
+    finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
+    active_elapsed_seconds:
+      typeof item.active_elapsed_seconds === 'number'
+        ? item.active_elapsed_seconds
+        : undefined,
+    active_since: typeof item.active_since === 'string' ? item.active_since : null,
+    progress:
+      item.progress && typeof item.progress === 'object'
+        ? (item.progress as Record<string, unknown>)
+        : undefined,
+    usage_accounting:
+      item.usage_accounting && typeof item.usage_accounting === 'object'
+        ? (item.usage_accounting as Record<string, unknown>)
+        : undefined,
+    remaining_requirements: requirements,
+  }
+}
+
+const RUN_STATUS_LABELS: Record<string, string> = {
+  waiting: 'Waiting for you',
+  partial: 'Partial progress',
+  exhausted: 'Run exhausted',
+  blocked: 'Run blocked',
+  failed: 'Run failed',
+  cancelled: 'Run cancelled',
 }
 
 export function readVerification(metadata: Record<string, unknown>): VerificationItem | null {
@@ -294,6 +386,7 @@ export function AssistantMessageBody({
   aborted,
   errorCode,
   stoppedAtStage,
+  runEnvelope = null,
 }: {
   subjectId?: string
   sessionId?: string
@@ -313,6 +406,7 @@ export function AssistantMessageBody({
   aborted: boolean
   errorCode?: string | null
   stoppedAtStage?: string | null
+  runEnvelope?: ChatRunEnvelope | null
 }) {
   const modelBadge =
     providerId && modelId
@@ -322,6 +416,12 @@ export function AssistantMessageBody({
   const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
   const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
   const renderedContent = content ? normalizeChatMarkdown(content) : ''
+  const runStatusLabel =
+    runEnvelope && runEnvelope.status !== 'completed' && runEnvelope.status !== 'running'
+      ? RUN_STATUS_LABELS[runEnvelope.status] ??
+        `Run ${String(runEnvelope.status).replace(/_/g, ' ')}`
+      : null
+  const remainingRequirements = runEnvelope?.remaining_requirements ?? []
 
   return (
     <div className="flex min-w-0 justify-start">
@@ -332,6 +432,15 @@ export function AssistantMessageBody({
             {aborted && (
               <span className="rounded-full bg-warning-soft-hover px-2 py-0.5 font-medium text-warning-text-deep">
                 {stoppedAtStage ? `Stopped · ${stoppedAtStage}` : 'Stopped'}
+              </span>
+            )}
+            {runStatusLabel && (
+              <span
+                data-testid="run-status-badge"
+                title={runEnvelope?.status_detail ?? undefined}
+                className="rounded-full bg-warning-soft-hover px-2 py-0.5 font-medium text-warning-text-deep"
+              >
+                {runStatusLabel}
               </span>
             )}
             {errorCode && (
@@ -374,6 +483,24 @@ export function AssistantMessageBody({
         {renderedContent && (
           <div className="markdown-body min-w-0 max-w-full overflow-x-auto text-sm">
             <ReactMarkdown>{renderedContent}</ReactMarkdown>
+          </div>
+        )}
+
+        {remainingRequirements.length > 0 && (
+          <div
+            data-testid="run-remaining-requirements"
+            className="rounded-lg border border-warning-line bg-warning-soft/60 px-3 py-2 text-xs text-warning-text-deep"
+          >
+            <p className="font-semibold">Remaining work</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {remainingRequirements.map((requirement, index) => (
+                <li key={`${requirement.code ?? 'requirement'}-${index}`}>
+                  {requirement.code ? `${requirement.code}: ` : ''}
+                  {requirement.message ||
+                    (requirement.field ? `Complete ${requirement.field}` : 'Unresolved requirement')}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

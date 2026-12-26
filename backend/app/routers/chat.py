@@ -42,6 +42,7 @@ from app.routers.common import (
 from app.routers.sessions import apply_session_target_override
 from app.runtime.live_verification import verify_learn_turn
 from app.runtime.readiness_gate import normalize_target_ids
+from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_envelope import (
     continue_learn_run_envelope,
     create_learn_run_envelope,
@@ -197,6 +198,8 @@ async def chat_stream(
     launched = False
     try:
         config = {"configurable": {"thread_id": thread_id}}
+        if session_mode == "learn":
+            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
         effective_targets = (
             [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
@@ -488,6 +491,8 @@ async def chat_resume(
     launched = False
     try:
         config = {"configurable": {"thread_id": thread_id}}
+        if session_mode == "learn":
+            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
 
         state_snapshot = await graph.aget_state(config)
