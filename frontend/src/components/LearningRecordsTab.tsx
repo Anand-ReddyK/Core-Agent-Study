@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BookOpen, FileText, Link2, ShieldCheck } from 'lucide-react'
+import { BookOpen, FileText, Link2, ShieldCheck, Target } from 'lucide-react'
 import { api, getErrorMessage } from '../api/client'
 import type {
   CurriculumTreeResponse,
   LearningRecordDetailResponse,
   LearningRecordResponse,
+  SubjectGoal,
   SubjectResponse,
 } from '../api/types'
+import { normalizeMissionGoal } from '../features/subjects/subjectMission'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface LearningRecordsTabProps {
@@ -29,10 +31,138 @@ const SOURCE_LABELS: Record<string, string> = {
   mission_change: 'Mission change flow',
 }
 
-function statusBadgeClass(status: string): string {
-  return status === 'active'
-    ? 'border-success-line bg-success-soft text-success-text-deep'
-    : 'border-warning-line bg-warning-soft text-warning-text-deep'
+function StatusBadge({ status }: { status: string }) {
+  const active = status === 'active'
+  return (
+    <span
+      className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+        active
+          ? 'border-success-line bg-success-soft text-success-text-deep'
+          : 'border-warning-line bg-warning-soft text-warning-text-deep'
+      }`}
+    >
+      {active ? 'Active' : 'Superseded'}
+    </span>
+  )
+}
+
+function dataText(data: Record<string, unknown>, key: string): string | null {
+  const value = data[key]
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function missionSnapshot(data: Record<string, unknown>): SubjectGoal | null {
+  const raw = data.mission
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return normalizeMissionGoal(raw as Partial<SubjectGoal>)
+}
+
+function missionHasContent(mission: SubjectGoal): boolean {
+  return Boolean(
+    mission.why ||
+      mission.success_looks_like.length > 0 ||
+      mission.constraints.length > 0 ||
+      mission.out_of_scope.length > 0,
+  )
+}
+
+function MisconceptionSection({ data }: { data: Record<string, unknown> }) {
+  const misconceptionId = dataText(data, 'misconception_id')
+  const resolution = dataText(data, 'resolution')
+  if (!misconceptionId && !resolution) return null
+  return (
+    <section
+      data-testid="learning-record-misconception"
+      className="rounded-lg border border-line-subtle bg-surface-subtle/50 p-3.5"
+    >
+      <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
+        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+        Corrected misconception
+      </h3>
+      <dl className="mt-2 grid gap-1.5 text-sm text-ink-secondary sm:grid-cols-[minmax(0,auto)_minmax(0,1fr)] sm:gap-x-4">
+        {misconceptionId && (
+          <div className="contents">
+            <dt className="text-[11px] font-medium text-ink-subtle">Misconception</dt>
+            <dd className="break-words font-mono text-xs">{misconceptionId}</dd>
+          </div>
+        )}
+        {resolution && (
+          <div className="contents">
+            <dt className="text-[11px] font-medium text-ink-subtle">Resolution</dt>
+            <dd className="break-words leading-6">{resolution}</dd>
+          </div>
+        )}
+      </dl>
+    </section>
+  )
+}
+
+function MissionSection({
+  subject,
+  detail,
+}: {
+  subject: SubjectResponse
+  detail: LearningRecordDetailResponse
+}) {
+  const mission = missionSnapshot(detail.data)
+  const rows: Array<[string, string[]]> = mission
+    ? [
+        ['Success looks like', mission.success_looks_like],
+        ['Constraints', mission.constraints],
+        ['Out of scope', mission.out_of_scope],
+      ]
+    : []
+  return (
+    <section
+      data-testid="learning-record-mission"
+      className="rounded-lg border border-line-subtle bg-surface-subtle/50 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-ink-subtle">
+          <Target className="h-3.5 w-3.5" aria-hidden="true" />
+          Mission snapshot
+        </h3>
+        <a
+          href={`#/subjects/${encodeURIComponent(subject.id)}/edit`}
+          className="rounded-md px-1.5 py-0.5 text-xs font-medium text-primary-strong transition hover:bg-primary-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-focus"
+        >
+          Open Mission
+        </a>
+      </div>
+      {!mission ? (
+        <p className="mt-2 text-sm text-ink-muted">
+          This record does not include a Mission snapshot.
+        </p>
+      ) : !missionHasContent(mission) ? (
+        <p className="mt-2 text-sm text-ink-muted">
+          Mission cleared — no Mission fields are set.
+        </p>
+      ) : (
+        <dl className="mt-2.5 grid gap-2 text-sm text-ink-secondary sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <dt className="text-[11px] font-medium text-ink-subtle">Why</dt>
+            <dd className="mt-0.5 break-words">{mission.why || 'Not recorded'}</dd>
+          </div>
+          {rows.map(([label, items]) => (
+            <div key={label}>
+              <dt className="text-[11px] font-medium text-ink-subtle">{label}</dt>
+              <dd className="mt-0.5 break-words">
+                {items.length > 0 ? (
+                  <ul className="list-disc space-y-0.5 pl-4">
+                    {items.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  'None recorded'
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
+  )
 }
 
 export function LearningRecordsTab({
@@ -73,6 +203,7 @@ export function LearningRecordsTab({
   const [detail, setDetail] = useState<LearningRecordDetailResponse | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
+  const [evidenceSessions, setEvidenceSessions] = useState<Record<string, string | null>>({})
 
   const filteredRecords = useMemo(
     () =>
@@ -119,6 +250,31 @@ export function LearningRecordsTab({
       })
     return () => controller.abort()
   }, [subject.id, selectedId])
+
+  const detailId = detail?.id
+  const detailHasEvidence = Boolean(detail && detail.evidence_ids.length > 0)
+  useEffect(() => {
+    if (!detailHasEvidence) {
+      setEvidenceSessions({})
+      return
+    }
+    const controller = new AbortController()
+    void api
+      .getSubjectEvidence(subject.id, undefined, controller.signal)
+      .then((items) => {
+        if (controller.signal.aborted) return
+        const next: Record<string, string | null> = {}
+        for (const item of items) next[item.evidence_id] = item.session_id
+        setEvidenceSessions(next)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEvidenceSessions({})
+      })
+    return () => controller.abort()
+  }, [subject.id, detailId, detailHasEvidence])
+
+  const liveSessionHref = (sessionId: string) =>
+    `#/subjects/${encodeURIComponent(subject.id)}/live/${encodeURIComponent(sessionId)}`
 
   const activeFilterCount = [subtopicFilter, outcomeFilter].filter(Boolean).length
 
@@ -240,13 +396,7 @@ export function LearningRecordsTab({
                       <span className="font-mono text-[11px] text-ink-subtle">
                         {record.display_id}
                       </span>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadgeClass(
-                          record.status,
-                        )}`}
-                      >
-                        {record.status === 'active' ? 'Active' : 'Superseded'}
-                      </span>
+                      <StatusBadge status={record.status} />
                     </div>
                     <span className="text-sm font-medium leading-5 text-ink">
                       {record.title}
@@ -290,13 +440,7 @@ export function LearningRecordsTab({
             <header className="border-b border-line-subtle pb-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-xs text-ink-subtle">{detail.display_id}</span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(
-                    detail.status,
-                  )}`}
-                >
-                  {detail.status === 'active' ? 'Active' : 'Superseded'}
-                </span>
+                <StatusBadge status={detail.status} />
                 <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted">
                   {RECORD_TYPE_LABELS[detail.record_type] ?? detail.record_type}
                 </span>
@@ -328,6 +472,12 @@ export function LearningRecordsTab({
                   {detail.teaching_implication}
                 </p>
               </section>
+
+              <MisconceptionSection data={detail.data} />
+
+              {detail.record_type === 'mission_change' && (
+                <MissionSection subject={subject} detail={detail} />
+              )}
 
               {(detail.subtopic_ids.length > 0 || detail.outcome_ids.length > 0) && (
                 <section>
@@ -365,18 +515,30 @@ export function LearningRecordsTab({
                     Evidence and sessions
                   </h3>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {detail.evidence_ids.map((evidenceId) => (
-                      <span
-                        key={evidenceId}
-                        className="rounded-md border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink-secondary"
-                      >
-                        {evidenceId}
-                      </span>
-                    ))}
+                    {detail.evidence_ids.map((evidenceId) => {
+                      const evidenceSession = evidenceSessions[evidenceId]
+                      return evidenceSession ? (
+                        <a
+                          key={evidenceId}
+                          href={liveSessionHref(evidenceSession)}
+                          title={`Evidence recorded in session ${evidenceSession}`}
+                          className="rounded-md border border-primary-line bg-primary-soft/40 px-2 py-1 font-mono text-[11px] text-primary-strong transition hover:bg-primary-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-focus"
+                        >
+                          {evidenceId}
+                        </a>
+                      ) : (
+                        <span
+                          key={evidenceId}
+                          className="rounded-md border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink-secondary"
+                        >
+                          {evidenceId}
+                        </span>
+                      )
+                    })}
                     {detail.session_ids.map((sessionId) => (
                       <a
                         key={sessionId}
-                        href={`#/subjects/${encodeURIComponent(subject.id)}/live/${encodeURIComponent(sessionId)}`}
+                        href={liveSessionHref(sessionId)}
                         className="rounded-md border border-primary-line bg-primary-soft/40 px-2 py-1 font-mono text-[11px] text-primary-strong transition hover:bg-primary-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-focus"
                       >
                         {sessionId}
@@ -386,7 +548,7 @@ export function LearningRecordsTab({
                 </section>
               )}
 
-              {(detail.chain.length > 0 || detail.superseded_by || detail.supersedes) && (
+              {detail.chain.length > 1 && (
                 <section className="border-t border-line-subtle pt-4">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-subtle">
                     Supersession history
