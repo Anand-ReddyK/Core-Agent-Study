@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -987,3 +988,87 @@ def test_resource_agent_response_budget_malformed_none_multi_target_and_scope_er
             "db.mvcc",
             "db.wal",
         }
+
+
+def test_resource_agent_neutralizes_internal_wording_variants_in_learner_text(
+    temp_db_paths,
+) -> None:
+    app = create_app()
+    tutor_model = FakeStudyModel(
+        scripted_tool_calls=[
+            {
+                "id": "call-resource-wording",
+                "name": "consult_resource_agent",
+                "args": {
+                    "intent": "Explain MVCC visibility with neutral learner wording",
+                    "question": "What does MVCC snapshot visibility guarantee for readers?",
+                    "material_types": ["claims"],
+                    "response_budget": 4000,
+                },
+            }
+        ],
+        reply_text="Grounded reply.",
+    )
+    resource_model = _ResourceModel()
+    resource_model.reply_text = json.dumps(
+        {
+            "answer": (
+                "The Active Pack and frozen prefix, a bare pack, a Knowledge Pack and "
+                "Topic Context, plus session prefix, Resource Agent, and "
+                "consult_resource_agent. A package remains readable."
+            ),
+            "suggested_next_step": "Use the frozen prefix and active pack source lookup.",
+        }
+    )
+
+    def model_factory(provider: Any, model_id: str, session_id: str | None = None) -> Any:
+        return resource_model if (session_id or "").endswith(":resource") else tutor_model
+
+    app.state.model_factory = model_factory
+
+    with TestClient(app) as client:
+        seed_provider(client)
+        _seed_study_subject(client, temp_db_paths["workbench_db"])
+        session_id = _create_session(client)
+        response = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach me MVCC visibility."},
+        )
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        tool_end = next(
+            d
+            for ev, d in events
+            if ev == "tool:end" and d.get("name") == "consult_resource_agent"
+        )
+        payload = (
+            tool_end["output"]
+            if isinstance(tool_end["output"], dict)
+            else json.loads(tool_end["output"])
+        )
+        assert payload["status"] == "ok", payload
+        assert payload["model_status"] == "accepted", payload
+
+        internal_terms = (
+            "active pack",
+            "frozen session prefix",
+            "frozen prefix",
+            "session prefix",
+            "knowledge pack",
+            "topic context",
+            "consult_resource_agent",
+            "resource agent",
+        )
+        for field in ("answer", "suggested_next_step"):
+            text = payload[field]
+            lowered = text.lower()
+            for term in internal_terms:
+                assert term not in lowered, f"{term!r} leaked in {field}: {text!r}"
+            assert re.search(r"\bpacks?\b", lowered) is None, text
+        combined = f"{payload['answer']}\n{payload['suggested_next_step']}".lower()
+        assert "source material" in combined
+        assert "session context" in combined
+        assert "session material" in combined
+        assert "local material lookup" in combined
+        assert "source lookup" in combined
+        assert "package remains readable" in combined

@@ -19,6 +19,7 @@ from app.db import (
     session_is_non_empty_sql,
     utc_now_iso,
 )
+from app.features.live_study.diagnostics import clear_prompt_captures
 from app.features.live_study.session_policy import (
     compute_active_seconds,
     find_resumable_learn_session,
@@ -415,6 +416,10 @@ def _prepare_session_identity_data(
     elif str(next_mode) != str(previous_mode):
         if next_data.pop(READINESS_GATE_KEY, None) is not None:
             data_changed = True
+    # Prompt-inspector snapshots belong to the mode/targets identity; drop any
+    # stale opening/latest snapshot before the new identity can capture again.
+    if clear_prompt_captures(next_data):
+        data_changed = True
     if str(next_mode) in {"learn", "revise"}:
         # Treat an explicit mode/target change as a new open: replace the old
         # frozen prefix with one for the new identity.

@@ -1660,15 +1660,20 @@ def local_hits_are_sufficient(
 def _neutralize_learner_text(value: str) -> str:
     """Keep internal tool/pack/context names out of learner-facing Resource Agent prose."""
     replacements = (
-        ("consult_resource_agent", "local material lookup"),
-        ("frozen session prefix", "session context"),
-        ("knowledge pack", "source material"),
-        ("topic context", "session material"),
-        ("resource agent", "source lookup"),
+        (r"consult[\s_-]+resource[\s_-]+agent", "local material lookup"),
+        (r"active[\s_-]+knowledge[\s_-]+packs?", "current source material"),
+        (r"knowledge[\s_-]+packs?", "source material"),
+        (r"active[\s_-]+packs?", "current source material"),
+        (r"topic[\s_-]+contexts?", "session material"),
+        (r"frozen[\s_-]+session[\s_-]+prefix(?:es)?", "session context"),
+        (r"frozen[\s_-]+prefix(?:es)?", "session context"),
+        (r"session[\s_-]+prefix(?:es)?", "session context"),
+        (r"resource[\s_-]+agents?", "source lookup"),
+        (r"packs?", "source material"),
     )
     text = value
-    for internal, neutral in replacements:
-        text = re.sub(re.escape(internal), neutral, text, flags=re.IGNORECASE)
+    for pattern, neutral in replacements:
+        text = re.sub(rf"\b{pattern}\b", neutral, text, flags=re.IGNORECASE)
     return text
 
 

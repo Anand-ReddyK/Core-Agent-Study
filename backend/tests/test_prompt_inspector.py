@@ -15,7 +15,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from app.db import connect_db, dump_json, load_json
+from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
 from spec5_support import (
     parse_sse,
@@ -166,6 +167,63 @@ def _seed_models(app: Any) -> tuple[RecordingLearnModel, RecordingVerifierModel]
 
     app.state.model_factory = factory
     return learn, verifier
+
+
+def _add_btree_target_and_pack(client: TestClient, db_path: Path) -> None:
+    resp = client.post(
+        "/api/curriculum/subtopics",
+        json={
+            "id": "db.btree",
+            "subject_id": "db",
+            "topic_id": "db.tx",
+            "title": "B-Tree Indexes",
+            "description": "Ordered index structure.",
+            "outcomes": {"interview_ready": "Explain B-tree search and splits."},
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    now_iso = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT OR IGNORE INTO sources (id, authority_type, evidence_quality, status, title, url, created_at, updated_at)
+                VALUES ('src-pg-btree', 'primary_documentation', 'primary', 'active', 'PostgreSQL B-Tree Docs', 'https://www.postgresql.org/docs/current/btree.html', ?, ?)
+                """,
+                (now_iso, now_iso),
+            )
+            con.execute(
+                "INSERT OR IGNORE INTO source_subjects (source_id, subject_id, position) VALUES ('src-pg-btree', 'db', 1)"
+            )
+        commit_research_batch(
+            con,
+            "db",
+            packs=[
+                {
+                    "pack_id": "db.db.btree.pack",
+                    "subtopic_id": "db.btree",
+                    "title": "B-Tree Indexes",
+                    "version_scope": "PostgreSQL 16",
+                    "outcomes": {"interview_ready": "Explain B-tree search and splits."},
+                    "sources": ["src-pg-btree"],
+                    "claims": [
+                        {
+                            "claim_id": "c-btree",
+                            "statement": "B-TREE_CLAIM leaves keep sorted keys.",
+                            "claim_type": "mechanism",
+                            "source_ids": ["src-pg-btree"],
+                            "locators": [{"source_id": "src-pg-btree", "section": "11.2"}],
+                        }
+                    ],
+                    "misconceptions": [],
+                }
+            ],
+            author="test",
+        )
+
+
+def _prompt_sections(capture: dict[str, Any]) -> dict[str, str]:
+    return {section["id"]: section["content"] for section in capture["sections"]}
 
 
 def test_prompt_capture_is_opt_in_exact_and_diagnostics_persist_independently(
@@ -845,3 +903,220 @@ def test_revise_latest_prompt_capture_refreshes_during_tool_loop(
         assert "[tool]" in sections["transcript"]
         assert "save_teaching_anchor" in sections["tool-schemas"]
         assert "get_topic_context" not in sections["tool-schemas"]
+
+
+def test_prompt_snapshot_lifecycle_clears_stale_identity_and_preserves_same_cycle_opening(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    _learn, _verifier = _seed_models(app)
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        _add_btree_target_and_pack(client, db_path)
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_learn_session(client)
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach MVCC."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        opening = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert opening["captured"] is True
+        assert "latest" not in opening
+        opening_raw = opening["raw_text"]
+        opening_frozen = _prompt_sections(opening)["frozen-session-prefix"]
+        assert "You are the `learn`" in opening_frozen
+        assert "Target Subtopic: MVCC Isolation (db.mvcc)" in opening_frozen
+        assert "You are the `revise`" not in opening_frozen
+
+        # Same-cycle later turns refresh latest without replacing immutable opening.
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Clarify MVCC."},
+        )
+        assert second.status_code == 200, second.text
+        parse_sse(second.text)
+        same_cycle = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert same_cycle["captured"] is True
+        assert same_cycle["raw_text"] == opening_raw
+        latest_before = same_cycle["latest"]
+        assert latest_before["captured"] is True
+        assert _prompt_sections(latest_before)["frozen-session-prefix"] == opening_frozen
+        transcript_before = _prompt_sections(latest_before)["transcript"]
+        assert "Teach MVCC." in transcript_before
+        assert "Clarify MVCC." in transcript_before
+
+        # Non-identity updates preserve the same snapshots byte-for-byte.
+        stable = client.patch(
+            f"/api/sessions/{session_id}",
+            json={"summary": "Covered MVCC basics", "model_id": "gpt-4o"},
+        )
+        assert stable.status_code == 200, stable.text
+        unchanged = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert unchanged["captured"] is True
+        assert unchanged["raw_text"] == opening_raw
+        assert unchanged["latest"]["raw_text"] == latest_before["raw_text"]
+
+        # A rejected target update must not clear persisted snapshots.
+        rejected = client.patch(
+            f"/api/sessions/{session_id}",
+            json={"targets": ["db.nope"]},
+        )
+        assert rejected.status_code == 400, rejected.text
+        after_rejected = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_rejected["captured"] is True
+        assert after_rejected["raw_text"] == opening_raw
+
+        # Target identity change invalidates stale opening/latest snapshots immediately.
+        retargeted = client.patch(
+            f"/api/sessions/{session_id}",
+            json={"targets": ["db.btree"]},
+        )
+        assert retargeted.status_code == 200, retargeted.text
+        after_retarget = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_retarget["captured"] is False
+        assert "latest" not in after_retarget
+        assert after_retarget["raw_text"] == ""
+        assert "MVCC Isolation" not in json.dumps(after_retarget, ensure_ascii=False)
+
+        third = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach B-trees."},
+        )
+        assert third.status_code == 200, third.text
+        parse_sse(third.text)
+        after_third = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_third["captured"] is False
+        third_latest = after_third["latest"]
+        assert third_latest["captured"] is True
+        third_frozen = _prompt_sections(third_latest)["frozen-session-prefix"]
+        assert "You are the `learn`" in third_frozen
+        assert "Target Subtopic: B-Tree Indexes (db.btree)" in third_frozen
+        assert "B-TREE_CLAIM" in third_frozen
+        assert "MVCC Isolation (db.mvcc)" not in third_frozen
+        assert "MVCC keeps row versions" not in third_frozen
+
+        fourth = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Continue B-trees."},
+        )
+        assert fourth.status_code == 200, fourth.text
+        parse_sse(fourth.text)
+        after_fourth = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_fourth["captured"] is False
+        fourth_latest = after_fourth["latest"]
+        assert _prompt_sections(fourth_latest)["frozen-session-prefix"] == third_frozen
+        assert "Continue B-trees." in _prompt_sections(fourth_latest)["transcript"]
+
+        # Mode identity change clears the previous identity's latest snapshot too.
+        switched = client.patch(
+            f"/api/sessions/{session_id}",
+            json={"mode": "revise"},
+        )
+        assert switched.status_code == 200, switched.text
+        after_mode = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_mode["captured"] is False
+        assert "latest" not in after_mode
+        assert after_mode["raw_text"] == ""
+
+        fifth = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Revise B-trees."},
+        )
+        assert fifth.status_code == 200, fifth.text
+        parse_sse(fifth.text)
+        after_revise = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_revise["captured"] is False
+        revise_latest = after_revise["latest"]
+        revise_frozen = _prompt_sections(revise_latest)["frozen-session-prefix"]
+        assert "You are the `revise`" in revise_frozen
+        assert "You are the `learn`" not in revise_frozen
+        assert "Target Subtopic: B-Tree Indexes (db.btree)" in revise_frozen
+
+
+def test_per_turn_target_override_resets_stale_prompt_snapshots_and_fresh_session_captures_opening(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    _learn, _verifier = _seed_models(app)
+    db_path = temp_db_paths["workbench_db"]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(db_path)
+        _add_btree_target_and_pack(client, db_path)
+        assert client.put(
+            "/api/settings/diagnostics",
+            json={"prompt_capture_enabled": True},
+        ).status_code == 200
+
+        session_id = _create_learn_session(client)
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Teach MVCC."},
+        )
+        assert first.status_code == 200, first.text
+        parse_sse(first.text)
+        opening = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert opening["captured"] is True
+        old_opening_raw = opening["raw_text"]
+        assert "MVCC Isolation (db.mvcc)" in _prompt_sections(opening)["frozen-session-prefix"]
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": session_id, "message": "Clarify MVCC."},
+        )
+        assert second.status_code == 200, second.text
+        parse_sse(second.text)
+        assert client.get(f"/api/sessions/{session_id}/opening-prompt").json()["latest"][
+            "captured"
+        ] is True
+
+        override = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": session_id,
+                "message": "Teach B-trees instead.",
+                "subtopic_ids": ["db.btree"],
+            },
+        )
+        assert override.status_code == 200, override.text
+        parse_sse(override.text)
+        assert client.get(f"/api/sessions/{session_id}").json()["targets"] == ["db.btree"]
+        after_override = client.get(f"/api/sessions/{session_id}/opening-prompt").json()
+        assert after_override["captured"] is False
+        assert old_opening_raw not in json.dumps(after_override, ensure_ascii=False)
+        latest = after_override["latest"]
+        assert latest["captured"] is True
+        latest_frozen = _prompt_sections(latest)["frozen-session-prefix"]
+        assert "Target Subtopic: B-Tree Indexes (db.btree)" in latest_frozen
+        assert "B-TREE_CLAIM" in latest_frozen
+        assert "MVCC Isolation (db.mvcc)" not in latest_frozen
+
+        # A fresh session whose first turn overrides targets captures that new cycle's opening.
+        fresh_id = _create_learn_session(client)
+        fresh = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": fresh_id,
+                "message": "Teach B-trees from the start.",
+                "subtopic_ids": ["db.btree"],
+            },
+        )
+        assert fresh.status_code == 200, fresh.text
+        parse_sse(fresh.text)
+        fresh_opening = client.get(f"/api/sessions/{fresh_id}/opening-prompt").json()
+        assert fresh_opening["captured"] is True
+        assert "latest" not in fresh_opening
+        fresh_frozen = _prompt_sections(fresh_opening)["frozen-session-prefix"]
+        assert "Target Subtopic: B-Tree Indexes (db.btree)" in fresh_frozen
+        assert "B-TREE_CLAIM" in fresh_frozen
+        assert "MVCC Isolation (db.mvcc)" not in fresh_frozen

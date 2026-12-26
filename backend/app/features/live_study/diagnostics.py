@@ -276,6 +276,16 @@ def capture_opening_prompt(
 capture_opening_learn_prompt = capture_opening_prompt
 
 
+def clear_prompt_captures(data: dict[str, Any]) -> bool:
+    """Drop prompt-inspector snapshots tied to a previous session identity."""
+    cleared = False
+    for key in (PROMPT_CAPTURE_KEY, LATEST_PROMPT_CAPTURE_KEY):
+        if key in data:
+            data.pop(key, None)
+            cleared = True
+    return cleared
+
+
 def _message_text(message: Mapping[str, Any]) -> str:
     content = message.get("content")
     if isinstance(content, str):
