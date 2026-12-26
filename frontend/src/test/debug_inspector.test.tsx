@@ -516,4 +516,92 @@ describe('Debug Mode prompt inspector and session usage charts', () => {
       within(reopened).getByTestId('opening-prompt-section-transcript'),
     ).toBeInTheDocument()
   })
+
+  it('renders the latest Learn request sections alongside the preserved opening snapshot', async () => {
+    const controller = installRuntimeMockFetch()
+    controller.baseState.subjects = [SUBJECT]
+    controller.baseState.curriculum['cn'] = { subject_id: 'cn', topics: [] }
+    controller.baseState.notes['cn'] = []
+    controller.baseState.sources['cn'] = []
+    controller.baseState.glossaries['cn'] = {
+      subject_id: 'cn',
+      schema_version: 1,
+      updated_at: null,
+      terms: [],
+    }
+    const session = makeSession({ status: 'active', closed_at: null })
+    controller.baseState.sessions = [session]
+    controller.runtime.turnsBySession[session.id] = []
+    controller.runtime.diagnostics = {
+      debug_mode: true,
+      prompt_capture_enabled: true,
+      updated_at: '2026-12-22T12:15:00Z',
+    }
+    controller.runtime.openingPromptBySession = {
+      [session.id]: {
+        ...OPENING_PROMPT,
+        latest: {
+          captured: true,
+          captured_at: '2026-12-22T12:05:00Z',
+          provider_id: 'openai',
+          model_id: 'gpt-4o-mini',
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'user', content: 'Explain TCP reliability.' },
+          ],
+          raw_text: `${SYSTEM_PROMPT}\n\nuser:\nExplain TCP reliability.`,
+          sections: [
+            {
+              id: 'frozen-session-prefix',
+              title: 'Frozen Session Prefix',
+              content: SYSTEM_PROMPT,
+            },
+            {
+              id: 'tail-corrections',
+              title: 'Tail Corrections',
+              content: 'LATEST_TAIL_CORRECTION_MARKER',
+            },
+            {
+              id: 'tool-schemas',
+              title: 'Tool Schemas',
+              content: JSON.stringify([{ name: 'save_teaching_anchor' }]),
+            },
+            {
+              id: 'transcript',
+              title: 'Transcript',
+              content: 'LATEST_TRANSCRIPT_MARKER',
+            },
+          ],
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(controller.fetchMock))
+
+    const user = userEvent.setup()
+    window.location.hash = `#/subjects/cn/live/${session.id}`
+    render(<App />)
+    await screen.findByTestId('live-study-workspace')
+    await user.click(
+      await screen.findByRole('button', {
+        name: `Open session inspector for ${session.id}`,
+      }),
+    )
+    const inspector = await screen.findByTestId('session-inspector')
+
+    expect(
+      await within(inspector).findByTestId('opening-prompt-section-tail-corrections'),
+    ).toHaveTextContent('No corrective pointers applied.')
+    expect(
+      within(inspector).getByTestId('opening-prompt-section-transcript'),
+    ).toHaveTextContent('No transcript at session open.')
+    expect(
+      within(inspector).getByTestId('latest-prompt-section-tail-corrections'),
+    ).toHaveTextContent('LATEST_TAIL_CORRECTION_MARKER')
+    expect(
+      within(inspector).getByTestId('latest-prompt-section-transcript'),
+    ).toHaveTextContent('LATEST_TRANSCRIPT_MARKER')
+    expect(
+      within(inspector).getByTestId('latest-prompt-section-frozen-session-prefix'),
+    ).toHaveTextContent('Mastery Milestones')
+  })
 })

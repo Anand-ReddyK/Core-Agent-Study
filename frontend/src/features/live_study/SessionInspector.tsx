@@ -10,6 +10,7 @@ import {
 import { api, getErrorMessage } from '../../api/client'
 import type {
   OpeningPromptResponse,
+  OpeningPromptSnapshot,
   SessionTurnOut,
   SessionUsageResponse,
 } from '../../api/runtimeTypes'
@@ -79,6 +80,64 @@ function verificationStatusMeta(status: string): { label: string; badgeClass: st
   )
 }
 
+function PromptSnapshotCard({
+  snapshot,
+  view,
+  onViewChange,
+  testIdPrefix,
+  viewLabel,
+  title,
+}: {
+  snapshot: OpeningPromptSnapshot
+  view: PromptView
+  onViewChange: (view: PromptView) => void
+  testIdPrefix: string
+  viewLabel: string
+  title?: string
+}) {
+  return (
+    <div className="space-y-3">
+      {title && <h3 className="text-xs font-semibold text-ink">{title}</h3>}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line bg-surface-subtle px-3.5 py-2.5 text-[11px] text-ink-muted">
+        <span>
+          Provider:{' '}
+          <strong className="font-mono text-ink-secondary">
+            {snapshot.provider_id || '—'}
+          </strong>
+        </span>
+        <span>
+          Model:{' '}
+          <strong className="font-mono text-ink-secondary">
+            {snapshot.model_id || '—'}
+          </strong>
+        </span>
+        <span>
+          Captured:{' '}
+          <strong className="text-ink-secondary">
+            {formatDateTime(snapshot.captured_at)}
+          </strong>
+        </span>
+        <span>
+          {snapshot.messages.length} message
+          {snapshot.messages.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      <PromptViewToggle view={view} viewLabel={viewLabel} onChange={onViewChange} />
+
+      {view === 'raw' ? (
+        <PromptRawView rawText={snapshot.raw_text} testIdPrefix={testIdPrefix} />
+      ) : (
+        <PromptSections
+          sections={snapshot.sections}
+          testIdPrefix={testIdPrefix}
+          emptyMessage="No readable sections were found in the captured prompt."
+        />
+      )}
+    </div>
+  )
+}
+
 export function SessionInspector({
   open,
   onClose,
@@ -89,6 +148,7 @@ export function SessionInspector({
 }: SessionInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('prompt')
   const [promptView, setPromptView] = useState<PromptView>('rendered')
+  const [latestPromptView, setLatestPromptView] = useState<PromptView>('rendered')
   const [promptData, setPromptData] = useState<OpeningPromptResponse | null>(null)
   const [usageData, setUsageData] = useState<SessionUsageResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -173,9 +233,8 @@ export function SessionInspector({
   )
 
   const prompt = promptData
+  const latestPrompt = prompt?.latest?.captured ? prompt.latest : null
   const notCaptured = !loading && prompt ? !prompt.captured : false
-  const rawPromptValue =
-    prompt && typeof prompt.raw_text === 'string' ? prompt.raw_text : ''
 
   return (
     <Dialog.Root
@@ -300,9 +359,9 @@ export function SessionInspector({
                           Capture opening Learn prompt
                         </span>
                         <span className="block text-[11px] text-ink-muted">
-                          Opt-in snapshot of the exact first Learn request sent to the model.
-                          Applies to future opening calls only; existing snapshots persist when
-                          capture is turned off.
+                          Opt-in snapshots of actual Learn requests sent to the model: the opening
+                          request and the latest request are kept separately. Existing snapshots
+                          persist when capture is turned off.
                         </span>
                       </span>
                     </label>
@@ -317,73 +376,54 @@ export function SessionInspector({
                     <p className="py-8 text-center text-xs text-ink-subtle">
                       Loading opening prompt…
                     </p>
-                  ) : prompt?.captured ? (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line bg-surface-subtle px-3.5 py-2.5 text-[11px] text-ink-muted">
-                        <span>
-                          Provider:{' '}
-                          <strong className="font-mono text-ink-secondary">
-                            {prompt.provider_id || '—'}
-                          </strong>
-                        </span>
-                        <span>
-                          Model:{' '}
-                          <strong className="font-mono text-ink-secondary">
-                            {prompt.model_id || '—'}
-                          </strong>
-                        </span>
-                        <span>
-                          Captured:{' '}
-                          <strong className="text-ink-secondary">
-                            {formatDateTime(prompt.captured_at)}
-                          </strong>
-                        </span>
-                        <span>
-                          {prompt.messages.length} message
-                          {prompt.messages.length === 1 ? '' : 's'}
-                        </span>
-                      </div>
-
-                      <PromptViewToggle
-                        view={promptView}
-                        viewLabel="Opening prompt view"
-                        onChange={setPromptView}
-                      />
-
-                      {promptView === 'raw' ? (
-                        <PromptRawView
-                          rawText={rawPromptValue}
+                  ) : (
+                    <div className="space-y-4">
+                      {prompt?.captured && (
+                        <PromptSnapshotCard
+                          snapshot={prompt}
+                          view={promptView}
+                          onViewChange={setPromptView}
                           testIdPrefix="opening-prompt"
-                        />
-                      ) : (
-                        <PromptSections
-                          sections={prompt.sections}
-                          testIdPrefix="opening-prompt"
-                          emptyMessage="No readable sections were found in the captured prompt."
+                          viewLabel="Opening prompt view"
                         />
                       )}
-                    </div>
-                  ) : notCaptured ? (
-                    <div
-                      data-testid="opening-prompt-empty"
-                      className="space-y-2 rounded-xl border border-dashed border-line-strong bg-surface-subtle/70 p-5"
-                    >
-                      <p className="text-sm font-medium text-ink-secondary">
-                        No opening prompt snapshot captured
-                      </p>
-                      <p className="text-xs leading-relaxed text-ink-subtle">
-                        Turn on <strong>Capture opening Learn prompt</strong> before starting a new
-                        Learn session. The snapshot is taken at the model-call seam from the exact
-                        opening request sent and is never reconstructed from later database state.
-                      </p>
-                      {session.mode !== 'learn' && (
-                        <p className="text-xs text-ink-faint">
-                          This {session.mode} session is not eligible — only Learn sessions capture
-                          an opening prompt.
-                        </p>
+
+                      {latestPrompt && (
+                        <PromptSnapshotCard
+                          snapshot={latestPrompt}
+                          view={latestPromptView}
+                          onViewChange={setLatestPromptView}
+                          testIdPrefix="latest-prompt"
+                          viewLabel="Latest request view"
+                          title="Latest Learn request"
+                        />
+                      )}
+
+                      {notCaptured && !latestPrompt && (
+                        <div
+                          data-testid="opening-prompt-empty"
+                          className="space-y-2 rounded-xl border border-dashed border-line-strong bg-surface-subtle/70 p-5"
+                        >
+                          <p className="text-sm font-medium text-ink-secondary">
+                            No opening prompt snapshot captured
+                          </p>
+                          <p className="text-xs leading-relaxed text-ink-subtle">
+                            Turn on <strong>Capture opening Learn prompt</strong> before starting a
+                            new Learn session. The opening snapshot is taken at the model-call seam
+                            from the exact request sent and is never reconstructed from later
+                            database state; the latest request snapshot is refreshed while capture
+                            is enabled.
+                          </p>
+                          {session.mode !== 'learn' && (
+                            <p className="text-xs text-ink-faint">
+                              This {session.mode} session is not eligible — only Learn sessions
+                              capture an opening prompt.
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
-                  ) : null}
+                  )}
                 </div>
               )}
 

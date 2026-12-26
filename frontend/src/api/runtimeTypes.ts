@@ -1161,8 +1161,7 @@ export interface OpeningPromptSection {
   content: string
 }
 
-export interface OpeningPromptResponse {
-  session_id: string
+export interface OpeningPromptSnapshot {
   captured: boolean
   captured_at: string | null
   provider_id: string | null
@@ -1170,6 +1169,11 @@ export interface OpeningPromptResponse {
   messages: OpeningPromptMessage[]
   raw_text: string
   sections: OpeningPromptSection[]
+}
+
+export interface OpeningPromptResponse extends OpeningPromptSnapshot {
+  session_id: string
+  latest?: OpeningPromptSnapshot
 }
 
 export interface ChatFinalEventData {
