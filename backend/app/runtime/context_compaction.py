@@ -181,6 +181,16 @@ def enforce_summary_limit(summary: str, max_tokens: int) -> str:
     return truncated
 
 
+_SUMMARY_BUDGET_DIVISOR = 4
+
+
+def effective_summary_limit(policy: Mapping[str, int], effective_budget: int) -> int:
+    """Clamp the configured summary cap to a fraction of the effective input budget."""
+    configured = _positive_int(policy.get("summary_max_tokens")) or 1024
+    budget = max(1, int(effective_budget))
+    return max(1, min(configured, max(1, budget // _SUMMARY_BUDGET_DIVISOR)))
+
+
 def _tool_schema_text(tool: Any) -> str:
     parts: list[str] = [
         str(getattr(tool, "name", "") or ""),
@@ -661,9 +671,17 @@ class CompactingModelProxy:
         if not conversation:
             return list(messages)
         policy = load_compaction_policy(self._db_path)
+        limits = detect_model_limits(
+            self._inner,
+            db_path=self._db_path,
+            provider_id=self._provider_id,
+            model_id=self._model_id,
+        )
+        threshold = effective_input_budget(policy, limits)
+        summary_limit = effective_summary_limit(policy, threshold)
         summary = enforce_summary_limit(
             state["summary"],
-            policy["summary_max_tokens"],
+            summary_limit,
         )
         compacted_count = min(state["compacted_message_count"], len(conversation))
         effective = _build_effective_messages(
@@ -674,13 +692,6 @@ class CompactingModelProxy:
             tail_messages,
         )
 
-        limits = detect_model_limits(
-            self._inner,
-            db_path=self._db_path,
-            provider_id=self._provider_id,
-            model_id=self._model_id,
-        )
-        threshold = effective_input_budget(policy, limits)
         effective_tokens = estimate_messages_tokens(effective) + self._tool_tokens
         previous_usage = (
             last_reported_input_tokens(
@@ -706,7 +717,7 @@ class CompactingModelProxy:
                 head_tokens=head_tokens,
                 tool_tokens=self._tool_tokens,
                 existing_summary=current_summary,
-                summary_max_tokens=policy["summary_max_tokens"],
+                summary_max_tokens=summary_limit,
             )
             if old_end is None or old_end <= current_compacted:
                 break
@@ -718,7 +729,7 @@ class CompactingModelProxy:
                 session_id=self._session_id,
                 old_messages=old_span,
                 previous_summary=current_summary,
-                max_summary_tokens=policy["summary_max_tokens"],
+                max_summary_tokens=summary_limit,
             )
             current_compacted = old_end
             await asyncio.to_thread(
