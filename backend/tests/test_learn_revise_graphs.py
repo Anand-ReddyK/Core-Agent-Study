@@ -350,17 +350,17 @@ def test_learn_loads_topic_context_and_persists_study_tools_with_undo_metadata(t
         assert res.status_code == 200
         events = _parse_sse(res.text)
 
-        # Prompt must contain deterministic Topic Context (pack, anchor, summary, note, glossary)
+        # Prompt must contain deterministic core slices; bulky anchor/summary stay on demand.
         assert fake.recorded_messages
         sys_prompt = str(fake.recorded_messages[0][0].content)
         assert "Backend engineering interviews" in sys_prompt
         assert "Interview Ready" in sys_prompt
         assert "MVCC keeps row versions with transaction IDs" in sys_prompt
-        assert "Prior Time-Travel Photo" in sys_prompt
-        assert "Struggled to distinguish write skew from lost update." in sys_prompt
+        assert "Prior Time-Travel Photo" not in sys_prompt
+        assert "Struggled to distinguish write skew from lost update." not in sys_prompt
         assert "Original MVCC Note" in sys_prompt
         assert "Old brief definition." in sys_prompt
-        glossary_prompt = sys_prompt.split("### Subject Glossary", 1)[1]
+        glossary_prompt = sys_prompt.split("### Relevant Glossary", 1)[1]
         assert "[cluster: Concurrency control]" in glossary_prompt
         assert "[avoid: dirty write (Dirty write overwrites uncommitted changes)]" in glossary_prompt
         assert "[sources: src-pg-docs]" in glossary_prompt
@@ -593,11 +593,13 @@ def test_learn_to_close_to_revise_preserves_anchor_and_summary_continuity(temp_d
         assert revise_model.recorded_messages
         revise_prompt = str(revise_model.recorded_messages[0][0].content)
         assert "reuse" in revise_prompt.lower()
-        assert "Museum Catalog Editions" in revise_prompt
-        assert "Every visitor carries the edition number issued at the ticket desk." in revise_prompt
-        assert summary_text in revise_prompt
-        assert "What prevents write skew in Postgres?" in revise_prompt
-        assert "Assumed REPEATABLE READ eliminates write skew." in revise_prompt
+        assert "Museum Catalog Editions" not in revise_prompt
+        assert "Every visitor carries the edition number issued at the ticket desk." not in revise_prompt
+        assert summary_text not in revise_prompt
+        assert "What prevents write skew in Postgres?" not in revise_prompt
+        assert "Assumed REPEATABLE READ eliminates write skew." not in revise_prompt
+        assert "MVCC keeps row versions with transaction IDs" in revise_prompt
+        assert "Snapshot isolation still permits write skew." in revise_prompt
 
 
 

@@ -56,10 +56,10 @@ const SYSTEM_PROMPT = [
   '## Teaching Rules',
   '- Ground every claim strictly in the active **Knowledge Pack**.',
   '',
-  '## Deterministic Topic Context',
-  '## Subject: Computer Networks (cn)',
-  '## Subtopic: TCP Reliability (cn.transport.tcp)',
-  '### Knowledge Pack: pk-tcp',
+  '## Frozen Session Context',
+  '### Subject: Computer Networks (cn)',
+  '### Target Subtopic: TCP Reliability (cn.transport.tcp)',
+  '#### Active Knowledge Pack: pk-tcp',
   '- [c1] TCP uses sequence numbers and acknowledgements.',
 ].join('\n')
 
@@ -73,27 +73,24 @@ const OPENING_PROMPT: OpeningPromptResponse = {
   raw_text: SYSTEM_PROMPT,
   sections: [
     {
-      id: 'agent-role-1',
-      title: 'Agent Role',
-      content:
-        'You are the `learn` interactive teaching agent for the Subject **Computer Networks**.',
+      id: 'frozen-session-prefix',
+      title: 'Frozen Session Prefix',
+      content: SYSTEM_PROMPT,
     },
     {
-      id: 'subject-goal-milestones-1',
-      title: 'Subject Goal & Mastery Milestones',
-      content:
-        'Subject Goal: Master transport protocols (urgency=high, target_depth=deep)\nMastery Milestones:\n- Interview Ready: Explain TCP reliability independently',
+      id: 'tail-corrections',
+      title: 'Tail Corrections',
+      content: 'No corrective pointers applied.',
     },
     {
-      id: 'agent-rules',
-      title: 'Agent Rules',
-      content: '- Ground every claim strictly in the active **Knowledge Pack**.',
+      id: 'tool-schemas',
+      title: 'Tool Schemas',
+      content: JSON.stringify([{ name: 'save_teaching_anchor' }, { name: 'record_assessment' }]),
     },
     {
-      id: 'topic-context',
-      title: 'Topic Context',
-      content:
-        '## Subject: Computer Networks (cn)\n## Subtopic: TCP Reliability (cn.transport.tcp)\n### Knowledge Pack: pk-tcp\n- [c1] TCP uses sequence numbers and acknowledgements.',
+      id: 'transcript',
+      title: 'Transcript',
+      content: 'No transcript at session open.',
     },
   ],
 }
@@ -351,19 +348,24 @@ describe('Debug Mode prompt inspector and session usage charts', () => {
     const inspector = await screen.findByTestId('session-inspector')
     expect(within(inspector).getByText('Session Inspector')).toBeInTheDocument()
 
-    // Rendered view shows readable collapsible sections including the supplied context.
-    const agentRules = await within(inspector).findByTestId(
-      'opening-prompt-section-agent-rules',
+    // Rendered view shows cache-inspectable sections separately.
+    const frozenPrefix = await within(inspector).findByTestId(
+      'opening-prompt-section-frozen-session-prefix',
     )
-    expect(agentRules).toHaveTextContent(
+    expect(frozenPrefix).toHaveTextContent(
       'Ground every claim strictly in the active **Knowledge Pack**.',
     )
+    expect(frozenPrefix).toHaveTextContent('Mastery Milestones')
+    expect(frozenPrefix).toHaveTextContent('Target Subtopic: TCP Reliability (cn.transport.tcp)')
     expect(
-      within(inspector).getByTestId('opening-prompt-section-subject-goal-milestones-1'),
-    ).toHaveTextContent('Mastery Milestones')
+      within(inspector).getByTestId('opening-prompt-section-tail-corrections'),
+    ).toHaveTextContent('No corrective pointers applied.')
     expect(
-      within(inspector).getByTestId('opening-prompt-section-topic-context'),
-    ).toHaveTextContent('## Subtopic: TCP Reliability (cn.transport.tcp)')
+      within(inspector).getByTestId('opening-prompt-section-tool-schemas'),
+    ).toHaveTextContent('save_teaching_anchor')
+    expect(
+      within(inspector).getByTestId('opening-prompt-section-transcript'),
+    ).toHaveTextContent('No transcript at session open.')
     expect(within(inspector).getByText('openai')).toBeInTheDocument()
     expect(within(inspector).getByText('gpt-4o-mini')).toBeInTheDocument()
 
@@ -394,7 +396,7 @@ describe('Debug Mode prompt inspector and session usage charts', () => {
     )
     expect(capturePut?.body).toEqual({ prompt_capture_enabled: true })
     expect(
-      within(inspector).getByTestId('opening-prompt-section-agent-rules'),
+      within(inspector).getByTestId('opening-prompt-section-frozen-session-prefix'),
     ).toBeInTheDocument()
 
     // Usage charts split foreground/background, provider, model, and role.
@@ -480,7 +482,7 @@ describe('Debug Mode prompt inspector and session usage charts', () => {
       within(reopened).getByRole('checkbox', { name: 'Capture opening Learn prompt' }),
     ).toBeChecked()
     expect(
-      await within(reopened).findByTestId('opening-prompt-section-topic-context'),
+      await within(reopened).findByTestId('opening-prompt-section-frozen-session-prefix'),
     ).toHaveTextContent('Knowledge Pack: pk-tcp')
     await user.click(within(reopened).getByRole('tab', { name: 'Usage' }))
     expect(
@@ -502,10 +504,16 @@ describe('Debug Mode prompt inspector and session usage charts', () => {
       expect(controller.runtime.diagnostics.prompt_capture_enabled).toBe(false)
     })
     expect(
-      within(reopened).getByTestId('opening-prompt-section-agent-rules'),
+      within(reopened).getByTestId('opening-prompt-section-frozen-session-prefix'),
     ).toBeInTheDocument()
     expect(
-      within(reopened).getByTestId('opening-prompt-section-topic-context'),
+      within(reopened).getByTestId('opening-prompt-section-tail-corrections'),
+    ).toBeInTheDocument()
+    expect(
+      within(reopened).getByTestId('opening-prompt-section-tool-schemas'),
+    ).toBeInTheDocument()
+    expect(
+      within(reopened).getByTestId('opening-prompt-section-transcript'),
     ).toBeInTheDocument()
   })
 })

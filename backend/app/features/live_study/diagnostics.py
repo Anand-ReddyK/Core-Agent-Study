@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import closing
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,39 @@ def serialize_prompt_messages(
     return serialized
 
 
+def serialize_tool_schemas(tools: Iterable[Any]) -> list[dict[str, Any]]:
+    """Serialize bound tool names, descriptions, and JSON schemas for prompt inspection."""
+    serialized: list[dict[str, Any]] = []
+    for tool in tools or []:
+        name = str(getattr(tool, "name", "") or "")
+        if not name:
+            continue
+        entry: dict[str, Any] = {
+            "name": name,
+            "description": str(getattr(tool, "description", "") or ""),
+        }
+        schema = getattr(tool, "args_schema", None)
+        if schema is not None:
+            try:
+                if callable(getattr(schema, "model_json_schema", None)):
+                    entry["parameters"] = _json_safe_value(schema.model_json_schema())
+                else:
+                    entry["parameters"] = _json_safe_value(schema)
+            except Exception:
+                entry["parameters"] = str(schema)
+        else:
+            args = getattr(tool, "args", None)
+            if args is not None:
+                entry["parameters"] = _json_safe_value(args)
+        serialized.append(entry)
+    return serialized
+
+
+def _serialize_capture_transcript(messages: Iterable[Any]) -> list[dict[str, Any]]:
+    serialized = serialize_prompt_messages(messages)
+    return [item for item in serialized if item.get("role") != "system"]
+
+
 def capture_opening_learn_prompt(
     db_path: Path,
     *,
@@ -127,6 +161,10 @@ def capture_opening_learn_prompt(
     provider_id: str | None,
     model_id: str | None,
     secrets: Iterable[str | None] = (),
+    tool_schemas: list[dict[str, Any]] | None = None,
+    frozen_prefix: str | None = None,
+    tail_corrections: str | None = None,
+    transcript: list[dict[str, Any]] | None = None,
 ) -> bool:
     """Persist the exact first foreground Learn request when prompt capture is opted in.
 
@@ -136,7 +174,8 @@ def capture_opening_learn_prompt(
     if not session_id:
         return False
     secret_values = tuple(secret for secret in secrets if secret)
-    serialized = serialize_prompt_messages(messages, secrets=secret_values)
+    raw_messages = list(messages)
+    serialized = serialize_prompt_messages(raw_messages, secrets=secret_values)
     if not serialized:
         return False
     now_iso = utc_now_iso()
@@ -154,12 +193,41 @@ def capture_opening_learn_prompt(
             return None
         if isinstance(data.get(PROMPT_CAPTURE_KEY), dict):
             return None
-        data[PROMPT_CAPTURE_KEY] = {
+        snapshot: dict[str, Any] = {
             "captured_at": now_iso,
             "provider_id": provider_id,
             "model_id": model_id,
             "messages": serialized,
         }
+        if frozen_prefix is not None:
+            if tool_schemas is None:
+                normalized_schemas: list[dict[str, Any]] = []
+            elif tool_schemas and isinstance(tool_schemas[0], dict):
+                normalized_schemas = list(tool_schemas)
+            else:
+                normalized_schemas = serialize_tool_schemas(tool_schemas)
+            snapshot["frozen_prefix"] = redact_secrets(frozen_prefix, secret_values)
+            snapshot["tail_corrections"] = (
+                redact_secrets(tail_corrections, secret_values)
+                if isinstance(tail_corrections, str)
+                else ""
+            )
+            snapshot["tool_schemas"] = _redact_value(
+                _json_safe_value(normalized_schemas),
+                secret_values,
+            )
+            raw_transcript = (
+                transcript
+                if transcript is not None
+                else _serialize_capture_transcript(
+                    [m for m in raw_messages if getattr(m, "type", "") != "system"]
+                )
+            )
+            snapshot["transcript"] = _redact_value(
+                _json_safe_value(raw_transcript),
+                secret_values,
+            )
+        data[PROMPT_CAPTURE_KEY] = snapshot
         stored = True
         return SessionMutation(result=True)
 
@@ -188,8 +256,56 @@ def _slug(value: str, fallback: str) -> str:
     return slug[:64] or fallback
 
 
-def build_prompt_sections(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Split the captured opening request into readable sections without DB reconstruction."""
+def _render_tool_schemas(schemas: Any) -> str:
+    if not isinstance(schemas, list) or not schemas:
+        return "No tools bound."
+    return json.dumps(schemas, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _render_capture_transcript(transcript: Any) -> str:
+    if not isinstance(transcript, list) or not transcript:
+        return "No transcript at session open."
+    lines: list[str] = []
+    for item in transcript:
+        if not isinstance(item, Mapping):
+            continue
+        role = str(item.get("role") or "message")
+        content = _message_text(item)
+        lines.append(f"[{role}] {content}")
+    return "\n\n".join(lines) if lines else "No transcript at session open."
+
+
+def build_prompt_sections(
+    messages: list[dict[str, Any]],
+    capture: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Split the captured request into cache-inspectable sections without DB reconstruction."""
+    if capture is not None and isinstance(capture.get("frozen_prefix"), str):
+        return [
+            {
+                "id": "frozen-session-prefix",
+                "title": "Frozen Session Prefix",
+                "content": capture["frozen_prefix"],
+            },
+            {
+                "id": "tail-corrections",
+                "title": "Tail Corrections",
+                "content": (
+                    str(capture.get("tail_corrections") or "").strip()
+                    or "No corrective pointers applied."
+                ),
+            },
+            {
+                "id": "tool-schemas",
+                "title": "Tool Schemas",
+                "content": _render_tool_schemas(capture.get("tool_schemas")),
+            },
+            {
+                "id": "transcript",
+                "title": "Transcript",
+                "content": _render_capture_transcript(capture.get("transcript")),
+            },
+        ]
     sections: list[dict[str, str]] = []
     for index, message in enumerate(messages):
         role = str(message.get("role") or "message")
@@ -314,7 +430,7 @@ def build_prompt_capture_response(
         "model_id": capture.get("model_id"),
         "messages": messages,
         "raw_text": raw_text,
-        "sections": build_prompt_sections(messages),
+        "sections": build_prompt_sections(messages, capture=capture),
     }
 
 

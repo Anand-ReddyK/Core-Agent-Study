@@ -321,7 +321,7 @@ def test_learn_opener_streams_once_without_learner_placeholder(
         assert final_turn["role"] == "assistant"
         assert model.recorded_messages
         system_prompt = str(model.recorded_messages[0][0].content)
-        assert "Deterministic Topic Context" in system_prompt
+        assert "Frozen Session Context" in system_prompt
         assert "Knowledge Pack" in system_prompt
 
         turns = client.get(f"/api/sessions/{sid}/turns").json()

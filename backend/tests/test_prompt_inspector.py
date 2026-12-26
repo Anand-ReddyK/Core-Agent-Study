@@ -247,16 +247,25 @@ def test_prompt_capture_is_opt_in_exact_and_diagnostics_persist_independently(
             "You are the `learn` interactive teaching agent for the Subject **Databases**."
         )
         sections = {section["title"]: section["content"] for section in captured["sections"]}
-        assert "Agent Rules" in sections
-        assert "Subject Goal & Mastery Milestones" in sections
-        assert "Topic Context" in sections
-        assert "Ground every claim strictly in the active **Knowledge Pack**" in sections["Agent Rules"]
-        assert "Subject Goal: Backend engineering interviews" in sections["Subject Goal & Mastery Milestones"]
-        assert "# Mission" in sections["Subject Goal & Mastery Milestones"]
-        assert "Interview Ready" in sections["Subject Goal & Mastery Milestones"]
-        assert "MVCC keeps row versions with transaction IDs" in sections["Topic Context"]
-        assert "Sources: src-pg-docs" in sections["Topic Context"]
-        assert "## Subtopic: MVCC Isolation (db.mvcc)" in sections["Topic Context"]
+        assert set(sections) >= {
+            "Frozen Session Prefix",
+            "Tail Corrections",
+            "Tool Schemas",
+            "Transcript",
+        }
+        frozen = sections["Frozen Session Prefix"]
+        assert "## Teaching Rules" in frozen
+        assert "Ground every claim strictly in the active **Knowledge Pack**" in frozen
+        assert "Subject Goal: Backend engineering interviews" in frozen
+        assert "# Mission" in frozen
+        assert "Interview Ready" in frozen
+        assert "MVCC keeps row versions with transaction IDs" in frozen
+        assert "Sources: src-pg-docs" in frozen
+        assert "### Target Subtopic: MVCC Isolation (db.mvcc)" in frozen
+        assert "get_topic_context" not in sections["Tool Schemas"]
+        assert "save_teaching_anchor" in sections["Tool Schemas"]
+        assert "record_assessment" in sections["Tool Schemas"]
+        assert sections["Transcript"] == "No transcript at session open."
 
         # A later Learn turn must not replace the exact opening request snapshot.
         follow_up = client.post(

@@ -17,17 +17,18 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.db import connect_db
 from app.domain.knowledge_packs import check_learn_readiness
-from app.domain.mission import mission_is_defined, normalize_goal, render_mission_markdown
-from app.domain.topic_context import load_topic_context
+from app.domain.providers import get_provider_record, provider_secrets
 from app.errors import ApiProblem
-from app.features.live_study.teaching_pacing import teaching_pacing_prompt
+from app.features.live_study.diagnostics import (
+    capture_opening_learn_prompt,
+    serialize_tool_schemas,
+)
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.live_verification import consume_verification_pointers, peek_verification_pointers
+from app.runtime.session_prefix import ensure_frozen_prefix
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
-    format_milestone_lines,
-    learning_record_policy_prompt,
     resolve_session_subject_and_targets,
 )
 
@@ -43,6 +44,7 @@ class LearnState(TypedDict, total=False):
     target_subtopic_ids: list[str]
     pack_missing_readiness: dict[str, Any] | None
     verification_pointers: list[dict[str, Any]]
+    frozen_prefix: str
 
 
 def _format_verification_pointer_lines(pointers: list[dict[str, Any]] | None) -> str:
@@ -81,45 +83,6 @@ def _format_verification_pointer_lines(pointers: list[dict[str, Any]] | None) ->
     )
 
 
-def _build_learn_system_prompt(
-    contexts_text: str,
-    *,
-    subject_title: str,
-    goal: dict[str, Any],
-    milestones: list[dict[str, Any]],
-    verification_pointers: list[dict[str, Any]] | None = None,
-    db_path: Path | None = None,
-) -> str:
-    normalized_goal = normalize_goal(goal)
-    purpose = str(normalized_goal.get("purpose") or "Master the target subtopic").strip()
-    urgency = str(normalized_goal.get("urgency") or "medium").strip()
-    target_depth = str(normalized_goal.get("target_depth") or "practical").strip()
-    mission_block = render_mission_markdown(goal) if mission_is_defined(goal) else ""
-    mission_section = f"{mission_block}\n\n" if mission_block else ""
-    milestones_block = format_milestone_lines(milestones)
-
-    return (
-        f"You are the `learn` interactive teaching agent for the Subject **{subject_title}**.\n"
-        f"Subject Goal: {purpose} (urgency={urgency}, target_depth={target_depth})\n"
-        f"{mission_section}"
-        "Mastery Milestones:\n"
-        f"{milestones_block}\n\n"
-        "## Teaching Rules\n"
-        "- Ground every claim strictly in the active **Knowledge Pack** loaded below. Do not invent ungrounded facts; flag anything outside the pack scope.\n"
-        "- Teach interactively one step at a time: connect to prerequisites, build the mechanism clearly, and check understanding.\n"
-        "- When you explain using a concrete example, scenario, or analogy, persist it with `save_teaching_anchor` so future `revise` sessions can reuse the exact mental model.\n"
-        "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
-        "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
-        "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
-        "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n\n"
-        f"{learning_record_policy_prompt()}"
-        f"{teaching_pacing_prompt(db_path)}"
-        "## Deterministic Topic Context\n"
-        f"{contexts_text}"
-        f"{_format_verification_pointer_lines(verification_pointers)}"
-    )
-
-
 def _format_pack_missing_message(readiness: dict[str, Any]) -> str:
     missing = readiness.get("missing_subtopics") or []
     if not missing:
@@ -143,7 +106,11 @@ def build_learn_graph(
     model_resolver: ModelResolver | None = None,
 ) -> CompiledStateGraph:
     """Compile the Knowledge-Pack-gated `learn` LangGraph agent."""
-    tools = build_study_tools(db_path, model_resolver=model_resolver)
+    tools = build_study_tools(
+        db_path,
+        model_resolver=model_resolver,
+        include_topic_context=False,
+    )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
         with closing(connect_db(db_path)) as con:
@@ -207,11 +174,21 @@ def build_learn_graph(
 
         await emit_stage("pack_gate", "Knowledge Pack Gate", "done")
         pointers = peek_verification_pointers(db_path, str(state.get("session_id") or ""))
+        frozen_prefix = state.get("frozen_prefix")
+        if not frozen_prefix:
+            frozen_prefix = ensure_frozen_prefix(
+                db_path,
+                str(state.get("session_id") or ""),
+                mode="learn",
+                subject_id=subject_id,
+                target_ids=targets,
+            )
         return {
             "subject_id": subject_id,
             "target_subtopic_ids": targets,
             "pack_missing_readiness": None,
             "verification_pointers": pointers,
+            "frozen_prefix": frozen_prefix,
         }
 
     def route_after_gate(state: LearnState) -> str:
@@ -223,27 +200,52 @@ def build_learn_graph(
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute learn graph.")
         session_id = str(state.get("session_id") or "")
-        with closing(connect_db(db_path)) as con:
-            subject_id, targets = resolve_session_subject_and_targets(
-                con,
-                str(state.get("subject_id") or ""),
-                list(state.get("target_subtopic_ids") or []),
+        frozen_prefix = state.get("frozen_prefix")
+        if not frozen_prefix:
+            with closing(connect_db(db_path)) as con:
+                subject_id, targets = resolve_session_subject_and_targets(
+                    con,
+                    str(state.get("subject_id") or ""),
+                    list(state.get("target_subtopic_ids") or []),
+                    session_id,
+                )
+            frozen_prefix = ensure_frozen_prefix(
+                db_path,
                 session_id,
+                mode="learn",
+                subject_id=subject_id,
+                target_ids=targets,
             )
-            contexts = [load_topic_context(con, subject_id, sid) for sid in targets]
-
-        first = contexts[0]
-        sys_prompt = _build_learn_system_prompt(
-            "\n\n---\n\n".join(ctx.to_prompt_text() for ctx in contexts),
-            subject_title=str(first.subject["title"]),
-            goal=first.subject.get("goal") if isinstance(first.subject.get("goal"), dict) else {},
-            milestones=first.subject.get("milestones") if isinstance(first.subject.get("milestones"), list) else [],
-            verification_pointers=list(state.get("verification_pointers") or []),
-            db_path=db_path,
+        correction_block = _format_verification_pointer_lines(
+            list(state.get("verification_pointers") or [])
         )
-        model = model_resolver(str(state["provider_id"]), str(state["model_id"]), session_id)
+        sys_prompt = frozen_prefix + correction_block
+        transcript_messages = list(state.get("messages") or [])
+        messages = [SystemMessage(content=sys_prompt), *transcript_messages]
+        model = model_resolver(
+            str(state["provider_id"]),
+            str(state["model_id"]),
+            session_id,
+        )
+        prior_types = {
+            str(getattr(message, "type", "") or getattr(message, "role", "")).lower()
+            for message in transcript_messages
+        }
+        if session_id and not (prior_types & {"ai", "assistant", "tool"}):
+            provider = get_provider_record(db_path, str(state.get("provider_id") or ""))
+            await asyncio.to_thread(
+                capture_opening_learn_prompt,
+                db_path,
+                session_id=session_id,
+                messages=messages,
+                provider_id=str(state.get("provider_id") or ""),
+                model_id=str(state.get("model_id") or ""),
+                secrets=provider_secrets(provider),
+                tool_schemas=serialize_tool_schemas(tools),
+                frozen_prefix=frozen_prefix,
+                tail_corrections=correction_block,
+            )
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
-        messages = [SystemMessage(content=sys_prompt), *list(state.get("messages") or [])]
         response = await runnable.ainvoke(messages)
         pointer_ids = [
             str(pointer.get("id") or "")
@@ -257,7 +259,7 @@ def build_learn_graph(
                 session_id,
                 pointer_ids,
             )
-        return {"messages": [response]}
+        return {"messages": [response], "frozen_prefix": frozen_prefix}
 
     builder = StateGraph(LearnState)
     builder.add_node("check_readiness", check_readiness_node)

@@ -677,7 +677,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
         assert first.status_code == 200, first.text
         first_input = tutor.recorded_messages[0]
         assert any(
-            "Deterministic Topic Context" in str(message.content)
+            "Frozen Session Context" in str(message.content)
             and "You are the `learn`" in str(message.content)
             for message in first_input
         )
@@ -696,7 +696,7 @@ def test_learn_compaction_keeps_system_topic_context_tools_and_transcript(
             for message in second_input
             if getattr(message, "type", "") == "system" and "You are the `learn`" in str(message.content)
         )
-        assert "Deterministic Topic Context" in system_text
+        assert "Frozen Session Context" in system_text
         assert "MVCC keeps row versions with transaction IDs" in system_text
         joined = "\n".join(str(message.content) for message in second_input)
         assert "Learn working memory keeps row versions." in joined

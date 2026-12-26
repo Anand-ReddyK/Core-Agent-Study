@@ -609,6 +609,7 @@ def build_study_tools(
     db_path: Path,
     *,
     model_resolver: Any | None = None,
+    include_topic_context: bool = True,
 ) -> list[Any]:
     """Create direct-Python LangGraph study tools bound to db_path."""
 
@@ -1206,7 +1207,7 @@ def build_study_tools(
         visualization_tools = list(visualize_tools.values())
 
     return [
-        get_topic_context,
+        *([get_topic_context] if include_topic_context else []),
         save_teaching_anchor,
         upsert_note,
         create_flashcard,

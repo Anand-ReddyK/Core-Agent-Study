@@ -40,6 +40,10 @@ from app.routers.common import (
 )
 from app.runtime.model_usage import build_session_usage_report
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.session_prefix import (
+    build_prefix_data_for_new_session,
+    ensure_frozen_prefix,
+)
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
 from app.schemas import (
@@ -258,7 +262,20 @@ def create_session(
                         payload.targets,
                     )
                     if existing is not None:
-                        existing_row = _fetch_session_row(con, str(existing["id"]))
+                        existing_id = str(existing["id"])
+                        existing_targets = [
+                            str(item).strip()
+                            for item in load_json(existing["targets_json"], [])
+                            if str(item).strip()
+                        ]
+                        ensure_frozen_prefix(
+                            db_path,
+                            existing_id,
+                            mode="learn",
+                            subject_id=payload.subject_id,
+                            target_ids=existing_targets,
+                        )
+                        existing_row = _fetch_session_row(con, existing_id)
                         assert existing_row is not None
                         existing_response = _row_to_session(existing_row, now_iso=now_iso)
                         return JSONResponse(
@@ -278,13 +295,21 @@ def create_session(
                             ),
                             extra={"readiness": readiness},
                         )
+                session_data: dict[str, Any] = {}
+                if payload.mode in {"learn", "revise"}:
+                    session_data = build_prefix_data_for_new_session(
+                        db_path,
+                        mode=payload.mode,
+                        subject_id=payload.subject_id,
+                        target_ids=payload.targets,
+                    )
                 con.execute(
                     """
                     INSERT INTO sessions (
                         id, subject_id, mode, targets_json, status,
                         provider_id, model_id, thread_id,
-                        started_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
+                        data_json, started_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session_id,
@@ -294,6 +319,7 @@ def create_session(
                         payload.provider_id,
                         payload.model_id,
                         session_id,
+                        dump_json(session_data),
                         now_iso,
                         now_iso,
                         now_iso,
@@ -568,7 +594,26 @@ def pause_session(session_id: str, db_path: Path = Depends(get_db_path)) -> Sess
 
 @router.post("/{session_id}/resume", response_model=SessionResponse)
 def resume_session(session_id: str, db_path: Path = Depends(get_db_path)) -> SessionResponse:
-    return _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
+    response = _transition(db_path, session_id, allowed_from={"paused"}, target_status="active")
+    with closing(connect_db(db_path)) as con:
+        row = con.execute(
+            "SELECT mode, subject_id, targets_json, data_json FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if row is not None and str(row["mode"]) in {"learn", "revise"}:
+        targets = [
+            str(item).strip()
+            for item in load_json(row["targets_json"], [])
+            if str(item).strip()
+        ]
+        ensure_frozen_prefix(
+            db_path,
+            session_id,
+            mode=str(row["mode"]),
+            subject_id=str(row["subject_id"]),
+            target_ids=targets,
+        )
+    return response
 
 
 class SessionCloseResponse(SessionResponse):
