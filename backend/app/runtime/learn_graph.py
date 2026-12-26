@@ -193,19 +193,11 @@ def build_learn_graph(
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute learn graph.")
         budget = get_active_run_budget()
-        if budget is not None:
-            budget.sync_active_time()
-            if budget.stop_reason is not None:
-                return {
-                    "next_action": "stop",
-                    "run_envelope": budget.snapshot(),
-                }
-            if float(budget.allowances.get("deadline_seconds") or 0) <= 0:
-                budget._set_stop("deadline_seconds")
-                return {
-                    "next_action": "stop",
-                    "run_envelope": budget.snapshot(),
-                }
+        if budget is not None and budget.check_model_dispatch() is not None:
+            return {
+                "next_action": "stop",
+                "run_envelope": budget.snapshot(),
+            }
         session_id = str(state.get("session_id") or "")
         frozen_prefix = state.get("frozen_prefix")
         identity = prefix_identity(

@@ -307,23 +307,37 @@ class RunBudget:
             return False
         return True
 
-    def _check_active_limits(self) -> bool:
+    def check_active_dispatch(self) -> str | None:
+        """Sync active time and return the blocking stop field before dispatch."""
         self.sync_active_time()
         if self.stop_reason is not None:
-            return False
-        deadline = _numeric(self.allowances.get("deadline_seconds"), default=0.0)
-        if deadline <= 0:
+            return self.stop_reason
+        if _numeric(self.allowances.get("deadline_seconds"), default=0.0) <= 0:
             self._set_stop("deadline_seconds")
-            return False
-        return True
+            return "deadline_seconds"
+        return None
+
+    def check_model_dispatch(self) -> str | None:
+        """Return any pre-model stop/deadline/zero token/cost cap blocker."""
+        blocked = self.check_active_dispatch()
+        if blocked is not None:
+            return blocked
+        for field in ("tokens", "estimated_cost_usd"):
+            if _numeric(self.allowances.get(field), default=0.0) <= 0:
+                self._set_stop(field)
+                return field
+        return None
 
     def reserve_model_call(self) -> None:
-        if not self._check_active_limits() or not self.register_step("model"):
-            raise RunBudgetExceeded(self.stop_reason or "model_calls", self.envelope)
+        blocked = self.check_model_dispatch()
+        if blocked is not None:
+            raise RunBudgetExceeded(blocked, self.envelope)
         remaining = _numeric(self.allowances.get("model_calls"), default=0.0)
         if remaining <= 0:
             self._set_stop("model_calls")
             raise RunBudgetExceeded("model_calls", self.envelope)
+        if not self.register_step("model"):
+            raise RunBudgetExceeded(self.stop_reason or "recursion_limit", self.envelope)
         self.allowances["model_calls"] = int(remaining - 1)
         self.accounting["model_calls_started"] = (
             int(self.accounting.get("model_calls_started") or 0) + 1
@@ -384,7 +398,9 @@ class RunBudget:
 
     def reserve_tool_call(self, *, call_id: str, name: str, args: Mapping[str, Any]) -> bool:
         """Reserve one tool call, replaying a pending interrupted call for free."""
-        self.sync_active_time()
+        blocked = self.check_active_dispatch()
+        if blocked is not None:
+            raise RunBudgetExceeded(blocked, self.envelope)
         args_digest = digest_value(dict(args))
         pending = self.progress.setdefault("pending_tool_calls", {})
         if not isinstance(pending, dict):
@@ -397,14 +413,8 @@ class RunBudget:
             and existing.get("args_digest") == args_digest
         ):
             return True
-        if self.stop_reason is not None and self.stop_reason != "repeated_failures":
-            raise RunBudgetExceeded(self.stop_reason, self.envelope)
         if not self.register_step("tool"):
             raise RunBudgetExceeded(self.stop_reason or "recursion_limit", self.envelope)
-        deadline = _numeric(self.allowances.get("deadline_seconds"), default=0.0)
-        if deadline <= 0:
-            self._set_stop("deadline_seconds")
-            raise RunBudgetExceeded("deadline_seconds", self.envelope)
         remaining = _numeric(self.allowances.get("tool_calls"), default=0.0)
         if remaining <= 0:
             self._set_stop("tool_calls")
@@ -501,19 +511,12 @@ class RunBudget:
     def _clear_defects_for_tool(self, tool_name: str) -> None:
         defects = self.progress.get("unresolved_defects")
         if isinstance(defects, list):
-            kept: list[Any] = []
-            for item in defects:
-                if not isinstance(item, Mapping):
-                    continue
-                item_tool = str(item.get("tool") or "")
-                item_code = str(item.get("code") or "")
-                if item_tool == tool_name:
-                    continue
-                if item_code in POLICY_BLOCKING_CODES and item_tool != tool_name:
-                    # Choosing a permitted alternative resolves a policy denial.
-                    continue
-                kept.append(item)
-            self.progress["unresolved_defects"] = kept
+            self.progress["unresolved_defects"] = [
+                item
+                for item in defects
+                if isinstance(item, Mapping)
+                and str(item.get("tool") or "") != tool_name
+            ]
         if not self.unresolved_defects():
             self.progress["needs_repair"] = False
 
@@ -529,8 +532,6 @@ class RunBudget:
         """Compare tool arguments plus verified results and update progress."""
         self.sync_active_time()
         self.clear_pending_tool_call(call_id)
-        if self.stop_reason is not None:
-            return
         args_digest = digest_value(dict(args))
         result_digest = digest_value(dict(payload))
         last_tool = self.progress.get("last_tool")
@@ -538,9 +539,12 @@ class RunBudget:
 
         if _numeric(self.allowances.get("deadline_seconds"), default=0.0) <= 0:
             self._set_stop("deadline_seconds")
-            return
 
         if is_error:
+            # A rejected or failed call after the run has stopped must not add
+            # defects or drive further repair work.
+            if self.stop_reason is not None:
+                return
             code = str(payload.get("code") or "TOOL_ERROR")
             field = payload.get("field")
             message = str(payload.get("message") or payload.get("error") or "Tool call failed.")
@@ -549,12 +553,6 @@ class RunBudget:
                 self.progress.get("failed_tool_calls") or 0
             ) + 1
             defect_key = f"{name}:{code}:{field}"
-            repeated = bool(
-                last
-                and last.get("error")
-                and last.get("defect_key") == defect_key
-            )
-            del repeated
             self._record_defect(
                 {
                     "tool": name,
@@ -574,8 +572,8 @@ class RunBudget:
             self._record_no_progress(progress=False, reason="tool_error")
             return
 
-        if tool_name := name:
-            del tool_name
+        # A committed successful result and milestone survive a concurrent
+        # sibling stop or deadline expiry during execution.
         args_repeated = bool(
             last
             and not last.get("error")
@@ -611,7 +609,8 @@ class RunBudget:
             "error": False,
             "defect_key": None,
         }
-        self._record_no_progress(progress=progress, reason="tool_success")
+        if self.stop_reason is None:
+            self._record_no_progress(progress=progress, reason="tool_success")
         self.envelope["updated_at"] = self.now()
 
     def budget_error_payload(
@@ -674,8 +673,11 @@ class RunBudget:
     def resolve_terminal_status(self) -> tuple[str, str | None]:
         if self.completion_passed and self.stop_reason is None:
             return "completed", None
+        existing_status = str(self.envelope.get("status") or "")
+        if existing_status in {"failed", "cancelled"} and self.stop_reason is None:
+            return existing_status, self.envelope.get("status_detail") or existing_status
         if (
-            self.envelope.get("status") == "blocked"
+            existing_status == "blocked"
             and self.stop_reason is None
             and self.policy_blocking_defect() is None
         ):
@@ -699,7 +701,14 @@ class RunBudget:
             (status, detail) if status is not None else self.resolve_terminal_status()
         )
         self.sync_active_time()
-        self.envelope["remaining_requirements"] = self.remaining_requirements()
+        computed = self.remaining_requirements()
+        existing = self.envelope.get("remaining_requirements")
+        if computed:
+            self.envelope["remaining_requirements"] = computed
+        elif resolved_status == "completed" or not (
+            isinstance(existing, list) and existing
+        ):
+            self.envelope["remaining_requirements"] = computed
         self.envelope = mark_run_envelope_status(
             self.envelope,
             resolved_status,

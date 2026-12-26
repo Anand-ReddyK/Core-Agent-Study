@@ -730,16 +730,23 @@ def test_scripted_model_rejects_invalid_learning_record_references_with_unchange
                 "args": {**base_args, "title": "   "},
             },
         ]
-        failure_events = _run_stream(client, session_id, "Attempt invalid Learning Records.")
-        failures = _tool_outputs(failure_events, "record_learning_record")
+        all_calls = list(fake.scripted_tool_calls)
+        failures: list[dict[str, Any]] = []
+        for batch_start in range(0, len(all_calls), 3):
+            fake.scripted_tool_calls = all_calls[batch_start : batch_start + 3]
+            failure_events = _run_stream(
+                client, session_id, f"Attempt invalid Learning Records {batch_start}."
+            )
+            failures.extend(_tool_outputs(failure_events, "record_learning_record"))
         assert len(failures) == 9
         for failure in failures:
             assert failure["status"] == "error"
             assert failure["error"]
         assert {(f["code"], f["field"]) for f in failures} == {
             ("INVALID_EVIDENCE", "evidence_ids"),
-            ("INVALID_SESSION", "session_ids"),
-            ("INVALID_SUBTOPIC", "subtopic_ids"),
+            ("OUT_OF_SCOPE", "evidence_ids"),
+            ("OUT_OF_SCOPE", "session_ids"),
+            ("OUT_OF_SCOPE", "subtopic_ids"),
             ("INVALID_OUTCOME", "outcome_ids"),
             ("LEARNING_RECORD_NOT_FOUND", "supersedes_id"),
             ("INVALID_RECORD_TYPE", "record_type"),
@@ -1163,8 +1170,14 @@ def test_misconception_correction_rejects_invalid_writes_without_changing_state(
             ]
         )
         app.state.model_factory = lambda provider, model_id, session_id=None: fake
-        events = _run_stream(client, session_id, "Attempt invalid misconception corrections.")
-        failures = _tool_outputs(events, "record_learning_record")
+        all_calls = list(fake.scripted_tool_calls)
+        failures: list[dict[str, Any]] = []
+        for batch_start in range(0, len(all_calls), 3):
+            fake.scripted_tool_calls = all_calls[batch_start : batch_start + 3]
+            events = _run_stream(
+                client, session_id, f"Attempt invalid misconception corrections {batch_start}."
+            )
+            failures.extend(_tool_outputs(events, "record_learning_record"))
         assert len(failures) == 9
         for failure in failures:
             assert failure["status"] == "error"

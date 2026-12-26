@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 import json
+import logging
 from pathlib import Path
 from typing import Any
 import uuid
@@ -25,10 +26,17 @@ from langgraph.prebuilt.tool_node import (
 )
 from pydantic import ValidationError
 
-from app.db import connect_db
+from app.db import connect_db, load_json
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
-from app.runtime.run_budget import RunBudgetExceeded, get_active_run_budget
+from app.runtime.run_budget import (
+    RunBudgetExceeded,
+    extract_verified_milestone,
+    get_active_run_budget,
+)
 from app.runtime.streaming import emit_tool_activity
+
+
+logger = logging.getLogger(__name__)
 
 
 _ALLOWED_ACTIONS: dict[str, list[str]] = {
@@ -197,6 +205,64 @@ def _validate_tool_arguments(tool: Any, tool_name: str, args: Mapping[str, Any])
     return None
 
 
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _cross_subject_reference(
+    con: Any,
+    subject_id: str,
+    args: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    """Return the first plural reference owned by another Subject."""
+    for field in ("subtopic_ids", "target_subtopic_ids"):
+        for item_id in _string_list(args.get(field)):
+            row = con.execute(
+                "SELECT subject_id FROM subtopics WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            if row is not None and str(row["subject_id"] or "").strip() != subject_id:
+                return field, item_id
+    for item_id in _string_list(args.get("session_ids")):
+        row = con.execute(
+            "SELECT subject_id FROM sessions WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is not None and str(row["subject_id"] or "").strip() != subject_id:
+            return "session_ids", item_id
+    for item_id in _string_list(args.get("evidence_ids")):
+        row = con.execute(
+            "SELECT subject_id FROM assessment_evidence WHERE evidence_id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is not None and str(row["subject_id"] or "").strip() != subject_id:
+            return "evidence_ids", item_id
+    outcome_ids = set(_string_list(args.get("outcome_ids")))
+    if outcome_ids:
+        active_owned: set[str] = set()
+        other_owned: set[str] = set()
+        for row in con.execute(
+            "SELECT subject_id, outcomes_json FROM subtopics"
+        ).fetchall():
+            outcomes = load_json(row["outcomes_json"], {})
+            if not isinstance(outcomes, dict):
+                continue
+            owner = str(row["subject_id"] or "").strip()
+            for key in outcomes:
+                if key not in outcome_ids:
+                    continue
+                if owner == subject_id:
+                    active_owned.add(str(key))
+                else:
+                    other_owned.add(str(key))
+        for item_id in _string_list(args.get("outcome_ids")):
+            if item_id not in active_owned and item_id in other_owned:
+                return "outcome_ids", item_id
+    return None
+
+
 def authorize_tool_dispatch(
     db_path: Path,
     state: Mapping[str, Any],
@@ -273,48 +339,29 @@ def authorize_tool_dispatch(
                 field="session_id",
             )
 
-        subtopic_checks: list[tuple[str, str]] = []
         single_subtopic = args.get("subtopic_id")
         if isinstance(single_subtopic, str) and single_subtopic.strip():
-            subtopic_checks.append(("subtopic_id", single_subtopic.strip()))
-        # Plural ``subtopic_ids`` references are validated by their owning tool
-        # (e.g. Learning Record references report INVALID_SUBTOPIC) unless the
-        # tool is the Resource Agent, whose target scope is target_subtopic_ids.
-        if tool_name == "consult_resource_agent":
-            for field_name in ("target_subtopic_ids",):
-                raw_list = args.get(field_name)
-                if isinstance(raw_list, list):
-                    for item in raw_list:
-                        if isinstance(item, str) and item.strip():
-                            subtopic_checks.append((field_name, item.strip()))
-        checked: dict[str, tuple[str, str] | None] = {}
-        for field_name, subtopic_id in subtopic_checks:
-            if subtopic_id in checked:
-                subtopic_row = checked[subtopic_id]
-            else:
-                subtopic_row = con.execute(
-                    "SELECT subject_id FROM subtopics WHERE id = ?",
-                    (subtopic_id,),
-                ).fetchone()
-                checked[subtopic_id] = (
-                    (
-                        str(subtopic_row["subject_id"] or "").strip(),
-                        subtopic_id,
+            subtopic_id = single_subtopic.strip()
+            subtopic_row = con.execute(
+                "SELECT subject_id FROM subtopics WHERE id = ?",
+                (subtopic_id,),
+            ).fetchone()
+            if subtopic_row is not None:
+                owner = str(subtopic_row["subject_id"] or "").strip()
+                if owner and owner != resolved_subject:
+                    return tool_error_payload(
+                        "OUT_OF_SCOPE",
+                        f"Subtopic '{subtopic_id}' belongs to another Subject.",
+                        field="subtopic_id",
                     )
-                    if subtopic_row is not None
-                    else None
-                )
-            if subtopic_row is None:
-                # Missing subtopics are left for tool-level field validation so
-                # each tool can report its specific stable code.
-                continue
-            subtopic_subject = subtopic_row[0]
-            if subtopic_subject and subtopic_subject != resolved_subject:
-                return tool_error_payload(
-                    "OUT_OF_SCOPE",
-                    f"Subtopic '{subtopic_id}' belongs to another Subject.",
-                    field=field_name,
-                )
+        conflict = _cross_subject_reference(con, resolved_subject, args)
+        if conflict is not None:
+            field_name, item_id = conflict
+            return tool_error_payload(
+                "OUT_OF_SCOPE",
+                f"Reference '{item_id}' in '{field_name}' belongs to another Subject.",
+                field=field_name,
+            )
     return None
 
 
@@ -402,6 +449,28 @@ def _normalize_result(
     )
 
 
+def _result_is_error(result: Any) -> bool:
+    if not isinstance(result, ToolMessage):
+        return False
+    parsed = _parse_json_object(getattr(result, "content", None))
+    return getattr(result, "status", None) == "error" or (
+        parsed is not None and _is_error_payload(parsed)
+    )
+
+
+def _result_is_committed_success(name: str, result: Any) -> bool:
+    if not isinstance(result, ToolMessage) or _result_is_error(result):
+        return False
+    parsed = _parse_json_object(getattr(result, "content", None))
+    if parsed is None:
+        return True
+    if extract_verified_milestone(name, parsed) is not None:
+        return True
+    # The Resource Agent can swallow a nested budget failure into an
+    # unavailable answer, which must still surface as a budget stop.
+    return name != "consult_resource_agent"
+
+
 def build_learn_tool_wrapper(
     db_path: Path,
     *,
@@ -420,6 +489,13 @@ def build_learn_tool_wrapper(
         raw_args = call.get("args") if isinstance(call.get("args"), Mapping) else {}
         state = request.state if isinstance(request.state, Mapping) else {}
         budget = get_active_run_budget()
+        blocked = budget.check_active_dispatch() if budget is not None else None
+        if budget is not None and blocked is not None:
+            budget.clear_pending_tool_call(call_id)
+            payload = budget.budget_error_payload(blocked)
+            if name == "consult_resource_agent":
+                payload = _resource_agent_denial(payload)
+            return _error_message(name, call_id, payload)
         secrets = _provider_secrets_for_state(db_path, state)
         denial = authorize_tool_dispatch(
             db_path,
@@ -521,9 +597,15 @@ def build_learn_tool_wrapper(
         except Exception as exc:
             if is_invalid_resume(exc):
                 raise
+            detail = redact_secrets(str(exc) or exc.__class__.__name__, secrets)
+            logger.error(
+                "Unexpected infrastructure failure in tool '%s': %s",
+                name,
+                detail,
+            )
             failure = tool_error_payload(
                 "TOOL_EXECUTION_FAILED",
-                f"Tool '{name}' failed before producing a safe outcome.",
+                f"Tool '{name}' failed unexpectedly: {detail}",
                 side_effect="unknown",
             )
             failure = _redact_payload(failure, secrets)
@@ -541,7 +623,8 @@ def build_learn_tool_wrapper(
             budget is not None
             and budget.stop_reason is not None
             and budget.stop_reason != stop_before_execute
-            and budget.stop_reason != "repeated_failures"
+            and not _result_is_error(result)
+            and not _result_is_committed_success(name, result)
         ):
             payload = budget.budget_error_payload(
                 budget.stop_reason,
