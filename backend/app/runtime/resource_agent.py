@@ -426,6 +426,7 @@ def prepare_resource_request(
     edges = _load_prerequisite_edges(con, subject_id)
     prerequisite_ids = _prerequisite_closure(active_targets, edges)
     allowed_scope = set(active_targets) | set(prerequisite_ids)
+    target_scope_ids = explicit_targets or active_targets
     if explicit_targets and not state_targets:
         active_targets = explicit_targets
 
@@ -526,7 +527,7 @@ def prepare_resource_request(
     scope_subtopic_ids = _dedupe_strings([*active_targets, *prerequisite_ids])
     request = ResourceRequest(
         subject_id=subject_id,
-        target_subtopic_ids=tuple(active_targets),
+        target_subtopic_ids=tuple(target_scope_ids),
         scope_subtopic_ids=tuple(scope_subtopic_ids),
         intent=intent,
         teaching_context=teaching_context,
@@ -717,12 +718,6 @@ def _search_resources(
         source_title = str(source["title"] or row["source_id"]) if source is not None else str(row["source_id"])
         source_url = str(source["url"]) if source is not None and source["url"] else None
         local_path = source_data.get("local_path") if isinstance(source_data.get("local_path"), str) else None
-        source_snippet = ""
-        for key in ("snippet", "excerpt"):
-            candidate = source_data.get(key)
-            if isinstance(candidate, str) and candidate.strip():
-                source_snippet = candidate.strip()
-                break
         fields = [
             str(row["annotation"] or ""),
             str(row["when_to_use"] or ""),
@@ -731,7 +726,6 @@ def _search_resources(
             source_url or "",
             local_path or "",
             verified_excerpt or "",
-            source_snippet,
         ]
         keys = [str(row["id"]), str(row["source_id"])]
         score = _score_candidate(
@@ -748,8 +742,6 @@ def _search_resources(
             parts.append(f"When to use: {str(row['when_to_use']).strip()}")
         if verified_excerpt:
             parts.append(f"Read excerpt: {verified_excerpt.strip()}")
-        elif source_snippet:
-            parts.append(source_snippet)
         citation = {
             "material_type": "resource",
             "title": source_title,
