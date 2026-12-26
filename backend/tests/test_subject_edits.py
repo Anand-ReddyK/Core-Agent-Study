@@ -2342,6 +2342,8 @@ def test_edit_draft_confirmed_mission_change_links_learning_record_only_on_apply
         assert record["record_type"] == "mission_change"
         assert record["source"] == "mission_change"
         assert record["author"] == "mission_flow"
+        assert record["status"] == "active"
+        assert record["supersedes_id"] is None
         assert record["provenance"]["flow"] == "subject_edit"
         assert record["provenance"]["edit_id"] == edit_id
         assert record["data"]["flow"] == "subject_edit"

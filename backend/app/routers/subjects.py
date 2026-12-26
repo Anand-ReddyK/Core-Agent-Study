@@ -7,10 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
-from app.domain.learning_records import (
-    LearningRecordError,
-    create_mission_change_record,
-)
+from app.domain.learning_records import record_confirmed_mission_change
 from app.errors import ApiProblem
 
 from app.db import connect_db, session_is_non_empty_sql, utc_now_iso
@@ -46,32 +43,6 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/api/subjects", tags=["subjects"])
-
-
-def _record_mission_change(
-    con: sqlite3.Connection,
-    subject_id: str,
-    *,
-    previous_goal: dict[str, object],
-    proposed_goal: dict[str, object],
-    flow: str,
-    now_iso: str,
-) -> None:
-    try:
-        create_mission_change_record(
-            con,
-            subject_id,
-            previous_goal=previous_goal,
-            proposed_goal=proposed_goal,
-            flow=flow,
-            now_iso=now_iso,
-        )
-    except (LearningRecordError, sqlite3.Error) as exc:
-        raise ApiProblem(
-            500,
-            "MISSION_RECORD_WRITE_FAILED",
-            "Could not record the confirmed Mission change; no Mission changes were saved.",
-        ) from exc
 
 
 def _compute_stats_map(
@@ -359,21 +330,20 @@ def update_subject(
             title = updates.get("title", row["title"])
             description = updates.get("description", row["description"])
             order_index = updates.get("order_index", row["order_index"])
-            mission_previous: dict[str, object] | None = None
-            mission_proposed: dict[str, object] | None = None
+            mission_change: tuple[dict[str, object], dict[str, object]] | None = None
             if payload.goal is not None:
                 existing_goal = _goal_from_row(row)
                 proposed_goal = _merge_subject_goal(existing_goal, payload.goal)
+                existing_goal_dump = existing_goal.model_dump()
+                proposed_goal_dump = proposed_goal.model_dump()
                 if (
-                    mission_is_defined(existing_goal.model_dump())
-                    and mission_changed(existing_goal.model_dump(), proposed_goal.model_dump())
+                    mission_is_defined(existing_goal_dump)
+                    and mission_changed(existing_goal_dump, proposed_goal_dump)
                     and not payload.confirm
                 ):
                     raise _mission_conflict(subject_id, existing_goal, proposed_goal)
-                if mission_changed(existing_goal.model_dump(), proposed_goal.model_dump()):
-                    mission_previous = existing_goal.model_dump()
-                    mission_proposed = proposed_goal.model_dump()
-                goal_json = dump_json(proposed_goal.model_dump())
+                goal_json = dump_json(proposed_goal_dump)
+                mission_change = (existing_goal_dump, proposed_goal_dump)
             else:
                 goal_json = row["goal_json"]
             cadence_json = (
@@ -404,13 +374,16 @@ def update_subject(
                     subject_id,
                 ),
             )
-            if mission_previous is not None and mission_proposed is not None:
-                _record_mission_change(
+            if mission_change is not None:
+                record_confirmed_mission_change(
                     con,
                     subject_id,
-                    previous_goal=mission_previous,
-                    proposed_goal=mission_proposed,
+                    previous_goal=mission_change[0],
+                    proposed_goal=mission_change[1],
                     flow="subject_update",
+                    failure_message=(
+                        "Could not record the confirmed Mission change; no Mission changes were saved."
+                    ),
                     now_iso=now_iso,
                 )
             updated = ensure_subject_exists(con, subject_id)
@@ -507,25 +480,29 @@ def _update_subject_mission(
             row = ensure_subject_exists(con, subject_id)
             existing = _goal_from_row(row)
             proposed = _proposed_goal_from_mission_update(existing, payload)
+            existing_dump = existing.model_dump()
+            proposed_dump = proposed.model_dump()
             if (
-                mission_is_defined(existing.model_dump())
-                and mission_changed(existing.model_dump(), proposed.model_dump())
+                mission_is_defined(existing_dump)
+                and mission_changed(existing_dump, proposed_dump)
                 and not payload.confirm
             ):
                 raise _mission_conflict(subject_id, existing, proposed)
             con.execute(
                 "UPDATE subjects SET goal_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(proposed.model_dump()), now_iso, subject_id),
+                (dump_json(proposed_dump), now_iso, subject_id),
             )
-            if mission_changed(existing.model_dump(), proposed.model_dump()):
-                _record_mission_change(
-                    con,
-                    subject_id,
-                    previous_goal=existing.model_dump(),
-                    proposed_goal=proposed.model_dump(),
-                    flow="mission_update",
-                    now_iso=now_iso,
-                )
+            record_confirmed_mission_change(
+                con,
+                subject_id,
+                previous_goal=existing_dump,
+                proposed_goal=proposed_dump,
+                flow="mission_update",
+                failure_message=(
+                    "Could not record the confirmed Mission change; no Mission changes were saved."
+                ),
+                now_iso=now_iso,
+            )
             return _mission_response(subject_id, proposed, now_iso)
 
 
