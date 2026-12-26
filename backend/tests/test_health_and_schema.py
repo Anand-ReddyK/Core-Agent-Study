@@ -74,7 +74,7 @@ def test_health_initializes_db_and_checkpointer(temp_db_paths: dict[str, Path]) 
         "ready": True,
         "foreign_keys": True,
         "journal_mode": "wal",
-        "schema_version": 10,
+        "schema_version": 11,
     }
     assert body["checkpointer"] == {"ready": True}
     assert temp_db_paths["workbench_db"].exists()
@@ -129,6 +129,7 @@ def test_schema_creates_all_tables_and_indexes(temp_db_paths: dict[str, Path]) -
     assert "idx_resource_gaps_subject_status" in indexes
     assert "idx_learning_records_subject_number" in indexes
     assert "idx_learning_records_subject_status" in indexes
+    assert "idx_misconceptions_learning_record" in indexes
 
 
 def test_foreign_keys_and_constraints_enforced(temp_db_paths: dict[str, Path]) -> None:
@@ -285,8 +286,8 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
     first = init_db(db_path)
     second = init_db(db_path)
 
-    assert first["schema_version"] == 10
-    assert second["schema_version"] == 10
+    assert first["schema_version"] == 11
+    assert second["schema_version"] == 11
 
     with connect_db(db_path) as con:
         versions = [
@@ -295,7 +296,7 @@ def test_upgrades_v1_database_to_v2_preserving_rows_idempotently(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         assert con.execute("SELECT title FROM subjects WHERE id = 'algos'").fetchone()[0] == "Algorithms"
         assert con.execute("SELECT mode FROM sessions WHERE id = 'sess-1'").fetchone()[0] == "learn"
 
@@ -515,7 +516,7 @@ def test_v8_to_v9_migration_preserves_workspace_data_and_backfills_mission(
 
     with connect_db(db_path) as con:
         versions = [row[0] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         subject = con.execute("SELECT title, goal_json FROM subjects WHERE id = 'algos'").fetchone()
         assert subject["title"] == "Algorithms"
         import json

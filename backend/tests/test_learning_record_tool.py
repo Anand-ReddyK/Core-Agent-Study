@@ -862,3 +862,517 @@ async def test_tool_rejects_missing_subject_through_real_graph(
     }
     with closing(connect_db(db_path)) as con:
         assert con.execute("SELECT COUNT(*) FROM learning_records").fetchone()[0] == 0
+
+
+def _seed_misconception(
+    db_path: Path,
+    *,
+    misconception_id: str,
+    subject_id: str = "db",
+    subtopic_id: str = "db.mvcc",
+    text: str = "Snapshot isolation prevents all anomalies.",
+    status: str = "open",
+    remediation: str = "Re-teach write skew with a concrete anomaly example.",
+    resolution: str | None = None,
+    resolved_at: str | None = None,
+) -> None:
+    now_iso = utc_now_iso()
+    with closing(connect_db(db_path)) as con:
+        with con:
+            con.execute(
+                """
+                INSERT INTO misconceptions (
+                    id, subject_id, subtopic_id, session_id, text, status, remediation,
+                    resolved_at, resolution, created_at, updated_at
+                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    misconception_id,
+                    subject_id,
+                    subtopic_id,
+                    text,
+                    status,
+                    remediation,
+                    resolved_at,
+                    resolution,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_scripted_model_resolves_corrected_misconception_with_linked_learning_record_through_real_graph(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-open",
+            text="Snapshot isolation prevents all anomalies.",
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-legacy-resolved",
+            text="Legacy corrected misconception.",
+            status="resolved",
+            resolution="Legacy resolution note.",
+            resolved_at="2026-12-20T10:00:00Z",
+        )
+
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-misc-correct",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Snapshot isolation permits write skew",
+                        "what_learned": (
+                            "The learner corrected that snapshot isolation prevents every anomaly; "
+                            "it still allows write skew between disjoint reads and writes."
+                        ),
+                        "teaching_implication": (
+                            "Move on to serializable isolation and predicate conflicts instead of "
+                            "re-teaching snapshot visibility."
+                        ),
+                        "record_type": "misconception_correction",
+                        "source": "agent",
+                        "misconception_id": "misc-open",
+                        "resolution": (
+                            "Snapshot isolation still permits write skew; verify with a two-bank-account "
+                            "anomaly and use serializable isolation when needed."
+                        ),
+                        "evidence_ids": [evidence_id],
+                        "session_ids": [session_id],
+                        "subtopic_ids": ["db.mvcc"],
+                        "outcome_ids": ["o1"],
+                    },
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Correct my misconception about snapshot isolation.")
+
+        outputs = _tool_outputs(events, "record_learning_record")
+        assert len(outputs) == 1
+        ack = outputs[0]
+        assert ack["status"] == "recorded"
+        assert ack["action"] == "created"
+        assert ack["misconception_id"] == "misc-open"
+        assert ack["misconception_status"] == "resolved"
+
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert len(records) == 1
+        record = records[0]
+        assert record["id"] == ack["record_id"]
+        assert record["record_type"] == "misconception_correction"
+        assert record["evidence_ids"] == [evidence_id]
+        assert record["session_ids"] == [session_id]
+        assert record["subtopic_ids"] == ["db.mvcc"]
+        assert record["outcome_ids"] == ["o1"]
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            resolved = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-open'"
+            ).fetchone()
+            assert resolved is not None
+            assert resolved["status"] == "resolved"
+            assert resolved["resolution"].startswith("Snapshot isolation still permits write skew")
+            assert resolved["resolved_at"] is not None
+            assert resolved["learning_record_id"] == record["id"]
+            assert resolved["text"] == "Snapshot isolation prevents all anomalies."
+            assert resolved["remediation"] == "Re-teach write skew with a concrete anomaly example."
+
+            legacy = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-legacy-resolved'"
+            ).fetchone()
+            assert legacy is not None
+            assert legacy["status"] == "resolved"
+            assert legacy["resolution"] == "Legacy resolution note."
+            assert legacy["resolved_at"] == "2026-12-20T10:00:00Z"
+            assert legacy["learning_record_id"] is None
+
+        context = client.get("/api/subjects/db/subtopics/db.mvcc/context").json()
+        assert "misc-open" not in [item["id"] for item in context["misconceptions"]]
+
+
+def test_misconception_correction_rejects_invalid_writes_without_changing_state(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_subject(client, "other", subtopic_ids=("other.t.s1",))
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode="learn")
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-open",
+            text="Snapshot isolation prevents all anomalies.",
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-legacy-resolved",
+            text="Legacy resolved misconception.",
+            status="resolved",
+            resolution="Already corrected.",
+            resolved_at="2026-12-20T10:00:00Z",
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-other",
+            subject_id="other",
+            subtopic_id="other.t.s1",
+            text="Other subject misconception.",
+        )
+
+        base: dict[str, Any] = {
+            "title": "Rejected correction",
+            "what_learned": "Should never persist.",
+            "teaching_implication": "Should never change future teaching.",
+            "record_type": "misconception_correction",
+            "resolution": "Resolved note that should roll back with any failure.",
+        }
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-misc-missing-resolution",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": "misc-open",
+                        "resolution": "   ",
+                    },
+                },
+                {
+                    "id": "call-misc-wrong-type",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "record_type": "understanding",
+                        "misconception_id": "misc-open",
+                    },
+                },
+                {
+                    "id": "call-misc-resolution-without-id",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": None,
+                    },
+                },
+                {
+                    "id": "call-misc-missing",
+                    "name": "record_learning_record",
+                    "args": {**base, "misconception_id": "misc-missing"},
+                },
+                {
+                    "id": "call-misc-other-subject",
+                    "name": "record_learning_record",
+                    "args": {**base, "misconception_id": "misc-other"},
+                },
+                {
+                    "id": "call-misc-subtopic-mismatch",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": "misc-open",
+                        "subtopic_ids": ["db.wal"],
+                    },
+                },
+                {
+                    "id": "call-misc-invalid-evidence",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": "misc-open",
+                        "evidence_ids": ["ev-missing"],
+                    },
+                },
+                {
+                    "id": "call-misc-legacy",
+                    "name": "record_learning_record",
+                    "args": {
+                        **base,
+                        "misconception_id": "misc-legacy-resolved",
+                    },
+                },
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Attempt invalid misconception corrections.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 8
+        for failure in failures:
+            assert failure["status"] == "error"
+            assert failure["error"]
+        assert {(f["code"], f["field"]) for f in failures} == {
+            ("RESOLUTION_REQUIRED", "resolution"),
+            ("INVALID_RECORD_TYPE", "record_type"),
+            ("VALIDATION_ERROR", "misconception_id"),
+            ("MISCONCEPTION_NOT_FOUND", "misconception_id"),
+            ("INVALID_EVIDENCE", "evidence_ids"),
+            ("MISCONCEPTION_SUBTOPIC_MISMATCH", "misconception_id"),
+            ("MISCONCEPTION_ALREADY_RESOLVED", "misconception_id"),
+        }
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        assert client.get("/api/subjects/other/learning-records").json() == []
+
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            open_row = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-open'"
+            ).fetchone()
+            assert open_row["status"] == "open"
+            assert open_row["resolution"] is None
+            assert open_row["resolved_at"] is None
+            assert open_row["learning_record_id"] is None
+            legacy = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-legacy-resolved'"
+            ).fetchone()
+            assert legacy["resolution"] == "Already corrected."
+            assert legacy["learning_record_id"] is None
+
+        # Failed writes did not consume a record number.
+        fake.scripted_tool_calls = [
+            {
+                "id": "call-misc-valid-next",
+                "name": "record_learning_record",
+                "args": {
+                    **base,
+                    "title": "Snapshot isolation permits write skew",
+                    "what_learned": "The learner corrected the snapshot isolation misconception.",
+                    "teaching_implication": "Teach predicate conflicts and serializable isolation next.",
+                    "misconception_id": "misc-open",
+                    "evidence_ids": [evidence_id],
+                    "session_ids": [session_id],
+                    "subtopic_ids": ["db.mvcc"],
+                    "outcome_ids": ["o1"],
+                },
+            }
+        ]
+        next_events = _run_stream(client, session_id, "Record the valid correction.")
+        next_ack = _tool_outputs(next_events, "record_learning_record")[0]
+        assert next_ack["status"] == "recorded"
+        assert next_ack["record_number"] == 1
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            linked = con.execute(
+                "SELECT learning_record_id FROM misconceptions WHERE id = 'misc-open'"
+            ).fetchone()
+            assert linked["learning_record_id"] == next_ack["record_id"]
+
+
+def test_misconception_correction_rolls_back_record_and_resolution_together(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode="learn")
+        evidence_id = _seed_evidence(
+            client, subject_id="db", subtopic_id="db.mvcc", session_id=session_id
+        )
+        _seed_misconception(
+            temp_db_paths["workbench_db"],
+            misconception_id="misc-open",
+            text="Snapshot isolation prevents all anomalies.",
+        )
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            with con:
+                con.execute(
+                    """
+                    CREATE TRIGGER fail_misconception_update
+                    BEFORE UPDATE ON misconceptions
+                    BEGIN
+                        SELECT RAISE(ABORT, 'misconception update exploded');
+                    END
+                    """
+                )
+
+        args: dict[str, Any] = {
+            "title": "Snapshot isolation permits write skew",
+            "what_learned": "The learner corrected the snapshot isolation misconception.",
+            "teaching_implication": "Teach predicate conflicts and serializable isolation next.",
+            "record_type": "misconception_correction",
+            "source": "agent",
+            "misconception_id": "misc-open",
+            "resolution": "Snapshot isolation still permits write skew.",
+            "evidence_ids": [evidence_id],
+            "session_ids": [session_id],
+            "subtopic_ids": ["db.mvcc"],
+            "outcome_ids": ["o1"],
+        }
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-misc-trigger-fail",
+                    "name": "record_learning_record",
+                    "args": args,
+                }
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Try resolving with a broken misconception table.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 1
+        assert failures[0]["status"] == "error"
+        assert failures[0]["code"] == "DATABASE_WRITE_FAILED"
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+            row = con.execute(
+                "SELECT * FROM misconceptions WHERE id = 'misc-open'"
+            ).fetchone()
+            assert row["status"] == "open"
+            assert row["resolution"] is None
+            assert row["learning_record_id"] is None
+            with con:
+                con.execute("DROP TRIGGER fail_misconception_update")
+
+        # After the fault clears, the same correction succeeds as record #1.
+        retry_events = _run_stream(client, session_id, "Retry the correction now.")
+        retry_ack = _tool_outputs(retry_events, "record_learning_record")[0]
+        assert retry_ack["status"] == "recorded"
+        assert retry_ack["record_number"] == 1
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [record["id"] for record in records] == [retry_ack["record_id"]]
+
+
+@pytest.mark.parametrize("mode", ["learn", "revise", "interview"])
+def test_tool_cannot_bypass_confirmed_mission_flow_and_policy_guides_links(
+    mode: str,
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        _seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client, mode=mode)
+        fake = FakeStudyModel(
+            scripted_tool_calls=[
+                {
+                    "id": "call-mission-tool-bypass",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Unconfirmed mission shift",
+                        "what_learned": "Should never bypass the confirmed Mission flow.",
+                        "teaching_implication": "Should never persist.",
+                        "record_type": "mission_change",
+                        "source": "mission_change",
+                        "data": {"mission": {"why": "Bypass confirmed Mission"}},
+                    },
+                },
+                {
+                    "id": "call-mission-source-bypass",
+                    "name": "record_learning_record",
+                    "args": {
+                        "title": "Mission source bypass",
+                        "what_learned": "Should never bypass the confirmed Mission flow.",
+                        "teaching_implication": "Should never persist.",
+                        "record_type": "understanding",
+                        "source": "mission_change",
+                    },
+                },
+            ]
+        )
+        app.state.model_factory = lambda provider, model_id, session_id=None: fake
+        events = _run_stream(client, session_id, "Try writing Mission records through the study tool.")
+        failures = _tool_outputs(events, "record_learning_record")
+        assert len(failures) == 2
+        assert {(f["code"], f["field"]) for f in failures} == {
+            ("MISSION_CHANGE_REQUIRES_CONFIRMATION", "record_type"),
+            ("MISSION_CHANGE_REQUIRES_CONFIRMATION", "source"),
+        }
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        assert client.get("/api/subjects/db/mission").json()["mission"]["why"] == (
+            "Backend engineering interviews"
+        )
+
+        prompt = str(fake.recorded_messages[0][0].content)
+        tool = next(t for t in fake.bound_tools if t.name == "record_learning_record")
+        description = str(tool.description)
+        for text in (prompt, description):
+            assert "misconception_id" in text
+            assert "resolution" in text
+            assert "mission_change" in text
+            assert "confirmed Subject Mission" in text
+
+
+def test_notes_and_session_summaries_stay_separate_regression_after_mission_and_misconception_records(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    app = create_app()
+    summary_model = FakeSummaryModel()
+    study_model = FakeStudyModel(reply_text="Snapshot visibility recap.")
+    app.state.model_factory = (
+        lambda provider, model_id, session_id=None: summary_model
+        if session_id and session_id.endswith(":summary")
+        else study_model
+    )
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_subject(client)
+        note = client.put(
+            "/api/subjects/db/notes/db.mvcc",
+            json={"title": "MVCC Notes", "content_markdown": "# MVCC\nSnapshot visibility notes."},
+        )
+        assert note.status_code == 200, note.text
+        note_id = note.json()["id"]
+
+        session_id = _create_session(client, mode="revise", targets=["db.mvcc"])
+        _run_stream(client, session_id, "Review snapshot visibility and write skew.")
+        assert client.get("/api/subjects/db/learning-records").json() == []
+        closed = client.post(f"/api/sessions/{session_id}/close")
+        assert closed.status_code == 200, closed.text
+        summary = closed.json()["session_summary"]
+        assert summary is not None
+        assert summary["summary_text"] == "Covered MVCC snapshot visibility and write skew."
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+        # Notes remain editable mutable working notes, never converted to records.
+        updated_note = client.put(
+            "/api/subjects/db/notes/db.mvcc",
+            json={"title": "MVCC Notes", "content_markdown": "# MVCC\nEditable working notes."},
+        )
+        assert updated_note.status_code == 200, updated_note.text
+        assert updated_note.json()["id"] == note_id
+        assert updated_note.json()["content_markdown"] == "# MVCC\nEditable working notes."
+        assert client.get("/api/subjects/db/learning-records").json() == []
+
+        # A confirmed Mission change adds one record without touching notes or summaries.
+        confirmed = client.patch(
+            "/api/subjects/db/mission",
+            json={
+                "why": "Design reliable transactional storage",
+                "success_looks_like": ["Explain MVCC isolation"],
+                "confirm": True,
+            },
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        records = client.get("/api/subjects/db/learning-records").json()
+        assert [record["record_type"] for record in records] == ["mission_change"]
+
+        notes_after = client.get("/api/subjects/db/notes").json()
+        assert len(notes_after) == 1
+        assert notes_after[0]["id"] == note_id
+        assert notes_after[0]["content_markdown"] == "# MVCC\nEditable working notes."
+        summary_after = client.get(f"/api/sessions/{session_id}/summary")
+        assert summary_after.status_code == 200, summary_after.text
+        assert summary_after.json()["id"] == summary["id"]
+        assert summary_after.json()["summary_text"] == summary["summary_text"]
+        subject_summaries = client.get("/api/subjects/db/session-summaries").json()
+        assert [item["id"] for item in subject_summaries] == [summary["id"]]

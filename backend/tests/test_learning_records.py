@@ -103,7 +103,7 @@ def _create_record(db_path: Path, subject_id: str, **kwargs: object) -> dict:
 def test_learning_records_schema_migration_exposes_v10_table(temp_db_paths: dict[str, Path]) -> None:
     with TestClient(create_app()) as client:
         health = client.get("/api/health").json()
-        assert health["db"]["schema_version"] == 10
+        assert health["db"]["schema_version"] == 11
 
     with closing(connect_db(temp_db_paths["workbench_db"])) as con:
         columns = {row[1] for row in con.execute("PRAGMA table_info(learning_records)").fetchall()}
@@ -438,7 +438,7 @@ def test_supersession_keeps_history_links_chains_and_never_reuses_numbers(
         assert other["record_number"] == 1
 
 
-def test_v9_to_v10_migration_keeps_legacy_notes_summaries_and_creates_no_records(
+def test_v9_to_v11_migration_keeps_legacy_notes_summaries_misconceptions_and_creates_no_records(
     temp_db_paths: dict[str, Path],
 ) -> None:
     from app.db import MIGRATIONS, init_db
@@ -476,15 +476,49 @@ def test_v9_to_v10_migration_keeps_legacy_notes_summaries_and_creates_no_records
             "INSERT INTO session_summaries (id, session_id, subject_id, subtopic_id, summary_text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             ("summary-1", "sess-1", "legacy", "legacy.t1.s1", "Covered queue basics.", now),
         )
+        con.execute(
+            """
+            INSERT INTO misconceptions (
+                id, subject_id, subtopic_id, session_id, text, status, remediation,
+                resolved_at, resolution, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "misc-legacy",
+                "legacy",
+                "legacy.t1.s1",
+                "sess-1",
+                "Legacy misconception row.",
+                "resolved",
+                "Legacy remediation.",
+                "2026-12-21T01:00:00Z",
+                "Legacy resolution note.",
+                now,
+                now,
+            ),
+        )
         con.commit()
 
     first = init_db(db_path)
     second = init_db(db_path)
-    assert first["schema_version"] == 10
-    assert second["schema_version"] == 10
+    assert first["schema_version"] == 11
+    assert second["schema_version"] == 11
 
     with TestClient(create_app()) as client:
         assert client.get("/api/subjects/legacy/learning-records").json() == []
         assert len(client.get("/api/subjects/legacy/notes").json()) == 1
         assert len(client.get("/api/subjects/legacy/session-summaries").json()) == 1
         assert client.get("/api/subjects/legacy/notes").json()[0]["content_markdown"] == "# Existing notes"
+
+    with closing(connect_db(db_path)) as con:
+        misc = con.execute(
+            "SELECT * FROM misconceptions WHERE id = 'misc-legacy'"
+        ).fetchone()
+        assert misc is not None
+        assert misc["status"] == "resolved"
+        assert misc["resolution"] == "Legacy resolution note."
+        assert misc["resolved_at"] == "2026-12-21T01:00:00Z"
+        assert misc["text"] == "Legacy misconception row."
+        assert misc["learning_record_id"] is None
+        columns = {row[1] for row in con.execute("PRAGMA table_info(misconceptions)").fetchall()}
+        assert "learning_record_id" in columns
