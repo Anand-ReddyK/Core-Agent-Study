@@ -25,6 +25,7 @@ from app.runtime.chat_graph import ModelResolver
 logger = logging.getLogger(__name__)
 
 VERIFICATION_SESSION_SUFFIX = ":verification"
+VERIFICATION_TAIL_HEADING = "## Source-Material Corrections From Previous Reply"
 VERIFICATION_POINTERS_KEY = "verification_pointers"
 VERIFICATION_TIMEOUT_SECONDS = 20.0
 VALID_VERIFICATION_STATUSES = frozenset({"verified", "caution", "correction_needed"})
@@ -82,7 +83,7 @@ def format_verification_corrections(pointers: Sequence[dict[str, Any]] | None) -
     if not lines:
         return ""
     return (
-        "## Source-Material Corrections From Previous Reply\n"
+        f"{VERIFICATION_TAIL_HEADING}\n"
         "Your previous reply was checked against the current source material. "
         "Address these points transparently in this turn before continuing:\n"
         + "\n".join(lines)

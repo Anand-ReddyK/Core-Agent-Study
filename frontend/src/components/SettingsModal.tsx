@@ -690,6 +690,7 @@ export function SettingsModal({
           trigger_input_tokens: policy.compaction.trigger_input_tokens,
           reserved_output_tokens: policy.compaction.reserved_output_tokens,
           keep_recent_turns: policy.compaction.keep_recent_turns,
+          summary_max_tokens: policy.compaction.summary_max_tokens,
         },
       })
       setPolicy(updated)
@@ -1832,6 +1833,24 @@ export function SettingsModal({
                                 compaction: {
                                   ...policy.compaction,
                                   keep_recent_turns: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none"
+                          />
+                        </label>
+                        <label className="block text-sm">
+                          <span className="font-medium text-ink-secondary">Summary max tokens</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={policy.compaction.summary_max_tokens}
+                            onChange={(e) =>
+                              setPolicy({
+                                ...policy,
+                                compaction: {
+                                  ...policy.compaction,
+                                  summary_max_tokens: Number(e.target.value),
                                 },
                               })
                             }

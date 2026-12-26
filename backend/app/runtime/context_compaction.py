@@ -18,6 +18,7 @@ from app.db import connect_db, load_json, utc_now_iso
 from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _json_safe
+from app.runtime.live_verification import VERIFICATION_TAIL_HEADING
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +115,29 @@ def _render_transcript(messages: Sequence[Any]) -> str:
     return "\n\n".join(lines)
 
 
+def _flatten_prior_summary(previous_summary: str) -> str:
+    parts: list[str] = []
+    for raw_line in str(previous_summary or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("Deterministic fallback recap:"):
+            continue
+        if line.startswith("Older conversation compacted with a deterministic fallback summary."):
+            continue
+        parts.append(line)
+    return " ".join(parts)
+
+
 def _fallback_summary(previous_summary: str, old_messages: Sequence[Any]) -> str:
     lines = [
         "## Current lesson position",
-        "Older conversation compacted with a deterministic fallback summary.",
+        "Older conversation compacted with a deterministic fallback summary. "
+        "Deterministic fallback recap: older completed turns compacted; transcript stored unchanged.",
     ]
-    if previous_summary.strip():
-        lines.extend(["", "## Previous working memory", previous_summary.strip()])
+    prior = _flatten_prior_summary(previous_summary)
+    if prior:
+        lines.extend(["", "## Progress", prior])
     excerpts: list[str] = []
     for message in old_messages:
         content = " ".join(_message_content_text(message).split())
@@ -145,6 +162,23 @@ def estimate_message_tokens(message: Any) -> int:
 
 def estimate_messages_tokens(messages: Sequence[Any]) -> int:
     return sum(estimate_message_tokens(message) for message in messages)
+
+
+def enforce_summary_limit(summary: str, max_tokens: int) -> str:
+    """Bound a working-memory summary to the configured token budget."""
+    text = str(summary or "").strip()
+    if not text:
+        return ""
+    limit = max(1, int(max_tokens))
+    if estimate_text_tokens(text) <= limit:
+        return text
+    max_chars = max(1, limit * 4)
+    if max_chars == 1:
+        return "…"
+    truncated = text[: max_chars - 1].rstrip() + "…"
+    while truncated and estimate_text_tokens(truncated) > limit:
+        truncated = truncated[:-1]
+    return truncated
 
 
 def _tool_schema_text(tool: Any) -> str:
@@ -309,6 +343,7 @@ def load_compaction_policy(db_path: Path | None = None) -> dict[str, int]:
         or _positive_int(persisted.get("output_reserve_tokens"))
         or 2048,
         "keep_recent_turns": _positive_int(persisted.get("keep_recent_turns")) or 3,
+        "summary_max_tokens": _positive_int(persisted.get("summary_max_tokens")) or 1024,
     }
     return cfg
 
@@ -439,11 +474,32 @@ def _build_effective_messages(
     conversation: Sequence[Any],
     summary: str,
     compacted_count: int,
+    tail_messages: Sequence[Any] = (),
 ) -> list[Any]:
     safe_count = min(max(0, compacted_count), len(conversation))
     if summary and safe_count > 0:
-        return [*head_system, _summary_message(summary), *conversation[safe_count:]]
-    return [*head_system, *conversation]
+        return [
+            *head_system,
+            _summary_message(summary),
+            *conversation[safe_count:],
+            *tail_messages,
+        ]
+    return [*head_system, *conversation, *tail_messages]
+
+
+def _split_transient_tail_messages(
+    conversation: Sequence[Any],
+) -> tuple[list[Any], list[Any]]:
+    split_at = len(conversation)
+    while split_at > 0:
+        message = conversation[split_at - 1]
+        if _role(message) != "user":
+            break
+        content = str(getattr(message, "content", "") or "")
+        if not content.lstrip().startswith(VERIFICATION_TAIL_HEADING):
+            break
+        split_at -= 1
+    return list(conversation[:split_at]), list(conversation[split_at:])
 
 
 def _human_turn_starts(conversation: Sequence[Any]) -> list[int]:
@@ -459,6 +515,7 @@ def _choose_old_end(
     head_tokens: int,
     tool_tokens: int,
     existing_summary: str,
+    summary_max_tokens: int,
 ) -> int | None:
     human_starts = _human_turn_starts(conversation)
     if len(human_starts) < 1:
@@ -474,11 +531,14 @@ def _choose_old_end(
             continue
         retained = conversation[candidate:]
         old_tokens = estimate_messages_tokens(old_span)
-        placeholder = min(old_tokens + existing_summary_tokens, 1024)
+        estimated_summary = min(
+            summary_max_tokens,
+            existing_summary_tokens + max(16, old_tokens // 4),
+        )
         projected = (
             head_tokens
-            + 8
-            + placeholder
+            + estimate_text_tokens(_summary_message("").content)
+            + estimated_summary
             + estimate_messages_tokens(retained)
             + tool_tokens
         )
@@ -495,9 +555,13 @@ async def _summarize_old_span(
     session_id: str,
     old_messages: Sequence[Any],
     previous_summary: str,
+    max_summary_tokens: int,
 ) -> str:
     if not provider_id or not model_id:
-        return _fallback_summary(previous_summary, old_messages)
+        return enforce_summary_limit(
+            _fallback_summary(previous_summary, old_messages),
+            max_summary_tokens,
+        )
     try:
         model = model_resolver(provider_id, model_id, f"{session_id}{COMPACTION_SESSION_SUFFIX}")
         prompt = [
@@ -519,14 +583,17 @@ async def _summarize_old_span(
             var_child_runnable_config.reset(token)
         summary = extract_text_content(response).strip()
         if summary:
-            return summary
+            return enforce_summary_limit(summary, max_summary_tokens)
     except Exception:
         logger.warning(
             "Context compaction model call failed for session %s; using fallback summary",
             session_id,
             exc_info=True,
         )
-    return _fallback_summary(previous_summary, old_messages)
+    return enforce_summary_limit(
+        _fallback_summary(previous_summary, old_messages),
+        max_summary_tokens,
+    )
 
 
 class CompactingModelProxy:
@@ -589,16 +656,24 @@ class CompactingModelProxy:
         state = load_compaction_state(self._db_path, self._session_id)
         if state is None:
             return list(messages)
-        head_system, conversation = _split_leading_system_messages(messages)
+        head_system, conversation_with_tail = _split_leading_system_messages(messages)
+        conversation, tail_messages = _split_transient_tail_messages(conversation_with_tail)
         if not conversation:
             return list(messages)
-        summary = state["summary"]
-        compacted_count = min(state["compacted_message_count"], len(conversation))
-        effective = _build_effective_messages(head_system, conversation, summary, compacted_count)
-        if not _is_human(conversation[-1]):
-            return effective
-
         policy = load_compaction_policy(self._db_path)
+        summary = enforce_summary_limit(
+            state["summary"],
+            policy["summary_max_tokens"],
+        )
+        compacted_count = min(state["compacted_message_count"], len(conversation))
+        effective = _build_effective_messages(
+            head_system,
+            conversation,
+            summary,
+            compacted_count,
+            tail_messages,
+        )
+
         limits = detect_model_limits(
             self._inner,
             db_path=self._db_path,
@@ -631,6 +706,7 @@ class CompactingModelProxy:
                 head_tokens=head_tokens,
                 tool_tokens=self._tool_tokens,
                 existing_summary=current_summary,
+                summary_max_tokens=policy["summary_max_tokens"],
             )
             if old_end is None or old_end <= current_compacted:
                 break
@@ -642,6 +718,7 @@ class CompactingModelProxy:
                 session_id=self._session_id,
                 old_messages=old_span,
                 previous_summary=current_summary,
+                max_summary_tokens=policy["summary_max_tokens"],
             )
             current_compacted = old_end
             await asyncio.to_thread(
@@ -656,6 +733,7 @@ class CompactingModelProxy:
                 conversation,
                 current_summary,
                 current_compacted,
+                tail_messages,
             )
             if estimate_messages_tokens(effective) + self._tool_tokens < threshold:
                 break

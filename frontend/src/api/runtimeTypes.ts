@@ -1131,6 +1131,7 @@ export interface CompactionPolicy {
   trigger_input_tokens: number
   reserved_output_tokens: number
   keep_recent_turns: number
+  summary_max_tokens: number
 }
 
 export interface ApplicationPolicy {

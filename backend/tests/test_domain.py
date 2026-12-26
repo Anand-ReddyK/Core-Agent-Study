@@ -27,6 +27,7 @@ def test_application_policy_defaults_have_one_owner() -> None:
         "trigger_input_tokens": 150_000,
         "reserved_output_tokens": 2_048,
         "keep_recent_turns": 3,
+        "summary_max_tokens": 1_024,
     }
 
 
