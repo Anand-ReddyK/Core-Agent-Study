@@ -38,7 +38,11 @@ from app.domain.providers import (
     get_provider_record,
     validate_usable_provider,
 )
-from app.domain.resource_reads import resource_read_fields, store_verified_read_tx
+from app.domain.resource_reads import (
+    resource_read_fields,
+    source_location_from_row,
+    store_verified_read_tx,
+)
 from app.domain.topic_context import (
     format_glossary_prompt_line,
     load_subject_glossary_terms,
@@ -1931,15 +1935,36 @@ def _web_failure(
     }
 
 
+def _web_cited_suggestion(
+    *,
+    hit: dict[str, Any],
+    answer: str,
+    suggested: str | None,
+    default_step: str,
+    model_status: str,
+    search_errors: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "match_type": "web",
+        "hits": [hit],
+        "answer": answer,
+        "suggested_next_step": suggested or default_step,
+        "changed": False,
+        "added_or_changed": False,
+        "added_resource_ids": [],
+        "new_resource_ids": [],
+        "new_active_revision": None,
+        "model_status": model_status,
+        "search_errors": list(search_errors),
+    }
+
+
 def _scope_corpus_text(
     con: sqlite3.Connection,
     request: ResourceRequest,
     scope_info: Mapping[str, Any],
 ) -> str:
     parts: list[str] = []
-    subject = scope_info.get("subject")
-    if isinstance(subject, Mapping):
-        parts.extend([str(subject.get("id") or ""), str(subject.get("title") or "")])
     for subtopic in scope_info.get("subtopics") or []:
         if not isinstance(subtopic, Mapping):
             continue
@@ -2075,11 +2100,21 @@ def _plan_web_source(
             (subject_id, read_url),
         ).fetchone()
         if existing is not None:
+            existing_data = load_json(existing["data_json"], {})
+            existing_local_path = (
+                _clean_text(existing_data.get("local_path"))
+                if isinstance(existing_data, Mapping)
+                else ""
+            )
             return {
                 "existing": True,
                 "source_id": str(existing["id"]),
                 "title": str(existing["title"] or read_title or existing["id"]),
                 "url": read_url,
+                "location": {
+                    "url": read_url,
+                    "local_path": existing_local_path or None,
+                },
                 "candidate": None,
             }
         preferred = _clean_text(
@@ -2100,6 +2135,7 @@ def _plan_web_source(
             "source_id": source_id,
             "title": read_title or read_url,
             "url": read_url,
+            "location": {"url": read_url, "local_path": None},
             "candidate": {
                 "id": source_id,
                 "title": read_title or read_url,
@@ -2224,13 +2260,28 @@ def _build_web_claim_proposals(
                         )
                 elif isinstance(locator, Mapping):
                     locator_dict = dict(locator)
-                    locator_source = locator_dict.get("source_id")
-                    if isinstance(locator_source, str) and locator_source.strip():
-                        if locator_source.strip() != source_id:
-                            raise _ResourceWebValidationError(
-                                "CLAIM_VALIDATION_FAILED",
-                                "A claim locator referenced an unread source.",
-                            )
+                    if not locator_dict:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "Claim locators must not be empty.",
+                        )
+                    locator_source = _clean_text(locator_dict.get("source_id"))
+                    if locator_source and locator_source != source_id:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator referenced an unread source.",
+                        )
+                    locator_url = _clean_text(locator_dict.get("url"))
+                    if locator_url and locator_url != read_url:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator referenced an unread URL.",
+                        )
+                    if not locator_source and not locator_url:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator must identify the read source ID or URL.",
+                        )
                     locators.append(locator_dict)
                 else:
                     raise _ResourceWebValidationError(
@@ -2370,6 +2421,15 @@ def _commit_web_claim(
 ) -> dict[str, Any]:
     now_iso = utc_now_iso()
     source_id = str(source_plan["source_id"])
+    planned_location = (
+        source_plan.get("location")
+        if isinstance(source_plan.get("location"), Mapping)
+        else {}
+    )
+    expected_location = {
+        "url": _clean_text(planned_location.get("url")) or read_url,
+        "local_path": _clean_text(planned_location.get("local_path")) or None,
+    }
     with closing(connect_db(db_path)) as con:
         try:
             con.execute("BEGIN IMMEDIATE")
@@ -2419,7 +2479,13 @@ def _commit_web_claim(
                     claim_id = _next_web_claim_id(existing_claim_ids, len(new_claims))
                 existing_claim_ids.add(claim_id)
                 scope_payload = copy.deepcopy(dict(proposal.get("scope") or {}))
-                scope_payload.setdefault("subtopic_id", target_subtopic_id)
+                supplied_scope = _clean_text(scope_payload.get("subtopic_id"))
+                if supplied_scope and supplied_scope != target_subtopic_id:
+                    raise _ResourceWebValidationError(
+                        "CLAIM_VALIDATION_FAILED",
+                        "A synthesized claim was scoped to a different subtopic than the active target; no source material was changed.",
+                    )
+                scope_payload["subtopic_id"] = target_subtopic_id
                 new_claims.append(
                     {
                         "claim_id": claim_id,
@@ -2452,9 +2518,15 @@ def _commit_web_claim(
                     """,
                     (request.subject_id, source_id),
                 ).fetchone()
+                if source_row_now is None:
+                    raise _ResourceWebValidationError(
+                        "SOURCE_IDENTITY_CHANGED",
+                        "The registered source identity changed while researching; no changes were saved.",
+                    )
+                source_location_now = source_location_from_row(source_row_now)
                 if (
-                    source_row_now is None
-                    or _clean_text(source_row_now["url"]) != read_url
+                    source_location_now.get("url") != read_url
+                    or source_location_now != expected_location
                 ):
                     raise _ResourceWebValidationError(
                         "SOURCE_IDENTITY_CHANGED",
@@ -2504,6 +2576,15 @@ def _commit_web_claim(
                     "SOURCE_IDENTITY_CHANGED",
                     "The source record could not be confirmed after saving.",
                 )
+            actual_location = source_location_from_row(source_row)
+            if (
+                actual_location.get("url") != read_url
+                or actual_location != expected_location
+            ):
+                raise _ResourceWebValidationError(
+                    "SOURCE_IDENTITY_CHANGED",
+                    "The source identity changed while researching; no changes were saved.",
+                )
             resource_row = con.execute(
                 "SELECT * FROM resources WHERE subject_id = ? AND source_id = ?",
                 (request.subject_id, source_id),
@@ -2550,7 +2631,7 @@ def _commit_web_claim(
                 con,
                 resource_id,
                 source_id,
-                location={"url": read_url, "local_path": None},
+                location=actual_location,
                 excerpt=read_excerpt,
                 fetched_at=now_iso,
                 now_iso=now_iso,
@@ -2601,8 +2682,11 @@ async def research_resource_web(
     """Search/read the web under provenance rules, then auto-commit active-target ground truth."""
     with closing(connect_db(db_path)) as con:
         scope_text = _scope_corpus_text(con, request, scope_info)
-        query_tokens = _scope_tokens(request.query_text())
-        if not (query_tokens & _scope_tokens(scope_text)):
+        asked_text = " ".join(
+            part for part in (request.need, request.intent) if part
+        )
+        asked_tokens = _scope_tokens(asked_text)
+        if not asked_tokens or not (asked_tokens & _scope_tokens(scope_text)):
             return _web_failure(
                 "OUT_OF_SCOPE",
                 "The lookup is unrelated to the active study material; no source material was changed.",
@@ -2615,25 +2699,32 @@ async def research_resource_web(
             sid for sid in request.target_subtopic_ids if sid in active_targets
         ]
         base_packs: dict[str, dict[str, Any]] = {}
-        target_corpora: dict[str, set[str]] = {}
+        scope_subtopics = [
+            item
+            for item in (scope_info.get("subtopics") or [])
+            if isinstance(item, Mapping) and _clean_text(item.get("id"))
+        ]
+        subtopic_corpora: dict[str, set[str]] = {}
+        for subtopic in scope_subtopics:
+            subtopic_id = _clean_text(subtopic.get("id"))
+            if not subtopic_id:
+                continue
+            subtopic_corpora[subtopic_id] = _scope_tokens(
+                _scope_corpus_text(con, request, {"subtopics": [subtopic]})
+            )
+        for subtopic_id in request.scope_subtopic_ids:
+            if subtopic_id not in subtopic_corpora:
+                subtopic_corpora[subtopic_id] = _scope_tokens(
+                    _scope_corpus_text(
+                        con,
+                        request,
+                        {"subtopics": [{"id": subtopic_id}]},
+                    )
+                )
         for target_id in mutable_candidates:
             base_pack = _capture_active_pack(con, request.subject_id, target_id)
             if base_pack is not None:
                 base_packs[target_id] = base_pack
-            target_corpora[target_id] = _scope_tokens(
-                _scope_corpus_text(
-                    con,
-                    request,
-                    {
-                        "subject": scope_info.get("subject"),
-                        "subtopics": [
-                            item
-                            for item in (scope_info.get("subtopics") or [])
-                            if isinstance(item, Mapping) and item.get("id") == target_id
-                        ],
-                    },
-                )
-            )
         registered_sources = _registered_subject_sources(con, request.subject_id)
 
     await emit_stage(
@@ -2672,7 +2763,8 @@ async def research_resource_web(
         )
 
     search_errors = _sanitize_web_errors(acquired.get("search_errors") or [])
-    search_ok = bool(acquired.get("search_primary_ok") or acquired.get("used_fallback"))
+    search_primary_ok = bool(acquired.get("search_primary_ok"))
+    search_ok = bool(search_primary_ok or acquired.get("used_fallback"))
     if acquired.get("search_attempted") and not search_ok:
         provider_error = next(
             (
@@ -2743,7 +2835,23 @@ async def research_resource_web(
         )
         return _web_failure(code, message, search_errors=search_errors)
 
-    read_source = read_candidates[0]
+    need_tokens = _scope_tokens(
+        " ".join(part for part in (request.need, request.intent) if part)
+    )
+    registered_ids = {
+        _clean_text(source.get("id"))
+        for source in registered_sources
+        if isinstance(source, Mapping) and _clean_text(source.get("id"))
+    }
+
+    def _read_candidate_key(pair: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+        index, candidate = pair
+        text = f"{candidate.get('title') or ''} {candidate.get('excerpt') or ''}"
+        score = len(need_tokens & _scope_tokens(text))
+        source_key = _clean_text(candidate.get("source_id") or candidate.get("id"))
+        return (score, 0 if source_key in registered_ids else 1, -index)
+
+    read_source = max(enumerate(read_candidates), key=_read_candidate_key)[1]
     read_url = _clean_text(read_source.get("url"))
     read_title = _clean_text(read_source.get("title")) or read_url
     read_excerpt = str(read_source.get("excerpt") or "").strip()[:_WEB_READ_SOURCE_LIMIT]
@@ -2824,15 +2932,46 @@ async def research_resource_web(
         )
         return _web_failure(exc.code, exc.message, search_errors=search_errors)
 
+    if not search_primary_ok:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            f"Read external source material from {len(read_candidates)} page(s) as a suggestion only.",
+        )
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Use this cited material as a suggestion only; no active source material was changed.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
+
     selected_target: str | None = None
-    if mutable_candidates:
-        combined_tokens = _scope_tokens(request.query_text() + " " + answer_neutral)
-        best_score = -1
-        for target_id in mutable_candidates:
-            score = len(combined_tokens & target_corpora.get(target_id, set()))
-            if score > best_score:
-                best_score = score
-                selected_target = target_id
+    if mutable_candidates and subtopic_corpora:
+        combined_tokens = _scope_tokens(
+            " ".join(
+                part
+                for part in (request.need, request.intent, answer_neutral)
+                if part
+            )
+        )
+        scores = {
+            subtopic_id: len(combined_tokens & corpus)
+            for subtopic_id, corpus in subtopic_corpora.items()
+        }
+        best_score = max(scores.values(), default=0)
+        if best_score > 0:
+            best_ids = [
+                subtopic_id
+                for subtopic_id, score in scores.items()
+                if score == best_score
+            ]
+            if len(best_ids) == 1:
+                best_id = best_ids[0]
+                if best_id in active_targets and best_id in mutable_candidates:
+                    selected_target = best_id
 
     if selected_target is None:
         await emit_stage(
@@ -2841,20 +2980,14 @@ async def research_resource_web(
             "done",
             f"Read external source material from {len(read_candidates)} page(s).",
         )
-        return {
-            "match_type": "web",
-            "hits": [hit],
-            "answer": answer_neutral,
-            "suggested_next_step": suggested
-            or "Use this cited material as a suggestion only; no active source material was changed.",
-            "changed": False,
-            "added_or_changed": False,
-            "added_resource_ids": [],
-            "new_resource_ids": [],
-            "new_active_revision": None,
-            "model_status": model_status,
-            "search_errors": search_errors,
-        }
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Use this cited material as a suggestion only; no active source material was changed.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
 
     base_pack = base_packs.get(selected_target)
     if base_pack is None:
@@ -2864,20 +2997,14 @@ async def research_resource_web(
             "done",
             f"Read external source material from {len(read_candidates)} page(s).",
         )
-        return {
-            "match_type": "web",
-            "hits": [hit],
-            "answer": answer_neutral,
-            "suggested_next_step": suggested
-            or "Run research for this topic before treating new material as settled ground truth.",
-            "changed": False,
-            "added_or_changed": False,
-            "added_resource_ids": [],
-            "new_resource_ids": [],
-            "new_active_revision": None,
-            "model_status": model_status,
-            "search_errors": search_errors,
-        }
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Run research for this topic before treating new material as settled ground truth.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
 
     commit_result = _commit_web_claim(
         db_path,
