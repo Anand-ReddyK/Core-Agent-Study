@@ -8,7 +8,7 @@ The backend Teaching Plan is invisible to the learner. The learner cannot see th
 
 ## Solution
 
-Show the latest normalized Teaching Plan as a read-only to-do list in the live Learn/Revise session workspace and read-only in session history when a plan exists. Rows show chunk title, supporting Intended Outcome text, and derived done/current/pending status; completed chunks keep checks across plan replacements. Update live from SSE `teaching_plan` events and reload from session/turns responses on reconnect/resume. Show nothing for legacy sessions without a plan.
+Show the latest normalized Teaching Plan as a read-only to-do list in the live Learn/Revise session workspace and read-only in session history when a plan exists. Rows show chunk title, supporting Intended Outcome text, and all five shared progress states; completed chunks keep checks across plan replacements. Update live from SSE `teaching_plan` events and reload from session/turns responses on reconnect/resume. Show nothing for legacy sessions without a plan.
 
 ## User Stories
 
@@ -31,7 +31,7 @@ Show the latest normalized Teaching Plan as a read-only to-do list in the live L
 
 - Extend frontend session/turns types with normalized plan payload from the runtime spec: revision, current chunk ID, ordered chunks with ID/title/flow/outcome IDs/derived status, and outcome text/display mapping from session data. The UI renders chunk title and supporting Intended Outcome text per row; outcome text must come from the same target subtopic data, not hardcoded labels.
 - Render a read-only to-do panel in the live Learn/Revise workspace, placed within existing layout/scroll container (integrated with current session chat/workspace structure after PR #78, not the earlier inline layout). It must not create page-level scrolling or hide the composer for long plans.
-- Rows are semantic list items (`list`/`list-item` semantics or equivalent accessible structure). Status is conveyed by visible text/accessible label plus styling: `done` check mark/completed styling, `current` highlighted and labelled Current, `pending` visible in order. Complete plan shows a complete status label when all chunks done.
+- Rows are semantic list items (`list`/`list-item` semantics or equivalent accessible structure). Status is conveyed by visible text/accessible label plus styling: Completed with a check, In progress highlighted, Not started in order, Skipped and Blocked with reasons. Complete plan shows a complete status label when all chunks done.
 - No checkboxes, input controls, drag handles, reorder controls, or mutation endpoints/buttons. Learner requests plan changes in chat.
 - On SSE `teaching_plan` event, replace visible plan with latest normalized payload; stable chunk IDs preserve done ticks. On reconnect/resume and initial load, read plan from session/turns response. Ignore malformed/stale events safely; event ordering handled by existing stream client.
 - History/session view renders the latest stored plan read-only when present; legacy/empty sessions show no panel. No fabricated fallback plan.
@@ -40,7 +40,7 @@ Show the latest normalized Teaching Plan as a read-only to-do list in the live L
 ## Testing Decisions
 
 - Test React session workspace and history views at mocked HTTP/SSE client seam (fake session/turns responses and SSE event streams). Do not require live backend; use temporary backend state only if an integration check is added.
-- Assert initial plan rendering from session/turns reads; title/outcome/status text; done/current/pending styling/accessibility labels; complete state; replacement preserves done ticks; SSE live updates without reload; reconnect/resume restores; history read-only; legacy no-plan renders nothing; no checkboxes/buttons/drag controls; long plan composer visible/no page-level scroll; keyboard/accessibility semantics.
+- Assert initial plan rendering from session/turns reads; title/outcome/status text; five-state styling/accessibility labels; complete state; replacement preserves done ticks; SSE live updates without reload; reconnect/resume restores; history read-only; legacy no-plan renders nothing; no checkboxes/buttons/drag controls; long plan composer visible/no page-level scroll; keyboard/accessibility semantics.
 - Prior art: existing live-study workspace tests, session chat/workspace mocked-client tests, PR #78 shared session/inspector and usage-footer tests, timeline/history tests.
 
 ## Out of Scope
@@ -49,15 +49,24 @@ Show the latest normalized Teaching Plan as a read-only to-do list in the live L
 - No learner-facing plan creation or direct check-off.
 - No redesign of session history beyond showing the latest plan read-only.
 - No backend plan persistence/SSE emission (runtime spec).
-- No plan UI for non-Learn/Revise sessions.
+- Other workflows use their own adapters to the shared list; this ticket covers only Learn/Revise.
 
 ## Further Notes
 
 - Depends on runtime spec session/turns/SSE plan contract and PR #78 component refactor. The panel is read-only; learner asks the agent in chat to skip/reorder/add pending chunks.
 
+## Reliability integration
+
+Reuse the shared five-state progress list and typed interactions. Preserve the Teaching Plan as the teaching-specific adapter. A history view cannot send a response.
+
+- **#107:** Reuse the shared progress list, mapping Intended Outcomes and status reasons. Keep interactive question controls outside the read-only plan. All five states are accessible; a pending question suppresses Continue, the composer stays reachable and assessment receipts are visible.
+- **#108:** Restore plans and interaction history from authoritative reads, distinguishing live pending questions from past decisions. Reconnect resolves gaps without duplicating responses. History never offers actionable old controls; planless history stays empty.
+
+Before implementation, inspect [primary reference](https://docs.langchain.com/oss/python/langgraph/interrupts) and [worked example or guidance](https://www.w3.org/WAI/tutorials/forms/notifications/). Study accessible feedback and focus. Persist interaction state separately from ephemeral notifications.
+
 ## Implementation Tickets
 
 | GitHub issue | Issue name | What it tackles | Considered done when |
 |---|---|---|---|
-| #107 | Live Teaching Plan to-do panel and SSE updates | Adds typed plan data, read-only live panel, row statuses/outcome text, SSE replacement with stable-id ticks, complete state, layout/composer/accessibility behavior | Mocked-client React tests cover initial load, SSE live update, replacement tick preservation, statuses/accessibility, complete state, no mutation controls, long-plan layout/composer; blocked by spec 12 completion |
-| #108 | Read-only history plan view and reconnect/legacy states | Adds latest plan display in session history, reload/resume restoration, legacy no-plan empty state, and shared component regression checks | React history/reconnect tests cover read-only history plan, restore, empty legacy, and shared inspector/usage regressions; blocked by #107 |
+| #107 | Live Teaching Plan to-do panel and SSE updates | Adds typed plan data, read-only live panel, row statuses/outcome text, SSE replacement with stable-id ticks, complete state, layout/composer/accessibility behavior | Mocked-client React tests cover initial load, SSE live update, replacement tick preservation, statuses/accessibility, complete state, no mutation controls, long-plan layout/composer; blocked by spec 12 completion. All five states are accessible; a pending question suppresses Continue, the composer stays reachable and assessment receipts are visible. |
+| #108 | Read-only history plan view and reconnect/legacy states | Adds latest plan display in session history, reload/resume restoration, legacy no-plan empty state, and shared component regression checks | React history/reconnect tests cover read-only history plan, restore, empty legacy, and shared inspector/usage regressions; blocked by #107. Reconnect resolves gaps without duplicating responses. History never offers actionable old controls; planless history stays empty. |

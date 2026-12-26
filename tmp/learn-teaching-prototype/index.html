@@ -1,0 +1,1604 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype: Learn and Revise Teaching Model</title>
+<style>
+  :root {
+    --bg: #f5f4f0;
+    --surface: #ffffff;
+    --surface-2: #faf9f6;
+    --text: #1d1d1b;
+    --muted: #66655f;
+    --line: #e2e0d9;
+    --accent: #2557d6;
+    --accent-soft: #eaf0ff;
+    --ok: #1f6b45;
+    --ok-soft: #e6f4ec;
+    --warn: #8a5a12;
+    --warn-soft: #fbf2df;
+    --danger: #a02b26;
+    --danger-soft: #fbeae8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 28px 24px 64px; }
+  header.page { margin-bottom: 22px; }
+  .kicker {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 3px 9px;
+    margin-bottom: 10px;
+  }
+  h1 { font-size: 28px; line-height: 1.15; margin: 0 0 10px; font-weight: 700; letter-spacing: -0.01em; }
+  .question { max-width: 900px; margin: 0; color: #3c3b36; font-size: 15px; }
+  h2 { font-size: 16px; margin: 0; font-weight: 650; }
+  h3 { font-size: 13px; margin: 0 0 6px; font-weight: 650; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 18px; align-items: start; }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 18px;
+    margin-bottom: 18px;
+  }
+  .panel.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .panel-sub { color: var(--muted); font-size: 12px; }
+  .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .field {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--surface-2);
+  }
+  .field .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 650; }
+  .field .value { font-size: 14px; margin-top: 3px; font-weight: 550; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .pill.accent { background: var(--accent-soft); color: var(--accent); }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.danger { background: var(--danger-soft); color: var(--danger); }
+  .pill.neutral { background: #f0efea; color: #4d4c47; }
+  .ending-box {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 10px 12px;
+    background: var(--accent-soft);
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .ending-box strong { font-weight: 700; }
+  .chunk-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .chunk-list li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface-2);
+  }
+  .chunk-list li.current { border-color: var(--accent); background: var(--accent-soft); }
+  .chunk-list li.done { color: var(--muted); }
+  .chunk-mark {
+    width: 20px; height: 20px; flex: 0 0 20px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%;
+    font-size: 11px; font-weight: 700;
+    background: #ecebe5; color: #55544f;
+  }
+  .chunk-list li.current .chunk-mark { background: var(--accent); color: #fff; }
+  .chunk-list li.done .chunk-mark { background: var(--ok); color: #fff; }
+  .chunk-meta { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .outcomes {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--surface-2);
+  }
+  .outcomes .outcome {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-size: 12.5px;
+    margin-top: 4px;
+  }
+  .outcome-id { font-family: var(--mono); font-size: 11px; font-weight: 650; color: var(--accent); }
+  .reply {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: #fff;
+  }
+  .reply-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 650; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 10px; }
+  .reply-text { font-size: 14px; white-space: pre-wrap; }
+  .reply-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .continue-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--accent); color: white; font-weight: 650;
+    border: none; border-radius: 7px; padding: 7px 12px; font-size: 13px;
+    cursor: default;
+  }
+  .continue-hidden { color: var(--muted); font-size: 12px; }
+  .marker-note { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-left: auto; }
+  .event {
+    border-radius: 7px;
+    padding: 9px 11px;
+    font-size: 13px;
+    margin-bottom: 12px;
+    border: 1px solid var(--line);
+  }
+  .event.ok { background: var(--ok-soft); border-color: #c5e2d2; color: #174f34; }
+  .event.warn { background: var(--warn-soft); border-color: #ead9b5; color: #6f470d; }
+  .event.reject { background: var(--danger-soft); border-color: #efc7c2; color: #7d201c; }
+  .event.info { background: #f0efea; color: #44433f; }
+  .log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .log-list li {
+    font-size: 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 7px 9px;
+    background: var(--surface-2);
+    display: flex; gap: 8px; align-items: baseline;
+  }
+  .tool-name { font-family: var(--mono); font-size: 11px; font-weight: 650; color: var(--accent); }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .btn {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 8px 11px;
+    font-size: 13px;
+    font-weight: 550;
+    cursor: pointer;
+    line-height: 1.25;
+  }
+  .btn:hover { border-color: #bbb8ad; background: #fbfaf7; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: #1d48b8; }
+  .btn.current { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .group-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 0 7px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .tab {
+    border: 1px solid var(--line); background: var(--surface); border-radius: 7px;
+    padding: 7px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .scenario-desc { font-size: 13px; color: #44433f; margin: 0 0 10px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .steps li { display: flex; gap: 9px; align-items: center; font-size: 13px; }
+  .step-num { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; background: #ecebe5; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .steps li.done .step-num { background: var(--ok); color: #fff; }
+  .steps li.done .step-btn { color: var(--muted); text-decoration: line-through; }
+  .step-btn { text-align: left; flex: 1; }
+  .steps li.pending .step-num { background: var(--accent); color: #fff; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 8px; vertical-align: top; border-bottom: 1px solid var(--line); }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 700; }
+  tr:last-child td { border-bottom: none; }
+  td code, p code, li code { font-family: var(--mono); font-size: 11.5px; background: #f0efea; padding: 1px 4px; border-radius: 4px; }
+  details { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--surface-2); }
+  details > summary {
+    cursor: pointer;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 650;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::after { content: "+"; color: var(--muted); font-weight: 600; }
+  details[open] > summary::after { content: "–"; }
+  details .body { padding: 0 12px 12px; }
+  pre.prompt {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.48;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 12px;
+    color: #2b2a27;
+    overflow-wrap: anywhere;
+  }
+  .wide-panel { margin-top: 0; }
+  .rules-list { margin: 0; padding-left: 18px; font-size: 12.5px; color: #3a3935; }
+  .rules-list li { margin-bottom: 3px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .tool-stack { display: flex; flex-direction: column; gap: 6px; }
+  .tool-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; background: var(--surface-2); }
+  .tool-row .when { font-weight: 650; min-width: 132px; }
+  .tool-row .why { color: var(--muted); flex: 1; min-width: 180px; }
+  .two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 980px) {
+    .grid, .two-col { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 560px) {
+    .field-grid { grid-template-columns: minmax(0, 1fr); }
+    .wrap { padding: 18px 12px 48px; }
+    h1 { font-size: 23px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <div class="kicker">Throwaway logic prototype &middot; not production</div>
+    <h1>Learn and revise teaching model</h1>
+    <p class="question">
+      How should a learn or revise session decide between explaining one chunk, offering Continue, asking a check, probing a shallow answer, re-teaching from a stored anchor, and searching for a missing fact without exposing internal machinery? Drive the session with the buttons below and watch the state, the learner-facing ending, the tools, and the generated prompt rules change.
+    </p>
+  </header>
+
+  <div class="grid">
+    <div>
+      <section class="panel">
+        <div class="panel head">
+          <h2>Current session state</h2>
+          <span class="panel-sub">what the agent knows and what the learner sees</span>
+        </div>
+        <div id="eventBox"></div>
+        <div id="fieldGrid" class="field-grid"></div>
+        <div id="endingBox" class="ending-box"></div>
+        <div id="outcomesBox"></div>
+        <h3 style="margin-top:14px">Teaching plan (generated at session open)</h3>
+        <ul id="chunkList" class="chunk-list"></ul>
+        <div id="replyBox" class="reply"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel head">
+          <h2>Activity</h2>
+          <span class="panel-sub">tools and rejected actions are shown here</span>
+        </div>
+        <h3>Tool calls this session</h3>
+        <ul id="toolLog" class="log-list"></ul>
+        <h3 style="margin-top:14px">Source gap</h3>
+        <div id="sourceGapBox" class="hint"></div>
+      </section>
+    </div>
+
+    <div>
+      <section class="panel">
+        <div class="panel head">
+          <h2>Guided walkthroughs</h2>
+          <span class="panel-sub">each starts from a clean state</span>
+        </div>
+        <div id="scenarioTabs" class="tabs"></div>
+        <p id="scenarioDesc" class="scenario-desc"></p>
+        <ol id="scenarioSteps" class="steps"></ol>
+        <div class="btn-row" style="margin-top:12px; margin-bottom:0">
+          <button class="btn" id="resetScenarioBtn" type="button">Restart this walkthrough</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel head">
+          <h2>Free play</h2>
+          <span class="panel-sub">every action is always available; invalid ones are rejected with a reason</span>
+        </div>
+        <div id="freePlay"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel head">
+          <h2>Decision rules being tested</h2>
+          <span class="panel-sub">plain-language contract</span>
+        </div>
+        <table>
+          <thead><tr><th>Situation</th><th>Agent ending</th></tr></thead>
+          <tbody>
+            <tr><td>Explaining a chunk, more chunks remain, no check needed at this boundary</td><td>End with <code>[[continue]]</code>. Continue button is shown; no question is open.</td></tr>
+            <tr><td>Boundary needs understanding (contrast, rule, end of plan)</td><td>Teach the chunk, then ask one check question. Continue is hidden.</td></tr>
+            <tr><td>Learner answers a check correctly</td><td>Clear the chunk and move to the next chunk or finish with a recap.</td></tr>
+            <tr><td>Learner answers shallowly</td><td>Ask one targeted probe question. Continue stays hidden. Never pile on more than one probe.</td></tr>
+            <tr><td>Learner answers wrong</td><td>Re-teach the idea with the stored anchor, then ask one simpler check question.</td></tr>
+            <tr><td>Learner says they do not know</td><td>State the answer directly, then offer Continue (or finish if no chunks remain). Do not probe a blank.</td></tr>
+            <tr><td>Learner asks an off-plan question</td><td>Answer it in place, then restore the same breakpoint. Do not add a second question.</td></tr>
+            <tr><td>Learner asks for a fact not in the provided material</td><td>Call <code>research_topic_source</code> first, read and add the source to topic material, answer with the source named, then restore the breakpoint. If it fails, say plainly it could not be verified. Never mention a Knowledge Pack, context, or prompt to the learner.</td></tr>
+            <tr><td>Revise session opens</td><td>Start immediately with a retrieval question. No Continue and no explanation until the learner attempts an answer.</td></tr>
+            <tr><td>Revise retrieval is missed</td><td>Re-teach using the exact stored Teaching Anchor, then ask a simpler check. Correct retrieval advances without re-teaching.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="panel">
+        <div class="panel head">
+          <h2>Tool policy</h2>
+          <span class="panel-sub">when each tool is worth calling</span>
+        </div>
+        <div id="toolPolicy" class="tool-stack"></div>
+      </section>
+    </div>
+  </div>
+
+  <section class="panel wide-panel">
+    <div class="panel head">
+      <h2>Restructured system prompt</h2>
+      <span class="panel-sub">shows the prompt sections for the current mode; date and topic examples are fixed for the prototype</span>
+    </div>
+    <p class="hint" style="margin-top:0">
+      The loaded material is injected below the sections shown here and is never named to the learner. The writing rules list applies to every learner-facing reply.
+    </p>
+    <div id="promptSections"></div>
+  </section>
+</div>
+
+<script>
+/* =====================================================================
+   PURE MODULE: Learn/revise teaching state machine + prompt builder.
+   No DOM references. Lift the validated reducer and prompt rules into
+   backend/app/runtime/learn_graph.py, revise_graph.py, and
+   features/live_study/teaching_pacing.py when the model is settled.
+   ===================================================================== */
+const TeachingModel = (() => {
+  const TOPIC = "CPython GIL, threading, and multiprocessing";
+
+  // Sample Intended Outcomes from the subtopic record (outcomes_json).
+  // These are stored on the subtopic and loaded in Topic Context.
+  const INTENDED_OUTCOMES = [
+    { id: "o1", text: "Explain what the GIL locks and which work it does not block." },
+    { id: "o2", text: "Choose threads or processes for a given workload and justify the choice." },
+    { id: "o3", text: "Describe the GIL as a CPython implementation detail, not a Python language rule." },
+  ];
+
+  const PLANS = {
+    learn: [
+      {
+        id: "L1",
+        title: "What the GIL locks",
+        outcome: "o1",
+        gate: "continue",
+        teach:
+          "CPython holds a global interpreter lock. Only the thread holding that lock runs Python bytecode, so four CPU-bound threads still execute Python code one at a time. Four cores do not change that.",
+      },
+      {
+        id: "L2",
+        title: "What the GIL leaves alone",
+        outcome: "o1",
+        gate: "check",
+        teach:
+          "Wait-based work is different. A thread blocked on a file read or network call releases the lock while it waits. C extensions can also release the lock around long computations that do not touch Python objects.",
+        check:
+          "Two threads run a CPU-bound loop and two threads read files. Which pair runs in parallel, and why?",
+        probe:
+          "You said the file readers. Name the exact moment the second thread gets the lock while the first is waiting on a read.",
+        simpler:
+          "A thread blocks on a disk read. Can another thread run Python bytecode while it waits? Yes or no?",
+        answer:
+          "Yes. The waiting read releases the GIL, so another thread can run Python code. The two CPU-bound Python threads still take turns.",
+      },
+      {
+        id: "L3",
+        title: "Threads vs processes",
+        outcome: "o2",
+        gate: "continue",
+        teach:
+          "Threads share one interpreter, so they share one GIL. Processes each start a separate CPython interpreter with its own GIL, so two CPU-bound processes can run at the same time on different cores.",
+      },
+      {
+        id: "L4",
+        title: "Interview framing",
+        outcome: "o3",
+        gate: "check",
+        teach:
+          "Call it CPython's GIL, not Python's GIL. It is an implementation detail of CPython, not a rule of the Python language. Use that distinction to explain why I/O-bound work still benefits from threads and CPU-bound work needs processes.",
+        check:
+          "In one sentence, why does multiprocessing speed up CPU-bound Python when threading does not?",
+        probe:
+          "What does each process get that two threads in one interpreter share?",
+        simpler:
+          "Do two separate CPython processes each have their own GIL? Yes or no?",
+        answer:
+          "Yes. Each process has its own interpreter and its own GIL, so two processes can execute bytecode on two cores at once.",
+      },
+    ],
+    revise: [
+      {
+        id: "R1",
+        title: "What the GIL guarantees",
+        outcome: "o1",
+        gate: "retrieval",
+        retrieval:
+          "From memory: what does the GIL guarantee, and what does it not prevent?",
+        probe:
+          "You said only one thread runs. Which operations actually release the lock?",
+        anchor: "One microphone in a shared room",
+        anchorTeach:
+          "Use the anchor from last time: one microphone in a shared room. Only the person holding the microphone speaks Python bytecode. Someone who steps away to wait on a file read hands the microphone over.",
+        simpleCheck:
+          "While one thread waits on a file read, can another thread run Python code?",
+        answer:
+          "Yes. A file read releases the GIL, so another thread can run Python code.",
+      },
+      {
+        id: "R2",
+        title: "Threads vs processes",
+        outcome: "o2",
+        gate: "retrieval",
+        retrieval:
+          "Why does multiprocessing speed up CPU-bound Python when threading does not?",
+        probe:
+          "What does each process get that threads share?",
+        anchor: "Separate rooms with separate microphones",
+        anchorTeach:
+          "Use the anchor from last time: separate rooms with separate microphones. Every process has its own interpreter and its own GIL, so two processes can talk at once.",
+        simpleCheck:
+          "Do two processes each have their own GIL?",
+        answer:
+          "Yes. Each CPython process has its own interpreter and its own GIL.",
+      },
+    ],
+  };
+
+  const WRITING_RULES = [
+    [3, 'No trailing "-ing" phrases that add no fact ("highlighting...", "ensuring...").'],
+    [5, 'No vague attributions ("experts believe"). Name the source or delete.'],
+    [7, 'No AI vocabulary: additionally, crucial, delve, enhance, foster, landscape, pivotal, showcase, testament, underscore, vibrant.'],
+    [8, 'Say "is" or "has", not "serves as", "stands as", "boasts", "features".'],
+    [9, 'No "not just X, but Y". State the point.'],
+    [10, "Don't force ideas into threes."],
+    [11, "One name per thing. Repeat it."],
+    [12, 'No "from X to Y" unless X and Y sit on a real scale.'],
+    [13, "No em dashes, en dashes, or hyphens used as dashes, and no parentheses in their place. Use a period or a comma."],
+    [14, "A colon goes before a list or an example, never mid-sentence as a connector."],
+    [15, "Don't bold every proper noun or acronym."],
+    [16, 'No bold label and colon that restates its line ("Performance: Performance improved..."). A bold lead-in that ends in a period and adds new detail is fine.'],
+    [17, "Sentence case headings."],
+    [18, "No decorative emojis."],
+    [19, "Straight quotes."],
+    [20, 'No chatbot phrases ("I hope this helps!", "Let me know if...").'],
+    [22, "No praise or agreement openers. Respond directly."],
+    [23, 'Cut filler. "In order to" becomes "to". Delete "it is important to note that".'],
+    [24, 'One hedge at most: "may".'],
+    [25, "No generic conclusions. State specific plans or facts."],
+    [26, "No abstract metaphor nouns: substrate, wedge, vector, nexus, primitive, harness, surface, scaffolding, paradigm, ratchet, north star, flywheel. Use the concrete word."],
+    [27, "Say what it does, not how it feels. Name the mechanism or the number. Cut a sentence that could appear unchanged in another project's docs."],
+    [28, "One idea per sentence. Split a sentence the reader has to reread."],
+    [29, "Active voice. Name the actor unless it is unknown or doesn't matter."],
+    [30, "Cut adverbs or use a stronger verb. Give the number."],
+    [31, 'Use the plain word: "use", not "utilize" or "leverage".'],
+    [32, "No metaphor, aphorism, personified code, or figurative verb where a literal phrase exists."],
+    ["33", "Write whole sentences with their articles and verbs. Spell out arrows and abbreviations."],
+  ];
+
+  const TOOL_POLICY = [
+    {
+      tool: "load_topic_context",
+      when: "Session open, automatic",
+      why: "Loads subject goal, outcomes, stored anchors, summaries, notes, glossary, due cards, and the active source-backed material once. Hidden from learner-facing text.",
+    },
+    {
+      tool: "research_topic_source",
+      when: "Fact missing from material",
+      why: "Search, fetch and read a reliable page, then add the source and claim to the topic material before answering. Never stall the lesson on a gap and never talk about a pack.",
+    },
+    {
+      tool: "save_teaching_anchor",
+      when: "New concrete mental model",
+      why: "Persist the exact example or analogy used so revise reuses it. At most one per new idea.",
+    },
+    {
+      tool: "upsert_note",
+      when: "Chunk settled",
+      why: "Keep concise learner-facing notes current after a chunk is understood or corrected. Do not write a transcript.",
+    },
+    {
+      tool: "add_glossary_term",
+      when: "Key term first appears",
+      why: "Record the subject-scoped definition and aliases once. Reuse existing entries instead of re-adding.",
+    },
+    {
+      tool: "create_flashcard",
+      when: "One recall-worthy fact",
+      why: "Create at most one card per chunk, after the learner has seen the answer. Skip routine facts the check already covers.",
+    },
+    {
+      tool: "visualize",
+      when: "Mechanism is multi-step or learner asks",
+      why: "Invoke the visualize agent for a diagram or simulation, or re-reference an existing artifact before generating a duplicate.",
+    },
+    {
+      tool: "record_assessment",
+      when: "Scored evidence",
+      why: "Route scored checks through interrupt confirmation. Diagnostic checks stay non-scoring and record nothing.",
+    },
+  ];
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function chunkFor(state) {
+    return PLANS[state.mode][state.activeIndex] || null;
+  }
+
+  function createInitialState() {
+    return {
+      mode: "learn",
+      activeIndex: 0,
+      done: PLANS.learn.map(() => false),
+      phase: "idle",
+      pending: { kind: "none", question: null },
+      probeCount: 0,
+      detour: null,
+      sourceGap: null,
+      lastMove: "none",
+      lastEvent: {
+        kind: "info",
+        message: "No session open yet. Start a learn or revise session, or run a guided walkthrough.",
+      },
+      tools: [],
+    };
+  }
+
+  function pendingForChunk(mode, index) {
+    const chunk = PLANS[mode][index];
+    if (!chunk) return { kind: "complete", question: null };
+    if (mode === "revise") {
+      return {
+        kind: "question",
+        question: { text: chunk.retrieval, kind: "retrieval" },
+      };
+    }
+    if (chunk.gate === "continue") {
+      return { kind: "continue", question: null };
+    }
+    return {
+      kind: "question",
+      question: { text: chunk.check, kind: "check" },
+    };
+  }
+
+  function beginSession(mode) {
+    const fresh = createInitialState();
+    fresh.mode = mode;
+    fresh.done = PLANS[mode].map(() => false);
+    fresh.pending = pendingForChunk(mode, 0);
+    fresh.lastMove = "opening";
+    fresh.tools = [
+      {
+        tool: "load_topic_context",
+        detail: "Automatic on open. Loaded once; learner never sees this named.",
+      },
+    ];
+    if (mode === "revise") {
+      fresh.phase = "retrieval";
+      fresh.lastEvent = {
+        kind: "ok",
+        message:
+          "Revise session opened. The agent starts immediately with a retrieval question; no Continue and no explanation yet.",
+      };
+      fresh.tools.push({
+        tool: "reuse_teaching_anchors",
+        detail: "Stored anchors are loaded automatically for re-teaching after a miss.",
+      });
+    } else {
+      fresh.phase = "teach";
+      fresh.lastEvent = {
+        kind: "ok",
+        message:
+          "Learn session opened. The agent starts teaching chunk 1 immediately; no learner message was required.",
+      };
+    }
+    return fresh;
+  }
+
+  function reject(state, message) {
+    state.lastEvent = { kind: "reject", message };
+    return state;
+  }
+
+  function endingReason(state) {
+    if (state.phase === "idle") {
+      return "No reply yet. Opening a session produces the first reply without waiting for the learner.";
+    }
+    if (state.pending.kind === "continue") {
+      return "Continue button is shown and no question is open. The reply ends with the hidden [[continue]] marker so the learner can advance or type their own question.";
+    }
+    if (state.pending.kind === "question") {
+      const kind = state.pending.question && state.pending.question.kind;
+      if (kind === "probe") {
+        return "Continue is hidden while one probe question waits. The learner answers before the lesson advances.";
+      }
+      if (kind === "retrieval") {
+        return "Continue is hidden while one retrieval question waits. Revise always starts with recall, not reading.";
+      }
+      return "Continue is hidden while one check question waits. The reply must not ask a second question or offer Continue at the same time.";
+    }
+    if (state.pending.kind === "searching") {
+      return "Continue is hidden while the agent resolves a missing fact with research_topic_source. The previous breakpoint returns after the search finishes.";
+    }
+    if (state.pending.kind === "complete") {
+      return "Continue is hidden because the plan is complete. The reply ends with a short recap and next step.";
+    }
+    return "No learner action is waiting.";
+  }
+
+  function handleAnswer(state, quality) {
+    if (state.pending.kind !== "question") {
+      return reject(
+        state,
+        "Answer ignored. The agent is not waiting on an answer right now: " +
+          (state.pending.kind === "continue"
+            ? "a Continue is open instead."
+            : state.pending.kind === "complete"
+              ? "the plan is complete."
+              : "no question is open.")
+      );
+    }
+    const chunk = chunkFor(state);
+    const questionKind = state.pending.question.kind;
+    state.lastMove = "answer";
+
+    // Revise retrieval or a probe question.
+    if (state.phase === "retrieval" || state.phase === "probe") {
+      if (quality === "correct") {
+        state.lastEvent = {
+          kind: "ok",
+          message:
+            state.phase === "probe"
+              ? "Probe answered correctly. Chunk is cleared and the session advances."
+              : "Retrieval answered correctly. Advance to the next chunk without re-teaching.",
+        };
+        return advanceAfterCorrect(state);
+      }
+      if (
+        state.phase === "retrieval" &&
+        quality === "shallow" &&
+        state.probeCount === 0
+      ) {
+        state.probeCount = 1;
+        state.phase = "probe";
+        state.pending = {
+          kind: "question",
+          question: { text: chunk.probe, kind: "probe" },
+        };
+        state.lastMove = "probe";
+        state.lastEvent = {
+          kind: "warn",
+          message:
+            "Shallow retrieval answer. Agent asks one targeted probe question. Continue stays hidden.",
+        };
+        return state;
+      }
+      state.phase = "reteach";
+      state.pending = {
+        kind: "question",
+        question: {
+          text: state.mode === "revise" ? chunk.simpleCheck : chunk.simpler,
+          kind: "check",
+        },
+      };
+      state.lastMove = "reteach";
+      state.lastEvent = {
+        kind: "warn",
+        message:
+          "Retrieval missed or probe missed. Agent re-teaches with the stored Teaching Anchor, then asks one simpler check question. No Continue.",
+      };
+      return state;
+    }
+
+    // A check question after teaching (learn) or after re-teaching.
+    if (state.phase === "teach" || state.phase === "recheck" || state.phase === "reteach") {
+      if (quality === "correct") {
+        state.lastEvent = {
+          kind: "ok",
+          message: "Check answered correctly. Chunk is cleared.",
+        };
+        return advanceAfterCorrect(state);
+      }
+      if (quality === "shallow" && state.phase === "teach" && state.probeCount === 0) {
+        state.probeCount = 1;
+        state.phase = "probe";
+        state.pending = {
+          kind: "question",
+          question: {
+            text: state.mode === "revise" ? chunk.probe : chunk.probe,
+            kind: "probe",
+          },
+        };
+        state.lastMove = "probe";
+        state.lastEvent = {
+          kind: "warn",
+          message:
+            "Shallow check answer. Agent asks one targeted probe question. Continue stays hidden.",
+        };
+        return state;
+      }
+      if (quality === "idk" || state.phase === "reteach" || state.phase === "recheck" || quality === "shallow") {
+        state.lastEvent = {
+          kind: "warn",
+          message:
+            "Learner did not have the answer (or missed the simpler check). Agent states the answer directly without another probe, then offers Continue or finishes.",
+        };
+        return explainAndContinue(state, chunk);
+      }
+      // Wrong answer on the first check.
+      state.phase = "reteach";
+      state.pending = {
+        kind: "question",
+        question: { text: chunk.simpler, kind: "check" },
+      };
+      state.lastMove = "reteach";
+      state.lastEvent = {
+        kind: "warn",
+        message:
+          "Wrong answer. Agent re-teaches with the stored anchor or concrete example and asks one simpler check question. Continue stays hidden.",
+      };
+      return state;
+    }
+
+    return reject(state, "Answer ignored. No question is open in the current phase.");
+  }
+
+  function advanceAfterCorrect(state) {
+    state.done[state.activeIndex] = true;
+    state.probeCount = 0;
+    const next = state.activeIndex + 1;
+    const chunks = PLANS[state.mode];
+    if (next >= chunks.length) {
+      state.activeIndex = next;
+      state.phase = "done";
+      state.pending = { kind: "complete", question: null };
+      state.lastMove = "complete";
+      state.lastEvent = {
+        kind: "ok",
+        message:
+          "Plan complete. Agent ends with a short recap and next step. No Continue is offered.",
+      };
+      return state;
+    }
+    state.activeIndex = next;
+    state.phase = state.mode === "revise" ? "retrieval" : "teach";
+    state.pending = pendingForChunk(state.mode, next);
+    state.lastMove = state.mode === "revise" ? "retrieval" : "teach";
+    state.lastEvent = {
+      kind: "ok",
+      message:
+        state.mode === "revise"
+          ? "Next chunk opens with a retrieval question. No Continue."
+          : "Next chunk is taught now, ending with " +
+            (state.pending.kind === "continue" ? "Continue." : "one check question."),
+    };
+    return state;
+  }
+
+  function explainAndContinue(state, chunk) {
+    state.done[state.activeIndex] = true;
+    const next = state.activeIndex + 1;
+    const chunks = PLANS[state.mode];
+    if (next >= chunks.length) {
+      state.activeIndex = next;
+      state.phase = "done";
+      state.pending = { kind: "complete", question: null };
+      state.lastMove = "explained_complete";
+      return state;
+    }
+    state.phase = "explained";
+    state.pending = { kind: "continue", question: null };
+    state.lastMove = "explained_continue";
+    return state;
+  }
+
+  function handleContinue(state) {
+    if (
+      state.pending.kind !== "continue" ||
+      (state.phase !== "teach" && state.phase !== "explained")
+    ) {
+      return reject(
+        state,
+        "Continue ignored. Continue is not offered right now: " +
+          (state.pending.kind === "question"
+            ? "a question is waiting for an answer, so the Continue button is hidden."
+            : state.pending.kind === "complete"
+              ? "the plan is complete."
+              : state.pending.kind === "searching"
+                ? "a source search is still running."
+                : "no session is teaching a chunk.")
+      );
+    }
+    state.activeIndex += 1;
+    state.probeCount = 0;
+    state.phase = state.mode === "revise" ? "retrieval" : "teach";
+    state.pending = pendingForChunk(state.mode, state.activeIndex);
+    state.lastMove = state.mode === "revise" ? "retrieval" : "teach";
+    state.lastEvent = {
+      kind: "ok",
+      message:
+        state.mode === "revise"
+          ? "Continue advanced to the next retrieval question. No explanation is dumped first."
+          : "Continue advanced to the next chunk at the planned breakpoint.",
+    };
+    return state;
+  }
+
+  function handleAsk(state, kind) {
+    if (state.phase === "idle" || state.phase === "done") {
+      return reject(
+        state,
+        "Question ignored. No active teaching breakpoint exists to return to."
+      );
+    }
+    if (state.phase === "source_gap" || state.pending.kind === "searching") {
+      return reject(
+        state,
+        "Question ignored. A source search is already running; finish it before starting another."
+      );
+    }
+    state.detour = {
+      phase: state.phase,
+      pending: clone(state.pending),
+      probeCount: state.probeCount,
+    };
+    if (kind === "clarify") {
+      state.lastMove = "detour";
+      state.lastEvent = {
+        kind: "ok",
+        message:
+          "Clarifying question answered in place. The same breakpoint is restored; no plan chunk is consumed and no second question is added.",
+      };
+      return state;
+    }
+    state.phase = "source_gap";
+    state.pending = { kind: "searching", question: null };
+    state.sourceGap = {
+      claim: "What reference counting does for the GIL narrative",
+      status: "searching",
+      source: null,
+    };
+    state.lastMove = "searching";
+    state.tools.push({
+      tool: "research_topic_source",
+      detail: "Search for the missing fact before answering. Learner sees tool activity, not internal package names.",
+    });
+    state.lastEvent = {
+      kind: "warn",
+      message:
+        "Fact is outside the loaded material. Agent calls research_topic_source instead of saying a Knowledge Pack does not cover it. Waiting for search outcome.",
+    };
+    return state;
+  }
+
+  function restoreDetour(state) {
+    if (!state.detour) return;
+    state.phase = state.detour.phase;
+    state.pending = state.detour.pending;
+    state.probeCount = state.detour.probeCount;
+    state.detour = null;
+  }
+
+  function handleResolveSearch(state, found) {
+    if (state.phase !== "source_gap" || state.pending.kind !== "searching") {
+      return reject(
+        state,
+        "Search outcome ignored. No source search is running."
+      );
+    }
+    if (found) {
+      state.sourceGap = {
+        claim: "What reference counting does for the GIL narrative",
+        status: "found",
+        source: "Python Developer Guide, Global Interpreter Lock",
+      };
+      state.tools.push(
+        {
+          tool: "read_source",
+          detail: "Read the fetched page and kept an excerpt.",
+        },
+        {
+          tool: "add_source_to_topic_material",
+          detail: "Source and the supporting claim added so later turns and sessions can use them.",
+        }
+      );
+      state.lastMove = "source_found";
+      restoreDetour(state);
+      state.lastEvent = {
+        kind: "ok",
+        message:
+          "Source found, read and added to the topic material. Reply answers the fact with the source named, then restores the previous breakpoint. No internal pack language reaches the learner.",
+      };
+      return state;
+    }
+    state.sourceGap = {
+      claim: "What reference counting does for the GIL narrative",
+      status: "failed",
+      source: null,
+    };
+    state.tools.push({
+      tool: "research_topic_source",
+      detail: "Search or fetch failed; no source added.",
+    });
+    state.lastMove = "source_failed";
+    restoreDetour(state);
+    state.lastEvent = {
+      kind: "warn",
+      message:
+        "No reliable source found. Reply says plainly the fact could not be verified instead of guessing, then restores the previous breakpoint.",
+    };
+    return state;
+  }
+
+  function reduce(state, action) {
+    const next = clone(state);
+    switch (action.type) {
+      case "start":
+        return beginSession(action.mode === "revise" ? "revise" : "learn");
+      case "continue":
+        return handleContinue(next);
+      case "answer":
+        return handleAnswer(next, action.quality);
+      case "ask":
+        return handleAsk(next, action.kind);
+      case "resolve_search":
+        return handleResolveSearch(next, Boolean(action.found));
+      default:
+        return reject(next, "Unknown action.");
+    }
+  }
+
+  function breakpointLine(state) {
+    if (state.pending.kind === "question") {
+      return "Back to the open question: " + state.pending.question.text;
+    }
+    if (state.pending.kind === "continue") {
+      return "The next chunk is ready when you press Continue.";
+    }
+    if (state.pending.kind === "complete") {
+      return "That closes the planned material.";
+    }
+    return "";
+  }
+
+  function replyPreview(state) {
+    if (state.phase === "idle") {
+      return {
+        text: "No session open. Press Open learn session or Open revise session. The agent starts on open, without waiting for a learner message.",
+        marker: null,
+      };
+    }
+    if (state.lastMove === "searching") {
+      return {
+        text: "Searching for a reliable source for that point before answering.",
+        marker: null,
+      };
+    }
+    if (state.lastMove === "detour") {
+      return {
+        text:
+          "Short direct answer to the learner's clarifying question, kept inside the word budget.\n\n" +
+          breakpointLine(state),
+        marker: null,
+      };
+    }
+    if (state.lastMove === "source_found") {
+      return {
+        text:
+          'The CPython documentation describes reference counting alongside the GIL: reference counting is why the lock matters for ordinary Python objects. Source: Python Developer Guide, Global Interpreter Lock.\n\n' +
+          breakpointLine(state),
+        marker: null,
+      };
+    }
+    if (state.lastMove === "source_failed") {
+      return {
+        text:
+          "I could not verify that claim from a reliable source, so I will not guess at it. What is established here is the lock behavior itself.\n\n" +
+          breakpointLine(state),
+        marker: null,
+      };
+    }
+    if (state.phase === "done") {
+      return {
+        text:
+          "That covers the plan. You can now explain what the GIL locks, what releases it, and when processes beat threads. Next step: one retrieval session or the cards saved from this session.",
+        marker: null,
+      };
+    }
+    if (state.mode === "revise") {
+      const chunk = chunkFor(state);
+      if (!chunk) {
+        return { text: "That covers the plan.", marker: null };
+      }
+      if (state.phase === "retrieval") {
+        return {
+          text: "No notes open. Answer from memory:\n\n" + chunk.retrieval,
+          marker: null,
+        };
+      }
+      if (state.phase === "probe") {
+        return {
+          text: "Close, but make it precise.\n\n" + state.pending.question.text,
+          marker: null,
+        };
+      }
+      if (state.phase === "reteach") {
+        return {
+          text:
+            'Use the anchor from last time: "' +
+            chunk.anchor +
+            '". ' +
+            chunk.anchorTeach +
+            "\n\nTry a simpler one: " +
+            state.pending.question.text,
+          marker: null,
+        };
+      }
+    }
+    const chunk = chunkFor(state);
+    if (!chunk) {
+      return { text: "That covers the plan.", marker: null };
+    }
+    if (state.phase === "teach") {
+      if (state.pending.kind === "continue") {
+        return {
+          text: chunk.teach,
+          marker: "[[continue]]",
+        };
+      }
+      return {
+        text: chunk.teach + "\n\nQuick check: " + chunk.check,
+        marker: null,
+      };
+    }
+    if (state.phase === "probe") {
+      return {
+        text: "Not quite yet.\n\n" + state.pending.question.text,
+        marker: null,
+      };
+    }
+    if (state.phase === "reteach" || state.phase === "recheck") {
+      return {
+        text:
+          "Here is the same idea with the concrete example. " +
+          chunk.answer +
+          "\n\nSimpler check: " +
+          state.pending.question.text,
+        marker: null,
+      };
+    }
+    if (state.phase === "explained") {
+      return {
+        text:
+          "Here is the answer: " +
+          chunk.answer +
+          "\n\nThat is the whole point for this chunk.",
+        marker: "[[continue]]",
+      };
+    }
+    if (state.lastMove === "explained_complete" || state.lastMove === "explained_continue") {
+      return {
+        text: "Here is the answer: " + chunk.answer,
+        marker: state.lastMove === "explained_continue" ? "[[continue]]" : null,
+      };
+    }
+    return { text: chunk.teach || chunk.retrieval || "", marker: null };
+  }
+
+  function buildPromptSections(mode) {
+    const outcomesBlock = INTENDED_OUTCOMES.map(
+      (item) => `- ${item.id}: ${item.text}`
+    ).join("\n");
+    const planLines = PLANS[mode]
+      .map((chunk, index) => {
+        const ending =
+          mode === "revise"
+            ? "opens with a retrieval question"
+            : chunk.gate === "continue"
+              ? "ends with Continue"
+              : "ends with one check question";
+        return `${index + 1}. ${chunk.title} (${ending}; supports ${chunk.outcome})`;
+      })
+      .join("\n");
+    const planDerivation =
+      "Build this private plan when the session opens from the Intended Outcomes and the loaded claims. Each chunk supports one Intended Outcome. The plan is not stored and not shown to the learner. Regenerate the remaining chunks if the learner's answers show a gap that needs its own chunk.";
+
+    const commonRules = `## Ending contract (choose exactly one per reply)
+- EXPLAIN chunk: teach one chunk within the word budget. If more chunks remain and this boundary needs no check, end with the exact final line [[continue]] so the workspace shows a Continue action. Never add a question in the same reply.
+- CHECK: when this boundary needs understanding (a contrast, a rule, or the end of the plan), teach the chunk then ask one question. Do not write [[continue]].
+- PROBE: if the learner answers a check shallowly, ask one targeted probe question that asks for the missing mechanism. Do not write [[continue]]. Probe at most once.
+- RE-TEACH: if the answer is wrong, correct it using the stored anchor or concrete example already in context, then ask one simpler check question. Do not write [[continue]].
+- BLANK: if the learner says they do not know, state the answer directly without probing, then end with [[continue]] if chunks remain, otherwise finish with a recap.
+- OFF-PLAN: answer the learner's question in the same reply, then restore the exact previous breakpoint (same open question, or the Continue offer). Do not stack a second question.
+- COMPLETE: when the plan is done or the final check is clear, give a short specific recap and stop. Do not write [[continue]].
+- Never show [[continue]] when a question is open, while waiting for assessment confirmation, or when complete.`;
+
+    const groundingRules = `## Grounding and missing facts
+- Use the provided material as the default source of truth.
+- Never mention the Knowledge Pack, Topic Context, prompt, system rules, tools, or internal context in learner-facing text.
+- If the learner asks for a fact the provided material does not cover, call research_topic_source before answering. It searches allowed sources, reads a page, and adds the source and claim to the topic material. Answer with the source named.
+- If research_topic_source finds nothing reliable, say plainly that the fact could not be verified. Do not guess or present it as established.
+- Answer from the material you have. Ask for a tool only when the fact is missing or the learner requests a visual.`;
+
+    const toolRules = `## Tool policy
+- load_topic_context: automatic once on open. Never mention it.
+- research_topic_source: only when a fact needed for the answer is missing from the provided material, or when material is stale.
+- save_teaching_anchor: when you introduce a concrete example, scenario, or analogy that future revise sessions should reuse. One per new idea.
+- upsert_note: after a chunk is understood or corrected. Concise notes, not a transcript.
+- add_glossary_term: when a key term first appears. One name per thing; repeat the stored term.
+- create_flashcard: after the learner has seen an answer that is worth recall. At most one card per chunk.
+- visualize: when a multi-step mechanism needs a diagram or simulation, or the learner asks for one. Reference an existing artifact before creating a new one.
+- record_assessment: only for scored evidence, through the interrupt confirmation. Diagnostic checks are non-scoring.`;
+
+    const writingRules =
+      "## Writing rules for learner-facing text\n" +
+      WRITING_RULES.map(([id, rule]) => `- Rule ${id}: ${rule}`).join("\n") +
+      "\n- Put every Markdown heading on its own line after a blank line, never mid-sentence. Keep code in fenced blocks or inline code. Use straight quotes.";
+
+    const pacing = `## Pacing and format
+- One chunk at a time. Ordinary replies stay between 150 and 250 words. A worked example may reach 350 words. End at a meaningful breakpoint instead of padding. Never clip a streamed sentence mid-way.
+- Connect the new chunk to the previous one with one concrete transition, then stop. The learner reads and reacts instead of receiving a dump.
+- Start immediately when the session opens. Do not wait for the learner to send a message. Do not announce that you are loading context or a plan.
+- Reply in plain conversational prose with clean Markdown. Do not mention the plan structure by file names or internal labels; name the concept being taught.`;
+
+    if (mode === "revise") {
+      return [
+        {
+          title: "Role and opening",
+          body:
+            "You are the revise spaced-retrieval agent for Subject <subject title>.\n" +
+            "Subject Goal: <purpose> (urgency=<urgency>, target_depth=<target_depth>)\n" +
+            "Mastery Milestones:\n<rendered milestones>\n\n" +
+            "Target: " + TOPIC + "\n\n" +
+            "Intended Outcomes (from the subtopic record):\n" + outcomesBlock + "\n\n" +
+            "When this session opens, start immediately with the first retrieval question. Do not wait for the learner to send a message, and do not explain before the learner attempts an answer.",
+        },
+        {
+          title: "Revision rules",
+          body:
+            "## Revision rules\n" +
+            "- Ask one retrieval question first for the active chunk. No Continue and no explanation before the attempt.\n" +
+            "- Correct retrieval: clear the chunk and move to the next retrieval question without re-teaching. Do not pad with praise.\n" +
+            "- Shallow retrieval: ask one probe question. No Continue. If the probe is correct, clear and advance. If not, re-teach using the stored anchor.\n" +
+            "- Wrong or blank retrieval: re-teach the chunk using the exact stored Teaching Anchor, then ask one simpler check. Do not invent a competing analogy.\n" +
+            "- Reuse the stored anchor wording. Only create a new anchor if the learner asks or the old anchor breaks down; if a new one is created, save it with save_teaching_anchor.\n" +
+            "- Use due flashcards and recent session struggles to pick what to probe, but ask one question at a time.\n" +
+            "- " + planDerivation + "\n" +
+            "- Revision plan:\n" + planLines,
+        },
+        { title: "Ending contract", body: commonRules },
+        { title: "Grounding and missing facts", body: groundingRules },
+        { title: "Tool policy", body: toolRules },
+        { title: "Pacing and format", body: pacing },
+        { title: "Writing rules", body: writingRules },
+      ];
+    }
+
+    return [
+      {
+        title: "Role and opening",
+        body:
+          "You are the learn interactive teaching agent for Subject <subject title>.\n" +
+          "Subject Goal: <purpose> (urgency=<urgency>, target_depth=<target_depth>)\n" +
+          "Mastery Milestones:\n<rendered milestones>\n\n" +
+          "Target: " + TOPIC + "\n\n" +
+          "Intended Outcomes (from the subtopic record):\n" + outcomesBlock + "\n\n" +
+          "When this session opens, start immediately. Do not wait for the learner to send a message. Give one short orientation sentence and teach the first chunk, ending according to the ending contract.",
+      },
+      {
+        title: "Teaching plan",
+        body:
+          "## Teaching plan\n" +
+          planDerivation +
+          "\n\n" +
+          planLines +
+          "\n\n" +
+          "Teach one chunk per reply. Use the plan as private structure. If the learner drives ahead, follow their question and restore the breakpoint afterward.",
+      },
+      { title: "Ending contract", body: commonRules },
+      { title: "Grounding and missing facts", body: groundingRules },
+      { title: "Tool policy", body: toolRules },
+      { title: "Pacing and format", body: pacing },
+      { title: "Writing rules", body: writingRules },
+    ];
+  }
+
+  function planView(state) {
+    const chunks = PLANS[state.mode];
+    return chunks.map((chunk, index) => {
+      let status = "upcoming";
+      if (state.phase !== "idle" && state.done[index]) status = "done";
+      else if (state.phase !== "idle" && index === state.activeIndex) status = "current";
+      return { ...chunk, index, status };
+    });
+  }
+
+  return {
+    TOPIC,
+    INTENDED_OUTCOMES,
+    PLANS,
+    WRITING_RULES,
+    TOOL_POLICY,
+    createInitialState,
+    reduce,
+    replyPreview,
+    endingReason,
+    buildPromptSections,
+    planView,
+    breakpointLine,
+  };
+})();
+</script>
+
+<script>
+/* =====================================================================
+   Throwaway page shell. Keeps all UI state in memory only.
+   ===================================================================== */
+(function () {
+  const M = TeachingModel;
+  const $ = (id) => document.getElementById(id);
+  const esc = (value) =>
+    String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+
+  let state = M.createInitialState();
+  let activeScenarioId = "learn-flow";
+  let scenarioCursor = 0;
+
+  const SCENARIOS = [
+    {
+      id: "learn-flow",
+      name: "Learn: one chunk at a time",
+      description:
+        "Open Learn with no learner message, watch the Continue button appear for explanation-only boundaries, then see how a shallow answer becomes one probe and a correct answer clears the chunk.",
+      steps: [
+        { label: "Open learn session (agent starts immediately)", action: { type: "start", mode: "learn" } },
+        { label: "Learner presses Continue", action: { type: "continue" } },
+        { label: "Learner answers the check shallowly", action: { type: "answer", quality: "shallow" } },
+        { label: "Learner answers the probe correctly", action: { type: "answer", quality: "correct" } },
+        { label: "Learner presses Continue", action: { type: "continue" } },
+        { label: "Learner answers the final check correctly", action: { type: "answer", quality: "correct" } },
+      ],
+    },
+    {
+      id: "missing-fact",
+      name: "Missing fact with a source",
+      description:
+        "The learner asks about a point the loaded material does not cover. The agent runs a source search and adds the source to topic material before answering, without ever mentioning a packed context, then returns to the open check.",
+      steps: [
+        { label: "Open learn session", action: { type: "start", mode: "learn" } },
+        { label: "Learner presses Continue to reach a check", action: { type: "continue" } },
+        { label: "Learner asks about reference counting (outside material)", action: { type: "ask", kind: "beyond_scope" } },
+        { label: "Source search succeeds and the source is added", action: { type: "resolve_search", found: true } },
+      ],
+    },
+    {
+      id: "revise-flow",
+      name: "Revise: retrieval first",
+      description:
+        "A revise session opens with a retrieval question and no Continue. A shallow answer becomes a probe, a miss re-teaches with the stored anchor and a simpler check, and correct recall advances without re-teaching.",
+      steps: [
+        { label: "Open revise session", action: { type: "start", mode: "revise" } },
+        { label: "Learner gives a shallow retrieval answer", action: { type: "answer", quality: "shallow" } },
+        { label: "Learner misses the probe", action: { type: "answer", quality: "wrong" } },
+        { label: "Learner answers the simpler check correctly", action: { type: "answer", quality: "correct" } },
+        { label: "Learner answers the next retrieval question correctly", action: { type: "answer", quality: "correct" } },
+      ],
+    },
+    {
+      id: "edge-cases",
+      name: "Edge cases",
+      description:
+        "Try illegal actions, a clarifying detour, an I-don't-know answer (no probe), a failed search (honest refusal), and pressing Continue while a check question is open.",
+      steps: [
+        { label: "Open learn session", action: { type: "start", mode: "learn" } },
+        { label: "Learner tries to answer when no question is open (rejected)", action: { type: "answer", quality: "correct" } },
+        { label: "Learner presses Continue", action: { type: "continue" } },
+        { label: "Learner asks a clarifying detour mid-check", action: { type: "ask", kind: "clarify" } },
+        { label: "Learner says I don't know on the check", action: { type: "answer", quality: "idk" } },
+        { label: "Learner presses Continue to the next chunk", action: { type: "continue" } },
+        { label: "Learner asks about reference counting", action: { type: "ask", kind: "beyond_scope" } },
+        { label: "Source search fails (honest refusal, no guessing)", action: { type: "resolve_search", found: false } },
+        { label: "Learner presses Continue", action: { type: "continue" } },
+        { label: "Learner presses Continue while a check question is open (rejected)", action: { type: "continue" } },
+      ],
+    },
+  ];
+
+  function currentScenario() {
+    return SCENARIOS.find((s) => s.id === activeScenarioId) || SCENARIOS[0];
+  }
+
+  function dispatch(action) {
+    state = M.reduce(state, action);
+    render();
+  }
+
+  function renderState() {
+    const modeLabel = state.phase === "idle" ? "—" : state.mode;
+    const phaseLabel = state.phase === "idle" ? "Not started" : state.phase;
+    const question = state.pending.kind === "question" ? state.pending.question : null;
+    const fields = [
+      { label: "Mode", value: modeLabel },
+      { label: "Phase", value: phaseLabel },
+      {
+        label: "Continue button",
+        value: state.pending.kind === "continue" ? "Visible" : "Hidden",
+      },
+      {
+        label: "Waiting on",
+        value:
+          state.pending.kind === "question"
+            ? question.kind + " question"
+            : state.pending.kind === "continue"
+              ? "Continue or free-form question"
+              : state.pending.kind === "searching"
+                ? "Source search"
+                : state.pending.kind === "complete"
+                  ? "Session finished"
+                  : "Nothing",
+      },
+    ];
+
+    $("fieldGrid").innerHTML = fields
+      .map(
+        (f) =>
+          `<div class="field"><div class="label">${esc(f.label)}</div><div class="value">${esc(
+            f.value
+          )}</div></div>`
+      )
+      .join("");
+
+    const event = state.lastEvent;
+    $("eventBox").innerHTML = `<div class="event ${esc(event.kind)}">${esc(event.message)}</div>`;
+
+    $("endingBox").innerHTML =
+      `<strong>Why this ending:</strong> ${esc(M.endingReason(state))}` +
+      (question
+        ? `<div style="margin-top:6px"><span class="pill accent">Open ${esc(question.kind)} question</span> ${esc(question.text)}</div>`
+        : "");
+
+    const plan = M.planView(state);
+    $("chunkList").innerHTML = plan
+      .map((chunk) => {
+        const meta =
+          chunk.status === "done"
+            ? "done"
+            : chunk.status === "current"
+              ? state.pending.kind === "question"
+                ? "waits for answer"
+                : state.pending.kind === "searching"
+                  ? "resolving source"
+                  : state.pending.kind === "continue"
+                    ? "Continue offered"
+                    : "current"
+              : chunk.gate === "check" ? "check" : chunk.gate === "retrieval" ? "retrieval" : "Continue";
+        const mark = chunk.status === "done" ? "✓" : chunk.status === "current" ? "●" : String(chunk.index + 1);
+        return `<li class="${chunk.status}"><span class="chunk-mark">${mark}</span><span>${esc(
+          chunk.title
+        )}</span><span class="chunk-meta">${esc(chunk.outcome)} · ${esc(meta)}</span></li>`;
+      })
+      .join("");
+
+    $("outcomesBox").innerHTML =
+      `<div class="outcomes"><h3>Intended Outcomes (stored on the subtopic)</h3>` +
+      `<div class="hint">The session builds its private chunks from these outcomes and the loaded claims. Chunks are not stored outcomes.</div>` +
+      M.INTENDED_OUTCOMES.map(
+        (o) =>
+          `<div class="outcome"><span class="outcome-id">${esc(o.id)}</span><span>${esc(o.text)}</span></div>`
+      ).join("") +
+      `</div>`;
+
+    const reply = M.replyPreview(state);
+    const showContinue = state.pending.kind === "continue";
+    $("replyBox").innerHTML =
+      `<div class="reply-label"><span>Learner-facing reply preview</span><span>fresh reply after last action</span></div>` +
+      `<div class="reply-text">${esc(reply.text)}</div>` +
+      `<div class="reply-actions">` +
+      (showContinue
+        ? `<span class="continue-pill">Continue ▸</span>`
+        : `<span class="continue-hidden">No Continue action — ${
+            state.pending.kind === "question"
+              ? "a question is waiting"
+              : state.pending.kind === "searching"
+                ? "source search is running"
+                : state.pending.kind === "complete"
+                  ? "plan is complete"
+                  : "session not started"
+          }</span>`) +
+      (reply.marker
+        ? `<span class="marker-note">hidden signal: ${esc(reply.marker)}</span>`
+        : "") +
+      `</div>`;
+
+    const toolLog = state.tools.length
+      ? state.tools
+          .map(
+            (t) =>
+              `<li><span class="tool-name">${esc(t.tool)}</span><span>${esc(t.detail)}</span></li>`
+          )
+          .join("")
+      : `<li><span>No tools called yet.</span></li>`;
+    $("toolLog").innerHTML = toolLog;
+
+    $("sourceGapBox").innerHTML = state.sourceGap
+      ? `<span class="pill ${
+          state.sourceGap.status === "found"
+            ? "ok"
+            : state.sourceGap.status === "failed"
+              ? "danger"
+              : "warn"
+        }">${esc(state.sourceGap.status)}</span> ` +
+        esc(state.sourceGap.claim) +
+        (state.sourceGap.source ? ` — source: ${esc(state.sourceGap.source)}` : "")
+      : `<span class="hint">No source gap. Ask about reference counting in free play or the walkthrough to see this path.</span>`;
+  }
+
+  function renderScenarios() {
+    $("scenarioTabs").innerHTML = SCENARIOS.map(
+      (s) =>
+        `<button type="button" class="tab ${s.id === activeScenarioId ? "active" : ""}" data-scenario="${esc(
+          s.id
+        )}">${esc(s.name)}</button>`
+    ).join("");
+    const scenario = currentScenario();
+    $("scenarioDesc").textContent = scenario.description;
+    $("scenarioSteps").innerHTML = scenario.steps
+      .map((step, index) => {
+        const status =
+          index < scenarioCursor ? "done" : index === scenarioCursor ? "pending" : "upcoming";
+        return `<li class="${status}">
+          <span class="step-num">${index + 1}</span>
+          <button type="button" class="btn step-btn ${status === "pending" ? "current" : ""}" data-step="${index}" ${
+            status === "pending" ? "" : "disabled"
+          }>${esc(step.label)}</button>
+        </li>`;
+      })
+      .join("");
+    $("scenarioTabs").querySelectorAll("[data-scenario]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeScenarioId = btn.getAttribute("data-scenario");
+        scenarioCursor = 0;
+        state = M.createInitialState();
+        render();
+      });
+    });
+    $("scenarioSteps").querySelectorAll("[data-step]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const index = Number(btn.getAttribute("data-step"));
+        if (index !== scenarioCursor) return;
+        const step = currentScenario().steps[index];
+        dispatch(step.action);
+        scenarioCursor += 1;
+        render();
+      });
+    });
+  }
+
+  function renderFreePlay() {
+    const groups = [
+      {
+        label: "Start a session (starts immediately)",
+        buttons: [
+          { label: "Open learn session", action: { type: "start", mode: "learn" } },
+          { label: "Open revise session", action: { type: "start", mode: "revise" } },
+        ],
+      },
+      {
+        label: "Continue / answer the open question",
+        buttons: [
+          { label: "Learner presses Continue", action: { type: "continue" } },
+          { label: "Answer: correct", action: { type: "answer", quality: "correct" } },
+          { label: "Answer: shallow", action: { type: "answer", quality: "shallow" } },
+          { label: "Answer: wrong", action: { type: "answer", quality: "wrong" } },
+          { label: "Answer: I don't know", action: { type: "answer", quality: "idk" } },
+        ],
+      },
+      {
+        label: "Ask a question mid-lesson",
+        buttons: [
+          { label: "Ask a clarifying question", action: { type: "ask", kind: "clarify" } },
+          { label: "Ask about a missing fact (starts search)", action: { type: "ask", kind: "beyond_scope" } },
+        ],
+      },
+      {
+        label: "Finish a running search",
+        buttons: [
+          { label: "Search found + source added", action: { type: "resolve_search", found: true } },
+          { label: "Search failed (honest refusal)", action: { type: "resolve_search", found: false } },
+        ],
+      },
+    ];
+    $("freePlay").innerHTML = groups
+      .map(
+        (group) =>
+          `<div class="group-label">${esc(group.label)}</div><div class="btn-row">` +
+          group.buttons
+            .map(
+              (b, i) =>
+                `<button type="button" class="btn" data-group="${groups.indexOf(group)}" data-btn="${i}">${esc(
+                  b.label
+                )}</button>`
+            )
+            .join("") +
+          `</div>`
+      )
+      .join("");
+    $("freePlay").querySelectorAll("[data-group]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const groupIndex = Number(btn.getAttribute("data-group"));
+        const btnIndex = Number(btn.getAttribute("data-btn"));
+        dispatch(groups[groupIndex].buttons[btnIndex].action);
+      });
+    });
+  }
+
+  function renderPrompt() {
+    const mode = state.phase === "idle" ? "learn" : state.mode;
+    const sections = M.buildPromptSections(mode);
+    $("promptSections").innerHTML =
+      `<p class="hint">Showing the <strong>${esc(mode)}</strong> prompt. Start a revise session or use the walkthrough to switch.</p>` +
+      sections
+        .map(
+          (section, index) =>
+            `<details ${index === 0 ? "open" : ""}><summary>${esc(section.title)}</summary><div class="body"><pre class="prompt">${esc(
+              section.body
+            )}</pre></div></details>`
+        )
+        .join("");
+  }
+
+  function renderToolPolicy() {
+    $("toolPolicy").innerHTML = M.TOOL_POLICY.map(
+      (row) =>
+        `<div class="tool-row"><span class="when">${esc(row.when)}</span><span class="tool-name">${esc(
+          row.tool
+        )}</span><span class="why">${esc(row.why)}</span></div>`
+    ).join("");
+  }
+
+  $("resetScenarioBtn").addEventListener("click", () => {
+    scenarioCursor = 0;
+    state = M.createInitialState();
+    render();
+  });
+
+  function render() {
+    renderState();
+    renderScenarios();
+    renderFreePlay();
+    renderPrompt();
+  }
+
+  renderToolPolicy();
+  render();
+})();
+</script>
+</body>
+</html>
