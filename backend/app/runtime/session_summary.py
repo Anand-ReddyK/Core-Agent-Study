@@ -31,7 +31,8 @@ _SUMMARY_SYSTEM_PROMPT = (
     '- "understood": list of short phrases naming what clicked or the learner answered well\n'
     '- "struggled": list of short phrases naming confusions, errors, or gaps to revisit\n'
     '- "summary_text": a concise 1-3 sentence recap referencing concrete examples or analogies used\n'
-    "Do not invent facts absent from the transcript. Keep every list short (0-6 items)."
+    "Do not invent facts absent from the transcript. Keep every list short (0-6 items). "
+    "Do not create or suggest Learning Records; Session Summaries and session close never auto-create Learning Records."
 )
 
 

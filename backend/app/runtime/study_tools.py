@@ -16,6 +16,7 @@ from langgraph.types import interrupt
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
+from app.domain.learning_records import LearningRecordError, create_learning_record
 from app.domain.topic_context import load_topic_context
 from app.domain.visual_artifacts import (
     create_visual_artifact,
@@ -31,6 +32,17 @@ from app.features.study_history.timeline import (
 from app.routers.common import canonical_term_key, replace_list_rows
 
 VISUALIZE_SESSION_SUFFIX = ":visualize"
+
+LEARNING_RECORD_POLICY = (
+    "- Use `record_learning_record` only at qualifying moments after evidence is observed: "
+    "genuine non-trivial understanding, disclosed prior knowledge/depth, a corrected misconception, "
+    "a confirmed Mission shift, or a meaningful synthesis that changes future teaching.\n"
+    "- Never write a Learning Record for routine coverage, understood, or struggled lists, glossary "
+    "entries, or automatic session close; session summaries and session close never auto-create records.\n"
+    "- Supersede rather than delete: to correct an active record, call `record_learning_record` with "
+    "`supersedes_id`; already-superseded records cannot be superseded again. Link supporting "
+    "`evidence_ids`, `session_ids`, `subtopic_ids`, and `outcome_ids`."
+)
 
 
 def format_milestone_lines(milestones: list[Any]) -> str:
@@ -1030,6 +1042,97 @@ def build_study_tools(
             state=state,
         )
 
+    @tool
+    def record_learning_record(
+        title: str,
+        what_learned: str,
+        teaching_implication: str,
+        record_type: str = "understanding",
+        source: str = "agent",
+        slug: str | None = None,
+        evidence_ids: list[str] | None = None,
+        session_ids: list[str] | None = None,
+        subtopic_ids: list[str] | None = None,
+        outcome_ids: list[str] | None = None,
+        data: dict[str, Any] | None = None,
+        supersedes_id: str | None = None,
+        state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
+    ) -> str:
+        """Use `record_learning_record` to create or supersede a Subject Learning Record at a qualifying moment after evidence is observed.
+
+        Record only genuine non-trivial understanding, disclosed prior knowledge/depth, a corrected
+        misconception, a confirmed Mission shift, or a meaningful synthesis that changes future teaching.
+        Never record routine coverage, understood, or struggled lists, glossary entries, or automatic
+        session close; session summaries and session close never auto-create records. Supersede rather than delete
+        by passing `supersedes_id` to replace an active record; already-superseded records
+        cannot be superseded again. Link supporting evidence_ids, session_ids, subtopic_ids, and
+        outcome_ids. Returns a compact acknowledgement or a structured validation error with unchanged
+        state.
+        """
+        with closing(connect_db(db_path)) as con:
+            subject_id = _resolve_subject_id(con, state)
+            if not subject_id:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": "No active subject_id available.",
+                        "code": "SUBJECT_NOT_FOUND",
+                        "field": "subject_id",
+                    }
+                )
+            session_id = str(state.get("session_id") or "").strip()
+            provenance: dict[str, Any] = {}
+            if session_id:
+                srow = con.execute(
+                    "SELECT mode FROM sessions WHERE id = ? AND subject_id = ?",
+                    (session_id, subject_id),
+                ).fetchone()
+                if srow is not None:
+                    provenance = {
+                        "mode": str(srow["mode"] or ""),
+                        "session_id": session_id,
+                    }
+            try:
+                record = create_learning_record(
+                    con,
+                    subject_id,
+                    title=title,
+                    what_learned=what_learned,
+                    teaching_implication=teaching_implication,
+                    slug=slug,
+                    record_type=record_type,
+                    source=source,
+                    evidence_ids=evidence_ids,
+                    session_ids=session_ids,
+                    subtopic_ids=subtopic_ids,
+                    outcome_ids=outcome_ids,
+                    author="agent",
+                    provenance=provenance,
+                    data=data,
+                    supersedes_id=supersedes_id,
+                )
+            except LearningRecordError as exc:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "error": exc.message,
+                        "code": exc.code,
+                        "field": exc.field,
+                    },
+                    ensure_ascii=False,
+                )
+        return json.dumps(
+            {
+                "status": "recorded",
+                "action": "created" if record["supersedes_id"] is None else "superseded",
+                "record_id": record["id"],
+                "display_id": record["display_id"],
+                "record_number": record["number"],
+                "supersedes_id": record["supersedes_id"],
+            },
+            ensure_ascii=False,
+        )
+
     visualize_tools = {tool.name: tool for tool in build_visualize_tools(db_path)}
     if model_resolver is not None:
         visualization_tools = [
@@ -1046,5 +1149,6 @@ def build_study_tools(
         create_flashcard,
         add_glossary_term,
         record_assessment,
+        record_learning_record,
         *visualization_tools,
     ]
