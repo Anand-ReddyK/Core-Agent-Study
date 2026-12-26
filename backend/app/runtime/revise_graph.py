@@ -52,6 +52,7 @@ def build_revise_graph(
         db_path,
         model_resolver=model_resolver,
         include_topic_context=False,
+        include_resource_agent=True,
     )
 
     async def call_model(state: ReviseState) -> dict[str, Any]:

@@ -29,6 +29,7 @@ from app.routers import (
     onboarding,
     policy,
     providers,
+    resource_agent,
     resources,
     sessions,
     side_questions,
@@ -109,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(study_history.router)
     app.include_router(continuity.router)
     app.include_router(providers.router)
+    app.include_router(resource_agent.router)
     app.include_router(models.router)
     app.include_router(chat.router)
     app.include_router(lessons.router)
