@@ -38,7 +38,11 @@ from app.domain.providers import (
     get_provider_record,
     validate_usable_provider,
 )
-from app.domain.resource_reads import resource_read_fields, store_verified_read_tx
+from app.domain.resource_reads import (
+    resource_read_fields,
+    source_location_from_row,
+    store_verified_read_tx,
+)
 from app.domain.topic_context import (
     format_glossary_prompt_line,
     load_subject_glossary_terms,
@@ -49,10 +53,27 @@ from app.runtime.acquisition import _EXCERPT_CHAR_LIMIT, acquire_sources
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
 RESOURCE_SESSION_SUFFIX = ":resource"
+_RESOURCE_REQUEST_ALIAS_FIELDS: tuple[str, ...] = (
+    "purpose",
+    "concept",
+    "claim",
+    "query",
+    "need",
+    "stage",
+    "teaching_stage",
+    "plan_chunk",
+    "desired_material_types",
+    "desired_types",
+    "desired_depth",
+    "response_budget_chars",
+    "max_chars",
+    "subtopic_ids",
+)
 RESOURCE_AGENT_MODEL_SETTING_KEY = "resource_agent_model"
 RESOURCE_AGENT_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BUDGET_CHARS = 16_000
-MIN_RESPONSE_BUDGET_CHARS = 200
+# Smallest useful, fully valid cited response; lower requests clamp to this floor.
+MIN_RESPONSE_BUDGET_CHARS = 700
 DEFAULT_RESPONSE_BUDGET_CHARS = 5_000
 DEFAULT_DEPTH_BUDGETS: dict[str, int] = {
     "shallow": 2_000,
@@ -358,6 +379,26 @@ def _clean_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _normalize_depth_and_budget(raw_depth: Any, raw_budget: Any) -> tuple[str, int]:
+    depth = (_clean_text(raw_depth) or "standard").casefold()
+    if depth not in DEFAULT_DEPTH_BUDGETS:
+        depth = "standard"
+    budget = DEFAULT_DEPTH_BUDGETS.get(depth, DEFAULT_RESPONSE_BUDGET_CHARS)
+    if raw_budget is not None and not isinstance(raw_budget, bool):
+        try:
+            parsed_budget = int(raw_budget)
+        except (TypeError, ValueError):
+            parsed_budget = budget
+        if parsed_budget > 0:
+            budget = max(MIN_RESPONSE_BUDGET_CHARS, min(MAX_RESPONSE_BUDGET_CHARS, parsed_budget))
+    return depth, budget
+
+
+def _response_budget_for_raw(raw: Mapping[str, Any]) -> int:
+    _depth, budget = _normalize_depth_and_budget(raw.get("depth"), raw.get("response_budget"))
+    return budget
+
+
 def _dedupe_strings(values: Sequence[Any]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -425,31 +466,72 @@ def _error_response(
     }
 
 
+def _alias_has_payload(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
+
+
 def prepare_resource_request(
     con: sqlite3.Connection,
     raw: Mapping[str, Any],
     state: Mapping[str, Any],
 ) -> tuple[ResourceRequest | None, dict[str, Any] | None]:
-    """Validate and normalize the structured tool request against subject scope."""
-    subject_id = (
-        _clean_text(raw.get("subject_id"))
-        or _clean_text(state.get("subject_id"))
-        or ""
-    )
+    """Validate and normalize the structured tool request against trusted session scope."""
+    for alias_field in _RESOURCE_REQUEST_ALIAS_FIELDS:
+        if alias_field in raw and _alias_has_payload(raw.get(alias_field)):
+            return None, _error_response(
+                "RESOURCE_REQUEST_INVALID",
+                f"'{alias_field}' is not a supported Resource Agent request field; "
+                "use the canonical request fields.",
+                field=alias_field,
+            )
     session_id = _clean_text(state.get("session_id"))
-    if not subject_id and session_id:
+    state_subject_id = _clean_text(state.get("subject_id"))
+    session_subject_id = ""
+    session_targets: list[str] = []
+    if session_id:
         session_row = con.execute(
-            "SELECT subject_id FROM sessions WHERE id = ?",
+            "SELECT subject_id, targets_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session_row is not None:
-            subject_id = str(session_row["subject_id"])
+            session_subject_id = _clean_text(session_row["subject_id"])
+            loaded_targets = load_json(session_row["targets_json"], [])
+            if isinstance(loaded_targets, list):
+                session_targets = _dedupe_strings(loaded_targets)
+    if state_subject_id and session_subject_id and state_subject_id != session_subject_id:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "The session subject does not match the trusted graph subject.",
+            field="subject_id",
+        )
+    subject_id = state_subject_id or session_subject_id
     if not subject_id:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
             "subject_id is required for a Resource Agent lookup.",
             field="subject_id",
         )
+    raw_subject = raw.get("subject_id")
+    if raw_subject is not None:
+        if not isinstance(raw_subject, str):
+            return None, _error_response(
+                "RESOURCE_REQUEST_INVALID",
+                "subject_id must be a string.",
+                field="subject_id",
+            )
+        requested_subject = raw_subject.strip()
+        if requested_subject and requested_subject != subject_id:
+            return None, _error_response(
+                "OUT_OF_SCOPE",
+                f"Requested subject '{requested_subject}' is not the active subject.",
+                field="subject_id",
+            )
     subject_row = con.execute(
         "SELECT id, title FROM subjects WHERE id = ?",
         (subject_id,),
@@ -467,30 +549,30 @@ def prepare_resource_request(
         if isinstance(state_targets_raw, (list, tuple))
         else []
     )
-    if not state_targets and session_id:
-        session_row = con.execute(
-            "SELECT targets_json FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session_row is not None:
-            loaded = load_json(session_row["targets_json"], [])
-            if isinstance(loaded, list):
-                state_targets = _dedupe_strings(loaded)
+    active_targets = state_targets or session_targets
+    if not active_targets:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "No active target subtopic is bound to the trusted session context.",
+            field="target_subtopic_ids",
+        )
 
+    if raw.get("subtopic_ids") is not None:
+        return None, _error_response(
+            "RESOURCE_REQUEST_INVALID",
+            "Use target_subtopic_ids; subtopic_ids is not a supported request alias.",
+            field="target_subtopic_ids",
+        )
     explicit_raw = raw.get("target_subtopic_ids")
-    if explicit_raw is None:
-        explicit_raw = raw.get("subtopic_ids")
     explicit_targets: list[str] = []
     if isinstance(explicit_raw, (list, tuple)):
         explicit_targets = _dedupe_strings(explicit_raw)
     elif isinstance(explicit_raw, str) and explicit_raw.strip():
         explicit_targets = _dedupe_strings([explicit_raw])
-
-    active_targets = state_targets or explicit_targets
-    if not active_targets:
+    elif explicit_raw is not None:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
-            "target_subtopic_ids must identify at least one active target subtopic.",
+            "target_subtopic_ids must be a list or string of subtopic IDs.",
             field="target_subtopic_ids",
         )
 
@@ -498,8 +580,6 @@ def prepare_resource_request(
     prerequisite_ids = _prerequisite_closure(active_targets, edges)
     allowed_scope = set(active_targets) | set(prerequisite_ids)
     target_scope_ids = explicit_targets or active_targets
-    if explicit_targets and not state_targets:
-        active_targets = explicit_targets
 
     check_ids = _dedupe_strings([*active_targets, *explicit_targets])
     if check_ids:
@@ -518,7 +598,7 @@ def prepare_resource_request(
                 f"Subtopic(s) not found in subject '{subject_id}': {', '.join(invalid)}",
                 field="target_subtopic_ids",
             )
-    if explicit_targets and state_targets:
+    if explicit_targets:
         out_of_scope = [item for item in explicit_targets if item not in allowed_scope]
         if out_of_scope:
             return None, _error_response(
@@ -528,22 +608,12 @@ def prepare_resource_request(
                 field="target_subtopic_ids",
             )
 
-    need = " ".join(
-        part
-        for part in (
-            _clean_text(raw.get("question")),
-            _clean_text(raw.get("concept")),
-            _clean_text(raw.get("claim")),
-            _clean_text(raw.get("query")),
-            _clean_text(raw.get("need")),
-        )
-        if part
-    )
-    intent = _clean_text(raw.get("intent")) or _clean_text(raw.get("purpose"))
+    need = _clean_text(raw.get("question"))
+    intent = _clean_text(raw.get("intent"))
     if not need and not intent:
         return None, _error_response(
             "RESOURCE_REQUEST_INVALID",
-            "A concept, question, or claim is required for a Resource Agent lookup.",
+            "A question or intent is required for a Resource Agent lookup.",
             field="question",
         )
     if not intent:
@@ -551,22 +621,9 @@ def prepare_resource_request(
     if not need:
         need = intent
 
-    teaching_context = " ".join(
-        part
-        for part in (
-            _clean_text(raw.get("teaching_context")),
-            _clean_text(raw.get("teaching_stage")),
-            _clean_text(raw.get("stage")),
-            _clean_text(raw.get("plan_chunk")),
-        )
-        if part
-    )
+    teaching_context = _clean_text(raw.get("teaching_context"))
 
     material_input = raw.get("material_types")
-    if material_input is None:
-        material_input = raw.get("desired_material_types")
-    if material_input is None:
-        material_input = raw.get("desired_types")
     material_types, material_error = _normalize_material_types(material_input)
     if material_error is not None:
         return None, _error_response(
@@ -575,25 +632,10 @@ def prepare_resource_request(
             field="material_types",
         )
 
-    depth = (
-        _clean_text(raw.get("depth")) or _clean_text(raw.get("desired_depth")) or "standard"
-    ).casefold()
-    if depth not in DEFAULT_DEPTH_BUDGETS:
-        depth = "standard"
-
-    raw_budget = raw.get("response_budget")
-    if raw_budget is None:
-        raw_budget = raw.get("response_budget_chars")
-    if raw_budget is None:
-        raw_budget = raw.get("max_chars")
-    budget = DEFAULT_DEPTH_BUDGETS.get(depth, DEFAULT_RESPONSE_BUDGET_CHARS)
-    if raw_budget is not None and not isinstance(raw_budget, bool):
-        try:
-            parsed_budget = int(raw_budget)
-        except (TypeError, ValueError):
-            parsed_budget = budget
-        if parsed_budget > 0:
-            budget = max(MIN_RESPONSE_BUDGET_CHARS, min(MAX_RESPONSE_BUDGET_CHARS, parsed_budget))
+    depth, budget = _normalize_depth_and_budget(
+        raw.get("depth"),
+        raw.get("response_budget"),
+    )
 
     scope_subtopic_ids = _dedupe_strings([*active_targets, *prerequisite_ids])
     request = ResourceRequest(
@@ -635,7 +677,6 @@ def _score_candidate(
     score = 0
     if len(query_text) >= 3 and query_text in corpus:
         score += 100
-    key_corpus = _normalize_search_text(" ".join(part for part in keys if part))
     for key in keys:
         normalized_key = _normalize_search_text(key)
         if len(normalized_key) >= 2 and (
@@ -655,7 +696,6 @@ def _score_candidate(
             matched += 1
     if query_token_set and matched == len(query_token_set):
         score += 20
-    del key_corpus
     return score
 
 
@@ -1567,6 +1607,56 @@ def lookup_local_material(
     return scope_info, selected
 
 
+def _local_hit_corpus_text(hit: Mapping[str, Any]) -> str:
+    parts = [str(hit.get("title") or ""), str(hit.get("excerpt") or "")]
+    citation = hit.get("_citation")
+    if isinstance(citation, Mapping):
+        parts.append(str(citation.get("title") or ""))
+        source_ids = citation.get("source_ids")
+        if isinstance(source_ids, list):
+            parts.extend(str(item) for item in source_ids)
+        source_id = citation.get("source_id")
+        if source_id:
+            parts.append(str(source_id))
+        locator = citation.get("locator")
+        if isinstance(locator, Mapping):
+            parts.append(dump_json(locator))
+    subtopic_id = hit.get("subtopic_id")
+    if subtopic_id:
+        parts.append(str(subtopic_id))
+    return _normalize_search_text(" ".join(part for part in parts if part))
+
+
+def _local_need_tokens(request: ResourceRequest) -> list[str]:
+    return list(dict.fromkeys(_query_tokens(request.need)))
+
+
+def _token_matches_corpus(token: str, corpus: str, corpus_words: set[str]) -> bool:
+    if token in corpus_words:
+        return True
+    return len(token) >= 3 and token in corpus
+
+
+def local_hits_are_sufficient(
+    request: ResourceRequest,
+    hits: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return whether local hits cover enough of the requested need without web material."""
+    if not hits:
+        return False
+    need_tokens = _local_need_tokens(request)
+    if not need_tokens:
+        return True
+    corpus = " ".join(_local_hit_corpus_text(hit) for hit in hits).strip()
+    if not corpus:
+        return False
+    corpus_words = set(corpus.split())
+    matched = sum(
+        1 for token in need_tokens if _token_matches_corpus(token, corpus, corpus_words)
+    )
+    return bool(matched) and (matched / len(need_tokens)) >= 0.6
+
+
 def _neutralize_learner_text(value: str) -> str:
     """Keep internal tool/pack/context names out of learner-facing Resource Agent prose."""
     replacements = (
@@ -1721,92 +1811,366 @@ def _parse_model_answer(
     return raw, None, "accepted"
 
 
-def _bound_response(response: dict[str, Any], budget: int) -> dict[str, Any]:
-    answer_limit = max(80, min(2_500, budget // 2))
-    excerpt_limit = min(MAX_EXCERPT_CHARS, max(120, budget // 6))
-    response["answer"] = _truncate_text(str(response.get("answer") or ""), answer_limit)
-    for excerpt in response.get("excerpts") or []:
-        excerpt["excerpt"] = _truncate_text(str(excerpt.get("excerpt") or ""), excerpt_limit)
-    if len(str(response.get("suggested_next_step") or "")) > 500:
-        response["suggested_next_step"] = _truncate_text(
-            str(response.get("suggested_next_step") or ""), 500
-        )
+def _clip_nested_strings(value: Any, limit: int) -> Any:
+    if isinstance(value, str):
+        return _truncate_text(value, limit)
+    if isinstance(value, list):
+        return [_clip_nested_strings(item, limit) for item in value]
+    if isinstance(value, dict):
+        return {key: _clip_nested_strings(item, limit) for key, item in value.items()}
+    return value
 
-    def size() -> int:
+
+def _response_used_chars(response: Mapping[str, Any]) -> int:
+    answer = str(response.get("answer") or "")
+    excerpts = response.get("excerpts")
+    excerpt_chars = 0
+    if isinstance(excerpts, list):
+        excerpt_chars = sum(
+            len(str(item.get("excerpt") or ""))
+            for item in excerpts
+            if isinstance(item, Mapping)
+        )
+    return len(answer) + excerpt_chars
+
+
+def _shrink_nested_longest(
+    container: Any,
+    *,
+    floor: int,
+    threshold: int,
+) -> bool:
+    """Halve the longest string in a nested JSON structure in place."""
+    if isinstance(container, dict):
+        best_key: Any = None
+        best_len = 0
+        for key, value in container.items():
+            if isinstance(value, str) and len(value) > threshold and len(value) > best_len:
+                best_key = key
+                best_len = len(value)
+        if best_key is not None:
+            text = str(container[best_key])
+            container[best_key] = _truncate_text(text, max(floor, len(text) // 2))
+            return True
+        for value in container.values():
+            if isinstance(value, (dict, list)) and _shrink_nested_longest(
+                value, floor=floor, threshold=threshold
+            ):
+                return True
+    elif isinstance(container, list):
+        best_idx: int | None = None
+        best_len = 0
+        for idx, value in enumerate(container):
+            if isinstance(value, str) and len(value) > threshold and len(value) > best_len:
+                best_idx = idx
+                best_len = len(value)
+        if best_idx is not None:
+            text = str(container[best_idx])
+            container[best_idx] = _truncate_text(text, max(floor, len(text) // 2))
+            return True
+        for value in container:
+            if isinstance(value, (dict, list)) and _shrink_nested_longest(
+                value, floor=floor, threshold=threshold
+            ):
+                return True
+    return False
+
+
+def _shrink_search_error_details(
+    errors: Any,
+    *,
+    floor: int,
+    threshold: int,
+) -> bool:
+    """Trim long error details while preserving stable codes and providers."""
+    if not isinstance(errors, list):
+        return False
+    protected = {"code", "provider", "status_code"}
+    best_entry: dict[str, Any] | None = None
+    best_field = ""
+    best_len = 0
+    for entry in errors:
+        if not isinstance(entry, dict):
+            continue
+        for field, value in entry.items():
+            if field in protected or not isinstance(value, str):
+                continue
+            if len(value) > threshold and len(value) > best_len:
+                best_entry = entry
+                best_field = field
+                best_len = len(value)
+    if best_entry is None:
+        return False
+    text = str(best_entry[best_field])
+    best_entry[best_field] = _truncate_text(text, max(floor, len(text) // 2))
+    return True
+
+
+def _bound_response(response: dict[str, Any], budget: int) -> dict[str, Any]:
+    budget = max(1, int(budget))
+    budget_obj = response.get("budget")
+    if not isinstance(budget_obj, dict):
+        budget_obj = {}
+    budget_obj["max_chars"] = budget
+    budget_obj.setdefault("used_chars", 0)
+    response["budget"] = budget_obj
+
+    answer_limit = max(80, min(2_500, budget // 2))
+    excerpt_limit = min(MAX_EXCERPT_CHARS, max(80, budget // 6))
+    suggested_limit = min(500, max(40, budget // 6))
+    error_limit = min(600, max(80, budget // 3))
+    nested_limit = min(500, max(120, budget // 4))
+
+    response["answer"] = _truncate_text(str(response.get("answer") or ""), answer_limit)
+    response["suggested_next_step"] = _truncate_text(
+        str(response.get("suggested_next_step") or ""), suggested_limit
+    )
+    if isinstance(response.get("error"), str):
+        response["error"] = _truncate_text(response["error"], error_limit)
+
+    excerpts = response.get("excerpts")
+    if isinstance(excerpts, list):
+        cleaned_excerpts: list[dict[str, Any]] = []
+        for item in excerpts:
+            if not isinstance(item, dict):
+                continue
+            for field in ("material_type", "item_type", "subtopic_id"):
+                if isinstance(item.get(field), str):
+                    item[field] = _truncate_text(item[field], 120)
+            for field in ("id", "title"):
+                if isinstance(item.get(field), str):
+                    item[field] = _truncate_text(item[field], 160)
+            item["excerpt"] = _truncate_text(str(item.get("excerpt") or ""), excerpt_limit)
+            cleaned_excerpts.append(item)
+        response["excerpts"] = cleaned_excerpts
+        excerpts = cleaned_excerpts
+
+    citations = response.get("citations")
+    if isinstance(citations, list):
+        cleaned_citations: list[dict[str, Any]] = []
+        for item in citations:
+            if not isinstance(item, dict):
+                continue
+            cleaned_citations.append(_clip_nested_strings(item, nested_limit))
+        response["citations"] = cleaned_citations
+        citations = cleaned_citations
+
+    for list_field in (
+        "target_subtopic_ids",
+        "scope_subtopic_ids",
+        "added_resource_ids",
+        "new_resource_ids",
+    ):
+        raw_list = response.get(list_field)
+        if isinstance(raw_list, list):
+            response[list_field] = [
+                _truncate_text(item, 160) for item in raw_list if isinstance(item, str)
+            ]
+
+    if isinstance(response.get("subject_id"), str):
+        response["subject_id"] = _truncate_text(response["subject_id"], 160)
+
+    revision = response.get("new_active_revision")
+    if isinstance(revision, dict):
+        response["new_active_revision"] = _clip_nested_strings(revision, nested_limit)
+
+    search_errors = response.get("search_errors")
+    if isinstance(search_errors, list):
+        clipped_errors: list[dict[str, Any]] = []
+        for item in search_errors[:8]:
+            if isinstance(item, Mapping):
+                clipped_errors.append(_clip_nested_strings(dict(item), nested_limit))
+        response["search_errors"] = clipped_errors
+        search_errors = clipped_errors
+
+    def refresh() -> int:
+        budget_obj["used_chars"] = _response_used_chars(response)
         return len(dump_json(response))
 
     approached = 0
-    while size() > budget and approached < 200:
+    while refresh() > budget and approached < 1_000:
         approached += 1
         answer = str(response.get("answer") or "")
-        excerpts = response.get("excerpts") or []
-        citations = response.get("citations") or []
-        suggested = str(response.get("suggested_next_step") or "")
-        if len(answer) > 60:
+        if len(answer) > 80:
             response["answer"] = _truncate_text(answer, max(40, len(answer) // 2))
             continue
+
         changed = False
         for excerpt in sorted(
-            excerpts, key=lambda item: len(str(item.get("excerpt") or "")), reverse=True
+            [item for item in (response.get("excerpts") or []) if isinstance(item, dict)],
+            key=lambda item: len(str(item.get("excerpt") or "")),
+            reverse=True,
         ):
             text = str(excerpt.get("excerpt") or "")
-            if len(text) > 60:
-                excerpt["excerpt"] = _truncate_text(text, max(40, len(text) // 2))
+            if len(text) > 40:
+                excerpt["excerpt"] = _truncate_text(text, max(20, len(text) // 2))
                 changed = True
                 break
         if changed:
             continue
-        if len(citations) > 1:
-            citations.pop()
-            if len(excerpts) > 1:
-                excerpts.pop()
+
+        error_text = str(response.get("error") or "")
+        if len(error_text) > 60:
+            response["error"] = _truncate_text(error_text, max(30, len(error_text) // 2))
             continue
-        if len(excerpts) > 1:
-            excerpts.pop()
+
+        suggested = str(response.get("suggested_next_step") or "")
+        if len(suggested) > 40:
+            response["suggested_next_step"] = _truncate_text(
+                suggested, max(20, len(suggested) // 2)
+            )
             continue
-        if len(suggested) > 20:
-            response["suggested_next_step"] = _truncate_text(suggested, max(1, len(suggested) // 2))
+
+        if _shrink_search_error_details(
+            response.get("search_errors"), floor=8, threshold=20
+        ):
             continue
-        if excerpts:
-            text = str(excerpts[0].get("excerpt") or "")
-            if len(text) > 1:
-                excerpts[0]["excerpt"] = _truncate_text(text, max(1, len(text) // 2))
+        if _shrink_nested_longest(response.get("citations"), floor=8, threshold=20):
+            continue
+
+        changed = False
+        for excerpt in response.get("excerpts") or []:
+            if not isinstance(excerpt, dict):
                 continue
-            for field in ("title", "id"):
-                value = str(excerpts[0].get(field) or "")
-                if len(value) > 4:
-                    excerpts[0][field] = _truncate_text(value, max(1, len(value) // 2))
+            for field in (
+                "excerpt",
+                "title",
+                "id",
+                "material_type",
+                "item_type",
+                "subtopic_id",
+            ):
+                value = str(excerpt.get(field) or "")
+                if len(value) > 12:
+                    excerpt[field] = _truncate_text(value, max(6, len(value) // 2))
                     changed = True
                     break
             if changed:
-                continue
-        for citation in citations:
-            title = str(citation.get("title") or "")
-            if len(title) > 4:
-                citation["title"] = _truncate_text(title, max(1, len(title) // 2))
-                changed = True
                 break
-            locator = citation.get("locator")
-            if isinstance(locator, dict):
-                for key, value in locator.items():
-                    if isinstance(value, str) and len(value) > 4:
-                        locator[key] = _truncate_text(value, max(1, len(value) // 2))
-                        changed = True
-                        break
-                if changed:
-                    break
         if changed:
             continue
+
+        if _shrink_nested_longest(
+            response.get("new_active_revision"), floor=4, threshold=12
+        ):
+            continue
+
+        changed = False
+        for list_field in (
+            "target_subtopic_ids",
+            "scope_subtopic_ids",
+            "added_resource_ids",
+            "new_resource_ids",
+        ):
+            items = response.get(list_field)
+            if not isinstance(items, list):
+                continue
+            for idx, item in enumerate(items):
+                if isinstance(item, str) and len(item) > 12:
+                    items[idx] = _truncate_text(item, max(6, len(item) // 2))
+                    changed = True
+                    break
+            if changed:
+                break
+        if changed:
+            continue
+        if isinstance(response.get("subject_id"), str) and len(response["subject_id"]) > 12:
+            response["subject_id"] = _truncate_text(
+                str(response["subject_id"]), max(6, len(str(response["subject_id"])) // 2)
+            )
+            continue
+
+        errors_list = response.get("search_errors") if isinstance(response.get("search_errors"), list) else []
+        if len(errors_list) > 1:
+            errors_list.pop()
+            continue
+
+        citations_list = (
+            response.get("citations") if isinstance(response.get("citations"), list) else []
+        )
+        excerpts_list = (
+            response.get("excerpts") if isinstance(response.get("excerpts"), list) else []
+        )
+        if len(citations_list) > 1:
+            citations_list.pop()
+            if len(excerpts_list) > 1:
+                excerpts_list.pop()
+            continue
+        if len(excerpts_list) > 1:
+            excerpts_list.pop()
+            continue
+
+        answer = str(response.get("answer") or "")
+        if len(answer) > 40:
+            response["answer"] = _truncate_text(answer, max(40, len(answer) // 2))
+            continue
+        suggested = str(response.get("suggested_next_step") or "")
+        if len(suggested) > 20:
+            response["suggested_next_step"] = _truncate_text(
+                suggested, max(20, len(suggested) // 2)
+            )
+            continue
+        if excerpts_list:
+            excerpts_list.pop()
+            continue
+        if citations_list:
+            citations_list.pop()
+            continue
+        if _shrink_search_error_details(response.get("search_errors"), floor=1, threshold=1):
+            continue
+        if _shrink_nested_longest(
+            response.get("new_active_revision"), floor=1, threshold=1
+        ):
+            continue
+        changed = False
+        for list_field in (
+            "added_resource_ids",
+            "new_resource_ids",
+            "scope_subtopic_ids",
+            "target_subtopic_ids",
+        ):
+            items = response.get(list_field)
+            if isinstance(items, list) and len(items) > 1:
+                items.pop()
+                changed = True
+                break
+        if changed:
+            continue
+        answer = str(response.get("answer") or "")
         if len(answer) > 1:
             response["answer"] = _truncate_text(answer, max(1, len(answer) // 2))
             continue
+        suggested = str(response.get("suggested_next_step") or "")
         if len(suggested) > 1:
-            response["suggested_next_step"] = _truncate_text(suggested, 1)
+            response["suggested_next_step"] = _truncate_text(
+                suggested, max(1, len(suggested) // 2)
+            )
             continue
-        if len(citations) > 1:
-            citations.pop()
+        if isinstance(response.get("error"), str) and len(response["error"]) > 1:
+            response["error"] = _truncate_text(response["error"], max(1, len(response["error"]) // 2))
+            continue
+        if errors_list:
+            errors_list.pop()
+            continue
+        changed = False
+        for code_field in ("error_code", "field", "code", "model_status"):
+            value = response.get(code_field)
+            if isinstance(value, str) and len(value) > 24:
+                response[code_field] = _truncate_text(
+                    value, max(8, len(value) // 2)
+                )
+                changed = True
+                break
+        if changed:
+            continue
+        if isinstance(response.get("subject_id"), str) and len(response["subject_id"]) > 1:
+            response["subject_id"] = _truncate_text(
+                str(response["subject_id"]), max(1, len(str(response["subject_id"])) // 2)
+            )
             continue
         break
+
+    refresh()
     return response
 
 
@@ -1905,15 +2269,36 @@ def _web_failure(
     }
 
 
+def _web_cited_suggestion(
+    *,
+    hit: dict[str, Any],
+    answer: str,
+    suggested: str | None,
+    default_step: str,
+    model_status: str,
+    search_errors: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "match_type": "web",
+        "hits": [hit],
+        "answer": answer,
+        "suggested_next_step": suggested or default_step,
+        "changed": False,
+        "added_or_changed": False,
+        "added_resource_ids": [],
+        "new_resource_ids": [],
+        "new_active_revision": None,
+        "model_status": model_status,
+        "search_errors": list(search_errors),
+    }
+
+
 def _scope_corpus_text(
     con: sqlite3.Connection,
     request: ResourceRequest,
     scope_info: Mapping[str, Any],
 ) -> str:
     parts: list[str] = []
-    subject = scope_info.get("subject")
-    if isinstance(subject, Mapping):
-        parts.extend([str(subject.get("id") or ""), str(subject.get("title") or "")])
     for subtopic in scope_info.get("subtopics") or []:
         if not isinstance(subtopic, Mapping):
             continue
@@ -2049,11 +2434,21 @@ def _plan_web_source(
             (subject_id, read_url),
         ).fetchone()
         if existing is not None:
+            existing_data = load_json(existing["data_json"], {})
+            existing_local_path = (
+                _clean_text(existing_data.get("local_path"))
+                if isinstance(existing_data, Mapping)
+                else ""
+            )
             return {
                 "existing": True,
                 "source_id": str(existing["id"]),
                 "title": str(existing["title"] or read_title or existing["id"]),
                 "url": read_url,
+                "location": {
+                    "url": read_url,
+                    "local_path": existing_local_path or None,
+                },
                 "candidate": None,
             }
         preferred = _clean_text(
@@ -2074,6 +2469,7 @@ def _plan_web_source(
             "source_id": source_id,
             "title": read_title or read_url,
             "url": read_url,
+            "location": {"url": read_url, "local_path": None},
             "candidate": {
                 "id": source_id,
                 "title": read_title or read_url,
@@ -2198,13 +2594,28 @@ def _build_web_claim_proposals(
                         )
                 elif isinstance(locator, Mapping):
                     locator_dict = dict(locator)
-                    locator_source = locator_dict.get("source_id")
-                    if isinstance(locator_source, str) and locator_source.strip():
-                        if locator_source.strip() != source_id:
-                            raise _ResourceWebValidationError(
-                                "CLAIM_VALIDATION_FAILED",
-                                "A claim locator referenced an unread source.",
-                            )
+                    if not locator_dict:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "Claim locators must not be empty.",
+                        )
+                    locator_source = _clean_text(locator_dict.get("source_id"))
+                    if locator_source and locator_source != source_id:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator referenced an unread source.",
+                        )
+                    locator_url = _clean_text(locator_dict.get("url"))
+                    if locator_url and locator_url != read_url:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator referenced an unread URL.",
+                        )
+                    if not locator_source and not locator_url:
+                        raise _ResourceWebValidationError(
+                            "CLAIM_VALIDATION_FAILED",
+                            "A claim locator must identify the read source ID or URL.",
+                        )
                     locators.append(locator_dict)
                 else:
                     raise _ResourceWebValidationError(
@@ -2344,6 +2755,15 @@ def _commit_web_claim(
 ) -> dict[str, Any]:
     now_iso = utc_now_iso()
     source_id = str(source_plan["source_id"])
+    planned_location = (
+        source_plan.get("location")
+        if isinstance(source_plan.get("location"), Mapping)
+        else {}
+    )
+    expected_location = {
+        "url": _clean_text(planned_location.get("url")) or read_url,
+        "local_path": _clean_text(planned_location.get("local_path")) or None,
+    }
     with closing(connect_db(db_path)) as con:
         try:
             con.execute("BEGIN IMMEDIATE")
@@ -2393,7 +2813,13 @@ def _commit_web_claim(
                     claim_id = _next_web_claim_id(existing_claim_ids, len(new_claims))
                 existing_claim_ids.add(claim_id)
                 scope_payload = copy.deepcopy(dict(proposal.get("scope") or {}))
-                scope_payload.setdefault("subtopic_id", target_subtopic_id)
+                supplied_scope = _clean_text(scope_payload.get("subtopic_id"))
+                if supplied_scope and supplied_scope != target_subtopic_id:
+                    raise _ResourceWebValidationError(
+                        "CLAIM_VALIDATION_FAILED",
+                        "A synthesized claim was scoped to a different subtopic than the active target; no source material was changed.",
+                    )
+                scope_payload["subtopic_id"] = target_subtopic_id
                 new_claims.append(
                     {
                         "claim_id": claim_id,
@@ -2426,9 +2852,15 @@ def _commit_web_claim(
                     """,
                     (request.subject_id, source_id),
                 ).fetchone()
+                if source_row_now is None:
+                    raise _ResourceWebValidationError(
+                        "SOURCE_IDENTITY_CHANGED",
+                        "The registered source identity changed while researching; no changes were saved.",
+                    )
+                source_location_now = source_location_from_row(source_row_now)
                 if (
-                    source_row_now is None
-                    or _clean_text(source_row_now["url"]) != read_url
+                    source_location_now.get("url") != read_url
+                    or source_location_now != expected_location
                 ):
                     raise _ResourceWebValidationError(
                         "SOURCE_IDENTITY_CHANGED",
@@ -2478,6 +2910,15 @@ def _commit_web_claim(
                     "SOURCE_IDENTITY_CHANGED",
                     "The source record could not be confirmed after saving.",
                 )
+            actual_location = source_location_from_row(source_row)
+            if (
+                actual_location.get("url") != read_url
+                or actual_location != expected_location
+            ):
+                raise _ResourceWebValidationError(
+                    "SOURCE_IDENTITY_CHANGED",
+                    "The source identity changed while researching; no changes were saved.",
+                )
             resource_row = con.execute(
                 "SELECT * FROM resources WHERE subject_id = ? AND source_id = ?",
                 (request.subject_id, source_id),
@@ -2524,7 +2965,7 @@ def _commit_web_claim(
                 con,
                 resource_id,
                 source_id,
-                location={"url": read_url, "local_path": None},
+                location=actual_location,
                 excerpt=read_excerpt,
                 fetched_at=now_iso,
                 now_iso=now_iso,
@@ -2575,8 +3016,11 @@ async def research_resource_web(
     """Search/read the web under provenance rules, then auto-commit active-target ground truth."""
     with closing(connect_db(db_path)) as con:
         scope_text = _scope_corpus_text(con, request, scope_info)
-        query_tokens = _scope_tokens(request.query_text())
-        if not (query_tokens & _scope_tokens(scope_text)):
+        asked_text = " ".join(
+            part for part in (request.need, request.intent) if part
+        )
+        asked_tokens = _scope_tokens(asked_text)
+        if not asked_tokens or not (asked_tokens & _scope_tokens(scope_text)):
             return _web_failure(
                 "OUT_OF_SCOPE",
                 "The lookup is unrelated to the active study material; no source material was changed.",
@@ -2589,25 +3033,32 @@ async def research_resource_web(
             sid for sid in request.target_subtopic_ids if sid in active_targets
         ]
         base_packs: dict[str, dict[str, Any]] = {}
-        target_corpora: dict[str, set[str]] = {}
+        scope_subtopics = [
+            item
+            for item in (scope_info.get("subtopics") or [])
+            if isinstance(item, Mapping) and _clean_text(item.get("id"))
+        ]
+        subtopic_corpora: dict[str, set[str]] = {}
+        for subtopic in scope_subtopics:
+            subtopic_id = _clean_text(subtopic.get("id"))
+            if not subtopic_id:
+                continue
+            subtopic_corpora[subtopic_id] = _scope_tokens(
+                _scope_corpus_text(con, request, {"subtopics": [subtopic]})
+            )
+        for subtopic_id in request.scope_subtopic_ids:
+            if subtopic_id not in subtopic_corpora:
+                subtopic_corpora[subtopic_id] = _scope_tokens(
+                    _scope_corpus_text(
+                        con,
+                        request,
+                        {"subtopics": [{"id": subtopic_id}]},
+                    )
+                )
         for target_id in mutable_candidates:
             base_pack = _capture_active_pack(con, request.subject_id, target_id)
             if base_pack is not None:
                 base_packs[target_id] = base_pack
-            target_corpora[target_id] = _scope_tokens(
-                _scope_corpus_text(
-                    con,
-                    request,
-                    {
-                        "subject": scope_info.get("subject"),
-                        "subtopics": [
-                            item
-                            for item in (scope_info.get("subtopics") or [])
-                            if isinstance(item, Mapping) and item.get("id") == target_id
-                        ],
-                    },
-                )
-            )
         registered_sources = _registered_subject_sources(con, request.subject_id)
 
     await emit_stage(
@@ -2646,7 +3097,8 @@ async def research_resource_web(
         )
 
     search_errors = _sanitize_web_errors(acquired.get("search_errors") or [])
-    search_ok = bool(acquired.get("search_primary_ok") or acquired.get("used_fallback"))
+    search_primary_ok = bool(acquired.get("search_primary_ok"))
+    search_ok = bool(search_primary_ok or acquired.get("used_fallback"))
     if acquired.get("search_attempted") and not search_ok:
         provider_error = next(
             (
@@ -2717,7 +3169,23 @@ async def research_resource_web(
         )
         return _web_failure(code, message, search_errors=search_errors)
 
-    read_source = read_candidates[0]
+    need_tokens = _scope_tokens(
+        " ".join(part for part in (request.need, request.intent) if part)
+    )
+    registered_ids = {
+        _clean_text(source.get("id"))
+        for source in registered_sources
+        if isinstance(source, Mapping) and _clean_text(source.get("id"))
+    }
+
+    def _read_candidate_key(pair: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+        index, candidate = pair
+        text = f"{candidate.get('title') or ''} {candidate.get('excerpt') or ''}"
+        score = len(need_tokens & _scope_tokens(text))
+        source_key = _clean_text(candidate.get("source_id") or candidate.get("id"))
+        return (score, 0 if source_key in registered_ids else 1, -index)
+
+    read_source = max(enumerate(read_candidates), key=_read_candidate_key)[1]
     read_url = _clean_text(read_source.get("url"))
     read_title = _clean_text(read_source.get("title")) or read_url
     read_excerpt = str(read_source.get("excerpt") or "").strip()[:_WEB_READ_SOURCE_LIMIT]
@@ -2798,15 +3266,46 @@ async def research_resource_web(
         )
         return _web_failure(exc.code, exc.message, search_errors=search_errors)
 
+    if not search_primary_ok:
+        await emit_stage(
+            "resource_lookup",
+            "Checking source material",
+            "done",
+            f"Read external source material from {len(read_candidates)} page(s) as a suggestion only.",
+        )
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Use this cited material as a suggestion only; no active source material was changed.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
+
     selected_target: str | None = None
-    if mutable_candidates:
-        combined_tokens = _scope_tokens(request.query_text() + " " + answer_neutral)
-        best_score = -1
-        for target_id in mutable_candidates:
-            score = len(combined_tokens & target_corpora.get(target_id, set()))
-            if score > best_score:
-                best_score = score
-                selected_target = target_id
+    if mutable_candidates and subtopic_corpora:
+        combined_tokens = _scope_tokens(
+            " ".join(
+                part
+                for part in (request.need, request.intent, answer_neutral)
+                if part
+            )
+        )
+        scores = {
+            subtopic_id: len(combined_tokens & corpus)
+            for subtopic_id, corpus in subtopic_corpora.items()
+        }
+        best_score = max(scores.values(), default=0)
+        if best_score > 0:
+            best_ids = [
+                subtopic_id
+                for subtopic_id, score in scores.items()
+                if score == best_score
+            ]
+            if len(best_ids) == 1:
+                best_id = best_ids[0]
+                if best_id in active_targets and best_id in mutable_candidates:
+                    selected_target = best_id
 
     if selected_target is None:
         await emit_stage(
@@ -2815,20 +3314,14 @@ async def research_resource_web(
             "done",
             f"Read external source material from {len(read_candidates)} page(s).",
         )
-        return {
-            "match_type": "web",
-            "hits": [hit],
-            "answer": answer_neutral,
-            "suggested_next_step": suggested
-            or "Use this cited material as a suggestion only; no active source material was changed.",
-            "changed": False,
-            "added_or_changed": False,
-            "added_resource_ids": [],
-            "new_resource_ids": [],
-            "new_active_revision": None,
-            "model_status": model_status,
-            "search_errors": search_errors,
-        }
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Use this cited material as a suggestion only; no active source material was changed.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
 
     base_pack = base_packs.get(selected_target)
     if base_pack is None:
@@ -2838,20 +3331,14 @@ async def research_resource_web(
             "done",
             f"Read external source material from {len(read_candidates)} page(s).",
         )
-        return {
-            "match_type": "web",
-            "hits": [hit],
-            "answer": answer_neutral,
-            "suggested_next_step": suggested
-            or "Run research for this topic before treating new material as settled ground truth.",
-            "changed": False,
-            "added_or_changed": False,
-            "added_resource_ids": [],
-            "new_resource_ids": [],
-            "new_active_revision": None,
-            "model_status": model_status,
-            "search_errors": search_errors,
-        }
+        return _web_cited_suggestion(
+            hit=hit,
+            answer=answer_neutral,
+            suggested=suggested,
+            default_step="Run research for this topic before treating new material as settled ground truth.",
+            model_status=model_status,
+            search_errors=search_errors,
+        )
 
     commit_result = _commit_web_claim(
         db_path,
@@ -2940,13 +3427,16 @@ async def execute_resource_agent(
     web_researcher: _WEB_RESEARCHER | None = None,
 ) -> dict[str, Any]:
     """Run one isolated Resource Agent invocation and return its bounded response."""
+    raw_budget = _response_budget_for_raw(raw_request)
     with closing(connect_db(db_path)) as con:
         request, error = prepare_resource_request(con, raw_request, state)
         if error is not None or request is None:
-            return error or _error_response(
+            payload = error or _error_response(
                 "RESOURCE_REQUEST_INVALID",
                 "Invalid Resource Agent request.",
             )
+            payload["budget"] = {"max_chars": raw_budget, "used_chars": 0}
+            return _bound_response(payload, raw_budget)
         lookup_call_id = f"resource-search-{uuid.uuid4().hex[:8]}"
         read_call_id = f"resource-read-{uuid.uuid4().hex[:8]}"
         await emit_stage("resource_lookup", "Checking local material", "running")
@@ -2998,27 +3488,153 @@ async def execute_resource_agent(
             f"Found {len(hits)} local match(es)." if hits else "No matching local material found.",
         )
 
+    local_hits = [item for item in hits if isinstance(item, dict)]
+    local_sufficient = local_hits_are_sufficient(request, local_hits)
+    excerpt_max_chars = min(MAX_EXCERPT_CHARS, max(160, request.response_budget // 6))
     excerpts, citations = _material_excerpts_and_citations(
-        hits,
-        max_chars=min(MAX_EXCERPT_CHARS, max(160, request.response_budget // 6)),
+        local_hits,
+        max_chars=excerpt_max_chars,
     )
     changed = False
     added_resource_ids: list[str] = []
     new_active_revision: dict[str, Any] | None = None
     added_or_changed = False
-    match_type = "local" if hits else "none"
+    match_type = "local" if local_hits else "none"
     suggested_next_step = (
         "Use the cited local material to continue teaching."
-        if hits
+        if local_hits
         else "No local material matched; research the active subtopic before teaching a new claim."
     )
 
     answer = ""
     model_status = "not_called"
-    if hits:
+    web_failure_fields: dict[str, Any] = {}
+    needs_web = web_researcher is not None and (
+        not local_hits or not local_sufficient
+    )
+    if needs_web:
+        web_scope_info = dict(scope_info)
+        web_scope_info["target_subtopic_ids"] = list(request.target_subtopic_ids)
+        web_scope_info["active_target_subtopic_ids"] = list(
+            request.active_target_subtopic_ids or request.target_subtopic_ids
+        )
+        web_scope_info["session_context"] = {
+            "session_id": _clean_text(state.get("session_id")),
+            "provider_id": _clean_text(state.get("provider_id")),
+            "model_id": _clean_text(state.get("model_id")),
+        }
+        try:
+            web_result = await web_researcher(request, web_scope_info, list(local_hits))
+        except Exception:
+            web_result = None
+        if isinstance(web_result, dict):
+            raw_web_hits = web_result.get("hits")
+            web_hit_list = (
+                [item for item in raw_web_hits if isinstance(item, dict)]
+                if isinstance(raw_web_hits, list)
+                else []
+            )
+            web_result_match = str(web_result.get("match_type") or "")
+            web_usable = bool(web_hit_list) or (
+                web_result_match in {"web", "mixed"}
+                and bool(
+                    web_result.get("answer")
+                    or web_result.get("new_active_revision")
+                    or web_result.get("changed")
+                )
+            )
+            if web_usable:
+                combined_hits = list(local_hits)
+                seen_hit_keys = {
+                    (str(hit.get("material_type") or ""), str(hit.get("id") or ""))
+                    for hit in combined_hits
+                }
+                for web_hit in web_hit_list:
+                    hit_key = (
+                        str(web_hit.get("material_type") or ""),
+                        str(web_hit.get("id") or ""),
+                    )
+                    if hit_key not in seen_hit_keys:
+                        seen_hit_keys.add(hit_key)
+                        combined_hits.append(web_hit)
+                hits = combined_hits
+                excerpts, citations = _material_excerpts_and_citations(
+                    combined_hits,
+                    max_chars=excerpt_max_chars,
+                )
+                if web_result.get("model_status"):
+                    model_status = str(web_result["model_status"])
+                if web_result.get("answer"):
+                    answer = str(web_result["answer"])
+                elif not answer:
+                    answer = _deterministic_answer(
+                        combined_hits,
+                        max(80, request.response_budget // 2),
+                    )
+                if web_result.get("suggested_next_step"):
+                    suggested_next_step = str(web_result["suggested_next_step"])
+                if local_hits and web_hit_list:
+                    match_type = "mixed"
+                elif web_hit_list:
+                    match_type = "web"
+                elif web_result_match in {"web", "mixed"}:
+                    match_type = "mixed" if local_hits else "web"
+                elif local_hits:
+                    match_type = "local"
+                else:
+                    match_type = "none"
+                added_resource_ids = [
+                    str(item)
+                    for item in (web_result.get("added_resource_ids") or [])
+                    if str(item)
+                ]
+                new_active_revision = (
+                    web_result.get("new_active_revision")
+                    if isinstance(web_result.get("new_active_revision"), dict)
+                    else None
+                )
+                changed = bool(web_result.get("changed"))
+                added_or_changed = bool(web_result.get("added_or_changed", changed))
+                for field in ("error_code", "error", "search_errors"):
+                    if field in web_result and web_result.get(field) is not None:
+                        web_failure_fields[field] = web_result[field]
+            else:
+                if web_result.get("model_status"):
+                    model_status = str(web_result["model_status"])
+                for field in ("error_code", "error", "search_errors"):
+                    if field in web_result and web_result.get(field) is not None:
+                        web_failure_fields[field] = web_result[field]
+                if local_hits:
+                    match_type = "local"
+                    answer = str(web_result.get("answer") or "")
+                    if web_result.get("suggested_next_step"):
+                        suggested_next_step = str(web_result["suggested_next_step"])
+                else:
+                    match_type = "none"
+                    excerpts, citations = [], []
+                    answer = str(web_result.get("answer") or "")
+                    if web_result.get("suggested_next_step"):
+                        suggested_next_step = str(web_result["suggested_next_step"])
+        else:
+            if not local_hits:
+                match_type = "none"
+                excerpts, citations = [], []
+                suggested_next_step = (
+                    "I could not verify this from reliable source material; continue without "
+                    "changing source material."
+                )
+            else:
+                match_type = "local"
+                answer = ""
+                suggested_next_step = (
+                    "I could not verify this from reliable source material; continue without "
+                    "changing source material."
+                )
+
+    if not needs_web and local_hits:
         if model_resolver is None:
             model_status = "unavailable"
-            answer = _deterministic_answer(hits, max(80, request.response_budget // 2))
+            answer = _deterministic_answer(local_hits, max(80, request.response_budget // 2))
         else:
             fallback_provider_id = _clean_text(state.get("provider_id"))
             fallback_model_id = _clean_text(state.get("model_id"))
@@ -3044,7 +3660,7 @@ async def execute_resource_agent(
                 if session_id
                 else "resource"
             )
-            messages = _build_resource_messages(request, scope_info, hits)
+            messages = _build_resource_messages(request, scope_info, local_hits)
             try:
                 model = model_resolver(provider_id, model_id, resource_session_id)
                 response = await asyncio.wait_for(
@@ -3062,62 +3678,14 @@ async def execute_resource_agent(
                     if parsed_suggested:
                         suggested_next_step = parsed_suggested
                 else:
-                    answer = _deterministic_answer(hits, max(80, request.response_budget // 2))
+                    answer = _deterministic_answer(
+                        local_hits, max(80, request.response_budget // 2)
+                    )
             except Exception:
                 model_status = "unavailable"
-                answer = _deterministic_answer(hits, max(80, request.response_budget // 2))
-
-    web_failure_fields: dict[str, Any] = {}
-    # #98 extension seam: only after local lookup misses and web fallback is wired in.
-    if not hits and web_researcher is not None:
-        web_scope_info = dict(scope_info)
-        web_scope_info["target_subtopic_ids"] = list(request.target_subtopic_ids)
-        web_scope_info["active_target_subtopic_ids"] = list(
-            request.active_target_subtopic_ids or request.target_subtopic_ids
-        )
-        web_scope_info["session_context"] = {
-            "session_id": _clean_text(state.get("session_id")),
-            "provider_id": _clean_text(state.get("provider_id")),
-            "model_id": _clean_text(state.get("model_id")),
-        }
-        try:
-            web_result = await web_researcher(request, web_scope_info, [])
-        except Exception:
-            web_result = None
-        if isinstance(web_result, dict):
-            web_hits = web_result.get("hits")
-            if isinstance(web_hits, list):
-                hits = [item for item in web_hits if isinstance(item, dict)]
-                web_excerpts, web_citations = _material_excerpts_and_citations(
-                    hits,
-                    max_chars=min(MAX_EXCERPT_CHARS, max(160, request.response_budget // 6)),
+                answer = _deterministic_answer(
+                    local_hits, max(80, request.response_budget // 2)
                 )
-                excerpts, citations = web_excerpts, web_citations
-            if web_result.get("model_status"):
-                model_status = str(web_result["model_status"])
-            if web_result.get("answer"):
-                answer = str(web_result["answer"])
-            if web_result.get("suggested_next_step"):
-                suggested_next_step = str(web_result["suggested_next_step"])
-            if web_result.get("match_type") in {"web", "mixed"}:
-                match_type = str(web_result["match_type"])
-            elif not hits:
-                match_type = "none"
-            added_resource_ids = [
-                str(item) for item in (web_result.get("added_resource_ids") or []) if str(item)
-            ]
-            new_active_revision = (
-                web_result.get("new_active_revision")
-                if isinstance(web_result.get("new_active_revision"), dict)
-                else None
-            )
-            changed = bool(web_result.get("changed"))
-            added_or_changed = bool(web_result.get("added_or_changed", changed))
-            for field in ("error_code", "error", "search_errors"):
-                if field in web_result and web_result.get(field) is not None:
-                    web_failure_fields[field] = web_result[field]
-        elif not hits:
-            match_type = "none"
 
     response_payload: dict[str, Any] = {
         "status": "ok",
@@ -3148,9 +3716,6 @@ async def execute_resource_agent(
         str(response_payload.get("suggested_next_step") or "")
     )
     response_payload = _bound_response(response_payload, request.response_budget)
-    response_payload["budget"]["used_chars"] = len(str(response_payload.get("answer") or "")) + sum(
-        len(str(item.get("excerpt") or "")) for item in response_payload.get("excerpts") or []
-    )
     return response_payload
 
 
@@ -3163,6 +3728,7 @@ __all__ = [
     "build_resource_web_researcher",
     "execute_resource_agent",
     "get_resource_agent_model_settings",
+    "local_hits_are_sufficient",
     "lookup_local_material",
     "prepare_resource_request",
     "research_resource_web",

@@ -68,21 +68,8 @@ def get_resource_agent_model(db_path: Path = Depends(get_db_path)) -> dict[str, 
     return _get_route(db_path)
 
 
-@router.get("/resource-agent-model")
-def get_resource_agent_model_alias(db_path: Path = Depends(get_db_path)) -> dict[str, Any]:
-    return _get_route(db_path)
-
-
 @router.put("/resource-agent")
 def update_resource_agent_model(
-    payload: ResourceAgentModelSettingsUpdate,
-    db_path: Path = Depends(get_db_path),
-) -> dict[str, Any]:
-    return _put_route(payload, db_path)
-
-
-@router.put("/resource-agent-model")
-def update_resource_agent_model_alias(
     payload: ResourceAgentModelSettingsUpdate,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
