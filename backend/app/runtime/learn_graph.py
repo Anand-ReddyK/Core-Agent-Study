@@ -19,6 +19,7 @@ from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets
 from app.features.live_study.diagnostics import (
     capture_opening_learn_prompt,
+    serialize_prompt_messages,
     serialize_tool_schemas,
 )
 from app.runtime.chat_graph import ModelResolver
@@ -197,8 +198,9 @@ def build_learn_graph(
             str(getattr(message, "type", "") or getattr(message, "role", "")).lower()
             for message in transcript_messages
         }
-        if session_id and not (prior_types & {"ai", "assistant", "tool"}):
+        if session_id:
             provider = get_provider_record(db_path, str(state.get("provider_id") or ""))
+            secret_values = provider_secrets(provider)
             await asyncio.to_thread(
                 capture_opening_learn_prompt,
                 db_path,
@@ -206,10 +208,15 @@ def build_learn_graph(
                 messages=messages,
                 provider_id=str(state.get("provider_id") or ""),
                 model_id=str(state.get("model_id") or ""),
-                secrets=provider_secrets(provider),
+                secrets=secret_values,
                 tool_schemas=serialize_tool_schemas(tools),
                 frozen_prefix=frozen_prefix,
                 tail_corrections=correction_text,
+                transcript=serialize_prompt_messages(
+                    transcript_messages,
+                    secrets=secret_values,
+                ),
+                capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
         response = await runnable.ainvoke(messages)
