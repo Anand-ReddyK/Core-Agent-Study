@@ -181,14 +181,28 @@ def enforce_summary_limit(summary: str, max_tokens: int) -> str:
     return truncated
 
 
-_SUMMARY_BUDGET_DIVISOR = 4
-
-
-def effective_summary_limit(policy: Mapping[str, int], effective_budget: int) -> int:
-    """Clamp the configured summary cap to a fraction of the effective input budget."""
-    configured = _positive_int(policy.get("summary_max_tokens")) or 1024
+def _clamp_summary_limit(
+    configured: int,
+    effective_budget: int,
+    retained_input_tokens: int,
+) -> int:
     budget = max(1, int(effective_budget))
-    return max(1, min(configured, max(1, budget // _SUMMARY_BUDGET_DIVISOR)))
+    remaining = budget - max(0, int(retained_input_tokens))
+    if remaining <= 0:
+        # Retained input alone already overruns the budget; keep working memory
+        # instead of erasing it to chase an impossible fit.
+        return max(1, int(configured))
+    return max(1, min(int(configured), remaining))
+
+
+def effective_summary_limit(
+    policy: Mapping[str, int],
+    effective_budget: int,
+    retained_input_tokens: int = 0,
+) -> int:
+    """Clamp the configured summary cap to the actual remaining input budget."""
+    configured = _positive_int(policy.get("summary_max_tokens")) or 1024
+    return _clamp_summary_limit(configured, effective_budget, retained_input_tokens)
 
 
 def _tool_schema_text(tool: Any) -> str:
@@ -523,6 +537,7 @@ def _choose_old_end(
     keep_recent_turns: int,
     threshold: int,
     head_tokens: int,
+    tail_tokens: int,
     tool_tokens: int,
     existing_summary: str,
     summary_max_tokens: int,
@@ -535,24 +550,32 @@ def _choose_old_end(
     if not candidates:
         return None
     existing_summary_tokens = estimate_text_tokens(existing_summary)
+    wrapper_tokens = estimate_message_tokens(_summary_message(""))
     for position, candidate in enumerate(candidates):
         old_span = conversation[compacted_count:candidate]
         if not old_span:
             continue
         retained = conversation[candidate:]
         old_tokens = estimate_messages_tokens(old_span)
-        estimated_summary = min(
-            summary_max_tokens,
-            existing_summary_tokens + max(16, old_tokens // 4),
-        )
-        projected = (
+        retained_tokens = estimate_messages_tokens(retained)
+        fixed_tokens = (
             head_tokens
-            + estimate_text_tokens(_summary_message("").content)
-            + estimated_summary
-            + estimate_messages_tokens(retained)
+            + wrapper_tokens
+            + retained_tokens
+            + tail_tokens
             + tool_tokens
         )
-        if projected < threshold or position == len(candidates) - 1:
+        summary_limit = _clamp_summary_limit(
+            summary_max_tokens,
+            threshold,
+            fixed_tokens,
+        )
+        estimated_summary = min(
+            summary_limit,
+            existing_summary_tokens + max(16, old_tokens // 4),
+        )
+        projected = fixed_tokens + estimated_summary
+        if projected <= threshold or position == len(candidates) - 1:
             return candidate
     return None
 
@@ -678,12 +701,24 @@ class CompactingModelProxy:
             model_id=self._model_id,
         )
         threshold = effective_input_budget(policy, limits)
-        summary_limit = effective_summary_limit(policy, threshold)
+        head_tokens = estimate_messages_tokens(head_system)
+        tail_tokens = estimate_messages_tokens(tail_messages)
+        wrapper_tokens = estimate_message_tokens(_summary_message(""))
+        compacted_count = min(state["compacted_message_count"], len(conversation))
+        retained_before = conversation[compacted_count:]
+        summary_limit = effective_summary_limit(
+            policy,
+            threshold,
+            head_tokens
+            + wrapper_tokens
+            + estimate_messages_tokens(retained_before)
+            + tail_tokens
+            + self._tool_tokens,
+        )
         summary = enforce_summary_limit(
             state["summary"],
             summary_limit,
         )
-        compacted_count = min(state["compacted_message_count"], len(conversation))
         effective = _build_effective_messages(
             head_system,
             conversation,
@@ -702,12 +737,11 @@ class CompactingModelProxy:
             )
             or 0
         )
-        if max(effective_tokens, previous_usage) < threshold:
+        if max(effective_tokens, previous_usage) <= threshold:
             return effective
 
         current_summary = summary
         current_compacted = compacted_count
-        head_tokens = estimate_messages_tokens(head_system)
         while True:
             old_end = _choose_old_end(
                 conversation,
@@ -715,13 +749,24 @@ class CompactingModelProxy:
                 keep_recent_turns=policy["keep_recent_turns"],
                 threshold=threshold,
                 head_tokens=head_tokens,
+                tail_tokens=tail_tokens,
                 tool_tokens=self._tool_tokens,
                 existing_summary=current_summary,
-                summary_max_tokens=summary_limit,
+                summary_max_tokens=policy["summary_max_tokens"],
             )
             if old_end is None or old_end <= current_compacted:
                 break
             old_span = conversation[current_compacted:old_end]
+            retained_after = conversation[old_end:]
+            summary_limit = effective_summary_limit(
+                policy,
+                threshold,
+                head_tokens
+                + wrapper_tokens
+                + estimate_messages_tokens(retained_after)
+                + tail_tokens
+                + self._tool_tokens,
+            )
             current_summary = await _summarize_old_span(
                 self._model_resolver,
                 provider_id=self._provider_id,
@@ -746,7 +791,7 @@ class CompactingModelProxy:
                 current_compacted,
                 tail_messages,
             )
-            if estimate_messages_tokens(effective) + self._tool_tokens < threshold:
+            if estimate_messages_tokens(effective) + self._tool_tokens <= threshold:
                 break
         return effective
 

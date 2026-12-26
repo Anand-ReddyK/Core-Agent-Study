@@ -948,6 +948,214 @@ def test_compaction_bounds_summary_by_input_budget_at_minimum_trigger_with_defau
         ]
 
 
+def test_summary_cap_uses_remaining_budget_after_retained_turns_and_tool_schema(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    from langchain_core.tools import StructuredTool
+
+    def lookup_reference(topic: str) -> str:
+        """Look up a reference fact for the current lesson."""
+        return topic
+
+    large_schema_tool = StructuredTool.from_function(
+        lookup_reference,
+        name="large_schema_tool",
+        description=(
+            "Look up a reference fact for the current lesson. "
+            + ("schema detail word " * 60)
+        ),
+    )
+    first_message = "TURN1_OLD_MARKER " + " ".join(f"old{i}" for i in range(230))
+    recent_message = "TURN2_RECENT_MARKER " + " ".join(
+        f"recent{i}" for i in range(85)
+    )
+    active_message = "TURN3_ACTIVE_MARKER " + " ".join(
+        f"active{i}" for i in range(150)
+    )
+    long_generated_summary = (
+        "## Current lesson position\n"
+        "SUMMARY_HEAD_MARKER "
+        + "Generated compaction detail. " * 120
+        + "SUMMARY_TAIL_MUST_NOT_APPEAR"
+    )
+    tutor = FakeCompactionModel(reply_text="Bounded reply.")
+    compressor = FakeCompactionModel(reply_text=long_generated_summary)
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    app.state.chat_tools = [large_schema_tool]
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        _set_compaction_policy(
+            client,
+            keep_recent_turns=2,
+            summary_max_tokens=1_000_000,
+        )
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": first_message},
+        )
+        assert first.status_code == 200, first.text
+        assert compressor.recorded_messages == []
+
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": recent_message},
+        )
+        assert second.status_code == 200, second.text
+        assert compressor.recorded_messages == []
+
+        third = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": active_message},
+        )
+        assert third.status_code == 200, third.text
+        assert len(compressor.recorded_messages) == 1
+        compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[0]
+        )
+        assert "TURN1_OLD_MARKER" in compaction_prompt
+        assert "TURN2_RECENT_MARKER" not in compaction_prompt
+        assert "TURN3_ACTIVE_MARKER" not in compaction_prompt
+
+        # Retained recent/active turns plus the bound tool schema leave 39 of
+        # the 1,000-token budget for the summary, below a quarter of the cap.
+        third_input = tutor.recorded_messages[-1]
+        summary_message = next(
+            message
+            for message in third_input
+            if getattr(message, "type", "") == "system"
+            and "## Compacted Conversation Working Memory" in str(message.content)
+        )
+        summary_body = str(summary_message.content).split("\n\n", 1)[1]
+        assert summary_body.startswith("## Current lesson position")
+        assert "SUMMARY_HEAD_MARKER" in summary_body
+        assert "SUMMARY_TAIL_MUST_NOT_APPEAR" not in summary_body
+        assert len(summary_body) <= 39 * 4
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == recent_message
+            for message in third_input
+        )
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == active_message
+            for message in third_input
+        )
+        joined = "\n".join(str(message.content) for message in third_input)
+        assert "TURN1_OLD_MARKER" not in joined
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            first_message,
+            "Bounded reply.",
+            recent_message,
+            "Bounded reply.",
+            active_message,
+            "Bounded reply.",
+        ]
+
+
+def test_unavoidable_overrun_preserves_memory_and_active_recent_turns(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    first_message = "FIRST_OVERRUN_TURN " + " ".join(
+        f"firstoverrun{i}" for i in range(900)
+    )
+    recent_message = "SECOND_RECENT_TURN_MARKER " + " ".join(
+        f"recentkeep{i}" for i in range(10)
+    )
+    active_message = "THIRD_ACTIVE_TURN_MARKER " + " ".join(
+        f"activeoverrun{i}" for i in range(40)
+    )
+    memory_summary = (
+        "## Current lesson position\n"
+        + "Ongoing context detail. " * 20
+        + "OVERRUN_MEMORY_SURVIVES"
+    )
+    tutor = FakeCompactionModel(reply_text="Bounded reply.")
+    overrun_model = FakeCompactionModel(
+        reply_text="Overrun reply.",
+        max_input_tokens=120,
+    )
+    compressor = FakeCompactionModel(reply_text=memory_summary)
+
+    def factory(provider: Any, model_id: str, *, session_id: str | None = None):
+        if session_id and str(session_id).endswith(":compaction"):
+            return compressor
+        if model_id == "overrun-model":
+            return overrun_model
+        return tutor
+
+    app = create_app()
+    app.state.model_factory = factory
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        _set_compaction_policy(
+            client,
+            keep_recent_turns=1,
+            summary_max_tokens=1_024,
+        )
+        sid = _create_session(client)
+
+        first = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": first_message},
+        )
+        assert first.status_code == 200, first.text
+        second = client.post(
+            "/api/chat/stream",
+            json={"session_id": sid, "message": recent_message},
+        )
+        assert second.status_code == 200, second.text
+        assert len(compressor.recorded_messages) == 1
+
+        third = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": sid,
+                "message": active_message,
+                "model_id": "overrun-model",
+            },
+        )
+        assert third.status_code == 200, third.text
+        assert len(compressor.recorded_messages) == 2
+        second_compaction_prompt = "\n".join(
+            str(message.content) for message in compressor.recorded_messages[1]
+        )
+        assert "OVERRUN_MEMORY_SURVIVES" in second_compaction_prompt
+        assert "SECOND_RECENT_TURN_MARKER" in second_compaction_prompt
+
+        third_input = overrun_model.recorded_messages[-1]
+        joined = "\n".join(str(message.content) for message in third_input)
+        assert "OVERRUN_MEMORY_SURVIVES" in joined
+        assert "## Compacted Conversation Working Memory" in joined
+        assert any(
+            getattr(message, "type", "") == "human"
+            and str(message.content) == active_message
+            for message in third_input
+        )
+
+        turns = client.get(f"/api/sessions/{sid}/turns").json()["turns"]
+        assert [turn["content"] for turn in turns] == [
+            first_message,
+            "Bounded reply.",
+            recent_message,
+            "Bounded reply.",
+            active_message,
+            "Overrun reply.",
+        ]
+
+
 def test_recent_turns_are_retained_when_policy_overrides_trigger_compaction(
     temp_db_paths: dict[str, Path],
 ) -> None:
