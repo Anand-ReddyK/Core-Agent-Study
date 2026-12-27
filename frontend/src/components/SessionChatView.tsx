@@ -28,7 +28,7 @@ import {
   type ToolCallSummary,
   type VerificationItem,
 } from '../api/runtimeTypes'
-import { resumeChat, streamChat, tailSessionRun } from '../api/sse'
+import { resumeChat, streamChat, tailSessionRun, type SseStreamResult } from '../api/sse'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -778,10 +778,21 @@ export function SessionChatView({
 
   const syncSessionAfterRun = useCallback(
     async (
-      options: { sawNewInterrupt?: boolean; fallbackStatus?: string; replaceTurnsIfNonEmpty?: boolean } = {},
+      options: {
+        sawNewInterrupt?: boolean
+        fallbackStatus?: string
+        replaceTurnsIfNonEmpty?: boolean
+        signal: AbortSignal
+        authoritative?: boolean
+      },
     ) => {
+      let running = false
       try {
-        const refreshed = await api.sessions.turns(session.id)
+        const refreshed = await api.sessions.turns(session.id, options.signal)
+        if (options.signal.aborted || stopRequestedRef.current) return false
+        running = options.authoritative
+          ? Boolean(refreshed.active_run)
+          : refreshed.active_run?.status === 'running'
         if (refreshed.session_status) {
           setSessionStatus(refreshed.session_status)
         } else if (options.fallbackStatus) {
@@ -791,7 +802,7 @@ export function SessionChatView({
           setServerSideGroups(refreshed.side_question_groups)
         }
         setStalledAt(refreshed.stalled_at ?? [])
-        if (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0) {
+        if (options.authoritative || (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0)) {
           setTurns(refreshed.turns)
         }
         if (!options.sawNewInterrupt) {
@@ -805,10 +816,12 @@ export function SessionChatView({
         onSessionUpdated?.({
           ...session,
           status: nextStatus,
-          is_running: refreshed.active_run?.status === 'running',
+          is_running: running,
           active_stage: refreshed.active_run?.current_stage?.stage ?? null,
         })
-      } catch {
+      } catch (err) {
+        if (options.signal.aborted || stopRequestedRef.current) return false
+        if (options.authoritative) throw err
         if (options.fallbackStatus) {
           setSessionStatus(options.fallbackStatus)
           onSessionUpdated?.({
@@ -819,7 +832,8 @@ export function SessionChatView({
           })
         }
       }
-      await onRefreshSessions?.()
+      if (!options.authoritative || !running) await onRefreshSessions?.()
+      return running
     },
     [onRefreshSessions, onSessionUpdated, session],
   )
@@ -829,7 +843,7 @@ export function SessionChatView({
       start: (
         handlers: { onEvent: (ev: ChatStreamEvent) => void },
         signal: AbortSignal,
-      ) => Promise<{ aborted: boolean }>,
+      ) => Promise<SseStreamResult>,
       options: {
         turnProvider: string | null
         turnModel: string | null
@@ -846,6 +860,7 @@ export function SessionChatView({
       },
     ) => {
       const controller = new AbortController()
+      abortRef.current?.abort()
       abortRef.current = controller
       stopRequestedRef.current = false
       hasActiveRunRef.current = true
@@ -875,6 +890,9 @@ export function SessionChatView({
         const result = await start(
           {
             onEvent: (ev) => {
+              if (controller.signal.aborted || stopRequestedRef.current || abortRef.current !== controller) {
+                return
+              }
               sawAnyEvent = true
               if (ev.type === 'error') streamErrorCode = ev.data.code
               if (ev.type === 'done' && ev.data.aborted) sawAbortedDone = true
@@ -891,12 +909,27 @@ export function SessionChatView({
         if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
+        if (result.snapshotRequired) {
+          updateLive(() => null)
+          setError(null)
+          setStreaming(true)
+          while (!stopRequestedRef.current && !controller.signal.aborted) {
+            try {
+              if (!(await syncSessionAfterRun({ signal: controller.signal, authoritative: true }))) break
+            } catch (err) {
+              if (!(err instanceof TypeError)) throw err
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 1000))
+          }
+          return
+        }
         const isIncomplete = result.aborted || sawAbortedDone || Boolean(streamErrorCode)
         commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
         if (isIncomplete) {
           options.onIncomplete?.(sawNewInterrupt)
           if (!result.aborted) {
-            void syncSessionAfterRun({
+            await syncSessionAfterRun({
+              signal: controller.signal,
               sawNewInterrupt,
               fallbackStatus: 'paused',
               replaceTurnsIfNonEmpty: false,
@@ -907,7 +940,8 @@ export function SessionChatView({
             { providerId: finalProviderId, modelId: finalModelId },
             sawNewInterrupt,
           )
-          void syncSessionAfterRun({
+          await syncSessionAfterRun({
+            signal: controller.signal,
             sawNewInterrupt,
             fallbackStatus: sawNewInterrupt ? 'paused' : undefined,
           })
@@ -921,7 +955,7 @@ export function SessionChatView({
           err instanceof ApiError &&
           err.status === 404
         ) {
-          void syncSessionAfterRun({ replaceTurnsIfNonEmpty: true })
+          await syncSessionAfterRun({ signal: controller.signal })
           return
         }
         if (!sawAnyEvent) {
@@ -935,7 +969,8 @@ export function SessionChatView({
         } else {
           setError({ message: getErrorMessage(err) })
         }
-        void syncSessionAfterRun({
+        await syncSessionAfterRun({
+          signal: controller.signal,
           sawNewInterrupt,
           fallbackStatus: 'paused',
           replaceTurnsIfNonEmpty: false,
@@ -1043,7 +1078,7 @@ export function SessionChatView({
             aborted: false,
           }))
           void runStream(
-            (handlers, signal) => tailSessionRun(session.id, handlers, signal),
+            (handlers, signal) => tailSessionRun(session.id, handlers, signal, activeRun.stream_cursor),
             {
               turnProvider: seededProvider,
               turnModel: seededModel,
@@ -1624,8 +1659,10 @@ export function SessionChatView({
     </div>
   )
 
+  const liveTurnPersisted = live?.turnId && turns.some((turn) => turn.id === live.turnId)
   const sideLiveVisible = Boolean(
-    sideStreamGroupId &&
+    !liveTurnPersisted &&
+      sideStreamGroupId &&
       sideStreamGroupId === activeSideGroupId &&
       (streaming || live),
   )
@@ -1647,6 +1684,7 @@ export function SessionChatView({
     />
   ) : null
   const mainLiveVisible =
+    !liveTurnPersisted &&
     !sideStreamGroupId &&
     (streaming ||
       Boolean(

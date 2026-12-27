@@ -504,7 +504,7 @@ async def chat_stream(
         return StreamingResponse(
             registry.subscribe(run),
             media_type="text/event-stream",
-            headers=SSE_HEADERS,
+            headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
         )
     finally:
         active_run_fence.reset(fence_token)
@@ -655,7 +655,7 @@ async def chat_resume(
         return StreamingResponse(
             registry.subscribe(run),
             media_type="text/event-stream",
-            headers=SSE_HEADERS,
+            headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
         )
     finally:
         active_run_fence.reset(fence_token)
