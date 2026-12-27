@@ -87,9 +87,12 @@ def draft_scope_tokens(draft: Mapping[str, Any]) -> set[str]:
 def _steps_text(source: Mapping[str, Any] | None) -> str:
     if not isinstance(source, Mapping):
         return ""
+    # Local filesystem paths are user/environment placements, not source
+    # content. Their directory names must not fabricate scope relevance or
+    # citation support (e.g. a temp directory named after the subject scope).
     return " ".join(
         str(source.get(key) or "")
-        for key in ("title", "excerpt", "snippet", "url", "local_path")
+        for key in ("title", "excerpt", "snippet", "url")
     )
 
 
