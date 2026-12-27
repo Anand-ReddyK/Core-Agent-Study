@@ -22,7 +22,9 @@ import {
   type ProviderOut,
   type ResearchBatchContext,
   type ResearchPackReviewPayload,
+  type RunRecovery,
   type SessionTurnOut,
+  type SessionTurnsResponse,
   type SideQuestionGroupOut,
   type StageEvent,
   type ToolCallSummary,
@@ -189,6 +191,7 @@ export function SessionChatView({
   const [stopping, setStopping] = useState(false)
   const [runStartedAt, setRunStartedAt] = useState<string | null>(null)
   const [stalledAt, setStalledAt] = useState<string[]>([])
+  const [runRecovery, setRunRecovery] = useState<RunRecovery | null>(null)
   const [sessionStatus, setSessionStatus] = useState<string>(session.status)
   const [live, setLive] = useState<LiveAssistantState | null>(null)
   const [error, setError] = useState<ChatErrorState | null>(null)
@@ -787,9 +790,11 @@ export function SessionChatView({
       },
     ) => {
       let running = false
+      let snapshot: SessionTurnsResponse | null = null
       try {
         const refreshed = await api.sessions.turns(session.id, options.signal)
-        if (options.signal.aborted || stopRequestedRef.current) return false
+        if (options.signal.aborted || stopRequestedRef.current) return null
+        snapshot = refreshed
         running = options.authoritative
           ? Boolean(refreshed.active_run)
           : refreshed.active_run?.status === 'running'
@@ -802,6 +807,7 @@ export function SessionChatView({
           setServerSideGroups(refreshed.side_question_groups)
         }
         setStalledAt(refreshed.stalled_at ?? [])
+        setRunRecovery(refreshed.run_recovery ?? null)
         if (options.authoritative || (options.replaceTurnsIfNonEmpty !== false && refreshed.turns.length > 0)) {
           setTurns(refreshed.turns)
         }
@@ -820,7 +826,7 @@ export function SessionChatView({
           active_stage: refreshed.active_run?.current_stage?.stage ?? null,
         })
       } catch (err) {
-        if (options.signal.aborted || stopRequestedRef.current) return false
+        if (options.signal.aborted || stopRequestedRef.current) return null
         if (options.authoritative) throw err
         if (options.fallbackStatus) {
           setSessionStatus(options.fallbackStatus)
@@ -833,7 +839,7 @@ export function SessionChatView({
         }
       }
       if (!options.authoritative || !running) await onRefreshSessions?.()
-      return running
+      return snapshot
     },
     [onRefreshSessions, onSessionUpdated, session],
   )
@@ -851,6 +857,8 @@ export function SessionChatView({
         preserveInitialLive?: boolean
         ignoreNotFoundActiveRun?: boolean
         sideMeta?: { group_id: string; quote?: SideQuestionQuote | null } | null
+        submittedMessage?: string
+        submittedInterrupt?: PendingInterrupt
         onPreStreamError?: () => void
         onIncomplete?: (sawNewInterrupt: boolean) => void
         onCompleted?: (
@@ -913,12 +921,43 @@ export function SessionChatView({
           updateLive(() => null)
           setError(null)
           setStreaming(true)
+          const restoreUnconfirmedSubmission = () => {
+            options.onPreStreamError?.()
+            options.onIncomplete?.(false)
+            setError({ message: 'Could not confirm your submission. Check the transcript before trying again.' })
+          }
+          const checkSubmission = result.submissionUnconfirmed && !sawAnyEvent &&
+            (options.submittedMessage !== undefined || options.submittedInterrupt !== undefined)
+          let sawActiveRun = false
           while (!stopRequestedRef.current && !controller.signal.aborted) {
+            let snapshot: SessionTurnsResponse | null = null
             try {
-              if (!(await syncSessionAfterRun({ signal: controller.signal, authoritative: true }))) break
+              snapshot = await syncSessionAfterRun({ signal: controller.signal, authoritative: true })
             } catch (err) {
               if (!(err instanceof TypeError)) throw err
+              if (checkSubmission && !sawActiveRun) {
+                restoreUnconfirmedSubmission()
+                break
+              }
             }
+            if (controller.signal.aborted || stopRequestedRef.current) break
+            if (snapshot && !snapshot.active_run) {
+              if (checkSubmission) {
+                const previousTurnIds = new Set(turns.map((turn) => turn.id))
+                const missingMessage = options.submittedMessage !== undefined && !snapshot.turns.some(
+                  (turn) => turn.role === 'user' &&
+                    turn.content === options.submittedMessage &&
+                    sideGroupIdForTurn(turn) === (options.sideMeta?.group_id ?? null) &&
+                    !previousTurnIds.has(turn.id),
+                )
+                const unansweredInterrupt = options.submittedInterrupt &&
+                  snapshot.pending_interrupt?.interrupt_id === options.submittedInterrupt.interrupt_id &&
+                  snapshot.pending_interrupt.thread_id === options.submittedInterrupt.thread_id
+                if (missingMessage || unansweredInterrupt) restoreUnconfirmedSubmission()
+              }
+              break
+            }
+            if (snapshot?.active_run) sawActiveRun = true
             await new Promise((resolve) => window.setTimeout(resolve, 1000))
           }
           return
@@ -995,6 +1034,7 @@ export function SessionChatView({
       session,
       sessionStatus,
       syncSessionAfterRun,
+      turns,
       updateLive,
     ],
   )
@@ -1010,6 +1050,7 @@ export function SessionChatView({
     setStopping(false)
     setRunStartedAt(null)
     setStalledAt([])
+    setRunRecovery(null)
     updateLive(() => null)
     setError(null)
     setDraft('')
@@ -1040,6 +1081,7 @@ export function SessionChatView({
         }
         setPendingInterrupt(res.has_pending_interrupt ? res.pending_interrupt : null)
         setStalledAt(res.stalled_at ?? [])
+        setRunRecovery(res.run_recovery ?? null)
         if (res.session_status) {
           setSessionStatus(res.session_status)
         }
@@ -1152,6 +1194,7 @@ export function SessionChatView({
         {
           turnProvider: effectiveProviderId,
           turnModel: effectiveModelId,
+          submittedMessage: trimmed,
           onPreStreamError: () => {
             setTurns((prev) => prev.filter((t) => t.id !== tempId))
             if (!options.preserveDraft) {
@@ -1197,6 +1240,7 @@ export function SessionChatView({
       pendingInterrupt,
       mainPendingQuote,
       appendTempUserTurn,
+      runStream,
       effectiveProviderId,
       effectiveModelId,
       initialResearchContext,
@@ -1205,8 +1249,14 @@ export function SessionChatView({
     ],
   )
 
+  const canResumeCheckpoint = stalledAt.length > 0 && (
+    !runRecovery || (runRecovery.status === 'paused' && (
+      runRecovery.detail === 'anchor_receipt_available' || runRecovery.detail === 'anchor_commit_not_found'
+    ))
+  )
+
   const handleResumeCheckpoint = useCallback(async () => {
-    if (streaming || effectiveReadOnly || pendingInterrupt || stalledAt.length === 0) {
+    if (streaming || effectiveReadOnly || pendingInterrupt || !canResumeCheckpoint) {
       return
     }
     const prevStalled = stalledAt
@@ -1234,6 +1284,7 @@ export function SessionChatView({
       },
     )
   }, [
+    canResumeCheckpoint,
     effectiveModelId,
     effectiveProviderId,
     effectiveReadOnly,
@@ -1277,6 +1328,7 @@ export function SessionChatView({
         turnProvider: effectiveProviderId,
         turnModel: effectiveModelId,
         sideMeta: resumeSideMeta,
+        submittedInterrupt: prevInterrupt,
         onIncomplete: (sawNewInterrupt) => {
           if (!sawNewInterrupt) {
             setPendingInterrupt(prevInterrupt)
@@ -1328,6 +1380,7 @@ export function SessionChatView({
       streaming ||
       hasActiveRunRef.current ||
       stalledAt.length > 0 ||
+      runRecovery ||
       providers.length === 0 ||
       !effectiveProviderId ||
       !effectiveModelId
@@ -1352,6 +1405,7 @@ export function SessionChatView({
     pendingInterrupt,
     streaming,
     stalledAt.length,
+    runRecovery,
     providers.length,
     effectiveProviderId,
     effectiveModelId,
@@ -1370,6 +1424,7 @@ export function SessionChatView({
       streaming ||
       hasActiveRunRef.current ||
       stalledAt.length > 0 ||
+      runRecovery ||
       providers.length === 0 ||
       !effectiveProviderId ||
       !effectiveModelId
@@ -1407,6 +1462,7 @@ export function SessionChatView({
     pendingInterrupt,
     streaming,
     stalledAt.length,
+    runRecovery,
     providers.length,
     effectiveProviderId,
     effectiveModelId,
@@ -1441,6 +1497,7 @@ export function SessionChatView({
         setSessionStatus(stopStatus)
       }
       setStalledAt(refreshed.stalled_at ?? [])
+      setRunRecovery(refreshed.run_recovery ?? null)
       setPendingInterrupt(refreshed.has_pending_interrupt ? refreshed.pending_interrupt : null)
       if (refreshed.turns.length > 0) {
         setTurns(refreshed.turns)
@@ -1565,6 +1622,7 @@ export function SessionChatView({
         turnProvider: effectiveProviderId,
         turnModel: effectiveModelId,
         sideMeta,
+        submittedMessage: trimmed,
         onPreStreamError: () => {
           setTurns((prev) => prev.filter((turn) => turn.id !== tempId))
           setSideDraft(trimmed)
@@ -1904,30 +1962,38 @@ export function SessionChatView({
         {!streaming &&
           !pendingInterrupt &&
           !readOnly &&
-          stalledAt.length > 0 &&
+          (runRecovery || stalledAt.length > 0) &&
           effectiveStatus !== 'closed' && (
             <div
               data-testid="stalled-recovery-banner"
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-line-strong bg-warning-soft p-3.5 text-xs text-warning-text-darkest"
             >
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
-                <div>
-                  <p className="font-semibold">
-                    Run paused mid-way at {stalledAt.join(', ')}.
-                  </p>
-                  <p className="text-warning-text-deep">
-                    Resume from the saved checkpoint without restarting completed steps.
-                  </p>
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+                <div role="status">
+                  {runRecovery ? (
+                    <p>{runRecovery.message}</p>
+                  ) : (
+                    <>
+                      <p className="font-semibold">
+                        Run paused mid-way at {stalledAt.join(', ')}.
+                      </p>
+                      <p className="text-warning-text-deep">
+                        Resume from the saved checkpoint without restarting completed steps.
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleResumeCheckpoint()}
-                className="shrink-0 rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover"
-              >
-                Resume from Checkpoint
-              </button>
+              {canResumeCheckpoint && (
+                <button
+                  type="button"
+                  onClick={() => void handleResumeCheckpoint()}
+                  className="shrink-0 rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover"
+                >
+                  Resume from Checkpoint
+                </button>
+              )}
             </div>
           )}
 
