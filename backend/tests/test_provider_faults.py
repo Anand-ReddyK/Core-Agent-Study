@@ -1,39 +1,62 @@
 """Provider fault handling through Learn HTTP/SSE and real provider adapters."""
 
+import asyncio
 import json
 import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 
 import httpx2 as httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import set_utc_clock
 from app.main import create_app
 from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
 from study_support import parse_sse
+from test_resource_agent_web import _configure_search, _web_transport
+from test_stream_reconnect import _frames, _serve
+
+
+def _new_learn_session(client, temp_db_paths):
+    seed_provider(client)
+    seed_subject_curriculum(client)
+    seed_active_pack(temp_db_paths["workbench_db"])
+    response = client.post(
+        "/api/sessions",
+        json={
+            "subject_id": "db",
+            "mode": "learn",
+            "targets": ["db.mvcc"],
+            "provider_id": "openai",
+            "model_id": "gpt-4o-mini",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
 
 
 @pytest.fixture
-def learn(tmp_path, monkeypatch):
-    monkeypatch.setenv("WORKBENCH_DB_PATH", str(tmp_path / "workbench.db"))
-    monkeypatch.setenv("CHECKPOINTS_DB_PATH", str(tmp_path / "checkpoints.db"))
-    monkeypatch.setenv("WORKBENCH_SEED_FROM_ENV", "0")
+def learn(temp_db_paths):
     with TestClient(create_app()) as client:
-        seed_provider(client)
-        seed_subject_curriculum(client)
-        seed_active_pack(tmp_path / "workbench.db")
-        response = client.post(
-            "/api/sessions",
-            json={
-                "subject_id": "db",
-                "mode": "learn",
-                "targets": ["db.mvcc"],
-                "provider_id": "openai",
-                "model_id": "gpt-4o-mini",
-            },
-        )
-        assert response.status_code == 201, response.text
-        yield client, response.json()["id"]
+        yield client, _new_learn_session(client, temp_db_paths)
+
+
+@pytest.fixture
+def advance_run_clock():
+    now = datetime.now(timezone.utc)
+    elapsed = 0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    set_utc_clock(lambda: (now + timedelta(seconds=elapsed)).isoformat())
+    try:
+        yield advance
+    finally:
+        set_utc_clock(None)
 
 
 def _chat(learn, **options):
@@ -110,42 +133,119 @@ def test_learn_retry_after_and_attempt_limit(learn, monkeypatch, status, retry_a
 
 
 def test_learn_times_out_each_attempt_within_one_deadline(learn, monkeypatch):
-    import asyncio
-    from app.runtime import provider_policy
-
-    # Keep the real cancellation path while shrinking the production time constants.
-    monkeypatch.setattr(provider_policy, "MODEL_ATTEMPT_TIMEOUT", 0.05)
-    monkeypatch.setattr(provider_policy, "MODEL_CALL_TIMEOUT", 0.25)
-    monkeypatch.setattr(provider_policy.random, "uniform", lambda *_: 0.0)
     attempts = []
     cancelled = []
 
-    async def stall(_transport, request):
+    async def stall(_transport, _request):
         attempts.append(monotonic())
         try:
-            await asyncio.sleep(10)
+            await asyncio.sleep(60)
         finally:
             cancelled.append(monotonic())
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", stall)
     events = _chat(learn)
     assert next(data for event, data in events if event == "error")["code"] == "PROVIDER_TIMEOUT"
-    assert len(attempts) == len(cancelled) == 3
-    assert cancelled[-1] - attempts[0] < 0.25
+    assert len(attempts) == len(cancelled) == 2
+    assert 14 <= cancelled[0] - attempts[0] < 18
+    assert 29 <= cancelled[-1] - attempts[0] < 33
     assert next(data for event, data in events if event == "done")[
         "run_envelope"
-    ]["usage_accounting"]["model_calls_started"] == 3
+    ]["usage_accounting"]["model_calls_started"] == 2
 
 
-@pytest.mark.parametrize("partial", [False, True])
-def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch, partial):
-    client, _ = learn
+def test_learn_declines_retry_after_that_outlasts_active_run(learn, monkeypatch, advance_run_clock):
+    requests = []
+
+    async def rate_limit(_transport, request):
+        requests.append(request.url.host)
+        advance_run_clock(179)
+        return _error(429, **{"Retry-After": "2"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", rate_limit)
+    events = _chat(learn)
+    assert requests == ["api.openai.com"]
+    assert next(data for event, data in events if event == "error")["code"] == "RATE_LIMITED"
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["usage_accounting"]["model_calls_started"] == 1
+    assert envelope["remaining_allowances"]["deadline_seconds"] == 1
+
+
+@pytest.mark.asyncio
+async def test_learn_stop_cancels_provider_backoff(temp_db_paths, monkeypatch):
+    with TestClient(create_app()) as seed:
+        session_id = _new_learn_session(seed, temp_db_paths)
+    requests = []
+    response_closed = asyncio.Event()
+
+    class OutageBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":{"message":"opaque-provider-secret"}}'
+
+        async def aclose(self):
+            response_closed.set()
+
+    async def first_attempt(_transport, request):
+        requests.append(request.url.host)
+        return httpx.Response(
+            503, headers={"content-type": "application/json", "Retry-After": "10"},
+            stream=OutageBody(),
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", first_attempt)
+    session = f"/api/sessions/{session_id}"
+    async with _serve(create_app()) as client:
+        async with client.stream("POST", "/api/chat/stream", json={
+            "session_id": session_id, "message": "Explain MVCC.",
+        }) as response:
+            assert response.status_code == 200
+            await asyncio.wait_for(response_closed.wait(), timeout=5)
+            # Let the SDK deliver the 503 while the provider's ten-second backoff is still pending.
+            await asyncio.sleep(0.1)
+            stop = await client.post(f"{session}/stop")
+            assert stop.status_code == 200, stop.text
+            assert stop.json()["run_status"] == "cancelled"
+            terminal = [frame async for frame in _frames(response)]
+        done = next(json.loads(frame["data"]) for frame in terminal if frame["event"] == "done")
+        assert done["aborted"] is True
+        assert done["run_envelope"]["status"] == "cancelled"
+        assert done["run_envelope"]["usage_accounting"]["model_calls_started"] == 1
+        assert not any(frame["event"] in {"token", "final"} for frame in terminal)
+        turns = (await client.get(f"{session}/turns")).json()["turns"]
+        assert "opaque-provider-secret" not in repr(turns)
+    assert requests == ["api.openai.com"]
+
+
+@pytest.mark.parametrize("fault", ["rate_limit", "partial_stream", "local_outage", "web_outage"])
+def test_resource_agent_recovers_inside_parent_model_budget(learn, monkeypatch, fault):
+    client, session_id = learn
     config = client.put(
         "/api/settings/resource-agent",
         json={"provider_id": "openai", "model_id": "gpt-4.1-mini"},
     )
     assert config.status_code == 200, config.text
     requests = []
+    lookup = {
+        "intent": "MVCC row versions",
+        "question": "How do MVCC row versions help readers?",
+        "material_types": ["claims"],
+    }
+    if fault == "web_outage":
+        _configure_search(client)
+        client.app.state.http_transport = _web_transport()
+        lookup = {
+            "intent": "Teach MVCC predicate locks accurately",
+            "question": "What do MVCC predicate locks track to prevent phantom anomalies?",
+            "material_types": ["resource"],
+            "response_budget": 2500,
+        }
+        paths = [
+            "/api/subjects/db/knowledge-packs/db.mvcc",
+            "/api/subjects/db/resources",
+            "/api/subjects/db/sources",
+        ]
+        before = [client.get(path) for path in paths]
+        assert all(response.status_code == 200 for response in before)
 
     class BrokenLookup(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -156,27 +256,19 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch, p
     async def script(_transport, request):
         data = json.loads(await request.aread())
         model = data["model"]
+        if not data.get("tools") and model == "gpt-4o-mini":
+            return _reply(model, {"role": "assistant", "content": "{}"})
         requests.append(model)
-        if requests == ["gpt-4o-mini"]:
+        if len(requests) == 1:
             return _reply(model, {
                 "role": "assistant",
-                "tool_calls": [{
-                    "index": 0,
-                    "id": "lookup-mvcc",
-                    "type": "function",
-                    "function": {
-                        "name": "consult_resource_agent",
-                        "arguments": json.dumps({
-                            "intent": "MVCC row versions",
-                            "question": "How do MVCC row versions help readers?",
-                            "material_types": ["claims"],
-                        }),
-                    },
-                }],
+                "tool_calls": [_tool_call("lookup-mvcc", "consult_resource_agent", json.dumps(lookup))],
             }, finish_reason="tool_calls")
         if model == "gpt-4.1-mini":
+            if fault in {"local_outage", "web_outage"}:
+                return _error(503, **{"Retry-After": "0"})
             if requests.count(model) == 1:
-                if partial:
+                if fault == "partial_stream":
                     return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenLookup())
                 return _error(429, **{"Retry-After": "0"})
             return _reply(model, {"role": "assistant", "content": '{"answer":"Older row versions remain visible."}'})
@@ -184,14 +276,38 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch, p
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", script)
     events = _chat(learn)
-    tool = next(data for event, data in events if event == "tool:end" and data["name"] == "consult_resource_agent")
-    assert json.loads(tool["output"])["answer"] == "Older row versions remain visible."
+    tool, = [data for event, data in events if event == "tool:end" and data["name"] == "consult_resource_agent"]
+    result = json.loads(tool["output"])
+    resource_attempts = 3 if fault in {"local_outage", "web_outage"} else 2
+    if fault == "local_outage":
+        assert result["match_type"] == "local"
+        assert result["model_status"] == "unavailable"
+        assert result["model_error"]["code"] == "PROVIDER_UNAVAILABLE"
+        assert result["answer"].startswith(
+            "MVCC Isolation: MVCC keeps row versions with transaction IDs so readers do not block writers."
+        )
+        assert result["excerpts"] and result["citations"]
+    elif fault == "web_outage":
+        assert result["match_type"] == "none"
+        assert result["error_code"] == "PROVIDER_UNAVAILABLE"
+        assert result["changed"] is False
+        assert [client.get(path).json() for path in paths] == [response.json() for response in before]
+    else:
+        assert result["answer"] == "Older row versions remain visible."
+    turns = client.get(f"/api/sessions/{session_id}/turns").json()
+    assert "opaque-provider-secret" not in repr(turns)
+    assert "opaque-provider-secret" not in repr(events)
     assert "Abandoned lookup" not in repr(events)
-    assert [data["text"] for event, data in events if event == "token"] == ["MVCC explained."]
-    assert requests[:4] == ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-mini", "gpt-4o-mini"]
     envelope = next(data for event, data in events if event == "done")["run_envelope"]
-    assert envelope["usage_accounting"]["model_calls_started"] == 4
-    assert envelope["remaining_allowances"]["model_calls"] == 4
+    assert requests[:resource_attempts + 1] == ["gpt-4o-mini", *(["gpt-4.1-mini"] * resource_attempts)]
+    assert requests.count("gpt-4.1-mini") == resource_attempts
+    if fault == "web_outage":
+        assert envelope["status"] == "exhausted"
+    else:
+        assert [data["text"] for event, data in events if event == "token"] == ["MVCC explained."]
+        assert len(requests) == resource_attempts + 2
+    assert envelope["usage_accounting"]["model_calls_started"] == len(requests)
+    assert envelope["remaining_allowances"]["model_calls"] == 8 - len(requests)
 
 
 @pytest.mark.parametrize(("denied", "model"), [
@@ -200,16 +316,23 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch, p
     ("scope", "gpt-4.1-mini"),
     ("cost", "gpt-4.1-mini"),
     ("recipient", "gpt-4.1-mini"),
+    ("compatible_endpoint", "gpt-4.1-mini"),
+    ("custom_endpoint", "gpt-4.1-mini"),
 ])
 def test_learn_only_uses_fallback_with_matching_authorization(learn, monkeypatch, denied, model):
     client, session_id = learn
-    profile = client.post("/api/providers", json={
+    payload = {
         "id": "alternate",
         "name": "Alternate account",
         "kind": "openai",
         "api_key": "sk-alternate",
         "default_model": model,
-    })
+    }
+    if denied == "compatible_endpoint":
+        payload["kind"] = "openai_compatible"
+    if denied in {"compatible_endpoint", "custom_endpoint"}:
+        payload["base_url"] = "https://alternate.example/v1"
+    profile = client.post("/api/providers", json=payload)
     assert profile.status_code == 201, profile.text
     if denied == "recipient":
         updated = client.patch("/api/providers/alternate", json={"api_key": "sk-replaced"})
@@ -229,7 +352,7 @@ def test_learn_only_uses_fallback_with_matching_authorization(learn, monkeypatch
     async def script(_transport, request):
         data = json.loads(await request.aread())
         recipient = request.headers["authorization"]
-        requests.append(recipient)
+        requests.append((request.url.host, recipient))
         if recipient == "Bearer sk-alternate":
             assert data["model"] == model
             assert any("Explain MVCC." in str(message["content"]) for message in data["messages"])
@@ -244,11 +367,15 @@ def test_learn_only_uses_fallback_with_matching_authorization(learn, monkeypatch
     envelope = next(data for event, data in events if event == "done")["run_envelope"]
     assert envelope["provider_selection"] == {"provider_id": "openai", "model_id": "gpt-4o-mini"}
     if denied:
-        assert requests == ["Bearer sk-test-spec5"] * 2
+        assert requests == [("api.openai.com", "Bearer sk-test-spec5")] * 2
         assert next(data for event, data in events if event == "error")["code"] == "PROVIDER_FALLBACK_UNAVAILABLE"
         assert "provider_fallback_used" not in envelope
         return
-    assert requests[:3] == ["Bearer sk-test-spec5", "Bearer sk-test-spec5", "Bearer sk-alternate"]
+    assert requests[:3] == [
+        ("api.openai.com", "Bearer sk-test-spec5"),
+        ("api.openai.com", "Bearer sk-test-spec5"),
+        ("api.openai.com", "Bearer sk-alternate"),
+    ]
     stages = [data for event, data in events if event == "stage" and data["stage"] == "provider_fallback"]
     assert stages and "alternate" in stages[0]["detail"]
     assert envelope["usage_accounting"]["model_calls_started"] == 3
@@ -260,6 +387,55 @@ def test_learn_only_uses_fallback_with_matching_authorization(learn, monkeypatch
     assert "sk-alternate" not in repr(transcript)
     persisted = next(turn for turn in transcript["turns"] if turn["role"] == "assistant")
     assert persisted["metadata"]["run_envelope"]["provider_fallback_used"] == envelope["provider_fallback_used"]
+
+
+def test_learn_compaction_and_foreground_retries_share_the_run_budget(learn, monkeypatch):
+    client, session_id = learn
+    policy = client.put("/api/settings/policy", json={
+        "compaction": {"trigger_input_tokens": 1000, "keep_recent_turns": 1},
+    })
+    assert policy.status_code == 200, policy.text
+    old_turn = "OLDER_MVCC_HISTORY " + " ".join(f"detail{index}" for index in range(800))
+    memory = "Only the visibility rule is retained in working memory."
+    summaries = []
+    foreground = []
+
+    async def script(_transport, request):
+        body = json.loads(await request.aread())
+        model = body["model"]
+        prompt = "\n".join(str(message["content"]) for message in body["messages"])
+        if "Older turns to fold in:" in prompt:
+            summaries.append(prompt)
+            if len(summaries) == 1:
+                return _error(503, **{"Retry-After": "0"})
+            return _reply(model, {"role": "assistant", "content": memory})
+        if not body.get("tools"):
+            return _reply(model, {"role": "assistant", "content": "{}"})
+        foreground.append(prompt)
+        if len(foreground) == 2:
+            return _error(503, **{"Retry-After": "0"})
+        return _reply(model, {"role": "assistant", "content": "Readers keep their snapshot."})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", script)
+    initial = _chat(learn, message=old_turn)
+    assert not any(event == "error" for event, _ in initial)
+    assert summaries == []
+    events = _chat(learn, message="Which versions can a reader see?")
+    assert len(summaries) == 2 and summaries[0] == summaries[1]
+    assert "OLDER_MVCC_HISTORY" in summaries[0]
+    assert len(foreground) == 3 and foreground[1] == foreground[2]
+    assert memory in foreground[1]
+    assert "OLDER_MVCC_HISTORY" not in foreground[1]
+    assert [data["text"] for event, data in events if event == "token"] == ["Readers keep their snapshot."]
+    assert not any(event in {"error", "model:replace"} for event, _ in events)
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["status"] == "completed"
+    assert envelope["usage_accounting"]["model_calls_started"] == 4
+    assert envelope["remaining_allowances"]["model_calls"] == 4
+    turns = client.get(f"/api/sessions/{session_id}/turns").json()["turns"]
+    assert [turn["content"] for turn in turns if turn["role"] == "user"] == [
+        old_turn, "Which versions can a reader see?",
+    ]
 
 
 @pytest.mark.parametrize(("kind", "model", "status", "code"), [
@@ -411,32 +587,19 @@ def test_learn_repairs_truncated_tool_json_without_executing_the_batch(learn, mo
     assert envelope["remaining_allowances"]["tool_calls"] == 14
 
 
-def test_learn_retries_a_busy_artifact_read_within_the_tool_budget(learn, monkeypatch):
+@pytest.mark.parametrize("fault", [None, "schema_error", "deadline"])
+def test_learn_artifact_read_respects_run_budget(
+    learn, temp_db_paths, monkeypatch, advance_run_clock, fault,
+):
     client, _ = learn
     created = client.post("/api/subjects/db/visual-artifacts", json={
         "title": "MVCC sequence", "subtopic_id": "db.mvcc", "html_content": "<p>Version one</p>",
     })
     assert created.status_code == 201, created.text
     artifact = created.json()
-    connect = sqlite3.connect
-    reads = 0
-
-    def connect_with_fault(path, *args, **kwargs):
-        base = kwargs.get("factory", sqlite3.Connection)
-
-        class BusyArtifactRead(base):
-            def execute(self, sql, parameters=()):
-                nonlocal reads
-                if sql.startswith("SELECT * FROM visual_artifacts WHERE artifact_id = ? AND subject_id = ?"):
-                    reads += 1
-                    if reads == 1:
-                        error = sqlite3.OperationalError("transient-storage-detail")
-                        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
-                        raise error
-                return super().execute(sql, parameters)
-
-        kwargs["factory"] = BusyArtifactRead
-        return connect(path, *args, **kwargs)
+    if fault == "schema_error":
+        with closing(sqlite3.connect(temp_db_paths["workbench_db"])) as db, db:
+            db.execute("ALTER TABLE visual_artifacts RENAME TO unavailable_artifacts")
 
     async def script(_transport, request):
         body = json.loads(await request.aread())
@@ -445,22 +608,80 @@ def test_learn_retries_a_busy_artifact_read_within_the_tool_budget(learn, monkey
             return _reply(model, {"role": "assistant", "content": "{}"})
         outcomes = [json.loads(msg["content"]) for msg in body["messages"] if msg["role"] == "tool"]
         if outcomes:
-            assert outcomes == [artifact]
-            return _reply(model, {"role": "assistant", "content": "The artifact shows version one."})
+            outcome, = outcomes
+            if fault is None:
+                assert outcome == artifact
+                text = "The artifact shows version one."
+            else:
+                assert outcome["code"] == "TOOL_EXECUTION_FAILED"
+                assert outcome["side_effect"] == "none"
+                text = "I could not read the artifact."
+            return _reply(model, {"role": "assistant", "content": text})
+        if fault == "deadline":
+            advance_run_clock(180)
         return _reply(model, {"role": "assistant", "tool_calls": [
             _tool_call("read-artifact", "get_visual_artifact", json.dumps({"artifact_id": artifact["artifact_id"]})),
         ]}, finish_reason="tool_calls")
 
-    monkeypatch.setattr(sqlite3, "connect", connect_with_fault)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", script)
     events = _chat(learn)
-    assert reads == 2
-    assert not any(event == "error" for event, _ in events)
-    assert "transient-storage-detail" not in repr(events)
-    starts = {data["call_id"] for event, data in events if event == "tool:start"}
-    ends = {data["call_id"]: data["status"] for event, data in events if event == "tool:end"}
-    assert starts == ends.keys() and sorted(ends.values()) == ["error", "ok"]
     envelope = next(data["run_envelope"] for event, data in events if event == "done")
-    assert envelope["status"] == "completed"
-    assert envelope["remaining_allowances"]["tool_calls"] == 13
+    if fault == "deadline":
+        assert envelope["status"] == "exhausted"
+        assert envelope["status_detail"] == "deadline_seconds"
+        assert envelope["remaining_allowances"]["tool_calls"] == 15
+        assert not any(event in {"tool:start", "tool:end"} for event, _ in events)
+        return
+    assert not any(event == "error" for event, _ in events)
+    assert "no such table" not in repr(events)
+    starts = [data["call_id"] for event, data in events if event == "tool:start"]
+    end, = [data for event, data in events if event == "tool:end"]
+    assert starts == [end["call_id"]]
+    assert end["status"] == ("error" if fault == "schema_error" else "ok")
+    assert envelope["status"] == ("exhausted" if fault == "schema_error" else "completed")
+    assert envelope["remaining_allowances"]["tool_calls"] == 14
+    if fault == "schema_error":
+        with closing(sqlite3.connect(temp_db_paths["workbench_db"])) as db, db:
+            db.execute("ALTER TABLE unavailable_artifacts RENAME TO visual_artifacts")
     assert client.get("/api/subjects/db/visual-artifacts").json() == [artifact]
+
+
+def test_learn_does_not_retry_a_failed_write_or_dispatch_its_sibling(learn, temp_db_paths, monkeypatch):
+    client, _ = learn
+    with closing(sqlite3.connect(temp_db_paths["workbench_db"])) as db, db:
+        db.execute("""
+            CREATE TRIGGER fail_flashcard BEFORE INSERT ON flashcards
+            WHEN NEW.front = 'First card'
+            BEGIN
+                SELECT unavailable_flashcard_operation();
+            END
+        """)
+    requests = []
+
+    async def propose_writes(_transport, request):
+        body = json.loads(await request.aread())
+        model = body["model"]
+        if not body.get("tools"):
+            return _reply(model, {"role": "assistant", "content": "{}"})
+        requests.append(model)
+        return _reply(model, {"role": "assistant", "tool_calls": [
+            _tool_call(call_id, "create_flashcard", json.dumps({
+                "subtopic_id": "db.mvcc", "front": front, "back": "Versioned reads.",
+            }), index=index)
+            for index, (call_id, front) in enumerate([("first", "First card"), ("sibling", "Second card")])
+        ]}, finish_reason="tool_calls")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", propose_writes)
+    events = _chat(learn)
+    end, = [data for event, data in events if event == "tool:end"]
+    failure = json.loads(end["output"])
+    assert end["call_id"] == "first"
+    assert end["status"] == "error"
+    assert failure["code"] == "MUTATION_COMMIT_UNKNOWN"
+    assert failure["side_effect"] == "unknown"
+    assert "unavailable_flashcard_operation" not in repr(events)
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["status"] == "blocked"
+    assert envelope["remaining_allowances"]["tool_calls"] == 14
+    assert requests == ["gpt-4o-mini"]
+    assert client.get("/api/flashcards").json() == []
