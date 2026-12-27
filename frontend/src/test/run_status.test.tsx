@@ -68,29 +68,61 @@ describe('Run outcome visibility', () => {
     stream.response.headers.set('X-Stream-Cursor', `${cursor}:0`)
     server.runtime.onChatStream = () => stream.response
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
     render(<SessionChatView session={session} />)
-    await userEvent.setup().type(await screen.findByLabelText(/chat message/i), 'Explain MVCC{Enter}')
+    await user.type(await screen.findByLabelText(/chat message/i), 'Explain MVCC{Enter}')
+    const request = server.calls.find((call) => call.url.endsWith('/api/chat/stream'))
+    expect(request?.body).toMatchObject({ message: 'Explain MVCC' })
+    expect(request?.body).not.toHaveProperty('provider_fallback')
 
     const turn_id = 'turn-retry'
     let sequence = 0
     const push = (event: string, data: unknown) =>
       stream.push(`id: ${cursor}:${++sequence}\n${sseEvent(event, data)}`)
     const token = (text: string) => push('token', { text, turn_id })
+    const stage = {
+      stage: 'topic_context', label: 'Load topic context', status: 'done',
+      timestamp: session.started_at, turn_id,
+    }
+    const tool = {
+      call_id: 'lookup-1', name: 'lookup_note', input: { subtopic_id: 'algo-bfs' },
+      output: 'Found the queue invariant.', status: 'ok',
+    }
+    const artifact = {
+      artifact_id: 'queue-trace', title: 'Queue Trace', kind: 'markdown',
+      content: '`[A] -> [B, C]`',
+    }
+    push('stage', stage)
+    push('tool:start', { call_id: tool.call_id, name: tool.name, input: tool.input, turn_id })
+    push('tool:end', { ...tool, turn_id })
+    push('artifact', { ...artifact, turn_id })
     token('Earlier verified context. ')
+    push('thinking', { text: 'Earlier reasoning. Abandoned reasoning.', turn_id })
     token('Abandoned answer.')
     expect(await screen.findByText('Earlier verified context. Abandoned answer.')).toBeInTheDocument()
+    const trace = screen.getByTestId('live-progress-card')
+    await user.click(within(trace).getByText('Reasoning…'))
+    expect(within(trace).getByText('Earlier reasoning. Abandoned reasoning.')).toBeVisible()
     push('model:replace', {
       turn_id, attempt_id: 'failed-model', reason: 'ENDPOINT_UNREACHABLE',
-      content: 'Earlier verified context. ', thinking: '',
+      content: 'Earlier verified context. ', thinking: 'Earlier reasoning. ',
     })
+    push('thinking', { text: 'Replacement reasoning.', turn_id })
     token('Replacement answer.')
     const content = 'Earlier verified context. Replacement answer.'
     expect(await screen.findByText(content)).toBeInTheDocument()
-    expect(screen.queryByText(/Abandoned answer/)).not.toBeInTheDocument()
+    expect(within(trace).getByText('Earlier reasoning. Replacement reasoning.')).toBeVisible()
+    expect(screen.queryByText(/Abandoned answer|Abandoned reasoning/)).not.toBeInTheDocument()
+    expect(within(trace).getByRole('listitem')).toHaveTextContent(stage.label)
+    await user.click(within(trace).getByText(tool.name))
+    expect(within(trace).getByText(tool.output)).toBeVisible()
+    expect(screen.getByText(artifact.title)).toBeVisible()
 
     const turn = {
-      id: turn_id, session_id: session.id, role: 'assistant', content, thinking: null,
-      tool_calls: [], provider_id: 'openai', model_id: 'gpt-4o-mini', metadata: {},
+      id: turn_id, session_id: session.id, role: 'assistant', content,
+      thinking: 'Earlier reasoning. Replacement reasoning.',
+      tool_calls: [tool], provider_id: 'openai', model_id: 'gpt-4o-mini',
+      metadata: { artifacts: [artifact], stages: [stage] },
       position: 1, created_at: session.started_at,
     }
     push('final', { turn, provider_id: 'openai', model_id: 'gpt-4o-mini', thread_id: session.id })
@@ -98,6 +130,53 @@ describe('Run outcome visibility', () => {
     stream.close()
     await waitFor(() => expect(screen.queryByRole('button', { name: /stop reply/i })).not.toBeInTheDocument())
     expect(screen.getAllByText(content)).toHaveLength(1)
+  })
+
+  it('shows the authorized fallback stage live and in the finished Learn reply', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ is_running: true })
+    server.baseState.sessions = [session]
+    server.runtime.activeRunBySession = {
+      [session.id]: {
+        run_id: 'run-fallback', status: 'running', started_at: session.started_at,
+        current_stage: null, stages: [],
+      },
+    }
+    const stream = createControlledSseResponse(undefined)
+    stream.response.headers.set('X-Stream-Cursor', 'run-fallback:stream-fallback:0')
+    server.runtime.onRunStream = () => stream.response
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+
+    const user = userEvent.setup()
+    render(<SessionChatView session={session} />)
+    await screen.findByRole('button', { name: 'Stop reply' })
+
+    const stage = {
+      stage: 'provider_fallback', label: 'Using authorized fallback model', status: 'done',
+      detail: 'anthropic/claude-sonnet-4-20250514', timestamp: session.started_at, turn_id: 'turn-fallback',
+    }
+    let sequence = 0
+    const push = (event: string, data: unknown) =>
+      stream.push(`id: run-fallback:stream-fallback:${++sequence}\n${sseEvent(event, data)}`)
+    push('stage', stage)
+    const trace = within(screen.getByTestId('live-progress-card'))
+    expect(await trace.findByText(stage.detail)).toBeVisible()
+    expect(trace.getByRole('listitem')).toHaveTextContent(stage.label)
+
+    const turn = {
+      id: stage.turn_id, session_id: session.id, role: 'assistant',
+      content: 'The fallback completed the reply.', thinking: null, tool_calls: [],
+      provider_id: 'openai', model_id: 'gpt-4o-mini', metadata: { stages: [stage] },
+      position: 1, created_at: session.started_at,
+    }
+    push('final', { turn, provider_id: turn.provider_id, model_id: turn.model_id, thread_id: session.id })
+    push('done', { session_id: session.id })
+    stream.close()
+
+    const history = await screen.findByTestId('agent-steps-history')
+    await user.click(within(history).getByText('Worked'))
+    expect(within(history).getByText(stage.label)).toBeVisible()
+    expect(within(history).getByText(stage.detail)).toBeVisible()
   })
 
   it.each(['replayed', 'expired'] as const)(

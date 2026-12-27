@@ -829,6 +829,16 @@ export interface SessionTurnsResponse {
   side_question_groups?: SideQuestionGroupOut[]
 }
 
+export interface LearnProviderFallback {
+  provider_id: string
+  provider_updated_at: string
+  model_id: string
+  subject_id: string
+  data_scope: 'learn_session_context'
+  capabilities: ('tool_calling' | 'structured_output')[]
+  max_estimated_cost_usd: number
+}
+
 export interface ChatStreamRequest {
   session_id: string
   message?: string
@@ -842,6 +852,8 @@ export interface ChatStreamRequest {
   opener?: boolean
   side_question?: SideQuestionInput | null
   quote?: SideQuestionQuoteOut | string | null
+  /** Explicit authorization for a new Learn Run. */
+  provider_fallback?: LearnProviderFallback | null
 }
 
 export interface ChatResumeRequest {
