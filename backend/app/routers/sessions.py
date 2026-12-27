@@ -39,6 +39,7 @@ from app.routers.common import (
     make_model_resolver,
 )
 from app.runtime.model_usage import build_session_usage_report
+from app.runtime.run_recovery import RECOVERY_MESSAGES
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.readiness_gate import (
     READINESS_GATE_KEY,
@@ -627,6 +628,14 @@ async def list_session_turns(
 
     registry = _get_run_registry(request)
     active_info = registry.get_active_run_info(session_id) if registry is not None else None
+    attempt = registry.claims.latest(session_id) if registry is not None else None
+    recovery = None
+    if attempt is not None:
+        if attempt["status"] in {"cancelled", "stopping", "paused", "expired"}:
+            pending_interrupt = None
+        detail = attempt["detail"]
+        if detail in RECOVERY_MESSAGES:
+            recovery = {"status": attempt["status"], "detail": detail, "message": RECOVERY_MESSAGES[detail]}
     active_run = ActiveRunOut.model_validate(active_info) if active_info is not None else None
     stalled_at: list[str] = []
     if active_run is None and pending_interrupt is None and state_snapshot is not None:
@@ -641,6 +650,7 @@ async def list_session_turns(
         pending_interrupt=pending_interrupt,
         active_run=active_run,
         stalled_at=stalled_at,
+        run_recovery=recovery,
         side_question_groups=side_question_groups,
     )
 

@@ -53,9 +53,11 @@ from app.runtime.study_tools import (
     resolve_session_subject_and_targets,
 )
 from app.runtime.tool_outcomes import (
+    RECOVERABLE_READ_TOOLS,
     authorize_tool_dispatch,
     build_learn_tool_wrapper,
     handle_tool_validation_error,
+    read_only_recovery,
 )
 
 
@@ -275,7 +277,10 @@ def build_learn_graph(
                 ),
                 capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
-        runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
+        visible_tools = tools
+        if read_only_recovery.get():
+            visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
+        runnable: Any = model.bind_tools(visible_tools) if hasattr(model, "bind_tools") else model
         try:
             response = await runnable.ainvoke(messages)
         except RunBudgetExceeded:
@@ -324,7 +329,7 @@ def build_learn_graph(
         if getattr(last, "tool_calls", None):
             return (
                 "prepare_anchors"
-                if any(call["name"] == ANCHOR_TOOL for call in last.tool_calls)
+                if not read_only_recovery.get() and any(call["name"] == ANCHOR_TOOL for call in last.tool_calls)
                 else "tools"
             )
         return "check_completion"

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from app.db import dump_json, load_json
 from app.domain.providers import (
@@ -91,7 +92,7 @@ def resolve_provider_and_model(
     return provider, model_id
 
 
-def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
+def make_model_resolver(request: HTTPConnection, db_path: Path) -> ModelResolver:
     def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
         provider = validate_usable_provider(
             get_provider_record(db_path, provider_id),
@@ -132,7 +133,7 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
     return resolve
 
 
-def get_allowed_doc_roots(request: Request) -> tuple[Path, ...]:
+def get_allowed_doc_roots(request: HTTPConnection) -> tuple[Path, ...]:
     override = getattr(request.app.state, "allowed_doc_roots", None)
     if override is not None:
         return tuple(Path(p).expanduser().resolve() for p in override)
@@ -143,7 +144,7 @@ def get_allowed_doc_roots(request: Request) -> tuple[Path, ...]:
 
 
 def build_request_graph(
-    request: Request,
+    request: HTTPConnection,
     *,
     model_resolver: ModelResolver | None = None,
     require_checkpointer: bool = True,
@@ -162,7 +163,7 @@ def build_request_graph(
     if mode == "research":
         from app.runtime.research_graph import build_research_graph
 
-        resolved_db = db_path or get_db_path(request)
+        resolved_db = db_path or request.app.state.settings.workbench_db_path
         http_transport = getattr(request.app.state, "http_transport", None)
         allowed_roots = get_allowed_doc_roots(request)
         return build_research_graph(
@@ -175,7 +176,7 @@ def build_request_graph(
     if mode == "learn":
         from app.runtime.learn_graph import build_learn_graph
 
-        resolved_db = db_path or get_db_path(request)
+        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_learn_graph(
             checkpointer,
             db_path=resolved_db,
@@ -186,7 +187,7 @@ def build_request_graph(
     if mode == "revise":
         from app.runtime.revise_graph import build_revise_graph
 
-        resolved_db = db_path or get_db_path(request)
+        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_revise_graph(
             checkpointer,
             db_path=resolved_db,
@@ -197,7 +198,7 @@ def build_request_graph(
     if mode == "interview":
         from app.runtime.interview_graph import build_interview_graph
 
-        resolved_db = db_path or get_db_path(request)
+        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_interview_graph(
             checkpointer,
             db_path=resolved_db,
@@ -206,7 +207,7 @@ def build_request_graph(
     if mode == "visualize":
         from app.runtime.visualize_graph import build_visualize_graph
 
-        resolved_db = db_path or get_db_path(request)
+        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_visualize_graph(
             checkpointer,
             db_path=resolved_db,

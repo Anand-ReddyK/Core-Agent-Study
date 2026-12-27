@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import closing
+from contextvars import ContextVar
 import json
 import logging
 from pathlib import Path
@@ -26,7 +27,7 @@ from langgraph.prebuilt.tool_node import (
 )
 from pydantic import ValidationError
 
-from app.db import connect_db, load_json
+from app.db import RunOwnershipLost, check_run_ownership, connect_db, load_json
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.runtime.anchor_operations import (
@@ -44,6 +45,9 @@ from app.runtime.streaming import emit_tool_activity
 
 
 logger = logging.getLogger(__name__)
+
+RECOVERABLE_READ_TOOLS = frozenset({"get_visual_artifact"})
+read_only_recovery = ContextVar("read_only_recovery", default=False)
 
 
 _ALLOWED_ACTIONS: dict[str, list[str]] = {
@@ -492,6 +496,7 @@ def build_learn_tool_wrapper(
         request: ToolCallRequest,
         execute: Any,
     ) -> ToolMessage:
+        check_run_ownership()
         call = request.tool_call if isinstance(request.tool_call, Mapping) else {}
         name = str(call.get("name") or "tool")
         call_id = str(call.get("id") or "").strip() or f"call-{uuid.uuid4().hex[:10]}"
@@ -511,7 +516,7 @@ def build_learn_tool_wrapper(
             state,
             tool_name=name,
             tool_registered=request.tool is not None,
-            allowed_tool_names=allowed,
+            allowed_tool_names=allowed & RECOVERABLE_READ_TOOLS if read_only_recovery.get() else allowed,
             args=raw_args,
         )
         if denial is not None:
@@ -608,8 +613,10 @@ def build_learn_tool_wrapper(
 
         stop_before_execute = budget.stop_reason if budget is not None else None
         try:
+            check_run_ownership()
             result = await execute(request)
-        except GraphBubbleUp:
+            check_run_ownership()
+        except (GraphBubbleUp, RunOwnershipLost):
             raise
         except RunBudgetExceeded as exc:
             if budget is None:

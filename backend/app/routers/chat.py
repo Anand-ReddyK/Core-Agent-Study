@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import aclosing, closing
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import active_run_fence, connect_db, load_json, utc_now_iso
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
@@ -45,12 +45,15 @@ from app.runtime.live_verification import verify_learn_turn
 from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_envelope import (
+    LEARN_WORKFLOW_NAME,
+    LEARN_WORKFLOW_VERSION,
     continue_learn_run_envelope,
     create_learn_run_envelope,
     load_run_envelope,
     persist_run_envelope,
 )
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.run_recovery import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS
 from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
@@ -113,11 +116,7 @@ def _build_graph(request: Request, db_path: Path, *, mode: str | None = None):
 
 
 def _get_run_registry(request: Request) -> SessionRunRegistry:
-    registry = getattr(request.app.state, "run_registry", None)
-    if registry is None:
-        registry = SessionRunRegistry()
-        request.app.state.run_registry = registry
-    return registry
+    return request.app.state.run_registry
 
 
 def _session_targets(session: sqlite3.Row) -> list[str]:
@@ -127,6 +126,18 @@ def _session_targets(session: sqlite3.Row) -> list[str]:
         if isinstance(raw_targets, list)
         else []
     )
+
+
+def _check_resume_allowed(registry: SessionRunRegistry, session_id: str, envelope: dict | None) -> None:
+    latest = registry.claims.latest(session_id)
+    status = latest["status"] if latest is not None else None
+    if status in {"cancelled", "stopping"} or (envelope or {}).get("status") == "cancelled":
+        raise ApiProblem(409, "RUN_CANCELLED", "This run was stopped. Send a new message to start a fresh run.")
+    if status == "expired":
+        raise ApiProblem(409, "RUN_EXPIRED", RECOVERY_MESSAGES["deadline_seconds"])
+    if status == "paused" and latest["detail"] not in RESUMABLE_ANCHOR_DETAILS:
+        detail = latest["detail"]
+        raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES.get(detail, RECOVERY_MESSAGES["recovery_unavailable"]))
 
 
 def _build_verification_runner(
@@ -167,39 +178,10 @@ async def chat_stream(
 ) -> StreamingResponse:
     session = _load_open_session(db_path, body.session_id)
     registry = _get_run_registry(request)
-    provider, model_id = resolve_provider_and_model(
-        db_path,
-        requested_provider_id=body.provider_id,
-        requested_model_id=body.model_id,
-        fallback_provider_id=session["provider_id"],
-        fallback_model_id=session["model_id"],
-    )
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
-    raw_targets = _session_targets(session)
-    existing_learn_envelope = (
-        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
-    )
-    if (
-        body.resume_checkpoint
-        and isinstance(existing_learn_envelope, dict)
-        and existing_learn_envelope.get("status") == "cancelled"
-    ):
-        raise ApiProblem(
-            409,
-            "RUN_CANCELLED",
-            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
-        )
-    override_targets: list[str] | None = None
-    if body.subtopic_ids is not None and session_mode in {"learn", "revise"}:
-        override_targets = normalize_target_ids(body.subtopic_ids)
-        if override_targets != normalize_target_ids(raw_targets):
-            apply_session_target_override(
-                db_path,
-                body.session_id,
-                targets=override_targets,
-            )
-        raw_targets = override_targets
+    if body.resume_checkpoint:
+        _check_resume_allowed(registry, body.session_id, load_run_envelope(db_path, body.session_id))
     # Reserve the session run before any await or session mutation so concurrent
     # main/side sends cannot both append turns and one strand orphaned state.
     assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
@@ -207,24 +189,53 @@ async def chat_stream(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
-        provider_id=provider.id,
-        model_id=model_id,
+        provider_id=None,
+        model_id=None,
         turn_id=assistant_turn_id,
     )
+    fence_token = active_run_fence.set(run.fence)
     launched = False
     try:
+        session = _load_open_session(db_path, body.session_id)
+        thread_id = run.thread_id = str(session["thread_id"] or session["id"])
+        session_mode = run.mode = str(session["mode"])
+        provider, model_id = resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body.provider_id,
+            requested_model_id=body.model_id,
+            fallback_provider_id=session["provider_id"],
+            fallback_model_id=session["model_id"],
+        )
+        run.provider_id, run.model_id = provider.id, model_id
+        existing_learn_envelope = load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+        if body.resume_checkpoint:
+            _check_resume_allowed(registry, body.session_id, existing_learn_envelope)
+        raw_targets = _session_targets(session)
+        override_targets = (
+            normalize_target_ids(body.subtopic_ids)
+            if body.subtopic_ids is not None and session_mode in {"learn", "revise"}
+            else None
+        )
         config = {"configurable": {"thread_id": thread_id}}
         if session_mode == "learn":
             config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
-        effective_targets = (
+        effective_targets = override_targets if override_targets is not None else (
             [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
-            if override_targets is None and body.subtopic_ids is not None
+            if body.subtopic_ids is not None
             else raw_targets
         )
 
         state_snapshot = await graph.aget_state(config)
-        if extract_pending_interrupt(state_snapshot, thread_id=thread_id) is not None:
+        pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        latest = registry.claims.latest(body.session_id)
+        abandoned = latest is not None and latest["status"] in {"cancelled", "paused", "expired"}
+        if not body.resume_checkpoint and abandoned:
+            # A new message must not enter an abandoned checkpoint's pending node.
+            thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
+            config["configurable"]["thread_id"] = thread_id
+            state_snapshot = await graph.aget_state(config)
+        elif pending is not None:
             raise ApiProblem(
                 409,
                 "PENDING_INTERRUPT",
@@ -238,6 +249,8 @@ async def chat_stream(
                     "NO_CHECKPOINT_TO_RESUME",
                     f"Session '{body.session_id}' has no stalled checkpoint to resume.",
                 )
+            if latest is None:
+                raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES["incompatible_checkpoint"])
         elif body.opener:
             if session_mode != "learn":
                 raise ApiProblem(
@@ -252,6 +265,8 @@ async def chat_stream(
                         "OPENER_ALREADY_STARTED",
                         f"Session '{body.session_id}' already has an opener or turns.",
                     )
+        if override_targets is not None and override_targets != normalize_target_ids(raw_targets):
+            apply_session_target_override(db_path, body.session_id, targets=override_targets)
 
         side_question = requested_side_question(body)
         turn_metadata: dict[str, Any] = {}
@@ -318,6 +333,19 @@ async def chat_stream(
                     model_id=model_id,
                     previous_envelope=existing_learn_envelope,
                 )
+        run.run_id = learn_envelope["run_id"] if learn_envelope else run.run_id
+        user_turn_id = f"turn-{uuid.uuid4().hex[:12]}" if not (body.resume_checkpoint or body.opener) else None
+        registry.claims.admit(
+            run.fence, run_id=run.run_id, thread_id=thread_id,
+            admission={
+                "mode": session_mode, "subject_id": str(session["subject_id"]),
+                "provider_id": provider.id, "model_id": model_id, "targets": effective_targets,
+                "user_turn_id": user_turn_id,
+                "input_checkpoint_id": state_snapshot.config["configurable"].get("checkpoint_id"),
+                "message_count": len((state_snapshot.values or {}).get("messages") or []),
+            },
+        )
+        if learn_envelope is not None:
             persist_run_envelope(db_path, body.session_id, learn_envelope)
 
         if body.resume_checkpoint:
@@ -402,10 +430,11 @@ async def chat_stream(
                 provider_id=provider.id,
                 model_id=model_id,
                 metadata=dict(turn_metadata),
+                turn_id=user_turn_id,
             )
             main_user_turn_id = str(user_turn["id"])
             graph_input = {
-                "messages": [HumanMessage(content=model_message_content)],
+                "messages": [HumanMessage(content=model_message_content, id=user_turn_id)],
                 "provider_id": provider.id,
                 "model_id": model_id,
                 "session_id": body.session_id,
@@ -440,7 +469,7 @@ async def chat_stream(
         )
 
         async def _stream_factory():
-            frames = stream_graph_events(
+            async with aclosing(stream_graph_events(
                 graph,
                 graph_input,
                 config,
@@ -455,16 +484,16 @@ async def chat_stream(
                 turn_metadata=turn_metadata,
                 run_envelope=learn_envelope,
                 classify_tool_errors=session_mode == "learn",
-            )
-            if is_main_send:
-                frames = freeze_after_successful_main_stream(
-                    frames,
-                    db_path=db_path,
-                    session_id=body.session_id,
-                    frozen_by_turn_id=main_user_turn_id,
-                )
-            async for frame in frames:
-                yield frame
+            )) as frames:
+                if is_main_send:
+                    async for frame in freeze_after_successful_main_stream(
+                        frames, db_path=db_path, session_id=body.session_id,
+                        frozen_by_turn_id=main_user_turn_id,
+                    ):
+                        yield frame
+                else:
+                    async for frame in frames:
+                        yield frame
 
         run = await registry.launch_run(
             run,
@@ -478,6 +507,7 @@ async def chat_stream(
             headers=SSE_HEADERS,
         )
     finally:
+        active_run_fence.reset(fence_token)
         if not launched:
             registry.release_run(run)
 
@@ -492,36 +522,32 @@ async def chat_resume(
     registry = _get_run_registry(request)
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
-    existing_learn_envelope = (
-        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
-    )
-    if (
-        isinstance(existing_learn_envelope, dict)
-        and existing_learn_envelope.get("status") == "cancelled"
-    ):
-        raise ApiProblem(
-            409,
-            "RUN_CANCELLED",
-            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
-        )
-    provider, model_id = resolve_provider_and_model(
-        db_path,
-        requested_provider_id=body.provider_id,
-        requested_model_id=body.model_id,
-        fallback_provider_id=session["provider_id"],
-        fallback_model_id=session["model_id"],
-    )
+    _check_resume_allowed(registry, body.session_id, load_run_envelope(db_path, body.session_id))
     assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
-        provider_id=provider.id,
-        model_id=model_id,
+        provider_id=None,
+        model_id=None,
         turn_id=assistant_turn_id,
     )
+    fence_token = active_run_fence.set(run.fence)
     launched = False
     try:
+        session = _load_open_session(db_path, body.session_id)
+        thread_id = run.thread_id = str(session["thread_id"] or session["id"])
+        session_mode = run.mode = str(session["mode"])
+        provider, model_id = resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body.provider_id,
+            requested_model_id=body.model_id,
+            fallback_provider_id=session["provider_id"],
+            fallback_model_id=session["model_id"],
+        )
+        run.provider_id, run.model_id = provider.id, model_id
+        existing_learn_envelope = load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+        _check_resume_allowed(registry, body.session_id, existing_learn_envelope)
         config = {"configurable": {"thread_id": thread_id}}
         if session_mode == "learn":
             config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
@@ -535,6 +561,11 @@ async def chat_resume(
                 "NO_PENDING_INTERRUPT",
                 f"Session '{body.session_id}' has no pending interrupt to resume.",
             )
+        checkpoint_workflow = (state_snapshot.values.get("run_envelope") or {}).get("workflow")
+        if session_mode == "learn" and checkpoint_workflow and checkpoint_workflow != {
+            "name": LEARN_WORKFLOW_NAME, "version": LEARN_WORKFLOW_VERSION,
+        }:
+            raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES["incompatible_checkpoint"])
 
         update_fields: dict[str, Any] = {}
         if body.provider_id is not None or body.model_id is not None:
@@ -557,8 +588,20 @@ async def chat_resume(
                 provider_id=provider.id,
                 model_id=model_id,
             )
-            persist_run_envelope(db_path, body.session_id, learn_envelope)
             update_fields["run_envelope"] = learn_envelope
+        run.run_id = learn_envelope["run_id"] if learn_envelope else run.run_id
+        registry.claims.admit(
+            run.fence, run_id=run.run_id, thread_id=thread_id,
+            admission={
+                "mode": session_mode, "subject_id": str(session["subject_id"]),
+                "provider_id": provider.id, "model_id": model_id, "targets": _session_targets(session),
+                "resume_interrupt": True,
+                "input_checkpoint_id": state_snapshot.config["configurable"].get("checkpoint_id"),
+                "message_count": len((state_snapshot.values or {}).get("messages") or []),
+            },
+        )
+        if learn_envelope is not None:
+            persist_run_envelope(db_path, body.session_id, learn_envelope)
         command: Command = (
             Command(resume=body.value, update=update_fields)
             if update_fields
@@ -584,7 +627,7 @@ async def chat_resume(
         )
 
         async def _resume_stream_factory():
-            async for frame in stream_graph_events(
+            async with aclosing(stream_graph_events(
                 graph,
                 command,
                 config,
@@ -599,8 +642,9 @@ async def chat_resume(
                 turn_metadata=resume_metadata,
                 run_envelope=learn_envelope,
                 classify_tool_errors=session_mode == "learn",
-            ):
-                yield frame
+            )) as frames:
+                async for frame in frames:
+                    yield frame
 
         run = await registry.launch_run(
             run,
@@ -614,5 +658,6 @@ async def chat_resume(
             headers=SSE_HEADERS,
         )
     finally:
+        active_run_fence.reset(fence_token)
         if not launched:
             registry.release_run(run)
