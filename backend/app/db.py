@@ -71,10 +71,11 @@ def set_utc_clock(clock: Callable[[], str] | None) -> None:
     _clock_override = clock
 
 
-def utc_now_iso() -> str:
+def utc_now_iso(*, precise: bool = False) -> str:
     if _clock_override is not None:
         return _clock_override()
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    now = datetime.now(timezone.utc)
+    return now.isoformat() if precise else now.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def parse_iso_utc(value: str | None) -> datetime | None:
