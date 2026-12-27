@@ -1,4 +1,4 @@
-import { parseApiError } from './client'
+import { ApiError, parseApiError } from './client'
 import type {
   ChatResumeRequest,
   ChatStreamEvent,
@@ -32,6 +32,38 @@ export interface SseStreamHandlers<TEvent = ChatStreamEvent> {
 
 export interface SseStreamResult {
   aborted: boolean
+  snapshotRequired?: boolean
+  submissionUnconfirmed?: boolean
+}
+
+interface StreamCursor {
+  runId: string
+  attemptId: string
+  sequence: number
+}
+
+interface ChatStreamProgress {
+  cursor?: StreamCursor
+  done: boolean
+}
+
+class StreamDisconnected extends Error {}
+class StreamSnapshotRequired extends Error {}
+
+function parseStreamCursor(value: string): StreamCursor | undefined {
+  const match = /^([^:]+):([^:]+):([0-9]+)$/.exec(value)
+  if (!match) return undefined
+  const [, runId, attemptId, rawSequence] = match
+  const sequence = Number(rawSequence)
+  if (Number.isSafeInteger(sequence)) return { runId, attemptId, sequence }
+}
+
+function sameStreamAttempt(left: StreamCursor, right: StreamCursor): boolean {
+  return left.runId === right.runId && left.attemptId === right.attemptId
+}
+
+function serializeStreamCursor({ runId, attemptId, sequence }: StreamCursor): string {
+  return `${runId}:${attemptId}:${sequence}`
 }
 
 function isAbortError(err: unknown): boolean {
@@ -58,6 +90,7 @@ async function readSse<TEvent>(
   init: RequestInit,
   handlers: SseStreamHandlers<TEvent>,
   signal?: AbortSignal,
+  chat?: ChatStreamProgress,
 ): Promise<SseStreamResult> {
   let response: Response
   try {
@@ -72,6 +105,7 @@ async function readSse<TEvent>(
     if (signal?.aborted || isAbortError(err)) {
       return { aborted: true }
     }
+    if (chat && (chat.cursor || err instanceof TypeError)) throw new StreamDisconnected()
     throw err
   }
 
@@ -80,20 +114,48 @@ async function readSse<TEvent>(
   }
 
   if (!response.body) {
+    if (chat?.cursor) throw new StreamDisconnected()
     throw new Error('Streaming response body is unavailable.')
   }
 
+  const streamCursor = response.headers.get('X-Stream-Cursor')
+  if (chat && streamCursor !== null) {
+    const advertised = parseStreamCursor(streamCursor)
+    if (!advertised || (chat.cursor && !sameStreamAttempt(chat.cursor, advertised))) {
+      await response.body.cancel().catch(() => {})
+      throw new StreamSnapshotRequired()
+    }
+    // The header identifies the stream; only consumed frames advance the replay cursor.
+    // With no Last-Event-ID, the server starts the body at the beginning.
+    chat.cursor ??= { ...advertised, sequence: 0 }
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let lineBuffer = ''
   let currentEvent = ''
+  let currentId = ''
   let dataLines: string[] = []
+
+  const dispatch = () => {
+    const cursor = chat?.cursor
+    if (chat && cursor && dataLines.length > 0) {
+      if (currentEvent === 'stream:reset') throw new StreamSnapshotRequired()
+      const next = parseStreamCursor(currentId)
+      if (!next) throw new StreamSnapshotRequired()
+      if (!sameStreamAttempt(cursor, next) || next.sequence <= cursor.sequence) return
+      if (next.sequence !== cursor.sequence + 1) throw new StreamSnapshotRequired()
+      chat.cursor = next
+      if (currentEvent === 'done') chat.done = true
+    }
+    dispatchBlock(currentEvent, dataLines, handlers.onEvent)
+  }
 
   const processLine = (rawLine: string) => {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
     if (line === '') {
-      dispatchBlock(currentEvent, dataLines, handlers.onEvent)
+      dispatch()
       currentEvent = ''
+      currentId = ''
       dataLines = []
       return
     }
@@ -105,6 +167,8 @@ async function readSse<TEvent>(
 
     if (field === 'event') {
       currentEvent = value
+    } else if (field === 'id') {
+      currentId = value
     } else if (field === 'data') {
       dataLines.push(value)
     }
@@ -116,7 +180,10 @@ async function readSse<TEvent>(
         await reader.cancel().catch(() => {})
         return { aborted: true }
       }
-      const { value, done } = await reader.read()
+      const { value, done } = await reader.read().catch((err: unknown) => {
+        if (chat?.cursor && !isAbortError(err)) throw new StreamDisconnected()
+        throw err
+      })
       if (done) break
       if (value) {
         lineBuffer += decoder.decode(value, { stream: true })
@@ -134,53 +201,98 @@ async function readSse<TEvent>(
       }
     }
 
-    lineBuffer += decoder.decode()
-    if (lineBuffer.length > 0) {
-      processLine(lineBuffer)
-    }
-    if (dataLines.length > 0) {
-      dispatchBlock(currentEvent, dataLines, handlers.onEvent)
+    if (!signal?.aborted) {
+      if (chat?.cursor) {
+        // A disconnected socket can end halfway through a frame.
+        if (!chat.done) throw new StreamDisconnected()
+      } else {
+        lineBuffer += decoder.decode()
+        if (lineBuffer.length > 0) processLine(lineBuffer)
+        if (dataLines.length > 0) dispatch()
+      }
     }
     return { aborted: Boolean(signal?.aborted) }
   } catch (err) {
-    if (signal?.aborted || isAbortError(err)) {
-      await reader.cancel().catch(() => {})
-      return { aborted: true }
-    }
+    await reader.cancel().catch(() => {})
+    if (signal?.aborted || isAbortError(err)) return { aborted: true }
     throw err
   } finally {
     reader.releaseLock()
   }
 }
 
+function postOptions(body: unknown): RequestInit {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }
+}
+
 function postSse<TEvent>(
-  path: string,
-  body: unknown,
-  handlers: SseStreamHandlers<TEvent>,
-  signal?: AbortSignal,
+  path: string, body: unknown, handlers: SseStreamHandlers<TEvent>, signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return readSse<TEvent>(
-    path,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    handlers,
-    signal,
-  )
+  return readSse(path, postOptions(body), handlers, signal)
+}
+
+async function followChat(
+  sessionId: string,
+  startPath: string,
+  startOptions: RequestInit,
+  handlers: SseStreamHandlers,
+  signal?: AbortSignal,
+  initialCursor?: string | null,
+): Promise<SseStreamResult> {
+  const replayPath = `/api/sessions/${encodeURIComponent(sessionId)}/run/stream`
+  const chat: ChatStreamProgress = {
+    cursor: initialCursor ? parseStreamCursor(initialCursor) : undefined,
+    done: false,
+  }
+  let submissionUnconfirmed = false
+  for (let reconnects = 0; reconnects <= 3 && !signal?.aborted; reconnects += 1) {
+    const cursor = chat.cursor
+    const requestedCursor = cursor ? serializeStreamCursor(cursor) : undefined
+    const reattaching = reconnects > 0 || requestedCursor !== undefined
+    try {
+      return await readSse(
+        reattaching ? replayPath : startPath,
+        reattaching
+          ? { method: 'GET', headers: requestedCursor ? { 'Last-Event-ID': requestedCursor } : undefined }
+          : startOptions,
+        handlers, signal, chat,
+      )
+    } catch (err) {
+      if (signal?.aborted) return { aborted: true }
+      if (!reattaching && startOptions.method === 'POST' && err instanceof StreamDisconnected && !chat.cursor) {
+        submissionUnconfirmed = true
+      }
+      if (
+        err instanceof StreamSnapshotRequired ||
+        (err instanceof ApiError && requestedCursor && err.code === 'STREAM_CURSOR_EXPIRED')
+      ) {
+        return { aborted: false, snapshotRequired: true, submissionUnconfirmed }
+      }
+      if (!(err instanceof StreamDisconnected) &&
+          !(reattaching && err instanceof ApiError && err.code === 'NO_ACTIVE_RUN')) {
+        throw err
+      }
+      if (reconnects > 0 && reconnects < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 250 * reconnects))
+      }
+    }
+  }
+  return { aborted: Boolean(signal?.aborted), snapshotRequired: !signal?.aborted, submissionUnconfirmed }
 }
 
 export function tailSessionRun(
   sessionId: string,
   handlers: SseStreamHandlers<ChatStreamEvent>,
   signal?: AbortSignal,
+  initialCursor?: string | null,
 ): Promise<SseStreamResult> {
-  return readSse<ChatStreamEvent>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/run/stream`,
-    { method: 'GET' },
-    handlers,
-    signal,
+  return followChat(
+    sessionId, `/api/sessions/${encodeURIComponent(sessionId)}/run/stream`,
+    { method: 'GET' }, handlers, signal, initialCursor,
   )
 }
 
@@ -189,7 +301,7 @@ export function streamChat(
   handlers: SseStreamHandlers<ChatStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse<ChatStreamEvent>('/api/chat/stream', req, handlers, signal)
+  return followChat(req.session_id, '/api/chat/stream', postOptions(req), handlers, signal)
 }
 
 export function resumeChat(
@@ -197,7 +309,7 @@ export function resumeChat(
   handlers: SseStreamHandlers<ChatStreamEvent>,
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
-  return postSse<ChatStreamEvent>('/api/chat/resume', req, handlers, signal)
+  return followChat(req.session_id, '/api/chat/resume', postOptions(req), handlers, signal)
 }
 
 export function streamSubjectDraft(

@@ -40,7 +40,9 @@ from app.routers import (
     subjects,
     visual_artifacts,
 )
+from app.routers.common import build_session_graph, make_app_model_resolver
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.run_recovery import recover_session_runs
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -57,13 +59,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
+            registry = app.state.run_registry = SessionRunRegistry(cfg.workbench_db_path)
+            db_path = registry.claims.db_path
+            recovery_model_resolver = make_app_model_resolver(app.state, db_path)
+
+            def build_recovery_graph(mode: str):
+                return build_session_graph(
+                    app.state,
+                    db_path=db_path,
+                    model_resolver=recovery_model_resolver,
+                    mode=mode,
+                )
+
             try:
+                await recover_session_runs(registry, build_graph=build_recovery_graph)
                 yield
             finally:
-                await app.state.run_registry.shutdown()
+                await registry.shutdown()
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
-    app.state.run_registry = SessionRunRegistry()
     app.state.model_factory = None
     app.state.http_transport = None
     app.state.allowed_doc_roots = None

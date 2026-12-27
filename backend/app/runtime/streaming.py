@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import aclosing, closing
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 from pathlib import Path
@@ -18,7 +18,7 @@ import uuid
 import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
 
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, connect_db, load_json, utc_now_iso
 from app.domain.providers import redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
@@ -37,6 +37,7 @@ from app.runtime.run_budget import (
 )
 from app.runtime.run_envelope import (
     RUN_ENVELOPE_METADATA_KEY,
+    load_run_envelope,
     mark_run_envelope_status,
     persist_run_envelope,
 )
@@ -645,6 +646,8 @@ async def stream_graph_event_frames(
             try:
                 persist_run_envelope(db_path, session_id, snapshot)
             except Exception:
+                if active_run_fence.get() is not None:
+                    raise
                 logger.warning(
                     "Failed to persist live run envelope for session %s",
                     session_id,
@@ -716,6 +719,7 @@ async def stream_graph_event_frames(
         return frames
 
     completed = False
+    fence = active_run_fence.get()
 
     async def _set_run_envelope(status: str, *, detail: str | None = None) -> None:
         nonlocal current_run_envelope
@@ -811,6 +815,17 @@ async def stream_graph_event_frames(
                 )
             )
 
+    async def _persist_stopped_turn() -> None:
+        stopped_stage = _active_stage_info()
+        if stopped_stage is None:
+            await _persist_aborted_turn(fallback_content="Stopped before completion.", force_persist=True)
+        else:
+            await _persist_aborted_turn(
+                fallback_content=f"Stopped during {stopped_stage['label']}.",
+                force_persist=True,
+                stopped_at_stage=stopped_stage["stage"],
+            )
+
     def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> StreamEvent:
         payload: dict[str, Any] = {
             "thread_id": thread_id,
@@ -829,7 +844,8 @@ async def stream_graph_event_frames(
         return StreamEvent("done", _redact_value(payload, secrets))
 
     try:
-        async for event in graph.astream_events(graph_input, config=config, version="v2"):
+        durability = {"durability": "sync"} if budget is not None or fence is not None else {}
+        async for event in graph.astream_events(graph_input, config=config, version="v2", **durability):
             kind = event.get("event")
             run_id = str(event.get("run_id") or "")
             data = event.get("data") or {}
@@ -1139,7 +1155,11 @@ async def stream_graph_event_frames(
                 or not content.strip()
             ):
                 return None
-            return asyncio.create_task(_run_verification(content))
+            token = active_run_fence.set(None)
+            try:
+                return asyncio.create_task(_run_verification(content))
+            finally:
+                active_run_fence.reset(token)
 
         def _verification_applicable(
             content: str,
@@ -1340,7 +1360,10 @@ async def stream_graph_event_frames(
         async for frame in _await_verification(verification_task):
             yield frame
 
+    except RunOwnershipLost:
+        raise
     except Exception as exc:
+        check_run_ownership()
         completed = True
         code, message = map_stream_error(exc, secrets=secrets)
         await _set_run_envelope("failed", detail=code)
@@ -1367,25 +1390,33 @@ async def stream_graph_event_frames(
 
     finally:
         if not completed:
-            if current_run_envelope is not None:
+            if fence is not None and db_path is not None:
+                stopped_fence = replace(fence, allow_stopped_turn=True)
+                with closing(connect_db(db_path)) as con:
+                    try:
+                        stopped_fence.check(con)
+                    except RunOwnershipLost:
+                        stopped_fence = None
+                    already_saved = con.execute(
+                        "SELECT 1 FROM session_turns WHERE id = ?", (assistant_turn_id,),
+                    ).fetchone()
+                if stopped_fence is not None and already_saved is None:
+                    if session_id is not None and current_run_envelope is not None:
+                        current_run_envelope = load_run_envelope(db_path, session_id)
+                    token = active_run_fence.set(stopped_fence)
+                    try:
+                        await _persist_stopped_turn()
+                    finally:
+                        active_run_fence.reset(token)
+            elif current_run_envelope is not None:
                 try:
                     await asyncio.shield(
                         _set_run_envelope("cancelled", detail="aborted")
                     )
                 except asyncio.CancelledError:
                     pass
-            stopped_stage = _active_stage_info()
-            extra_meta = {}
-            if stopped_stage is not None:
-                extra_meta["stopped_at_stage"] = stopped_stage["stage"]
-                fallback_msg = f"Stopped during {stopped_stage['label']}."
-            else:
-                fallback_msg = "Stopped before completion."
-            await _persist_aborted_turn(
-                fallback_content=fallback_msg,
-                force_persist=True,
-                **extra_meta,
-            )
+            if fence is None:
+                await _persist_stopped_turn()
         end_usage_tracking(usage_token)
         reset_active_run_budget(budget_token)
 

@@ -1,6 +1,7 @@
 
 """REST endpoints for deterministic study session lifecycle management."""
 
+import asyncio
 from contextlib import closing
 import logging
 from pathlib import Path
@@ -29,6 +30,7 @@ from app.features.live_study.session_policy import (
 from app.features.side_questions import list_side_question_groups
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
+from app.run_attempt import AttemptStatus
 from app.features.study_history.timeline import record_lesson_page_event
 from app.routers.common import (
     build_request_graph,
@@ -39,6 +41,7 @@ from app.routers.common import (
     make_model_resolver,
 )
 from app.runtime.model_usage import build_session_usage_report
+from app.runtime.recovery_policy import RECOVERY_MESSAGES, legacy_anchor_pending
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.readiness_gate import (
     READINESS_GATE_KEY,
@@ -578,7 +581,24 @@ async def list_session_turns(
 ) -> SessionTurnsResponse:
     with closing(connect_db(db_path)) as con:
         session = con.execute(
-            "SELECT id, mode, status, thread_id, data_json FROM sessions WHERE id = ?",
+            "SELECT id, mode, thread_id FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if session is None:
+        raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
+    thread_id = session["thread_id"] or session_id
+    mode = str(session["mode"])
+    graph = build_request_graph(
+        request, require_checkpointer=False, mode=mode, db_path=db_path,
+    )
+    state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}}) if graph is not None else None
+
+    # A producer may settle while reading its checkpoint. Read the committed
+    # turns afterwards so a snapshot that sees no producer includes its result.
+    with closing(connect_db(db_path)) as con:
+        con.execute("BEGIN")
+        session = con.execute(
+            "SELECT id, status, thread_id, data_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -587,6 +607,9 @@ async def list_session_turns(
             "SELECT * FROM session_turns WHERE session_id = ? ORDER BY position ASC",
             (session_id,),
         ).fetchall()
+    if thread_id != (session["thread_id"] or session_id):
+        thread_id = session["thread_id"] or session_id
+        state_snapshot = None
     side_question_groups = list_side_question_groups(
         session["data_json"],
         session_status=str(session["status"]),
@@ -608,29 +631,32 @@ async def list_session_turns(
         )
         for row in rows
     ]
-    thread_id = session["thread_id"] or session["id"]
-    pending_interrupt = None
-    state_snapshot = None
-    graph = (
-        build_request_graph(
-            request,
-            require_checkpointer=False,
-            mode=str(session["mode"]),
-            db_path=db_path,
-        )
-        if thread_id
-        else None
+    pending_interrupt = (
+        extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        if state_snapshot is not None else None
     )
-    if graph is not None:
-        state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
-        pending_interrupt = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
 
     registry = _get_run_registry(request)
-    active_info = registry.get_active_run_info(session_id) if registry is not None else None
+    active_info = await asyncio.to_thread(registry.get_active_run_info, session_id) if registry is not None else None
+    attempt = await asyncio.to_thread(registry.claims.latest, session_id) if registry is not None else None
+    recovery = None
+    if attempt is not None:
+        if attempt.status.stopped or attempt.status.abandons_checkpoint:
+            pending_interrupt = None
+        detail = attempt.detail
+        if detail in RECOVERY_MESSAGES:
+            recovery = {"status": attempt.status, "detail": detail, "message": RECOVERY_MESSAGES[detail]}
+    if (attempt is None or attempt.status in {AttemptStatus.WAITING, AttemptStatus.FAILED}) and legacy_anchor_pending(mode, state_snapshot):
+        pending_interrupt = None
+        detail = "operation_unavailable"
+        recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
     active_run = ActiveRunOut.model_validate(active_info) if active_info is not None else None
     stalled_at: list[str] = []
     if active_run is None and pending_interrupt is None and state_snapshot is not None:
         stalled_at = [str(node) for node in (getattr(state_snapshot, "next", None) or ())]
+    if stalled_at and attempt is None and recovery is None:
+        detail = "incompatible_checkpoint"
+        recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
 
     return SessionTurnsResponse(
         session_id=session_id,
@@ -641,6 +667,7 @@ async def list_session_turns(
         pending_interrupt=pending_interrupt,
         active_run=active_run,
         stalled_at=stalled_at,
+        run_recovery=recovery,
         side_question_groups=side_question_groups,
     )
 
@@ -708,17 +735,24 @@ async def stream_active_session_run(
     if session is None:
         raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
     registry = _get_run_registry(request)
-    run = registry.get_live_run(session_id) if registry is not None else None
-    if run is None or registry is None:
+    cursor = request.headers.get("Last-Event-ID")
+    after = 0
+    run = None
+    if registry is not None:
+        if cursor is not None:
+            run, after = registry.get_replay(session_id, cursor)
+        else:
+            run = await asyncio.to_thread(registry.get_live_run, session_id)
+    if registry is None or run is None:
         raise ApiProblem(
             404,
             "NO_ACTIVE_RUN",
             f"Session '{session_id}' has no active run to stream.",
         )
     return StreamingResponse(
-        registry.subscribe(run),
+        registry.subscribe(run, after=after),
         media_type="text/event-stream",
-        headers=SSE_HEADERS,
+        headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
     )
 
 

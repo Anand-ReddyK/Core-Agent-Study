@@ -59,6 +59,230 @@ describe('Run outcome visibility', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['replayed', 'expired'] as const)(
+    'restores the %s stream without resending or accepting stale frames',
+    async (outcome) => {
+      const server = installRuntimeMockFetch()
+      const session = makeLearnSession()
+      server.baseState.sessions = [session]
+      const cursor = 'run-test:attempt-current'
+      const first = createControlledSseResponse(undefined)
+      const second = createControlledSseResponse(undefined)
+      const third = createControlledSseResponse(undefined)
+      first.response.headers.set('X-Stream-Cursor', `${cursor}:0`)
+      // The server can advertise the attempt's starting cursor or its latest sequence.
+      second.response.headers.set('X-Stream-Cursor', `${cursor}:${outcome === 'expired' ? 0 : 2}`)
+      third.response.headers.set('X-Stream-Cursor', `${cursor}:4`)
+      const turn = {
+        id: 'turn-result',
+        session_id: session.id,
+        role: 'assistant' as const,
+        content: 'A single saved explanation.',
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 1,
+        created_at: session.started_at,
+      }
+      const token = (text: string) => sseEvent('token', { text, turn_id: turn.id })
+      const followCursors: (string | null)[] = []
+      server.runtime.onChatStream = () => first.response
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === `/api/sessions/${session.id}/run/stream`) {
+          expect(init?.method).toBe('GET')
+          followCursors.push(new Headers(init?.headers).get('Last-Event-ID'))
+          if (followCursors.length === 1) return second.response
+          if (outcome === 'replayed') return third.response
+          return Response.json({ detail: 'Reload turns', error: { code: 'STREAM_CURSOR_EXPIRED' } }, { status: 409 })
+        }
+        return server.fetchMock(input, init)
+      }))
+      const user = userEvent.setup()
+      render(<SessionChatView session={session} />)
+      await user.type(await screen.findByLabelText(/chat message/i), 'Explain MVCC{Enter}')
+
+      first.push(`id: ${cursor}:1\n${token('Visible prefix.')}`)
+      expect(await screen.findByText('Visible prefix.')).toBeInTheDocument()
+      first.close()
+      await waitFor(() => expect(followCursors).toEqual([`${cursor}:1`]))
+      second.push(`id: run-test:attempt-older:2\n${token('STALE')}`)
+      second.push(`id: ${cursor}:1\n${token('DUPLICATE')}`)
+      second.push(`id: ${cursor}:2\n${token(' Visible suffix.')}`)
+      expect(await screen.findByText('Visible prefix. Visible suffix.')).toBeInTheDocument()
+      expect(screen.queryByText(/STALE|DUPLICATE/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /stop reply/i })).toBeEnabled()
+      server.runtime.turnsBySession[session.id] = [
+        { ...turn, id: 'turn-request', role: 'user', content: 'Explain MVCC', position: 0 },
+        turn,
+      ]
+      if (outcome === 'expired') {
+        server.runtime.pendingInterruptBySession[session.id] = {
+          interrupt_id: 'decision-1',
+          thread_id: session.id,
+          payload: 'Which example should we use?',
+        }
+      }
+      second.close()
+      await waitFor(() => expect(followCursors).toEqual([`${cursor}:1`, `${cursor}:2`]))
+      if (outcome === 'replayed') {
+        third.push(`id: ${cursor}:3\n${sseEvent('final', {
+          turn, provider_id: 'openai', model_id: 'gpt-4o-mini', thread_id: session.id,
+        })}`)
+        third.push(`id: ${cursor}:4\n${sseEvent('done', { session_id: session.id })}`)
+        third.close()
+      }
+
+      expect(await screen.findByText(turn.content)).toBeInTheDocument()
+      expect(screen.getAllByText(turn.content)).toHaveLength(1)
+      expect(screen.getAllByText('Explain MVCC')).toHaveLength(1)
+      expect(screen.queryByText(/Visible prefix|STALE|DUPLICATE/)).not.toBeInTheDocument()
+      if (outcome === 'expired') {
+        expect(await screen.findByRole('textbox', { name: 'Interrupt response' })).toBeEnabled()
+      }
+      expect(server.calls.filter((call) => call.url.endsWith('/api/chat/stream'))).toHaveLength(1)
+    },
+  )
+
+  it.each(['missing', 'accepted'] as const)(
+    'checks the transcript after the first send loses its connection (%s)',
+    async (outcome) => {
+      const server = installRuntimeMockFetch()
+      const session = makeLearnSession()
+      const prompt = 'Explain MVCC'
+      const olderTurn = {
+        id: 'turn-previous-user',
+        session_id: session.id,
+        role: 'user' as const,
+        content: prompt,
+        thinking: null,
+        tool_calls: [],
+        provider_id: 'openai',
+        model_id: 'gpt-4o-mini',
+        metadata: {},
+        position: 0,
+        created_at: session.started_at,
+      }
+      server.baseState.sessions = [session]
+      server.runtime.turnsBySession[session.id] = [olderTurn]
+      server.runtime.onChatStream = () => {
+        if (outcome === 'accepted') {
+          server.runtime.turnsBySession[session.id] = [
+            olderTurn,
+            { ...olderTurn, id: 'turn-new-user', position: 1 },
+          ]
+        }
+        throw new TypeError('Failed to fetch')
+      }
+      vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+      const user = userEvent.setup()
+      render(<SessionChatView session={session} />)
+      await screen.findByText(prompt)
+      const composer = screen.getByRole('textbox', { name: 'Chat message' })
+      await user.type(composer, `${prompt}{Enter}`)
+      await screen.findByRole('button', { name: 'Send' })
+
+      if (outcome === 'missing') {
+        expect(await screen.findByText(/could not confirm your submission/i)).toBeVisible()
+        expect(composer).toHaveValue(prompt)
+        expect(within(screen.getByTestId('session-transcript')).getAllByText(prompt)).toHaveLength(1)
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+      } else {
+        expect(composer).toHaveValue('')
+        expect(screen.getAllByText(prompt)).toHaveLength(2)
+        expect(screen.queryByText(/could not confirm your submission/i)).not.toBeInTheDocument()
+      }
+      expect(server.calls.filter((call) => call.url.endsWith('/api/chat/stream'))).toHaveLength(1)
+    },
+  )
+
+  it('restores the answer to a still-pending interrupt when its submission loses connection', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ status: 'paused' })
+    server.baseState.sessions = [session]
+    server.runtime.pendingInterruptBySession[session.id] = {
+      interrupt_id: 'choice-1',
+      thread_id: session.id,
+      payload: 'Which example should we use?',
+    }
+    server.runtime.onChatResume = () => {
+      throw new TypeError('Failed to fetch')
+    }
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<SessionChatView session={session} />)
+    await user.type(await screen.findByRole('textbox', { name: 'Interrupt response' }), 'A queue{Enter}')
+    expect(await screen.findByText(/could not confirm your submission/i)).toBeVisible()
+    expect(screen.getByRole('textbox', { name: 'Interrupt response' })).toHaveValue('A queue')
+    expect(screen.getByRole('button', { name: 'Resume Turn' })).toBeEnabled()
+    expect(server.calls.filter((call) => call.url.endsWith('/api/chat/resume'))).toHaveLength(1)
+  })
+
+  it.each([
+    {
+      status: 'paused',
+      detail: 'unknown_commit',
+      message: 'The last operation may have changed saved work. Review saved work before starting a new turn.',
+      stalledAt: ['tools'],
+      canResume: false,
+    },
+    {
+      status: 'expired',
+      detail: 'deadline_seconds',
+      message: 'The recovered run exhausted its original active-time allowance.',
+      stalledAt: ['model'],
+      canResume: false,
+    },
+    {
+      status: 'paused',
+      detail: 'admission_interrupted',
+      message: 'The accepted turn did not reach a matching checkpoint. Check the transcript before sending again.',
+      stalledAt: [],
+      canResume: false,
+    },
+    {
+      status: 'paused',
+      detail: 'anchor_receipt_available',
+      message: 'The Teaching Anchor change was saved. Resume to recover its original result.',
+      stalledAt: ['dispatch_serial_tool'],
+      canResume: true,
+    },
+    {
+      status: 'paused',
+      detail: 'anchor_commit_not_found',
+      message: 'No Teaching Anchor change committed. Resume to continue the original operation.',
+      stalledAt: ['dispatch_serial_tool'],
+      canResume: true,
+    },
+  ])('explains $detail and offers only safe checkpoint controls', async ({
+    status, detail, message, stalledAt, canResume,
+  }) => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ status: 'paused' })
+    server.baseState.sessions = [session]
+    server.runtime.stalledAtBySession = { [session.id]: stalledAt }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await server.fetchMock(input, init)
+      if (String(input) !== `/api/sessions/${session.id}/turns`) return response
+      return Response.json({
+        ...await response.json(),
+        run_recovery: { status, detail, message },
+      })
+    }))
+
+    render(<SessionChatView session={session} />)
+    expect(await screen.findByText(message)).toBeVisible()
+    const resume = screen.queryByRole('button', { name: 'Resume from Checkpoint' })
+    if (canResume) {
+      expect(resume).toBeEnabled()
+    } else {
+      expect(resume).not.toBeInTheDocument()
+    }
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeEnabled()
+  })
+
   it('shows a non-completed run status and remaining requirements from SSE and persisted reloads', async () => {
     const server = installRuntimeMockFetch()
     const session = makeLearnSession()

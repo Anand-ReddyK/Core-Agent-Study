@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import app.db as app_db
-from app.db import parse_iso_utc, utc_now_iso
-from app.features.live_study.session_policy import load_session_data, update_session_record
+from app.db import dump_json, parse_iso_utc, utc_now_iso
+from app.features.live_study.session_policy import SessionMutation, load_session_data, mutate_session_row
 
 
 RUN_ENVELOPE_VERSION = 1
@@ -25,7 +25,7 @@ RUN_ENVELOPE_METADATA_KEY = "run_envelope"
 LEARN_WORKFLOW_NAME = "learn"
 LEARN_WORKFLOW_VERSION = 1
 
-_TERMINAL_STATUSES = frozenset(
+TERMINAL_RUN_STATUSES = frozenset(
     {"completed", "failed", "cancelled", "blocked", "partial", "exhausted"}
 )
 WAITING_STATUS = "waiting"
@@ -215,7 +215,7 @@ def create_run_envelope(
         "status_detail": None,
         "started_at": moment,
         "updated_at": moment,
-        "finished_at": moment if status in _TERMINAL_STATUSES else None,
+        "finished_at": moment if status in TERMINAL_RUN_STATUSES else None,
         "active_elapsed_seconds": 0.0,
         "active_since": moment if status == "running" else None,
         "progress": default_run_progress(),
@@ -334,7 +334,7 @@ def mark_run_envelope_status(
     updated["status"] = str(status)
     updated["status_detail"] = str(detail) if detail is not None else None
     updated["updated_at"] = moment
-    if status in _TERMINAL_STATUSES:
+    if status in TERMINAL_RUN_STATUSES:
         updated["finished_at"] = moment
         updated["active_since"] = None
     elif status == WAITING_STATUS:
@@ -351,15 +351,30 @@ def persist_run_envelope(db_path: Path, session_id: str, envelope: Mapping[str, 
         return
     snapshot = copy.deepcopy(dict(envelope))
 
-    def mutate(_existing: dict[str, Any] | None) -> dict[str, Any]:
-        return snapshot
+    def mutate(data, session, con) -> SessionMutation:
+        write_run_envelope(con, session, data, snapshot)
+        return SessionMutation()
 
-    update_session_record(
-        db_path,
-        session_id,
-        RUN_ENVELOPE_DATA_KEY,
-        mutate,
+    mutate_session_row(db_path, session_id, mutate)
+
+
+def write_run_envelope(con, session, data, snapshot: dict[str, Any]) -> None:
+    """Write both Run projections inside the caller's workbench transaction."""
+    run_id = snapshot["run_id"]
+    subject_id = snapshot["subject_id"]
+    if session["subject_id"] != subject_id:
+        raise ValueError("Run subject does not match its session.")
+    saved = con.execute(
+        """
+        INSERT INTO study_runs (id, session_id, subject_id, envelope_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET envelope_json = excluded.envelope_json
+        WHERE study_runs.session_id = excluded.session_id AND study_runs.subject_id = excluded.subject_id
+        """,
+        (run_id, session["id"], subject_id, dump_json(snapshot)),
     )
+    if saved.rowcount != 1:
+        raise ValueError("Run ID does not belong to this session.")
+    data[RUN_ENVELOPE_DATA_KEY] = snapshot
 
 
 def load_run_envelope(db_path: Path, session_id: str) -> dict[str, Any] | None:

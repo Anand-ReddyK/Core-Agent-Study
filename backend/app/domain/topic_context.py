@@ -167,7 +167,8 @@ class TopicContext:
             lines.append("### Teaching Anchors (reuse these established mental models)")
             for anchor in self.teaching_anchors:
                 lines.append(
-                    f"- {anchor['title']}: scenario={anchor['scenario']!r}; "
+                    f"- {anchor['title']} (ID {anchor['id']}, revision {anchor['revision']}): "
+                    f"scenario={anchor['scenario']!r}; "
                     f"hook={anchor['explanation_hook']!r}; model={anchor['mental_model']!r}"
                 )
 
@@ -218,6 +219,7 @@ def row_to_anchor(row: sqlite3.Row) -> dict[str, Any]:
         "scenario": str(row["scenario"] or ""),
         "explanation_hook": str(row["explanation_hook"] or ""),
         "mental_model": str(row["mental_model"] or ""),
+        "revision": row["revision"],
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
     }
@@ -430,7 +432,7 @@ def load_topic_context(
     anchor_rows = con.execute(
         """
         SELECT id, subject_id, subtopic_id, session_id, title, scenario,
-               explanation_hook, mental_model, created_at, updated_at
+               explanation_hook, mental_model, revision, created_at, updated_at
         FROM teaching_anchors
         WHERE subject_id = ? AND subtopic_id = ?
         ORDER BY created_at ASC, id ASC
