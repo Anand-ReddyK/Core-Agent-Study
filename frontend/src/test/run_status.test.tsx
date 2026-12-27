@@ -262,6 +262,7 @@ describe('Run outcome visibility', () => {
     expect(screen.queryByText('Stopped')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /select model/i })).toBeDisabled()
     expect(screen.queryByRole('textbox', { name: 'Interrupt response' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /authorize/i })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Open Provider Settings' }))

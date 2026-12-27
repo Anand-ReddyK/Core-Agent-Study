@@ -200,6 +200,9 @@ export function SessionChatView({
   const [loadingTurns, setLoadingTurns] = useState(false)
   const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
+  const fallbackPause = session.mode === 'learn' && isLearnProviderFallback(pendingInterrupt?.payload)
+    ? pendingInterrupt.payload
+    : null
   const [interruptReply, setInterruptReply] = useState('')
   const [draft, setDraft] = useState('')
   const [mainPendingQuote, setMainPendingQuote] = useState<SideQuestionQuote | null>(null)
@@ -355,6 +358,7 @@ export function SessionChatView({
   )
 
   const handleModelSelect = async (providerId: string, modelId: string) => {
+    if (fallbackPause) return
     const prevProviderId = selectedProviderId
     const prevModelId = selectedModelId
     setSelectedProviderId(providerId)
@@ -1350,7 +1354,6 @@ export function SessionChatView({
   ) => {
     if (!pendingInterrupt || streaming || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
-    const resumingFallback = session.mode === 'learn' && isLearnProviderFallback(prevInterrupt.payload)
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
@@ -1368,7 +1371,7 @@ export function SessionChatView({
           {
             session_id: session.id,
             value,
-            ...(!resumingFallback && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
+            ...(!fallbackPause && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
           },
           handlers,
           signal,
@@ -1701,10 +1704,6 @@ export function SessionChatView({
     typeof (pendingInterrupt.payload as { question?: unknown }).question === 'string'
       ? (pendingInterrupt.payload as { question: string }).question
       : formatValue(pendingInterrupt?.payload)
-  const fallbackPause = session.mode === 'learn' && isLearnProviderFallback(pendingInterrupt?.payload)
-    ? pendingInterrupt.payload
-    : null
-
   const isSearchError = Boolean(error?.code && SEARCH_ERROR_CODE_SET.has(error.code))
   const canOpenSettingsFromError =
     Boolean(onOpenSettings) &&
@@ -2224,7 +2223,7 @@ export function SessionChatView({
             providersVersion={providersVersion}
             selectedProviderId={effectiveProviderId}
             selectedModelId={effectiveModelId}
-            disabled={effectiveStatus === 'closed' || streaming}
+            disabled={effectiveStatus === 'closed' || streaming || Boolean(fallbackPause)}
             onSelect={(providerId, modelId) => void handleModelSelect(providerId, modelId)}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('providers') : undefined}
           />
