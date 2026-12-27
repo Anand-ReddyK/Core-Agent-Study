@@ -1,6 +1,7 @@
 
 """REST endpoints for deterministic study session lifecycle management."""
 
+import asyncio
 from contextlib import closing
 import logging
 from pathlib import Path
@@ -29,6 +30,7 @@ from app.features.live_study.session_policy import (
 from app.features.side_questions import list_side_question_groups
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.errors import ApiProblem, api_error_response
+from app.run_attempt import AttemptStatus
 from app.features.study_history.timeline import record_lesson_page_event
 from app.routers.common import (
     build_request_graph,
@@ -635,16 +637,16 @@ async def list_session_turns(
     )
 
     registry = _get_run_registry(request)
-    active_info = registry.get_active_run_info(session_id) if registry is not None else None
-    attempt = registry.claims.latest(session_id) if registry is not None else None
+    active_info = await asyncio.to_thread(registry.get_active_run_info, session_id) if registry is not None else None
+    attempt = await asyncio.to_thread(registry.claims.latest, session_id) if registry is not None else None
     recovery = None
     if attempt is not None:
-        if attempt["status"] in {"cancelled", "stopping", "paused", "expired"}:
+        if attempt.status.stopped or attempt.status.abandons_checkpoint:
             pending_interrupt = None
-        detail = attempt["detail"]
+        detail = attempt.detail
         if detail in RECOVERY_MESSAGES:
-            recovery = {"status": attempt["status"], "detail": detail, "message": RECOVERY_MESSAGES[detail]}
-    if (attempt is None or attempt["status"] in {"waiting", "failed"}) and legacy_anchor_pending(mode, state_snapshot):
+            recovery = {"status": attempt.status, "detail": detail, "message": RECOVERY_MESSAGES[detail]}
+    if (attempt is None or attempt.status in {AttemptStatus.WAITING, AttemptStatus.FAILED}) and legacy_anchor_pending(mode, state_snapshot):
         pending_interrupt = None
         detail = "operation_unavailable"
         recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
@@ -740,7 +742,7 @@ async def stream_active_session_run(
         if cursor is not None:
             run, after = registry.get_replay(session_id, cursor)
         else:
-            run = registry.get_live_run(session_id)
+            run = await asyncio.to_thread(registry.get_live_run, session_id)
     if registry is None or run is None:
         raise ApiProblem(
             404,

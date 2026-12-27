@@ -815,6 +815,17 @@ async def stream_graph_event_frames(
                 )
             )
 
+    async def _persist_stopped_turn() -> None:
+        stopped_stage = _active_stage_info()
+        if stopped_stage is None:
+            await _persist_aborted_turn(fallback_content="Stopped before completion.", force_persist=True)
+        else:
+            await _persist_aborted_turn(
+                fallback_content=f"Stopped during {stopped_stage['label']}.",
+                force_persist=True,
+                stopped_at_stage=stopped_stage["stage"],
+            )
+
     def _done_frame(state_snapshot: Any, *, interrupted: bool, aborted: bool = False) -> StreamEvent:
         payload: dict[str, Any] = {
             "thread_id": thread_id,
@@ -1394,12 +1405,7 @@ async def stream_graph_event_frames(
                         current_run_envelope = load_run_envelope(db_path, session_id)
                     token = active_run_fence.set(stopped_fence)
                     try:
-                        stopped_stage = _active_stage_info()
-                        await _persist_aborted_turn(
-                            fallback_content=f"Stopped during {stopped_stage['label']}." if stopped_stage else "Stopped before completion.",
-                            force_persist=True,
-                            **({"stopped_at_stage": stopped_stage["stage"]} if stopped_stage else {}),
-                        )
+                        await _persist_stopped_turn()
                     finally:
                         active_run_fence.reset(token)
             elif current_run_envelope is not None:
@@ -1410,12 +1416,7 @@ async def stream_graph_event_frames(
                 except asyncio.CancelledError:
                     pass
             if fence is None:
-                stopped_stage = _active_stage_info()
-                await _persist_aborted_turn(
-                    fallback_content=f"Stopped during {stopped_stage['label']}." if stopped_stage else "Stopped before completion.",
-                    force_persist=True,
-                    **({"stopped_at_stage": stopped_stage["stage"]} if stopped_stage else {}),
-                )
+                await _persist_stopped_turn()
         end_usage_tracking(usage_token)
         reset_active_run_budget(budget_token)
 
