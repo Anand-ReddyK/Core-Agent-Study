@@ -1223,6 +1223,7 @@ class ChatResumeRequest(BaseModel):
     value: Any
     provider_id: str | None = None
     model_id: str | None = None
+    provider_fallback: LearnProviderFallback | None = None
 
 
 # --- Onboarding ---

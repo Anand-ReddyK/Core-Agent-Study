@@ -358,7 +358,7 @@ class SessionRunRegistry:
                                         payload.get("note") or payload.get("error_code") or ""
                                     ) or None
                         elif event_name == "error":
-                            saw_error = True
+                            saw_error = saw_error or not (payload or {}).get("recoverable", False)
                         elif event_name == "interrupt":
                             saw_interrupt = True
                         elif event_name == "done":
