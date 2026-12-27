@@ -82,6 +82,8 @@ class FakeStudyModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         msg = self._build_reply(messages)
+        usage_metadata = getattr(msg, "usage_metadata", None)
+        response_metadata = getattr(msg, "response_metadata", None)
         if msg.tool_calls:
             yield ChatGenerationChunk(
                 message=AIMessageChunk(
@@ -95,10 +97,18 @@ class FakeStudyModel(BaseChatModel):
                         }
                         for idx, tc in enumerate(msg.tool_calls)
                     ],
+                    usage_metadata=usage_metadata,
+                    response_metadata=response_metadata,
                 )
             )
         else:
-            yield ChatGenerationChunk(message=AIMessageChunk(content=msg.content))
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=msg.content,
+                    usage_metadata=usage_metadata,
+                    response_metadata=response_metadata,
+                )
+            )
 
 
 class FakeSummaryModel(BaseChatModel):

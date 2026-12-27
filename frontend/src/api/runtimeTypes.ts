@@ -1176,12 +1176,53 @@ export interface OpeningPromptResponse extends OpeningPromptSnapshot {
   latest?: OpeningPromptSnapshot
 }
 
+export type RunEnvelopeStatus =
+  | 'running'
+  | 'waiting'
+  | 'completed'
+  | 'partial'
+  | 'exhausted'
+  | 'blocked'
+  | 'failed'
+  | 'cancelled'
+
+export interface RunRemainingRequirement {
+  code?: string
+  field?: string | null
+  message?: string
+  allowed_actions?: string[]
+}
+
+export interface ChatRunEnvelope {
+  version: number
+  run_id: string
+  workflow?: { name?: string; version?: number }
+  objective?: string
+  subject_id?: string
+  target_subtopic_ids?: string[]
+  provider_selection?: { provider_id?: string; model_id?: string }
+  remaining_allowances?: Record<string, number>
+  allowance_limits?: Record<string, number>
+  last_verified_milestone?: Record<string, unknown> | null
+  status: RunEnvelopeStatus | string
+  status_detail?: string | null
+  started_at?: string
+  updated_at?: string
+  finished_at?: string | null
+  active_elapsed_seconds?: number
+  active_since?: string | null
+  progress?: Record<string, unknown>
+  usage_accounting?: Record<string, unknown>
+  remaining_requirements?: RunRemainingRequirement[]
+}
+
 export interface ChatFinalEventData {
   turn: SessionTurnOut
   provider_id: string
   model_id: string
   thread_id: string
   usage?: TurnUsageOut | null
+  run_envelope?: ChatRunEnvelope | null
 }
 
 export interface ChatDoneEventData {
@@ -1190,6 +1231,8 @@ export interface ChatDoneEventData {
   interrupted: boolean
   aborted: boolean
   duration_ms?: number
+  turn_id?: string
+  run_envelope?: ChatRunEnvelope | null
 }
 
 export interface ChatErrorEventData {

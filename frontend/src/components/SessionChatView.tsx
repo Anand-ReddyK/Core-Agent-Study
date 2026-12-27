@@ -13,6 +13,7 @@ import {
   SEARCH_ERROR_CODES,
   type ArtifactItem,
   type CandidateSource,
+  type ChatRunEnvelope,
   type ChatStreamEvent,
   type DiagnosticsSettings,
   type DiagnosticsSettingsUpdate,
@@ -38,6 +39,7 @@ import {
   latestArtifactIdFromTurns,
   readArtifacts,
   readDurationMs,
+  readRunEnvelope,
   readStages,
   readToolCalls,
   readVerification,
@@ -99,6 +101,7 @@ interface LiveAssistantState {
   providerId: string | null
   modelId: string | null
   aborted: boolean
+  runEnvelope?: ChatRunEnvelope | null
 }
 
 interface ChatErrorState {
@@ -612,6 +615,9 @@ export function SessionChatView({
         if (finalUsage && !mergedMetadata?.usage) {
           mergedMetadata = { ...mergedMetadata, usage: finalUsage }
         }
+        if (event.data.run_envelope && !mergedMetadata?.run_envelope) {
+          mergedMetadata = { ...mergedMetadata, run_envelope: event.data.run_envelope }
+        }
         if (liveStages.length > 0 && !Array.isArray(mergedMetadata?.stages)) {
           mergedMetadata = { ...mergedMetadata, stages: liveStages }
         }
@@ -644,6 +650,59 @@ export function SessionChatView({
         return
       }
       if (event.type === 'done') {
+        if (event.data.run_envelope) {
+          const doneEnvelope = event.data.run_envelope
+          const rawTurnId = event.data.turn_id
+          const targetTurnId =
+            typeof rawTurnId === 'string' && rawTurnId.trim()
+              ? rawTurnId.trim()
+              : undefined
+          if (targetTurnId) {
+            setTurns((prev) => {
+              const targetIndex = prev.findIndex((turn) => turn.id === targetTurnId)
+              if (targetIndex < 0) return prev
+              if (prev[targetIndex].metadata?.run_envelope) return prev
+              return prev.map((turn, turnIndex) =>
+                turnIndex === targetIndex
+                  ? { ...turn, metadata: { ...turn.metadata, run_envelope: doneEnvelope } }
+                  : turn,
+              )
+            })
+            updateLive((prev) => {
+              if (!prev) return prev
+              if (prev.turnId && prev.turnId !== targetTurnId) return prev
+              return {
+                ...prev,
+                turnId: prev.turnId || targetTurnId,
+                runEnvelope: doneEnvelope,
+              }
+            })
+          } else if (liveRef.current) {
+            updateLive((prev) =>
+              prev ? { ...prev, runEnvelope: doneEnvelope } : prev,
+            )
+          } else if (
+            !event.data.aborted &&
+            doneEnvelope.status !== 'failed' &&
+            doneEnvelope.status !== 'cancelled'
+          ) {
+            // Legacy servers omit turn_id on done: keep attaching to the latest
+            // persisted assistant turn that does not already carry an envelope.
+            setTurns((prev) => {
+              const index = [...prev]
+                .reverse()
+                .findIndex((turn) => turn.role === 'assistant')
+              if (index < 0) return prev
+              const targetIndex = prev.length - 1 - index
+              if (prev[targetIndex].metadata?.run_envelope) return prev
+              return prev.map((turn, turnIndex) =>
+                turnIndex === targetIndex
+                  ? { ...turn, metadata: { ...turn.metadata, run_envelope: doneEnvelope } }
+                  : turn,
+              )
+            })
+          }
+        }
         setStreaming(false)
         setRunStartedAt(null)
         setStopping(false)
@@ -670,7 +729,8 @@ export function SessionChatView({
         !curr.thinking &&
         curr.toolCalls.length === 0 &&
         curr.artifacts.length === 0 &&
-        !curr.verification
+        !curr.verification &&
+        !curr.runEnvelope
       ) {
         return
       }
@@ -702,6 +762,7 @@ export function SessionChatView({
               : {}),
             ...(aborted ? { aborted: true } : {}),
             ...(errorCode ? { error_code: errorCode } : {}),
+            ...(curr.runEnvelope ? { run_envelope: curr.runEnvelope } : {}),
             ...(curr.artifacts.length > 0 ? { artifacts: curr.artifacts } : {}),
             ...(curr.verification ? { verification: curr.verification } : {}),
             ...(curr.stages.length > 0 ? { stages: curr.stages } : {}),
@@ -804,6 +865,7 @@ export function SessionChatView({
       })
 
       let sawAnyEvent = false
+      let sawAbortedDone = false
       let streamErrorCode: string | undefined
       let sawNewInterrupt = false
       let finalProviderId = options.turnProvider
@@ -815,6 +877,7 @@ export function SessionChatView({
             onEvent: (ev) => {
               sawAnyEvent = true
               if (ev.type === 'error') streamErrorCode = ev.data.code
+              if (ev.type === 'done' && ev.data.aborted) sawAbortedDone = true
               if (ev.type === 'interrupt') sawNewInterrupt = true
               if (ev.type === 'final') {
                 finalProviderId = ev.data.provider_id
@@ -828,7 +891,7 @@ export function SessionChatView({
         if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
-        const isIncomplete = result.aborted || Boolean(streamErrorCode)
+        const isIncomplete = result.aborted || sawAbortedDone || Boolean(streamErrorCode)
         commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
         if (isIncomplete) {
           options.onIncomplete?.(sawNewInterrupt)
@@ -1756,6 +1819,7 @@ export function SessionChatView({
                       artifacts={readArtifacts(turn.metadata)}
                       verification={readVerification(turn.metadata)}
                       stages={readStages(turn.metadata)}
+                      runEnvelope={readRunEnvelope(turn.metadata)}
                       durationMs={readDurationMs(turn.metadata)}
                       providerId={turn.provider_id}
                       modelId={turn.model_id}

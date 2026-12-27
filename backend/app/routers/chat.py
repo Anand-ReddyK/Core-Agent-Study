@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -42,6 +43,13 @@ from app.routers.common import (
 from app.routers.sessions import apply_session_target_override
 from app.runtime.live_verification import verify_learn_turn
 from app.runtime.readiness_gate import normalize_target_ids
+from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
+from app.runtime.run_envelope import (
+    continue_learn_run_envelope,
+    create_learn_run_envelope,
+    load_run_envelope,
+    persist_run_envelope,
+)
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
@@ -169,6 +177,19 @@ async def chat_stream(
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
     raw_targets = _session_targets(session)
+    existing_learn_envelope = (
+        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+    )
+    if (
+        body.resume_checkpoint
+        and isinstance(existing_learn_envelope, dict)
+        and existing_learn_envelope.get("status") == "cancelled"
+    ):
+        raise ApiProblem(
+            409,
+            "RUN_CANCELLED",
+            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
+        )
     override_targets: list[str] | None = None
     if body.subtopic_ids is not None and session_mode in {"learn", "revise"}:
         override_targets = normalize_target_ids(body.subtopic_ids)
@@ -181,16 +202,20 @@ async def chat_stream(
         raw_targets = override_targets
     # Reserve the session run before any await or session mutation so concurrent
     # main/side sends cannot both append turns and one strand orphaned state.
+    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
+        turn_id=assistant_turn_id,
     )
     launched = False
     try:
         config = {"configurable": {"thread_id": thread_id}}
+        if session_mode == "learn":
+            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
         effective_targets = (
             [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
@@ -205,11 +230,6 @@ async def chat_stream(
                 "PENDING_INTERRUPT",
                 "Resolve the pending interrupt before sending a new message.",
             )
-
-        side_question = requested_side_question(body)
-        turn_metadata: dict[str, Any] = {}
-        is_main_send = False
-        main_user_turn_id: str | None = None
         if body.resume_checkpoint:
             next_nodes = list(getattr(state_snapshot, "next", None) or ())
             if not next_nodes:
@@ -218,19 +238,6 @@ async def chat_stream(
                     "NO_CHECKPOINT_TO_RESUME",
                     f"Session '{body.session_id}' has no stalled checkpoint to resume.",
                 )
-            record_learner_action(
-                db_path,
-                body.session_id,
-                now_iso=utc_now_iso(),
-            )
-            _persist_session_selection(
-                db_path,
-                body.session_id,
-                provider_id=provider.id,
-                model_id=model_id,
-                thread_id=thread_id,
-            )
-            graph_input: Any = None
         elif body.opener:
             if session_mode != "learn":
                 raise ApiProblem(
@@ -245,28 +252,18 @@ async def chat_stream(
                         "OPENER_ALREADY_STARTED",
                         f"Session '{body.session_id}' already has an opener or turns.",
                     )
-            _persist_session_selection(
-                db_path,
-                body.session_id,
-                provider_id=provider.id,
-                model_id=model_id,
-                thread_id=thread_id,
-            )
-            graph_input = {
-                "messages": [],
-                "provider_id": provider.id,
-                "model_id": model_id,
-                "session_id": body.session_id,
-                "subject_id": str(session["subject_id"]),
-                "target_subtopic_ids": effective_targets,
-            }
-        else:
-            side_quote: dict[str, Any] | None = None
-            main_quote: dict[str, Any] | None = None
-            side_group: dict[str, Any] | None = None
-            side_group_created = False
-            model_message_content = body.message
-            # Validate and prepare quote/group before changing clock or selection.
+
+        side_question = requested_side_question(body)
+        turn_metadata: dict[str, Any] = {}
+        is_main_send = False
+        main_user_turn_id: str | None = None
+        side_quote: dict[str, Any] | None = None
+        side_group: dict[str, Any] | None = None
+        side_group_created = False
+        model_message_content = body.message
+        # Validate and prepare quote/group before creating or persisting a Learn
+        # Run Envelope so a rejected side question leaves the previous envelope intact.
+        if not body.resume_checkpoint and not body.opener:
             if side_question is not None:
                 side_quote = normalize_side_question_quote(
                     db_path,
@@ -294,6 +291,68 @@ async def chat_stream(
                     main_quote,
                 )
 
+        learn_envelope: dict[str, Any] | None = None
+        if session_mode == "learn":
+            objective = (
+                "Start a guided Learn session."
+                if body.opener
+                else str(body.message or "").strip()
+            )
+            if body.resume_checkpoint:
+                learn_envelope = continue_learn_run_envelope(
+                    existing_learn_envelope,
+                    run_id=run.run_id,
+                    objective=objective or "Resume stalled Learn checkpoint.",
+                    subject_id=str(session["subject_id"]),
+                    target_subtopic_ids=effective_targets,
+                    provider_id=provider.id,
+                    model_id=model_id,
+                )
+            else:
+                learn_envelope = create_learn_run_envelope(
+                    run_id=run.run_id,
+                    objective=objective,
+                    subject_id=str(session["subject_id"]),
+                    target_subtopic_ids=effective_targets,
+                    provider_id=provider.id,
+                    model_id=model_id,
+                    previous_envelope=existing_learn_envelope,
+                )
+            persist_run_envelope(db_path, body.session_id, learn_envelope)
+
+        if body.resume_checkpoint:
+            record_learner_action(
+                db_path,
+                body.session_id,
+                now_iso=utc_now_iso(),
+            )
+            _persist_session_selection(
+                db_path,
+                body.session_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                thread_id=thread_id,
+            )
+            graph_input: Any = None
+        elif body.opener:
+            _persist_session_selection(
+                db_path,
+                body.session_id,
+                provider_id=provider.id,
+                model_id=model_id,
+                thread_id=thread_id,
+            )
+            graph_input = {
+                "messages": [],
+                "provider_id": provider.id,
+                "model_id": model_id,
+                "session_id": body.session_id,
+                "subject_id": str(session["subject_id"]),
+                "target_subtopic_ids": effective_targets,
+            }
+            if learn_envelope is not None:
+                graph_input["run_envelope"] = learn_envelope
+        else:
             record_learner_action(
                 db_path,
                 body.session_id,
@@ -351,6 +410,8 @@ async def chat_stream(
                 "model_id": model_id,
                 "session_id": body.session_id,
             }
+            if learn_envelope is not None:
+                graph_input["run_envelope"] = learn_envelope
             if session_mode == "research":
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["instructions"] = body.message
@@ -386,11 +447,14 @@ async def chat_stream(
                 db_path=db_path,
                 session_id=body.session_id,
                 thread_id=thread_id,
+                turn_id=assistant_turn_id,
                 provider_id=provider.id,
                 model_id=model_id,
                 secrets=secrets,
                 verification_runner=verification_runner,
                 turn_metadata=turn_metadata,
+                run_envelope=learn_envelope,
+                classify_tool_errors=session_mode == "learn",
             )
             if is_main_send:
                 frames = freeze_after_successful_main_stream(
@@ -428,6 +492,18 @@ async def chat_resume(
     registry = _get_run_registry(request)
     thread_id = str(session["thread_id"] or session["id"])
     session_mode = str(session["mode"])
+    existing_learn_envelope = (
+        load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
+    )
+    if (
+        isinstance(existing_learn_envelope, dict)
+        and existing_learn_envelope.get("status") == "cancelled"
+    ):
+        raise ApiProblem(
+            409,
+            "RUN_CANCELLED",
+            f"Session '{body.session_id}' has a cancelled run that cannot be resumed; send a new message to start a fresh run.",
+        )
     provider, model_id = resolve_provider_and_model(
         db_path,
         requested_provider_id=body.provider_id,
@@ -435,16 +511,20 @@ async def chat_resume(
         fallback_provider_id=session["provider_id"],
         fallback_model_id=session["model_id"],
     )
+    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
         thread_id=thread_id,
         mode=session_mode,
         provider_id=provider.id,
         model_id=model_id,
+        turn_id=assistant_turn_id,
     )
     launched = False
     try:
         config = {"configurable": {"thread_id": thread_id}}
+        if session_mode == "learn":
+            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
 
         state_snapshot = await graph.aget_state(config)
@@ -456,6 +536,7 @@ async def chat_resume(
                 f"Session '{body.session_id}' has no pending interrupt to resume.",
             )
 
+        update_fields: dict[str, Any] = {}
         if body.provider_id is not None or body.model_id is not None:
             _persist_session_selection(
                 db_path,
@@ -464,12 +545,25 @@ async def chat_resume(
                 model_id=model_id,
                 thread_id=thread_id,
             )
-            command: Command = Command(
-                resume=body.value,
-                update={"provider_id": provider.id, "model_id": model_id},
+            update_fields.update({"provider_id": provider.id, "model_id": model_id})
+        learn_envelope: dict[str, Any] | None = None
+        if session_mode == "learn":
+            learn_envelope = continue_learn_run_envelope(
+                existing_learn_envelope,
+                run_id=run.run_id,
+                objective="Resume Learn session.",
+                subject_id=str(session["subject_id"]),
+                target_subtopic_ids=_session_targets(session),
+                provider_id=provider.id,
+                model_id=model_id,
             )
-        else:
-            command = Command(resume=body.value)
+            persist_run_envelope(db_path, body.session_id, learn_envelope)
+            update_fields["run_envelope"] = learn_envelope
+        command: Command = (
+            Command(resume=body.value, update=update_fields)
+            if update_fields
+            else Command(resume=body.value)
+        )
 
         record_learner_action(
             db_path,
@@ -497,11 +591,14 @@ async def chat_resume(
                 db_path=db_path,
                 session_id=body.session_id,
                 thread_id=thread_id,
+                turn_id=assistant_turn_id,
                 provider_id=provider.id,
                 model_id=model_id,
                 secrets=secrets,
                 verification_runner=verification_runner,
                 turn_metadata=resume_metadata,
+                run_envelope=learn_envelope,
+                classify_tool_errors=session_mode == "learn",
             ):
                 yield frame
 

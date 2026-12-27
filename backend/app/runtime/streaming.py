@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import aclosing, closing
+import copy
 from dataclasses import dataclass
 import json
 import logging
@@ -27,6 +28,17 @@ from app.runtime.model_usage import (
     aggregate_turn_usage,
     begin_usage_tracking,
     end_usage_tracking,
+)
+from app.runtime.run_budget import (
+    RunBudget,
+    RunBudgetExceeded,
+    reset_active_run_budget,
+    set_active_run_budget,
+)
+from app.runtime.run_envelope import (
+    RUN_ENVELOPE_METADATA_KEY,
+    mark_run_envelope_status,
+    persist_run_envelope,
 )
 
 
@@ -245,6 +257,21 @@ def _serialize_tool_output(output: Any) -> Any:
     if output is not None and hasattr(output, "content") and not isinstance(output, (str, dict, list)):
         return _to_json_safe(getattr(output, "content"))
     return _to_json_safe(output)
+
+
+def _tool_output_looks_like_error(output: Any) -> bool:
+    candidate = output
+    if isinstance(candidate, str):
+        stripped = candidate.strip()
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            return False
+        try:
+            candidate = json.loads(stripped)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(candidate, dict):
+        return False
+    return candidate.get("status") == "error" or bool(candidate.get("error"))
 
 
 def _extract_artifact(output: Any) -> dict[str, Any] | None:
@@ -564,6 +591,19 @@ def _extract_trailing_ai_text(
     return extract_text_content(last).strip()
 
 
+def _extract_stop_notice_text(state_snapshot: Any) -> str:
+    values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        return ""
+    messages = values.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return ""
+    last = messages[-1]
+    if getattr(last, "name", None) != "learn_run_stop":
+        return ""
+    return extract_text_content(last).strip()
+
+
 async def stream_graph_event_frames(
     graph: Any,
     graph_input: Any,
@@ -583,6 +623,8 @@ async def stream_graph_event_frames(
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     turn_metadata: dict[str, Any] | None = None,
     builder_trace: Any | None = None,
+    run_envelope: dict[str, Any] | None = None,
+    classify_tool_errors: bool = False,
 ) -> AsyncIterator[StreamEvent]:
     """Run a LangGraph graph via astream_events(v2) and yield typed SSE events.
 
@@ -590,7 +632,31 @@ async def stream_graph_event_frames(
     is skipped and SSE frames carry thread_id instead of turn_id.
     """
     persist_turns = bool(session_id and db_path is not None)
+    secrets = tuple(str(secret) for secret in secrets if secret)
     assistant_turn_id = turn_id or f"turn-{uuid.uuid4().hex[:12]}"
+    current_run_envelope = (
+        copy.deepcopy(run_envelope) if isinstance(run_envelope, dict) else None
+    )
+
+    def _persist_live_envelope(snapshot: dict[str, Any]) -> None:
+        nonlocal current_run_envelope
+        current_run_envelope = snapshot
+        if persist_turns and db_path is not None and session_id is not None:
+            try:
+                persist_run_envelope(db_path, session_id, snapshot)
+            except Exception:
+                logger.warning(
+                    "Failed to persist live run envelope for session %s",
+                    session_id,
+                    exc_info=True,
+                )
+
+    budget = (
+        RunBudget(current_run_envelope, on_change=_persist_live_envelope)
+        if isinstance(current_run_envelope, dict)
+        else None
+    )
+    budget_token = set_active_run_budget(budget)
     usage_context, usage_token = begin_usage_tracking(session_id, assistant_turn_id)
     frame_scope = (
         {"turn_id": assistant_turn_id} if session_id is not None else {"thread_id": thread_id}
@@ -620,6 +686,10 @@ async def stream_graph_event_frames(
     def _emit_normalized_deltas(text_raw: str, think_raw: str) -> list[StreamEvent]:
         frames: list[StreamEvent] = []
         if think_raw:
+            think_raw = redact_secrets(think_raw, secrets)
+        if text_raw:
+            text_raw = redact_secrets(text_raw, secrets)
+        if think_raw:
             thinking_parts.append(think_raw)
             frames.append(StreamEvent("thinking", {"text": think_raw, **frame_scope}))
         if text_raw:
@@ -635,6 +705,8 @@ async def stream_graph_event_frames(
     def _flush_sanitizer() -> list[StreamEvent]:
         frames: list[StreamEvent] = []
         clean_tail, think_tail = sanitizer.flush()
+        clean_tail = redact_secrets(clean_tail, secrets) if clean_tail else clean_tail
+        think_tail = redact_secrets(think_tail, secrets) if think_tail else think_tail
         if think_tail:
             thinking_parts.append(think_tail)
             frames.append(StreamEvent("thinking", {"text": think_tail, **frame_scope}))
@@ -644,6 +716,40 @@ async def stream_graph_event_frames(
         return frames
 
     completed = False
+
+    async def _set_run_envelope(status: str, *, detail: str | None = None) -> None:
+        nonlocal current_run_envelope
+        if budget is not None:
+            if status == "waiting":
+                current_run_envelope = budget.mark_waiting(detail=detail)
+            elif status in {"failed", "cancelled"}:
+                current_run_envelope = budget.mark_existing_status(status, detail=detail)
+            else:
+                current_run_envelope = budget.mark_terminal(status=status, detail=detail)
+            # The live budget callback already persisted this snapshot synchronously.
+            return
+        elif current_run_envelope is None:
+            return
+        else:
+            current_run_envelope = mark_run_envelope_status(
+                current_run_envelope,
+                status,
+                detail=detail,
+            )
+        if persist_turns and db_path is not None and session_id is not None:
+            try:
+                await asyncio.to_thread(
+                    persist_run_envelope,
+                    db_path,
+                    session_id,
+                    current_run_envelope,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to persist run envelope for session %s",
+                    session_id,
+                    exc_info=True,
+                )
 
     def _active_stage_info() -> dict[str, Any] | None:
         if current_stage is not None and current_stage.get("status") == "running":
@@ -667,8 +773,10 @@ async def stream_graph_event_frames(
         turn_usage = aggregate_turn_usage(usage_context.calls)
         if turn_usage is not None:
             meta["usage"] = turn_usage
+        if current_run_envelope is not None:
+            meta[RUN_ENVELOPE_METADATA_KEY] = copy.deepcopy(current_run_envelope)
         meta.update(extra)
-        return meta
+        return _redact_value(meta, secrets)
 
     async def _persist_aborted_turn(
         *,
@@ -712,9 +820,13 @@ async def stream_graph_event_frames(
         }
         if session_id is not None:
             payload["session_id"] = session_id
+            if current_run_envelope is not None:
+                payload["turn_id"] = assistant_turn_id
+        if current_run_envelope is not None:
+            payload[RUN_ENVELOPE_METADATA_KEY] = copy.deepcopy(current_run_envelope)
         if done_extra_builder is not None:
             payload.update(done_extra_builder(state_snapshot, interrupted))
-        return StreamEvent("done", payload)
+        return StreamEvent("done", _redact_value(payload, secrets))
 
     try:
         async for event in graph.astream_events(graph_input, config=config, version="v2"):
@@ -783,9 +895,10 @@ async def stream_graph_event_frames(
                         yield frame
 
             elif kind == "on_tool_start":
-                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
-                name = str(event.get("name") or "tool")
-                safe_input = _to_json_safe(data.get("input"))
+                raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                call_id = redact_secrets(str(raw_call_id), secrets)
+                name = redact_secrets(str(event.get("name") or "tool"), secrets)
+                safe_input = _redact_value(_to_json_safe(data.get("input")), secrets)
                 tool_calls_by_id[call_id] = {
                     "call_id": call_id,
                     "name": name,
@@ -804,13 +917,20 @@ async def stream_graph_event_frames(
                 )
 
             elif kind == "on_tool_end":
-                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
-                name = str(event.get("name") or "tool")
+                raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                call_id = redact_secrets(str(raw_call_id), secrets)
+                name = redact_secrets(str(event.get("name") or "tool"), secrets)
                 raw_output = data.get("output")
-                safe_output = _serialize_tool_output(raw_output)
-                status = "error" if getattr(raw_output, "status", None) == "error" else "ok"
-                if status == "error":
-                    safe_output = _redact_value(safe_output, secrets)
+                safe_output = _redact_value(_serialize_tool_output(raw_output), secrets)
+                status = (
+                    "error"
+                    if getattr(raw_output, "status", None) == "error"
+                    or (
+                        classify_tool_errors
+                        and _tool_output_looks_like_error(safe_output)
+                    )
+                    else "ok"
+                )
                 if call_id not in tool_calls_by_id:
                     tool_calls_by_id[call_id] = {
                         "call_id": call_id,
@@ -832,22 +952,23 @@ async def stream_graph_event_frames(
                 )
                 artifact = _extract_artifact(raw_output)
                 if artifact is not None and session_id is not None:
+                    artifact = _redact_value(artifact, secrets)
                     if _upsert_artifact(artifacts, artifact):
                         yield StreamEvent("artifact", {**artifact, **frame_scope})
 
             elif kind == "on_custom_event":
                 custom_name = str(event.get("name") or "")
                 if custom_name == "stage" and isinstance(data, dict):
-                    stage_key = str(data.get("stage") or "").strip()
+                    stage_key = redact_secrets(str(data.get("stage") or "").strip(), secrets)
                     if stage_key:
                         stage_record: dict[str, Any] = {
                             "stage": stage_key,
-                            "label": str(data.get("label") or stage_key),
+                            "label": redact_secrets(str(data.get("label") or stage_key), secrets),
                             "status": str(data.get("status") or "running"),
                             "timestamp": str(data.get("timestamp") or utc_now_iso()),
                         }
                         if data.get("detail") is not None:
-                            stage_record["detail"] = str(data["detail"])
+                            stage_record["detail"] = redact_secrets(str(data["detail"]), secrets)
                         if stage_key in stage_index_by_key:
                             stages[stage_index_by_key[stage_key]] = stage_record
                         else:
@@ -858,14 +979,16 @@ async def stream_graph_event_frames(
                 elif custom_name == "thinking" and isinstance(data, dict):
                     thinking_text = str(data.get("text") or "")
                     if thinking_text:
+                        thinking_text = redact_secrets(thinking_text, secrets)
                         thinking_parts.append(thinking_text)
                         yield StreamEvent("thinking", {"text": thinking_text, **frame_scope})
                 elif custom_name == "tool_activity" and isinstance(data, dict):
                     phase = str(data.get("phase") or "").strip().lower()
-                    call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")
-                    tool_name = str(data.get("name") or "tool")
+                    raw_call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")
+                    call_id = redact_secrets(raw_call_id, secrets)
+                    tool_name = redact_secrets(str(data.get("name") or "tool"), secrets)
                     if phase == "start":
-                        safe_input = _to_json_safe(data.get("input"))
+                        safe_input = _redact_value(_to_json_safe(data.get("input")), secrets)
                         tool_calls_by_id[call_id] = {
                             "call_id": call_id,
                             "name": tool_name,
@@ -885,9 +1008,7 @@ async def stream_graph_event_frames(
                         )
                     elif phase == "end":
                         status = str(data.get("status") or "ok")
-                        safe_output = _to_json_safe(data.get("output"))
-                        if status == "error":
-                            safe_output = _redact_value(safe_output, secrets)
+                        safe_output = _redact_value(_to_json_safe(data.get("output")), secrets)
                         if call_id not in tool_calls_by_id:
                             tool_calls_by_id[call_id] = {
                                 "call_id": call_id,
@@ -909,8 +1030,9 @@ async def stream_graph_event_frames(
                         )
 
             elif kind == "on_tool_error":
-                call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
-                name = str(event.get("name") or "tool")
+                raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
+                call_id = redact_secrets(str(raw_call_id), secrets)
+                name = redact_secrets(str(event.get("name") or "tool"), secrets)
                 err_obj = data.get("error")
                 safe_err = redact_secrets(str(err_obj or "Tool execution failed"), secrets)
                 if call_id not in tool_calls_by_id:
@@ -937,6 +1059,8 @@ async def stream_graph_event_frames(
             yield frame
 
         async def _run_verification(content: str) -> dict[str, Any] | None:
+            # Background verification is not part of the Learn run budget.
+            set_active_run_budget(None)
             if verification_runner is None:
                 return None
             try:
@@ -1017,11 +1141,23 @@ async def stream_graph_event_frames(
                 return None
             return asyncio.create_task(_run_verification(content))
 
-        def _verification_applicable(content: str, state_snapshot: Any) -> bool:
+        def _verification_applicable(
+            content: str,
+            state_snapshot: Any,
+            *,
+            status: str | None = None,
+        ) -> bool:
             values = getattr(state_snapshot, "values", None)
             pack_missing = isinstance(values, dict) and bool(
                 values.get("pack_missing_readiness")
             )
+            envelope_status = status or (
+                current_run_envelope.get("status")
+                if isinstance(current_run_envelope, dict)
+                else None
+            )
+            if envelope_status in {"exhausted", "partial", "blocked", "failed", "cancelled"}:
+                return False
             return (
                 verification_runner is not None
                 and persist_turns
@@ -1065,7 +1201,7 @@ async def stream_graph_event_frames(
                 return
             if isinstance(verification_result, dict):
                 nonlocal verification
-                verification = verification_result
+                verification = _redact_value(verification_result, secrets)
                 yield StreamEvent("verification", {**verification, **frame_scope})
 
         state_snapshot = await graph.aget_state(config)
@@ -1075,6 +1211,13 @@ async def stream_graph_event_frames(
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
 
         if pending is not None:
+            pending_payload = pending.get("payload") if isinstance(pending, dict) else None
+            interrupt_detail = (
+                str(pending_payload.get("type") or "")
+                if isinstance(pending_payload, dict)
+                else ""
+            )
+            await _set_run_envelope("waiting", detail=interrupt_detail or "interrupt")
             verification_stage = (
                 _mark_verification_running()
                 if _verification_applicable(final_content, state_snapshot)
@@ -1097,7 +1240,10 @@ async def stream_graph_event_frames(
                     )
             if verification_stage is not None:
                 yield StreamEvent("stage", {**verification_stage, **frame_scope})
-            yield StreamEvent("interrupt", {**pending, **frame_scope})
+            yield StreamEvent(
+                "interrupt",
+                {**_redact_value(pending, secrets), **frame_scope},
+            )
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
             # Start the sidecar only after done reaches the run registry so the
@@ -1114,23 +1260,47 @@ async def stream_graph_event_frames(
         if not final_content:
             trailing_text = _extract_trailing_ai_text(state_snapshot, pre_msg_count)
             if trailing_text:
+                trailing_text = redact_secrets(trailing_text, secrets)
                 content_parts.append(trailing_text)
                 final_content = trailing_text
                 yield StreamEvent("token", {"text": trailing_text, **frame_scope})
+        else:
+            stop_notice = _extract_stop_notice_text(state_snapshot)
+            if stop_notice:
+                stop_notice = redact_secrets(stop_notice, secrets)
+                if not final_content.endswith(stop_notice):
+                    separator = "" if final_content.endswith(("\n", " ")) else "\n\n"
+                    appended = separator + stop_notice
+                    content_parts.append(appended)
+                    final_content += appended
+                    yield StreamEvent("token", {"text": appended, **frame_scope})
 
         if pre_final_frames_builder is not None:
             for event_name, payload in pre_final_frames_builder(state_snapshot) or ():
-                yield StreamEvent(event_name, payload)
+                yield StreamEvent(event_name, _redact_value(payload, secrets))
 
+        final_status = "completed"
+        final_detail = None
+        if budget is not None:
+            budget.sync_active_time()
+            final_status, final_detail = budget.resolve_terminal_status()
         verification_stage = (
             _mark_verification_running()
-            if _verification_applicable(final_content, state_snapshot)
+            if _verification_applicable(
+                final_content,
+                state_snapshot,
+                status=final_status,
+            )
             else None
         )
+        await _set_run_envelope(final_status, detail=final_detail)
         if final_payload_builder is not None:
             if verification_stage is not None:
                 yield StreamEvent("stage", {**verification_stage, **frame_scope})
-            yield StreamEvent("final", final_payload_builder(state_snapshot))
+            yield StreamEvent(
+                "final",
+                _redact_value(final_payload_builder(state_snapshot), secrets),
+            )
         elif persist_turns and db_path is not None and session_id is not None:
             turn_out = await asyncio.to_thread(
                 append_session_turn,
@@ -1156,7 +1326,7 @@ async def stream_graph_event_frames(
             turn_usage = (turn_out.get("metadata") or {}).get("usage")
             if turn_usage is not None:
                 final_payload["usage"] = turn_usage
-            yield StreamEvent("final", final_payload)
+            yield StreamEvent("final", _redact_value(final_payload, secrets))
 
         yield _done_frame(state_snapshot, interrupted=False)
         completed = True
@@ -1173,6 +1343,7 @@ async def stream_graph_event_frames(
     except Exception as exc:
         completed = True
         code, message = map_stream_error(exc, secrets=secrets)
+        await _set_run_envelope("failed", detail=code)
         stopped_stage = _active_stage_info()
         extra_meta: dict[str, Any] = {"error_code": code}
         if stopped_stage is not None:
@@ -1187,12 +1358,22 @@ async def stream_graph_event_frames(
         )
         yield StreamEvent(
             "error",
-            {"code": code, "message": message, "detail": message},
+            _redact_value(
+                {"code": code, "message": message, "detail": message},
+                secrets,
+            ),
         )
         yield _done_frame(None, interrupted=False)
 
     finally:
         if not completed:
+            if current_run_envelope is not None:
+                try:
+                    await asyncio.shield(
+                        _set_run_envelope("cancelled", detail="aborted")
+                    )
+                except asyncio.CancelledError:
+                    pass
             stopped_stage = _active_stage_info()
             extra_meta = {}
             if stopped_stage is not None:
@@ -1206,6 +1387,7 @@ async def stream_graph_event_frames(
                 **extra_meta,
             )
         end_usage_tracking(usage_token)
+        reset_active_run_budget(budget_token)
 
 
 async def stream_graph_events(
@@ -1227,6 +1409,8 @@ async def stream_graph_events(
     verification_runner: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     turn_metadata: dict[str, Any] | None = None,
     builder_trace: Any | None = None,
+    run_envelope: dict[str, Any] | None = None,
+    classify_tool_errors: bool = False,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
     async with aclosing(
@@ -1248,6 +1432,8 @@ async def stream_graph_events(
             verification_runner=verification_runner,
             turn_metadata=turn_metadata,
             builder_trace=builder_trace,
+            run_envelope=run_envelope,
+            classify_tool_errors=classify_tool_errors,
         )
     ) as events:
         async for event in events:

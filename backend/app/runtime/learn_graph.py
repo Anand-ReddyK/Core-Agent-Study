@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import copy
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 import asyncio
@@ -13,7 +14,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
 
 from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets
@@ -36,11 +37,20 @@ from app.runtime.readiness_gate import (
     format_gate_blocked_message,
     load_or_evaluate_gate,
 )
+from app.runtime.run_budget import (
+    RunBudgetExceeded,
+    format_completion_feedback,
+    get_active_run_budget,
+)
 from app.runtime.session_prefix import ensure_frozen_prefix, prefix_identity
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_tools import (
     build_study_tools,
     resolve_session_subject_and_targets,
+)
+from app.runtime.tool_outcomes import (
+    build_learn_tool_wrapper,
+    handle_tool_validation_error,
 )
 
 
@@ -57,9 +67,9 @@ class LearnState(TypedDict, total=False):
     verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
     frozen_prefix_identity: str
-
-
-
+    run_envelope: dict[str, Any]
+    next_action: str
+    completion_feedback: str | None
 
 
 def build_learn_graph(
@@ -78,6 +88,10 @@ def build_learn_graph(
         include_resource_agent=True,
         http_transport=http_transport,
         allowed_roots=allowed_roots,
+    )
+    learn_tool_wrapper = build_learn_tool_wrapper(
+        db_path,
+        allowed_tool_names=[tool.name for tool in tools],
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
@@ -123,6 +137,18 @@ def build_learn_graph(
                 output_data=readiness,
                 status="error",
             )
+            budget = get_active_run_budget()
+            if budget is not None:
+                snapshot = budget.mark_terminal(status="blocked", detail="pack_missing")
+                snapshot["remaining_requirements"] = [
+                    {
+                        "code": "PACK_MISSING",
+                        "field": "pack_missing",
+                        "message": "An active Knowledge Pack is required before Learn can run.",
+                        "allowed_actions": ["research_pack"],
+                    }
+                ]
+                budget.envelope = snapshot
             return {
                 "subject_id": subject_id,
                 "target_subtopic_ids": targets,
@@ -166,6 +192,12 @@ def build_learn_graph(
     async def call_model(state: LearnState) -> dict[str, Any]:
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute learn graph.")
+        budget = get_active_run_budget()
+        if budget is not None and budget.check_model_dispatch() is not None:
+            return {
+                "next_action": "stop",
+                "run_envelope": budget.snapshot(),
+            }
         session_id = str(state.get("session_id") or "")
         frozen_prefix = state.get("frozen_prefix")
         identity = prefix_identity(
@@ -193,8 +225,10 @@ def build_learn_graph(
         correction_text = format_verification_corrections(pointers)
         sys_prompt = frozen_prefix
         transcript_messages = list(state.get("messages") or [])
+        feedback = state.get("completion_feedback")
         messages = [
             SystemMessage(content=sys_prompt),
+            *([SystemMessage(content=str(feedback))] if feedback else []),
             *transcript_messages,
             *build_verification_tail_messages(pointers),
         ]
@@ -228,7 +262,17 @@ def build_learn_graph(
                 capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
         runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
-        response = await runnable.ainvoke(messages)
+        try:
+            response = await runnable.ainvoke(messages)
+        except RunBudgetExceeded:
+            if budget is not None:
+                return {
+                    "next_action": "stop",
+                    "run_envelope": budget.snapshot(),
+                    "frozen_prefix": frozen_prefix,
+                    "frozen_prefix_identity": identity,
+                }
+            raise
         pointer_ids = [
             str(pointer.get("id") or "")
             for pointer in list(state.get("verification_pointers") or [])
@@ -241,16 +285,125 @@ def build_learn_graph(
                 session_id,
                 pointer_ids,
             )
+        next_action = "stop" if (budget is not None and budget.stop_reason is not None) else ""
         return {
             "messages": [response],
             "frozen_prefix": frozen_prefix,
             "frozen_prefix_identity": identity,
+            "completion_feedback": None,
+            "next_action": next_action,
+            "run_envelope": budget.snapshot() if budget is not None else {},
+        }
+
+    def route_after_model(state: LearnState) -> str:
+        budget = get_active_run_budget()
+        if budget is not None:
+            budget.sync_active_time()
+            if budget.stop_reason is not None:
+                return "stop"
+        if state.get("next_action") == "stop":
+            return "stop"
+        messages = list(state.get("messages") or [])
+        if not messages:
+            return "check_completion"
+        last = messages[-1]
+        if getattr(last, "tool_calls", None):
+            return "tools"
+        return "check_completion"
+
+    async def check_completion_node(state: LearnState) -> dict[str, Any]:
+        del state
+        budget = get_active_run_budget()
+        if budget is None:
+            return {"next_action": "stop"}
+        if not budget.register_step("check_completion"):
+            return {"next_action": "stop", "run_envelope": budget.snapshot()}
+        budget.sync_active_time()
+        if budget.stop_reason is not None:
+            return {"next_action": "stop", "run_envelope": budget.snapshot()}
+        defects = budget.completion_blocking_defects()
+        policy_defect = budget.policy_blocking_defect()
+        if defects:
+            if policy_defect is not None:
+                code = str(policy_defect.get("code") or "BLOCKED")
+                budget.blocked_code = code
+                budget._set_stop("repairs", blocked_code=code)
+                return {"next_action": "stop", "run_envelope": budget.snapshot()}
+            budget.record_no_progress_response()
+            if budget.stop_reason is not None:
+                return {"next_action": "stop", "run_envelope": budget.snapshot()}
+            if not budget.authorize_repair():
+                return {"next_action": "stop", "run_envelope": budget.snapshot()}
+            return {
+                "next_action": "model",
+                "completion_feedback": format_completion_feedback(defects),
+                "run_envelope": budget.snapshot(),
+            }
+        budget.completion_passed = True
+        return {
+            "next_action": "stop",
+            "completion_feedback": None,
+            "run_envelope": budget.snapshot(),
+        }
+
+    def route_after_check_completion(state: LearnState) -> str:
+        return "model" if state.get("next_action") == "model" else "stop"
+
+    def route_after_tools(state: LearnState) -> str:
+        del state
+        budget = get_active_run_budget()
+        if budget is None:
+            return "model"
+        budget.sync_active_time()
+        if budget.stop_reason is not None:
+            return "stop"
+        if budget.progress.get("needs_repair"):
+            if not budget.authorize_repair():
+                return "stop"
+        return "model"
+
+    async def stop_node(state: LearnState) -> dict[str, Any]:
+        budget = get_active_run_budget()
+        if budget is None:
+            envelope = copy.deepcopy(dict(state.get("run_envelope") or {}))
+            if envelope.get("status") in (None, "running"):
+                envelope["status"] = "completed"
+            return {
+                "next_action": "end",
+                "completion_feedback": None,
+                "run_envelope": envelope,
+            }
+        budget.sync_active_time()
+        status, detail = budget.resolve_terminal_status()
+        envelope = budget.mark_terminal(status=status, detail=detail)
+        messages: list[Any] = []
+        if status != "completed":
+            messages.append(
+                AIMessage(
+                    content=budget.stop_notice(status=status, detail=detail),
+                    name="learn_run_stop",
+                )
+            )
+        return {
+            "messages": messages,
+            "next_action": "end",
+            "completion_feedback": None,
+            "run_envelope": envelope,
         }
 
     builder = StateGraph(LearnState)
     builder.add_node("check_readiness", check_readiness_node)
     builder.add_node("model", call_model)
-    builder.add_node("tools", ToolNode(tools))
+    builder.add_node(
+        "tools",
+        ToolNode(
+            tools,
+            awrap_tool_call=learn_tool_wrapper,
+            handle_tool_errors=handle_tool_validation_error,
+        ),
+    )
+    builder.add_node("check_completion", check_completion_node)
+    builder.add_node("stop", stop_node)
     builder.add_edge(START, "check_readiness")
     builder.add_conditional_edges(
         "check_readiness",
@@ -259,8 +412,22 @@ def build_learn_graph(
     )
     builder.add_conditional_edges(
         "model",
-        tools_condition,
-        {"tools": "tools", END: END},
+        route_after_model,
+        {
+            "tools": "tools",
+            "check_completion": "check_completion",
+            "stop": "stop",
+        },
     )
-    builder.add_edge("tools", "model")
+    builder.add_conditional_edges(
+        "tools",
+        route_after_tools,
+        {"model": "model", "stop": "stop"},
+    )
+    builder.add_conditional_edges(
+        "check_completion",
+        route_after_check_completion,
+        {"model": "model", "stop": "stop"},
+    )
+    builder.add_edge("stop", END)
     return builder.compile(checkpointer=checkpointer)

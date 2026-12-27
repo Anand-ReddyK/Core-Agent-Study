@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 import json
+import logging
 from pathlib import Path
 from typing import Any
 import uuid
@@ -15,7 +16,16 @@ import uuid
 from app.db import connect_db, utc_now_iso
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
+from app.runtime.run_envelope import (
+    load_run_envelope,
+    mark_run_envelope_status,
+    persist_run_envelope,
+    sync_envelope_active_time,
+)
 from app.runtime.streaming import format_sse
+
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
@@ -44,6 +54,37 @@ def _get_session_status(db_path: Path, session_id: str) -> str:
     return str(row["status"]) if row is not None else "unknown"
 
 
+def _settle_aborted_run_envelope(
+    db_path: Path,
+    session_id: str,
+    *,
+    status: str,
+    detail: str,
+) -> dict[str, Any] | None:
+    """Ensure a Learn Run Envelope settles to a terminal status before SSE done."""
+    try:
+        envelope = load_run_envelope(db_path, session_id)
+        if not isinstance(envelope, dict):
+            return None
+        if envelope.get("status") != status:
+            synced = sync_envelope_active_time(envelope)
+            envelope = mark_run_envelope_status(
+                synced,
+                status,
+                detail=detail,
+            )
+            persist_run_envelope(db_path, session_id, envelope)
+        return envelope
+    except Exception:
+        logger.warning(
+            "Failed to settle run envelope for session %s on %s",
+            session_id,
+            status,
+            exc_info=True,
+        )
+        return None
+
+
 @dataclass
 class SessionRun:
     """State and SSE event buffer for a single detached session agent run."""
@@ -55,6 +96,7 @@ class SessionRun:
     provider_id: str | None
     model_id: str | None
     started_at: str
+    turn_id: str | None = None
     status: str = "running"
     finished_at: str | None = None
     current_stage: dict[str, Any] | None = None
@@ -145,6 +187,7 @@ class SessionRunRegistry:
         mode: str,
         provider_id: str | None,
         model_id: str | None,
+        turn_id: str | None = None,
     ) -> SessionRun:
         if self.get_active_run(session_id) is not None:
             raise ApiProblem(
@@ -165,6 +208,7 @@ class SessionRunRegistry:
             provider_id=provider_id,
             model_id=model_id,
             started_at=utc_now_iso(),
+            turn_id=turn_id,
         )
         self._runs[session_id] = run
         return run
@@ -183,6 +227,7 @@ class SessionRunRegistry:
         provider_id: str | None,
         model_id: str | None,
         stream_factory: Callable[[], AsyncIterator[str]],
+        turn_id: str | None = None,
     ) -> SessionRun:
         run = self.reserve_run(
             session_id=session_id,
@@ -190,6 +235,7 @@ class SessionRunRegistry:
             mode=mode,
             provider_id=provider_id,
             model_id=model_id,
+            turn_id=turn_id,
         )
         return await self.launch_run(
             run,
@@ -225,9 +271,14 @@ class SessionRunRegistry:
             saw_interrupt = False
             saw_done = False
             cancelled = False
+            last_turn_id: str | None = run.turn_id
             try:
                 async for frame in stream_factory():
                     event_name, payload = _parse_sse_frame(frame)
+                    if payload is not None:
+                        raw_turn_id = payload.get("turn_id")
+                        if isinstance(raw_turn_id, str) and raw_turn_id:
+                            last_turn_id = raw_turn_id
                     if event_name == "stage" and payload is not None:
                         run.record_stage(payload)
                     elif event_name == "verification" and payload is not None:
@@ -262,42 +313,57 @@ class SessionRunRegistry:
                 cancelled = True
                 run.status = "cancelled"
                 if not saw_done:
-                    run.publish(
-                        format_sse(
-                            "done",
-                            {
-                                "session_id": session_id,
-                                "thread_id": thread_id,
-                                "interrupted": False,
-                                "aborted": True,
-                            },
+                    done_payload: dict[str, Any] = {
+                        "session_id": session_id,
+                        "thread_id": thread_id,
+                        "interrupted": False,
+                        "aborted": True,
+                    }
+                    if mode == "learn":
+                        if last_turn_id:
+                            done_payload["turn_id"] = last_turn_id
+                        envelope = _settle_aborted_run_envelope(
+                            db_path,
+                            session_id,
+                            status="cancelled",
+                            detail="aborted",
                         )
-                    )
+                        if envelope is not None:
+                            done_payload["run_envelope"] = envelope
+                    run.publish(format_sse("done", done_payload))
                 raise
             except Exception as exc:
                 run.status = "failed"
                 if not saw_done:
+                    message = str(exc) or exc.__class__.__name__
                     run.publish(
                         format_sse(
                             "error",
                             {
                                 "code": "STREAM_ERROR",
-                                "message": str(exc) or exc.__class__.__name__,
-                                "detail": str(exc) or exc.__class__.__name__,
+                                "message": message,
+                                "detail": message,
                             },
                         )
                     )
-                    run.publish(
-                        format_sse(
-                            "done",
-                            {
-                                "session_id": session_id,
-                                "thread_id": thread_id,
-                                "interrupted": False,
-                                "aborted": False,
-                            },
+                    done_payload = {
+                        "session_id": session_id,
+                        "thread_id": thread_id,
+                        "interrupted": False,
+                        "aborted": False,
+                    }
+                    if mode == "learn":
+                        if last_turn_id:
+                            done_payload["turn_id"] = last_turn_id
+                        envelope = _settle_aborted_run_envelope(
+                            db_path,
+                            session_id,
+                            status="failed",
+                            detail="STREAM_ERROR",
                         )
-                    )
+                        if envelope is not None:
+                            done_payload["run_envelope"] = envelope
+                    run.publish(format_sse("done", done_payload))
             finally:
                 run.finished_at = utc_now_iso()
                 try:
