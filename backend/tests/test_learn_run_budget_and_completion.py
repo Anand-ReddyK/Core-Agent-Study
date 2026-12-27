@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Callable, Iterator
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-import time
 from typing import Any
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import Field
 
-from app.db import connect_db, load_json
+from app.db import connect_db, load_json, set_utc_clock
 from app.main import create_app
 from app.runtime.run_budget import get_active_run_budget
 from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
@@ -173,7 +174,22 @@ class _SequenceModel(FakeStudyModel):
         return AIMessage(content="Done.")
 
 
-class _SlowReplyModel(FakeStudyModel):
+@pytest.fixture
+def advance_clock() -> Iterator[Callable[[float], None]]:
+    now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    set_utc_clock(lambda: now.isoformat())
+    yield advance
+    set_utc_clock(None)
+
+
+class _TimedReplyModel(FakeStudyModel):
+    before_reply: Callable[[], None]
+
     async def _astream(
         self,
         messages: list[BaseMessage],
@@ -181,7 +197,7 @@ class _SlowReplyModel(FakeStudyModel):
         run_manager: Any = None,
         **kwargs: Any,
     ):
-        await asyncio.sleep(0.15)
+        self.before_reply()
         async for chunk in super()._astream(
             messages,
             stop=stop,
@@ -377,11 +393,13 @@ def test_learn_token_and_unknown_cost_caps_are_independent_and_explicit(
 
 def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
     temp_db_paths: dict[str, Path],
+    advance_clock: Callable[[float], None],
 ) -> None:
     app = create_app()
-    first_model = FakeStudyModel(
+    first_model = _TimedReplyModel(
         scripted_tool_calls=[_assessment_interrupt_tool_call()],
         reply_text="Done.",
+        before_reply=lambda: advance_clock(1),
     )
     current_model: dict[str, Any] = {"model": first_model}
     app.state.model_factory = lambda provider, model_id, session_id=None: current_model["model"]
@@ -398,13 +416,18 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
             json={"session_id": session_id, "message": "Check my understanding."},
         )
         assert first.status_code == 200, first.text
-        waiting_envelope = _done(_parse_sse(first.text))["run_envelope"]
+        first_events = _parse_sse(first.text)
+        assert any(name == "interrupt" for name, _ in first_events)
+        waiting_envelope = _done(first_events)["run_envelope"]
         assert waiting_envelope["status"] == "waiting"
         assert waiting_envelope["active_since"] is None
-        waiting_active = float(waiting_envelope["active_elapsed_seconds"])
+        assert waiting_envelope["active_elapsed_seconds"] == 1
+        assert waiting_envelope["remaining_allowances"]["deadline_seconds"] == 179
 
-        wait_seconds = 0.4
-        time.sleep(wait_seconds)
+        advance_clock(181)  # The learner waits longer than the entire deadline.
+        current_model["model"] = _TimedReplyModel(
+            reply_text="Done.", before_reply=lambda: advance_clock(2)
+        )
         resumed = client.post(
             "/api/chat/resume",
             json={
@@ -414,20 +437,13 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
         )
         assert resumed.status_code == 200, resumed.text
         completed_envelope = _done(_parse_sse(resumed.text))["run_envelope"]
+        assert completed_envelope["run_id"] == waiting_envelope["run_id"]
         assert completed_envelope["status"] == "completed"
         assert completed_envelope["active_since"] is None
-        active_delta = float(completed_envelope["active_elapsed_seconds"]) - waiting_active
-        assert active_delta >= 0
-        assert active_delta < wait_seconds
-        deadline_remaining = float(
-            completed_envelope["remaining_allowances"]["deadline_seconds"]
-        )
-        assert abs(
-            (180.0 - float(completed_envelope["active_elapsed_seconds"]))
-            - deadline_remaining
-        ) < 0.05
+        assert completed_envelope["active_elapsed_seconds"] == 3
+        assert completed_envelope["remaining_allowances"]["deadline_seconds"] == 177
 
-        # Resume a waiting run whose active deadline is about to expire.
+        # A resumed model response can consume the entire active deadline.
         current_model["model"] = FakeStudyModel(
             scripted_tool_calls=[_assessment_interrupt_tool_call()],
             reply_text="Done.",
@@ -440,12 +456,9 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
         assert second_first.status_code == 200, second_first.text
         assert any(name == "interrupt" for name, _ in _parse_sse(second_first.text))
 
-        def tiny_deadline(envelope: dict[str, Any]) -> None:
-            envelope["remaining_allowances"]["deadline_seconds"] = 0.05
-            envelope["allowance_limits"]["deadline_seconds"] = 0.05
-
-        _mutate_envelope(db_path, second_session_id, tiny_deadline)
-        current_model["model"] = _SlowReplyModel(reply_text="Too late.")
+        current_model["model"] = _TimedReplyModel(
+            reply_text="Too late.", before_reply=lambda: advance_clock(181)
+        )
         timed_out = client.post(
             "/api/chat/resume",
             json={
@@ -458,6 +471,7 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
         timeout_envelope = _done(timeout_events)["run_envelope"]
         assert timeout_envelope["status"] == "exhausted"
         assert timeout_envelope["status_detail"] == "deadline_seconds"
+        assert timeout_envelope["active_elapsed_seconds"] == 181
         assert timeout_envelope["remaining_allowances"]["deadline_seconds"] == 0
         assert timeout_envelope["last_verified_milestone"] is not None
         timeout_final = next(data for name, data in timeout_events if name == "final")
