@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -14,13 +15,15 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import httpx
 from langchain_core.messages import AIMessage
 from langgraph.graph import MessagesState, StateGraph
 import pytest
+import uvicorn
 
 from app.checkpointer import open_checkpointer
 from app.main import create_app
-from app.db import set_utc_clock
+from app.db import _FencedConnection, set_utc_clock
 from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse
 from test_teaching_anchor_durability import _client, _send
@@ -347,6 +350,87 @@ def test_stop_from_another_app_fences_a_late_provider_result(temp_db_paths):
             "session_id": session_id, "message": "Continue", "resume_checkpoint": True,
         })
         assert resumed.status_code == 409
+        assert resumed.json()["error"]["code"] == "RUN_CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_stop_from_another_app_rolls_back_a_late_flashcard_insert(temp_db_paths, monkeypatch):
+    before_insert, release, inserted = Event(), Event(), Event()
+    real_connect = sqlite3.connect
+
+    class PausedFlashcardConnection(_FencedConnection):
+        def execute(self, sql, parameters=()):
+            if not sql.lstrip().startswith("INSERT INTO flashcards"):
+                return super().execute(sql, parameters)
+            # Wait before SQLite takes the writer lock, so the other app can commit Stop.
+            before_insert.set()
+            assert release.wait(10), "Timed out waiting for Stop to commit"
+            cursor = super().execute(sql, parameters)
+            assert cursor.rowcount == 1
+            inserted.set()
+            return cursor
+
+    def connect(path, *args, **kwargs):
+        if Path(path) == temp_db_paths["workbench_db"] and kwargs.get("factory") is _FencedConnection:
+            kwargs["factory"] = PausedFlashcardConnection
+        return real_connect(path, *args, **kwargs)
+
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: FakeStudyModel(scripted_tool_calls=[FLASHCARD])
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with TestClient(create_app()) as second, socket.socket() as listener:
+        _setup(second, temp_db_paths)
+        session_id = _new_session(second)
+        session_path = f"/api/sessions/{session_id}"
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started and not serving.done():
+                    await asyncio.sleep(0.01)
+                assert server.started
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as first:
+                async with first.stream("POST", "/api/chat/stream", json={
+                    "session_id": session_id, "message": "Create a flashcard.",
+                }) as stream:
+                    assert stream.status_code == 200
+                    chunks = stream.aiter_text()
+                    received = ""
+                    async for chunk in chunks:
+                        received += chunk
+                        if "\n\n" in received:
+                            break
+                    first_frame, separator, _ = received.partition("\n\n")
+                    assert separator and parse_sse(first_frame)[0][0] == "stage"
+                    assert await asyncio.to_thread(before_insert.wait, 5)
+                    stop = await asyncio.to_thread(second.post, f"{session_path}/stop")
+                    assert stop.status_code == 200, stop.text
+                    assert stop.json()["run_status"] == "cancelled"
+                    assert not inserted.is_set()
+                    release.set()
+                    received += "".join([chunk async for chunk in chunks])
+        finally:
+            release.set()
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+        assert inserted.is_set(), "The late INSERT must execute before the fence rolls it back"
+        cards = second.get(CARDS)
+        assert cards.status_code == 200, cards.text
+        assert cards.json() == []
+        done, = [frame for name, frame in parse_sse(received) if name == "done"]
+        assert done["aborted"] is True
+        assert done["run_envelope"]["status"] == "cancelled"
+        _, assistant = second.get(f"{session_path}/turns").json()["turns"]
+        assert assistant["id"] == done["turn_id"]
+        assert assistant["metadata"]["aborted"] is True
+        assert assistant["metadata"]["run_envelope"]["status"] == "cancelled"
+        resumed = second.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Continue", "resume_checkpoint": True,
+        })
+        assert resumed.status_code == 409, resumed.text
         assert resumed.json()["error"]["code"] == "RUN_CANCELLED"
 
 
