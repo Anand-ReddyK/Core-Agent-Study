@@ -6,17 +6,27 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing, closing
+from contextlib import AsyncExitStack, aclosing, closing
 from dataclasses import dataclass, field
+from functools import partial
 import json
 import logging
 from pathlib import Path
 from typing import Any
 import uuid
 
-from app.db import RunFence, RunOwnershipLost, active_run_fence, check_run_ownership, connect_db, utc_now_iso
+from app.db import (
+    RunFence,
+    RunOwnershipLost,
+    active_run_fence,
+    check_run_ownership,
+    connect_db,
+    stream_ownership_check,
+    utc_now_iso,
+)
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
+from app.run_attempt import AttemptStatus
 from app.runtime.run_envelope import (
     load_run_envelope,
     mark_run_envelope_status,
@@ -55,6 +65,16 @@ def _get_session_status(db_path: Path, session_id: str) -> str:
             (session_id,),
         ).fetchone()
     return str(row["status"]) if row is not None else "unknown"
+
+
+async def _settle_claim(write: Callable[[], None]) -> None:
+    """Keep the execution alive until its terminal SQLite write drains."""
+    settlement = asyncio.create_task(asyncio.to_thread(write))
+    try:
+        await asyncio.shield(settlement)
+    except asyncio.CancelledError:
+        await settlement
+        raise
 
 
 def _settle_aborted_run_envelope(
@@ -185,7 +205,7 @@ class SessionRunRegistry:
     def get_live_run(self, session_id: str) -> SessionRun | None:
         run = self._runs.get(session_id)
         if run is not None and not run._closed and (
-            run.task is not None or self.claims.status(run.fence) == "active"
+            run.task is not None or self.claims.status(run.fence) is AttemptStatus.ACTIVE
         ):
             return run
         for background in reversed(self._background_runs.get(session_id, [])):
@@ -273,7 +293,38 @@ class SessionRunRegistry:
             target_status="active",
             allowed_from={"paused"},
         )
-        check_run_ownership()
+        await asyncio.to_thread(check_run_ownership)
+
+        def settle_foreground(status: AttemptStatus) -> None:
+            if status is not AttemptStatus.COMPLETED:
+                transition_session_status(
+                    db_path, session_id, target_status="paused",
+                    allowed_from={"active", "paused"},
+                )
+            token = active_run_fence.set(None)
+            try:
+                # A stopped claim stays exclusive until the producer closes its graph stream.
+                settled = self.claims.finish(run.fence, status, active_only=True)
+            finally:
+                active_run_fence.reset(token)
+            if settled is None:
+                raise RunOwnershipLost()
+
+        def finish_run() -> None:
+            if self.claims.status(run.fence) is AttemptStatus.ACTIVE:
+                if run.status in {"cancelled", "failed", "interrupted"}:
+                    transition_session_status(
+                        db_path, session_id, target_status="paused",
+                        allowed_from={"active", "paused"},
+                    )
+                elif run.status == "completed" and mode == "research":
+                    transition_session_status(
+                        db_path, session_id, target_status="closed",
+                        allowed_from={"active", "paused"}, close=True,
+                    )
+            self.claims.finish(
+                run.fence, AttemptStatus.WAITING if run.status == "interrupted" else AttemptStatus(run.status),
+            )
 
         async def _execute() -> None:
             run.task_started = True
@@ -281,14 +332,15 @@ class SessionRunRegistry:
             saw_error = False
             saw_interrupt = False
             saw_done = False
-            cancelled = False
             last_turn_id: str | None = run.turn_id
             try:
-                check_run_ownership()
-                async with aclosing(stream_factory()) as frames:
+                async with AsyncExitStack() as stack:
+                    check_ownership = stack.enter_context(stream_ownership_check())
+                    check_ownership()
+                    frames = await stack.enter_async_context(aclosing(stream_factory()))
                     async for frame in frames:
                         if not saw_done:
-                            check_run_ownership()
+                            check_ownership()
                         event_name, payload = _parse_sse_frame(frame)
                         if payload is not None:
                             raw_turn_id = payload.get("turn_id")
@@ -313,20 +365,12 @@ class SessionRunRegistry:
                             saw_interrupt = saw_interrupt or bool((payload or {}).get("interrupted"))
                             # Settle the foreground claim before allowing overlapping verification.
                             if mode != "research":
-                                if saw_error or saw_interrupt:
-                                    transition_session_status(
-                                        db_path, session_id, target_status="paused",
-                                        allowed_from={"active", "paused"},
-                                    )
-                                token = active_run_fence.set(None)
-                                try:
-                                    settled = self.claims.finish(
-                                        run.fence, "failed" if saw_error else "waiting" if saw_interrupt else "completed",
-                                    )
-                                finally:
-                                    active_run_fence.reset(token)
-                                if settled in {None, "cancelled"}:
-                                    raise RunOwnershipLost()
+                                status = (
+                                    AttemptStatus.FAILED if saw_error
+                                    else AttemptStatus.WAITING if saw_interrupt
+                                    else AttemptStatus.COMPLETED
+                                )
+                                await _settle_claim(partial(settle_foreground, status))
                             saw_done = True
                             run.turn_done = True
                         run.publish(frame)
@@ -338,7 +382,6 @@ class SessionRunRegistry:
                 else:
                     run.status = "completed"
             except (asyncio.CancelledError, RunOwnershipLost):
-                cancelled = True
                 run.status = "cancelled"
                 if not saw_done and not run.shutting_down:
                     done_payload: dict[str, Any] = {
@@ -350,7 +393,7 @@ class SessionRunRegistry:
                     if mode == "learn":
                         if last_turn_id:
                             done_payload["turn_id"] = last_turn_id
-                        envelope = load_run_envelope(db_path, session_id)
+                        envelope = await asyncio.to_thread(load_run_envelope, db_path, session_id)
                         if envelope is not None and envelope.get("status") == "cancelled":
                             done_payload["run_envelope"] = envelope
                     run.publish(format_sse("done", done_payload))
@@ -378,7 +421,8 @@ class SessionRunRegistry:
                     if mode == "learn":
                         if last_turn_id:
                             done_payload["turn_id"] = last_turn_id
-                        envelope = _settle_aborted_run_envelope(
+                        envelope = await asyncio.to_thread(
+                            _settle_aborted_run_envelope,
                             db_path,
                             session_id,
                             status="failed",
@@ -391,32 +435,8 @@ class SessionRunRegistry:
                 active_run_fence.reset(fence_token)
                 run.finished_at = utc_now_iso()
                 try:
-                    if not run.shutting_down and self.claims.status(run.fence) == "active":
-                        if cancelled or run.status in {"cancelled", "failed", "interrupted"}:
-                            await asyncio.shield(
-                                asyncio.to_thread(
-                                    transition_session_status,
-                                    db_path,
-                                    session_id,
-                                    target_status="paused",
-                                    allowed_from={"active", "paused"},
-                                )
-                            )
-                        elif run.status == "completed" and mode == "research":
-                            await asyncio.shield(
-                                asyncio.to_thread(
-                                    transition_session_status,
-                                    db_path,
-                                    session_id,
-                                    target_status="closed",
-                                    allowed_from={"active", "paused"},
-                                    close=True,
-                                )
-                            )
-                    if not run.shutting_down:
-                        self.claims.finish(
-                            run.fence, "waiting" if run.status == "interrupted" else run.status,
-                        )
+                    if not run.shutting_down and (not saw_done or mode == "research"):
+                        await _settle_claim(finish_run)
                 finally:
                     background = self._background_runs.get(session_id, [])
                     if run in background:
@@ -456,7 +476,7 @@ class SessionRunRegistry:
         *,
         timeout: float = 5.0,
     ) -> dict[str, Any]:
-        stopped_attempt = self.claims.request_stop(session_id)
+        stopped_attempt = await asyncio.to_thread(self.claims.request_stop, session_id)
         run = self.get_active_run(session_id)
         if run is not None and (run.task is None or run.task.done()):
             run = None
@@ -464,7 +484,7 @@ class SessionRunRegistry:
             return {
                 "session_id": session_id,
                 "stopped": True,
-                "session_status": _get_session_status(db_path, session_id),
+                "session_status": await asyncio.to_thread(_get_session_status, db_path, session_id),
                 "run_status": "cancelled",
             }
         if run is None or stopped_attempt is None:
@@ -486,7 +506,7 @@ class SessionRunRegistry:
                 "run_status": pending.status if pending is not None else None,
             }
 
-        if run.task_started:
+        if run.task_started and not run.task.cancelling():
             run.task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(run.task), timeout=timeout)
@@ -519,7 +539,8 @@ class SessionRunRegistry:
         for run in runs:
             if run.task is not None and not run.task.done():
                 run.shutting_down = True
-                run.task.cancel()
+                if not run.task.cancelling():
+                    run.task.cancel()
                 tasks.append(run.task)
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=timeout)

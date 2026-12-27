@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from contextlib import aclosing, closing
 import logging
-import sqlite3
 from typing import Any
 
 from app.db import RunFence, RunOwnershipLost, active_run_fence, connect_db, load_json, utc_now_iso
@@ -11,9 +10,11 @@ from app.domain.providers import get_provider_record, provider_secrets, redact_s
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
 from app.features.side_questions import freeze_after_successful_main_stream, resume_side_question_metadata
+from app.run_attempt import AttemptStatus
 from app.runtime.readiness_gate import evaluate_learn_gate
 from app.runtime.recovery_policy import anchor_recovery_detail, is_safe_read, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
+from app.runtime.run_claims import RunAttempt
 from app.runtime.run_envelope import (
     LEARN_WORKFLOW_NAME,
     LEARN_WORKFLOW_VERSION,
@@ -38,57 +39,58 @@ logger = logging.getLogger(__name__)
 
 
 async def _recover_attempt(
-    registry: SessionRunRegistry, row: sqlite3.Row, build_graph: Callable[[str], Any],
+    registry: SessionRunRegistry, attempt: RunAttempt, build_graph: Callable[[str], Any],
 ) -> None:
     claims = registry.claims
     db_path = claims.db_path
-    session_id, thread_id = row["session_id"], row["thread_id"]
-    fence = RunFence(db_path, row["id"], claims.owner_id)
-    if row["status"] == "stopping":
-        claims.finish(fence, "cancelled")
+    session_id, thread_id = attempt.session_id, attempt.thread_id
+    fence = RunFence(db_path, attempt.id, claims.owner_id)
+    if attempt.status.stopped:
+        claims.finish(fence, AttemptStatus.CANCELLED)
         return
-    admission = load_json(row["admission_json"], {})
     envelope = load_run_envelope(db_path, session_id)
-    if envelope and envelope.get("run_id") != row["run_id"]:
+    if envelope and envelope.get("run_id") != attempt.run_id:
         envelope = None
     if envelope is not None and envelope.get("status") == "cancelled":
-        claims.classify(row, "cancelled", "terminal_checkpoint", envelope)
+        claims.classify(attempt, AttemptStatus.CANCELLED, "terminal_checkpoint", envelope)
         return
 
-    def pause(detail: str, status: str = "paused", *, snapshot: dict | None = None) -> None:
+    def pause(detail: str, status: AttemptStatus = AttemptStatus.PAUSED, *, snapshot: dict | None = None) -> None:
         if snapshot is None and envelope is not None:
             snapshot = envelope
             if envelope.get("status") not in TERMINAL_RUN_STATUSES:
                 snapshot = mark_run_envelope_status(
                     sync_envelope_active_time(envelope),
-                    "exhausted" if status == "expired" else "blocked",
+                    "exhausted" if status is AttemptStatus.EXPIRED else "blocked",
                     detail=detail,
                 )
         transition_session_status(db_path, session_id, target_status="paused", allowed_from={"active"})
-        claims.classify(row, status, detail, snapshot)
+        claims.classify(attempt, status, detail, snapshot)
 
+    admission = attempt.read_admission()
     with closing(connect_db(db_path)) as con:
         session = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        turn = con.execute("SELECT metadata_json FROM session_turns WHERE id = ?", (row["turn_id"],)).fetchone()
+        turn = con.execute("SELECT metadata_json FROM session_turns WHERE id = ?", (attempt.turn_id,)).fetchone()
         user_turn = con.execute(
             "SELECT metadata_json FROM session_turns WHERE id = ? AND session_id = ?",
-            (admission.get("user_turn_id"), session_id),
-        ).fetchone()
+            (admission.user_turn_id, session_id),
+        ).fetchone() if admission is not None and admission.user_turn_id is not None else None
     if session is None or session["status"] == "closed":
-        claims.finish(fence, "paused", detail="incompatible_checkpoint")
+        claims.finish(fence, AttemptStatus.PAUSED, detail="incompatible_checkpoint")
         return
     if turn is not None:
         metadata = load_json(turn["metadata_json"], {})
         if not metadata.get("interrupted"):
             terminal = metadata.get("run_envelope")
             claims.classify(
-                row, "failed" if metadata.get("aborted") else "completed", "turn_already_saved",
-                terminal if isinstance(terminal, dict) and terminal.get("run_id") == row["run_id"] else None,
+                attempt, AttemptStatus.FAILED if metadata.get("aborted") else AttemptStatus.COMPLETED,
+                "turn_already_saved",
+                terminal if isinstance(terminal, dict) and terminal.get("run_id") == attempt.run_id else None,
             )
             return
 
     mode = session["mode"]
-    if mode != admission.get("mode") or session["subject_id"] != admission.get("subject_id"):
+    if admission is None or mode != admission.mode or session["subject_id"] != admission.subject_id:
         pause("incompatible_checkpoint")
         return
     metadata = load_json(user_turn["metadata_json"], {}) if user_turn else resume_side_question_metadata(db_path, session_id)
@@ -104,16 +106,16 @@ async def _recover_attempt(
     pending = extract_pending_interrupt(snapshot, thread_id=thread_id)
     if mode != "learn":
         if pending is not None and (
-            admission.get("resume_interrupt")
-            or admission.get("input_checkpoint_id") != snapshot.config["configurable"].get("checkpoint_id")
+            admission.resume_interrupt
+            or admission.input_checkpoint_id != snapshot.config["configurable"].get("checkpoint_id")
         ):
             transition_session_status(db_path, session_id, target_status="paused", allowed_from={"active"})
-            claims.classify(row, "waiting", "interrupt", None)
+            claims.classify(attempt, AttemptStatus.WAITING, "interrupt", None)
         else:
             pause("incompatible_checkpoint")
         return
     checkpoint_envelope = state.get("run_envelope") or {}
-    if envelope is None or checkpoint_envelope.get("run_id") != row["run_id"]:
+    if envelope is None or checkpoint_envelope.get("run_id") != attempt.run_id:
         pause("admission_interrupted")
         return
     targets = load_json(session["targets_json"], [])
@@ -125,7 +127,7 @@ async def _recover_attempt(
         or state.get("session_id") != session_id
         or envelope.get("target_subtopic_ids") != targets
         or state.get("target_subtopic_ids") != targets
-        or admission.get("targets") != targets
+        or admission.targets != targets
     ):
         pause("incompatible_checkpoint")
         return
@@ -133,11 +135,11 @@ async def _recover_attempt(
     terminal = envelope if envelope.get("status") in TERMINAL_RUN_STATUSES else checkpoint_envelope
     terminal_status = terminal.get("status")
     if terminal_status == "cancelled":
-        claims.classify(row, "cancelled", "terminal_checkpoint", terminal)
+        claims.classify(attempt, AttemptStatus.CANCELLED, "terminal_checkpoint", terminal)
         return
     if terminal_status in TERMINAL_RUN_STATUSES and (nodes or terminal_status == "failed"):
         if terminal_status == "exhausted" and terminal.get("status_detail") == "deadline_seconds":
-            pause("deadline_seconds", "expired", snapshot=terminal)
+            pause("deadline_seconds", AttemptStatus.EXPIRED, snapshot=terminal)
         else:
             pause("terminal_checkpoint", snapshot=terminal)
         return
@@ -152,7 +154,7 @@ async def _recover_attempt(
             "waiting", detail=envelope.get("status_detail") or "interrupt",
         )
         transition_session_status(db_path, session_id, target_status="paused", allowed_from={"active"})
-        claims.classify(row, "waiting", "interrupt", waiting)
+        claims.classify(attempt, AttemptStatus.WAITING, "interrupt", waiting)
         return
 
     if not nodes:
@@ -160,20 +162,20 @@ async def _recover_attempt(
             pause("recovery_unavailable")
             return
         text = redact_secrets(
-            _extract_trailing_ai_text(snapshot, admission["message_count"]),
-            provider_secrets(get_provider_record(db_path, admission["provider_id"])),
+            _extract_trailing_ai_text(snapshot, admission.message_count),
+            provider_secrets(get_provider_record(db_path, admission.provider_id)),
         )
         token = active_run_fence.set(fence)
         try:
             persist_run_envelope(db_path, session_id, terminal)
             append_session_turn(
-                db_path, session_id=session_id, role="assistant", content=text, turn_id=row["turn_id"],
-                provider_id=admission["provider_id"], model_id=admission["model_id"],
+                db_path, session_id=session_id, role="assistant", content=text, turn_id=attempt.turn_id,
+                provider_id=admission.provider_id, model_id=admission.model_id,
                 metadata={**metadata, "run_envelope": terminal, "recovered": True},
             )
         finally:
             active_run_fence.reset(token)
-        claims.classify(row, "completed", "checkpoint_result_recovered", terminal)
+        claims.classify(attempt, AttemptStatus.COMPLETED, "checkpoint_result_recovered", terminal)
         return
 
     if envelope.get("status") != "running":
@@ -181,11 +183,11 @@ async def _recover_attempt(
         return
     envelope = sync_envelope_active_time(envelope)
     if envelope["remaining_allowances"]["deadline_seconds"] <= 0:
-        pause("deadline_seconds", "expired")
+        pause("deadline_seconds", AttemptStatus.EXPIRED)
         return
     if not is_safe_read(db_path, state, nodes):
         with closing(connect_db(db_path)) as con:
-            detail = anchor_recovery_detail(con, state, nodes, row["run_id"])
+            detail = anchor_recovery_detail(con, state, nodes, attempt.run_id)
         pause(detail)
         return
     with closing(connect_db(db_path)) as con:
@@ -193,15 +195,17 @@ async def _recover_attempt(
     if not ready and nodes != ("check_readiness",):
         pause("incompatible_checkpoint")
         return
+    provider_id, model_id = selection.get("provider_id"), selection.get("model_id")
     if any(
-        state.get(key) != selection.get(key)
-        or session[key] != selection.get(key)
-        or admission.get(key) != selection.get(key)
-        for key in ("provider_id", "model_id")
+        pair != (provider_id, model_id)
+        for pair in (
+            (state.get("provider_id"), state.get("model_id")),
+            (session["provider_id"], session["model_id"]),
+            (admission.provider_id, admission.model_id),
+        )
     ):
         pause("incompatible_checkpoint")
         return
-    provider_id, model_id = selection.get("provider_id"), selection.get("model_id")
     if not provider_id or not model_id:
         pause("recovery_unavailable")
         return
@@ -212,8 +216,8 @@ async def _recover_attempt(
         return
 
     run = SessionRun(
-        run_id=row["run_id"], session_id=session_id, thread_id=thread_id, mode=mode,
-        provider_id=provider.id, model_id=model_id, turn_id=row["turn_id"],
+        run_id=attempt.run_id, session_id=session_id, thread_id=thread_id, mode=mode,
+        provider_id=provider.id, model_id=model_id, turn_id=attempt.turn_id,
         started_at=utc_now_iso(), fence=fence,
     )
     envelope = resume_envelope_active_time(envelope)
@@ -228,7 +232,7 @@ async def _recover_attempt(
             if user_turn is not None and not metadata.get("side_question_group_id"):
                 async for frame in freeze_after_successful_main_stream(
                     events, db_path=db_path, session_id=session_id,
-                    frozen_by_turn_id=admission["user_turn_id"],
+                    frozen_by_turn_id=admission.user_turn_id,
                 ):
                     yield frame
             else:
@@ -247,15 +251,15 @@ async def _recover_attempt(
 
 
 async def recover_session_runs(registry: SessionRunRegistry, *, build_graph: Callable[[str], Any]) -> None:
-    for row in registry.claims.adopt_abandoned():
+    for attempt in registry.claims.adopt_abandoned():
+        fence = RunFence(registry.claims.db_path, attempt.id, registry.claims.owner_id)
         try:
-            await _recover_attempt(registry, row, build_graph)
+            await _recover_attempt(registry, attempt, build_graph)
         except RunOwnershipLost:
-            registry.claims.finish(RunFence(registry.claims.db_path, row["id"], registry.claims.owner_id), "paused")
+            registry.claims.finish(fence, AttemptStatus.PAUSED)
         except Exception as exc:
-            logger.warning("Recovery paused session %s (%s)", row["session_id"], type(exc).__name__)
-            registry.claims.classify(row, "paused", "recovery_unavailable", None)
+            logger.warning("Recovery paused session %s (%s)", attempt.session_id, type(exc).__name__)
+            registry.claims.classify(attempt, AttemptStatus.PAUSED, "recovery_unavailable", None)
         finally:
-            fence = RunFence(registry.claims.db_path, row["id"], registry.claims.owner_id)
-            if registry.get_active_run(row["session_id"]) is None and registry.claims.status(fence) == "stopping":
-                registry.claims.finish(fence, "cancelled")
+            if registry.get_active_run(attempt.session_id) is None and registry.claims.status(fence) is AttemptStatus.STOPPING:
+                registry.claims.finish(fence, AttemptStatus.CANCELLED)

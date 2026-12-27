@@ -1,7 +1,7 @@
 """SQLite connection helpers and schema initialization."""
 
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any
 
 from app.errors import ApiProblem
+from app.run_attempt import AttemptStatus
 from app.schema import (
     SCHEMA_V1_SQL,
     SCHEMA_V2_SQL,
@@ -121,8 +122,10 @@ class RunFence:
                WHERE a.id = ? AND a.owner_id = ?""",
             (self.attempt_id, self.owner_id),
         ).fetchone()
-        allowed = {"stopping"} if self.allow_stopped_turn else {"reserved", "active"}
-        if row is None or row["status"] not in allowed or row["session_status"] == "closed":
+        if row is None or row["session_status"] == "closed":
+            raise RunOwnershipLost()
+        status = AttemptStatus(row["status"])
+        if not (status is AttemptStatus.STOPPING if self.allow_stopped_turn else status.worker_owns):
             raise RunOwnershipLost()
 
 
@@ -139,6 +142,17 @@ def check_run_ownership() -> None:
     if fence is not None:
         with closing(connect_db(fence.db_path)) as con:
             fence.check(con)
+
+
+@contextmanager
+def stream_ownership_check() -> Iterator[Callable[[], None]]:
+    """Reuse one connection for fresh ownership reads on the streaming thread."""
+    fence = active_run_fence.get()
+    if fence is None:
+        yield check_run_ownership
+        return
+    with closing(connect_db(fence.db_path)) as con:
+        yield lambda: fence.check(con)
 
 
 class _FencedConnection(sqlite3.Connection):

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from contextlib import aclosing, closing
+from collections.abc import Iterator
+from contextlib import aclosing, closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -12,10 +14,10 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 
 from app.db import active_run_fence, connect_db, load_json, utc_now_iso
-from app.domain.providers import provider_secrets
+from app.domain.providers import ProviderRecord, provider_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
     record_learner_action,
@@ -41,10 +43,12 @@ from app.routers.common import (
     resolve_provider_and_model,
 )
 from app.routers.sessions import apply_session_target_override
+from app.run_attempt import AttemptStatus
 from app.runtime.live_verification import verify_learn_turn
 from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
+from app.runtime.run_claims import RunAdmission
 from app.runtime.run_envelope import (
     LEARN_WORKFLOW_NAME,
     LEARN_WORKFLOW_VERSION,
@@ -53,7 +57,7 @@ from app.runtime.run_envelope import (
     load_run_envelope,
     persist_run_envelope,
 )
-from app.runtime.runs import SessionRunRegistry
+from app.runtime.runs import SessionRun, SessionRunRegistry
 from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
@@ -130,16 +134,17 @@ def _session_targets(session: sqlite3.Row) -> list[str]:
 
 def _check_resume_allowed(registry: SessionRunRegistry, session_id: str, envelope: dict | None) -> None:
     latest = registry.claims.latest(session_id)
-    status = latest["status"] if latest is not None else None
-    if status in {"cancelled", "stopping"} or (envelope or {}).get("status") == "cancelled":
+    if (latest is not None and latest.status.stopped) or (envelope or {}).get("status") == "cancelled":
         raise ApiProblem(409, "RUN_CANCELLED", "This run was stopped. Send a new message to start a fresh run.")
-    if status == "expired":
+    if latest is None:
+        return
+    if latest.status is AttemptStatus.EXPIRED:
         raise ApiProblem(409, "RUN_EXPIRED", RECOVERY_MESSAGES["deadline_seconds"])
-    if status == "paused" and latest["detail"] not in RESUMABLE_ANCHOR_DETAILS:
-        raise _recovery_paused(latest["detail"])
+    if latest.status is AttemptStatus.PAUSED and latest.detail not in RESUMABLE_ANCHOR_DETAILS:
+        raise _recovery_paused(latest.detail)
 
 
-def _recovery_paused(detail: str) -> ApiProblem:
+def _recovery_paused(detail: str | None) -> ApiProblem:
     code = "OPERATION_UNAVAILABLE" if detail == "operation_unavailable" else "RUN_RECOVERY_PAUSED"
     return ApiProblem(409, code, RECOVERY_MESSAGES.get(detail, RECOVERY_MESSAGES["recovery_unavailable"]))
 
@@ -174,31 +179,37 @@ def _build_verification_runner(
     return _verify
 
 
-@router.post("/stream")
-async def chat_stream(
-    body: ChatStreamRequest,
-    request: Request,
-    db_path: Path = Depends(get_db_path),
-) -> StreamingResponse:
+@dataclass
+class _PreparedChatRun:
+    registry: SessionRunRegistry
+    run: SessionRun
+    session: sqlite3.Row
+    provider: ProviderRecord
+    model_id: str
+    existing_learn_envelope: dict | None
+    graph: Any
+    config: dict[str, Any]
+
+
+@contextmanager
+def _prepare_chat_run(
+    body: ChatStreamRequest | ChatResumeRequest, request: Request, db_path: Path, *, resuming: bool,
+) -> Iterator[_PreparedChatRun]:
     session = _load_open_session(db_path, body.session_id)
     registry = _get_run_registry(request)
-    thread_id = str(session["thread_id"] or session["id"])
-    session_mode = str(session["mode"])
-    if body.resume_checkpoint:
+    if resuming:
         _check_resume_allowed(registry, body.session_id, load_run_envelope(db_path, body.session_id))
     # Reserve the session run before any await or session mutation so concurrent
     # main/side sends cannot both append turns and one strand orphaned state.
-    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
     run = registry.reserve_run(
         session_id=body.session_id,
-        thread_id=thread_id,
-        mode=session_mode,
+        thread_id=str(session["thread_id"] or session["id"]),
+        mode=str(session["mode"]),
         provider_id=None,
         model_id=None,
-        turn_id=assistant_turn_id,
+        turn_id=f"turn-{uuid.uuid4().hex[:12]}",
     )
     fence_token = active_run_fence.set(run.fence)
-    launched = False
     try:
         session = _load_open_session(db_path, body.session_id)
         thread_id = run.thread_id = str(session["thread_id"] or session["id"])
@@ -212,18 +223,116 @@ async def chat_stream(
         )
         run.provider_id, run.model_id = provider.id, model_id
         existing_learn_envelope = load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
-        if body.resume_checkpoint:
+        if resuming:
             _check_resume_allowed(registry, body.session_id, existing_learn_envelope)
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        if session_mode == "learn":
+            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
+        graph = _build_graph(request, db_path, mode=session_mode)
+        yield _PreparedChatRun(registry, run, session, provider, model_id, existing_learn_envelope, graph, config)
+    finally:
+        active_run_fence.reset(fence_token)
+        registry.release_run(run)
+
+
+def _admit_chat_run(
+    prepared: _PreparedChatRun,
+    db_path: Path,
+    snapshot: StateSnapshot,
+    targets: list[str],
+    envelope: dict | None,
+    *,
+    user_turn_id: str | None = None,
+    resume_interrupt: bool = False,
+) -> None:
+    run = prepared.run
+    if envelope is not None:
+        run.run_id = envelope["run_id"]
+    admission = RunAdmission(
+        mode=run.mode,
+        subject_id=str(prepared.session["subject_id"]),
+        provider_id=prepared.provider.id,
+        model_id=prepared.model_id,
+        targets=targets,
+        input_checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
+        message_count=len((snapshot.values or {}).get("messages") or []),
+        **({"resume_interrupt": True} if resume_interrupt else {"user_turn_id": user_turn_id}),
+    )
+    prepared.registry.claims.admit(run.fence, run_id=run.run_id, thread_id=run.thread_id, admission=admission)
+    if envelope is not None:
+        persist_run_envelope(db_path, run.session_id, envelope)
+
+
+async def _launch_chat_stream(
+    prepared: _PreparedChatRun,
+    request: Request,
+    db_path: Path,
+    graph_input: Any,
+    *,
+    targets: list[str],
+    envelope: dict | None,
+    turn_metadata: dict[str, Any],
+    frozen_by_turn_id: str | None = None,
+) -> StreamingResponse:
+    run, registry = prepared.run, prepared.registry
+    provider_id, model_id = prepared.provider.id, prepared.model_id
+    secrets = provider_secrets(prepared.provider)
+    verification_runner = _build_verification_runner(
+        request, db_path, mode=run.mode, subject_id=str(prepared.session["subject_id"]),
+        session_id=run.session_id, targets=targets, provider_id=provider_id, model_id=model_id,
+    )
+
+    async def stream_factory():
+        async with aclosing(stream_graph_events(
+            prepared.graph,
+            graph_input,
+            prepared.config,
+            db_path=db_path,
+            session_id=run.session_id,
+            thread_id=run.thread_id,
+            turn_id=run.turn_id,
+            provider_id=provider_id,
+            model_id=model_id,
+            secrets=secrets,
+            verification_runner=verification_runner,
+            turn_metadata=turn_metadata,
+            run_envelope=envelope,
+            classify_tool_errors=run.mode == "learn",
+        )) as frames:
+            if frozen_by_turn_id is not None:
+                async for frame in freeze_after_successful_main_stream(
+                    frames, db_path=db_path, session_id=run.session_id, frozen_by_turn_id=frozen_by_turn_id,
+                ):
+                    yield frame
+            else:
+                async for frame in frames:
+                    yield frame
+
+    await registry.launch_run(run, db_path=db_path, stream_factory=stream_factory)
+    return StreamingResponse(
+        registry.subscribe(run),
+        media_type="text/event-stream",
+        headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
+    )
+
+
+@router.post("/stream")
+async def chat_stream(
+    body: ChatStreamRequest,
+    request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> StreamingResponse:
+    with _prepare_chat_run(body, request, db_path, resuming=body.resume_checkpoint) as prepared:
+        run, session = prepared.run, prepared.session
+        thread_id, session_mode = run.thread_id, run.mode
+        provider, model_id = prepared.provider, prepared.model_id
+        graph, config = prepared.graph, prepared.config
         raw_targets = _session_targets(session)
         override_targets = (
             normalize_target_ids(body.subtopic_ids)
             if body.subtopic_ids is not None and session_mode in {"learn", "revise"}
             else None
         )
-        config = {"configurable": {"thread_id": thread_id}}
-        if session_mode == "learn":
-            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
-        graph = _build_graph(request, db_path, mode=session_mode)
         effective_targets = override_targets if override_targets is not None else (
             [str(item).strip() for item in body.subtopic_ids if str(item).strip()]
             if body.subtopic_ids is not None
@@ -232,13 +341,13 @@ async def chat_stream(
 
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
-        latest = registry.claims.latest(body.session_id)
+        latest = prepared.registry.claims.latest(body.session_id)
         stalled = getattr(state_snapshot, "next", None)
         legacy_anchor = legacy_anchor_pending(session_mode, state_snapshot)
         if body.resume_checkpoint and legacy_anchor:
             raise _recovery_paused("operation_unavailable")
         abandoned = legacy_anchor or (
-            latest["status"] in {"cancelled", "paused", "expired"}
+            latest.status.abandons_checkpoint
             if latest is not None
             else bool(stalled) and pending is None
         )
@@ -326,7 +435,7 @@ async def chat_stream(
             )
             if body.resume_checkpoint:
                 learn_envelope = continue_learn_run_envelope(
-                    existing_learn_envelope,
+                    prepared.existing_learn_envelope,
                     run_id=run.run_id,
                     objective=objective or "Resume stalled Learn checkpoint.",
                     subject_id=str(session["subject_id"]),
@@ -342,22 +451,10 @@ async def chat_stream(
                     target_subtopic_ids=effective_targets,
                     provider_id=provider.id,
                     model_id=model_id,
-                    previous_envelope=existing_learn_envelope,
+                    previous_envelope=prepared.existing_learn_envelope,
                 )
-        run.run_id = learn_envelope["run_id"] if learn_envelope else run.run_id
         user_turn_id = f"turn-{uuid.uuid4().hex[:12]}" if not (body.resume_checkpoint or body.opener) else None
-        registry.claims.admit(
-            run.fence, run_id=run.run_id, thread_id=thread_id,
-            admission={
-                "mode": session_mode, "subject_id": str(session["subject_id"]),
-                "provider_id": provider.id, "model_id": model_id, "targets": effective_targets,
-                "user_turn_id": user_turn_id,
-                "input_checkpoint_id": state_snapshot.config["configurable"].get("checkpoint_id"),
-                "message_count": len((state_snapshot.values or {}).get("messages") or []),
-            },
-        )
-        if learn_envelope is not None:
-            persist_run_envelope(db_path, body.session_id, learn_envelope)
+        _admit_chat_run(prepared, db_path, state_snapshot, effective_targets, learn_envelope, user_turn_id=user_turn_id)
 
         if body.resume_checkpoint:
             record_learner_action(
@@ -467,60 +564,10 @@ async def chat_stream(
                 if session_mode == "visualize":
                     graph_input["artifact_id"] = body.artifact_id
 
-        secrets = provider_secrets(provider)
-        verification_runner = _build_verification_runner(
-            request,
-            db_path,
-            mode=session_mode,
-            subject_id=str(session["subject_id"]),
-            session_id=body.session_id,
-            targets=effective_targets,
-            provider_id=provider.id,
-            model_id=model_id,
+        return await _launch_chat_stream(
+            prepared, request, db_path, graph_input, targets=effective_targets, envelope=learn_envelope,
+            turn_metadata=turn_metadata, frozen_by_turn_id=main_user_turn_id if is_main_send else None,
         )
-
-        async def _stream_factory():
-            async with aclosing(stream_graph_events(
-                graph,
-                graph_input,
-                config,
-                db_path=db_path,
-                session_id=body.session_id,
-                thread_id=thread_id,
-                turn_id=assistant_turn_id,
-                provider_id=provider.id,
-                model_id=model_id,
-                secrets=secrets,
-                verification_runner=verification_runner,
-                turn_metadata=turn_metadata,
-                run_envelope=learn_envelope,
-                classify_tool_errors=session_mode == "learn",
-            )) as frames:
-                if is_main_send:
-                    async for frame in freeze_after_successful_main_stream(
-                        frames, db_path=db_path, session_id=body.session_id,
-                        frozen_by_turn_id=main_user_turn_id,
-                    ):
-                        yield frame
-                else:
-                    async for frame in frames:
-                        yield frame
-
-        run = await registry.launch_run(
-            run,
-            db_path=db_path,
-            stream_factory=_stream_factory,
-        )
-        launched = True
-        return StreamingResponse(
-            registry.subscribe(run),
-            media_type="text/event-stream",
-            headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
-        )
-    finally:
-        active_run_fence.reset(fence_token)
-        if not launched:
-            registry.release_run(run)
 
 
 @router.post("/resume")
@@ -529,42 +576,12 @@ async def chat_resume(
     request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> StreamingResponse:
-    session = _load_open_session(db_path, body.session_id)
-    registry = _get_run_registry(request)
-    thread_id = str(session["thread_id"] or session["id"])
-    session_mode = str(session["mode"])
-    _check_resume_allowed(registry, body.session_id, load_run_envelope(db_path, body.session_id))
-    assistant_turn_id = f"turn-{uuid.uuid4().hex[:12]}"
-    run = registry.reserve_run(
-        session_id=body.session_id,
-        thread_id=thread_id,
-        mode=session_mode,
-        provider_id=None,
-        model_id=None,
-        turn_id=assistant_turn_id,
-    )
-    fence_token = active_run_fence.set(run.fence)
-    launched = False
-    try:
-        session = _load_open_session(db_path, body.session_id)
-        thread_id = run.thread_id = str(session["thread_id"] or session["id"])
-        session_mode = run.mode = str(session["mode"])
-        provider, model_id = resolve_provider_and_model(
-            db_path,
-            requested_provider_id=body.provider_id,
-            requested_model_id=body.model_id,
-            fallback_provider_id=session["provider_id"],
-            fallback_model_id=session["model_id"],
-        )
-        run.provider_id, run.model_id = provider.id, model_id
-        existing_learn_envelope = load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
-        _check_resume_allowed(registry, body.session_id, existing_learn_envelope)
-        config = {"configurable": {"thread_id": thread_id}}
-        if session_mode == "learn":
-            config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
-        graph = _build_graph(request, db_path, mode=session_mode)
-
-        state_snapshot = await graph.aget_state(config)
+    with _prepare_chat_run(body, request, db_path, resuming=True) as prepared:
+        run, session = prepared.run, prepared.session
+        thread_id, session_mode = run.thread_id, run.mode
+        provider, model_id = prepared.provider, prepared.model_id
+        targets = _session_targets(session)
+        state_snapshot = await prepared.graph.aget_state(prepared.config)
         if legacy_anchor_pending(session_mode, state_snapshot):
             raise _recovery_paused("operation_unavailable")
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
@@ -593,28 +610,18 @@ async def chat_resume(
         learn_envelope: dict[str, Any] | None = None
         if session_mode == "learn":
             learn_envelope = continue_learn_run_envelope(
-                existing_learn_envelope,
+                prepared.existing_learn_envelope,
                 run_id=run.run_id,
                 objective="Resume Learn session.",
                 subject_id=str(session["subject_id"]),
-                target_subtopic_ids=_session_targets(session),
+                target_subtopic_ids=targets,
                 provider_id=provider.id,
                 model_id=model_id,
             )
             update_fields["run_envelope"] = learn_envelope
-        run.run_id = learn_envelope["run_id"] if learn_envelope else run.run_id
-        registry.claims.admit(
-            run.fence, run_id=run.run_id, thread_id=thread_id,
-            admission={
-                "mode": session_mode, "subject_id": str(session["subject_id"]),
-                "provider_id": provider.id, "model_id": model_id, "targets": _session_targets(session),
-                "resume_interrupt": True,
-                "input_checkpoint_id": state_snapshot.config["configurable"].get("checkpoint_id"),
-                "message_count": len((state_snapshot.values or {}).get("messages") or []),
-            },
+        _admit_chat_run(
+            prepared, db_path, state_snapshot, targets, learn_envelope, resume_interrupt=True,
         )
-        if learn_envelope is not None:
-            persist_run_envelope(db_path, body.session_id, learn_envelope)
         command: Command = (
             Command(resume=body.value, update=update_fields)
             if update_fields
@@ -626,51 +633,8 @@ async def chat_resume(
             body.session_id,
             now_iso=utc_now_iso(),
         )
-        secrets = provider_secrets(provider)
         resume_metadata = resume_side_question_metadata(db_path, body.session_id)
-        verification_runner = _build_verification_runner(
-            request,
-            db_path,
-            mode=session_mode,
-            subject_id=str(session["subject_id"]),
-            session_id=body.session_id,
-            targets=_session_targets(session),
-            provider_id=provider.id,
-            model_id=model_id,
+        return await _launch_chat_stream(
+            prepared, request, db_path, command, targets=targets, envelope=learn_envelope,
+            turn_metadata=resume_metadata,
         )
-
-        async def _resume_stream_factory():
-            async with aclosing(stream_graph_events(
-                graph,
-                command,
-                config,
-                db_path=db_path,
-                session_id=body.session_id,
-                thread_id=thread_id,
-                turn_id=assistant_turn_id,
-                provider_id=provider.id,
-                model_id=model_id,
-                secrets=secrets,
-                verification_runner=verification_runner,
-                turn_metadata=resume_metadata,
-                run_envelope=learn_envelope,
-                classify_tool_errors=session_mode == "learn",
-            )) as frames:
-                async for frame in frames:
-                    yield frame
-
-        run = await registry.launch_run(
-            run,
-            db_path=db_path,
-            stream_factory=_resume_stream_factory,
-        )
-        launched = True
-        return StreamingResponse(
-            registry.subscribe(run),
-            media_type="text/event-stream",
-            headers={**SSE_HEADERS, "X-Stream-Cursor": run.cursor()},
-        )
-    finally:
-        active_run_fence.reset(fence_token)
-        if not launched:
-            registry.release_run(run)
