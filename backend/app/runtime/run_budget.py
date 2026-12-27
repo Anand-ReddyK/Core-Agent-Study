@@ -14,7 +14,7 @@ import hashlib
 import json
 from typing import Any
 
-from app.db import check_run_ownership
+from app.db import check_run_ownership, stream_ownership_check
 from app.runtime.model_usage import NormalizedUsage, extract_usage_from_message
 from app.runtime.run_envelope import (
     WAITING_STATUS,
@@ -864,10 +864,11 @@ class BudgetedModelProxy:
             if config is not None
             else inner_stream(input, **kwargs)
         )
-        async for chunk in stream:
-            check_run_ownership()
-            accumulated = chunk if accumulated is None else accumulated + chunk
-            yield chunk
+        with stream_ownership_check() as check_ownership:
+            async for chunk in stream:
+                check_ownership()
+                accumulated = chunk if accumulated is None else accumulated + chunk
+                yield chunk
         if budget is not None:
             budget.consume_model_response(accumulated, input)
 

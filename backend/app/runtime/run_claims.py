@@ -1,20 +1,66 @@
 """SQLite conversation admission and local-process liveness for recovery."""
 
 from contextlib import closing
+from dataclasses import dataclass
 import fcntl
 from pathlib import Path
 import sqlite3
 import uuid
 
-from app.db import RunFence, connect_db, dump_json, load_json
+from pydantic import BaseModel, ValidationError
+
+from app.db import RunFence, connect_db, load_json
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import SessionMutation, mutate_session_row
+from app.run_attempt import AttemptStatus
 from app.runtime.run_envelope import (
     RUN_ENVELOPE_DATA_KEY,
     mark_run_envelope_status,
     sync_envelope_active_time,
     write_run_envelope,
 )
+
+
+class RunAdmission(BaseModel):
+    """Scope, input checkpoint and intent accepted before graph dispatch."""
+
+    mode: str
+    subject_id: str
+    provider_id: str
+    model_id: str
+    targets: list[str]
+    input_checkpoint_id: str | None
+    message_count: int
+    user_turn_id: str | None = None
+    resume_interrupt: bool = False
+
+
+@dataclass(frozen=True)
+class RunAttempt:
+    id: str
+    session_id: str
+    run_id: str
+    thread_id: str
+    turn_id: str
+    status: AttemptStatus
+    detail: str | None
+    _admission_json: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "RunAttempt":
+        return cls(
+            id=row["id"], session_id=row["session_id"], run_id=row["run_id"],
+            thread_id=row["thread_id"], turn_id=row["turn_id"],
+            status=AttemptStatus(row["status"]), detail=row["detail"], _admission_json=row["admission_json"],
+        )
+
+    def read_admission(self) -> RunAdmission | None:
+        if self._admission_json is None:
+            return None
+        try:
+            return RunAdmission.model_validate_json(self._admission_json)
+        except ValidationError:
+            return None
 
 
 class RunClaims:
@@ -60,34 +106,35 @@ class RunClaims:
                 raise ApiProblem(409, "RUN_ALREADY_ACTIVE", f"Session '{session_id}' already has an active run in progress.")
         return fence
 
-    def admit(self, fence: RunFence, *, run_id: str, thread_id: str, admission: dict) -> None:
+    def admit(self, fence: RunFence, *, run_id: str, thread_id: str, admission: RunAdmission) -> None:
         with closing(connect_db(self.db_path)) as con, con:
             changed = con.execute(
                 """UPDATE session_run_attempts
                    SET status = 'active', run_id = ?, thread_id = ?, admission_json = ?
                    WHERE id = ? AND owner_id = ? AND status = 'reserved'""",
-                (run_id, thread_id, dump_json(admission), fence.attempt_id, self.owner_id),
+                (run_id, thread_id, admission.model_dump_json(exclude_unset=True), fence.attempt_id, self.owner_id),
             )
             if not changed.rowcount:
                 raise ApiProblem(409, "RUN_CANCELLED", "This run was stopped before dispatch.")
 
-    def latest(self, session_id: str) -> sqlite3.Row | None:
+    def latest(self, session_id: str) -> RunAttempt | None:
         with closing(connect_db(self.db_path)) as con:
-            return con.execute(
+            row = con.execute(
                 """SELECT * FROM session_run_attempts WHERE session_id = ? AND status <> 'reserved'
                    ORDER BY sequence DESC LIMIT 1""",
                 (session_id,),
             ).fetchone()
+        return RunAttempt.from_row(row) if row is not None else None
 
-    def status(self, fence: RunFence) -> str | None:
+    def status(self, fence: RunFence) -> AttemptStatus | None:
         with closing(connect_db(self.db_path)) as con:
             row = con.execute(
                 "SELECT status FROM session_run_attempts WHERE id = ? AND owner_id = ?",
                 (fence.attempt_id, fence.owner_id),
             ).fetchone()
-        return row["status"] if row else None
+        return AttemptStatus(row["status"]) if row else None
 
-    def finish(self, fence: RunFence, status: str, *, detail: str | None = None) -> str | None:
+    def finish(self, fence: RunFence, status: AttemptStatus, *, detail: str | None = None) -> AttemptStatus | None:
         with closing(connect_db(self.db_path)) as con, con:
             finished = con.execute(
                 """UPDATE session_run_attempts
@@ -96,7 +143,7 @@ class RunClaims:
                    RETURNING status""",
                 (status, detail, fence.attempt_id, self.owner_id),
             ).fetchone()
-            return finished["status"] if finished else None
+        return AttemptStatus(finished["status"]) if finished else None
 
     def release(self, fence: RunFence) -> None:
         with closing(connect_db(self.db_path)) as con, con:
@@ -105,9 +152,9 @@ class RunClaims:
                 (fence.attempt_id, self.owner_id),
             )
         if not removed.rowcount:
-            self.finish(fence, "paused", detail="admission_interrupted")
+            self.finish(fence, AttemptStatus.PAUSED, detail="admission_interrupted")
 
-    def adopt_abandoned(self) -> list[sqlite3.Row]:
+    def adopt_abandoned(self) -> list[RunAttempt]:
         """Take ownership before reading a checkpoint or starting recovery."""
         adopted = []
         with closing(connect_db(self.db_path)) as con, con:
@@ -120,14 +167,15 @@ class RunClaims:
                 owner = row["owner_id"]
                 if self._owner_alive(owner):
                     continue
-                if row["status"] == "reserved":
+                attempt = RunAttempt.from_row(row)
+                if attempt.status is AttemptStatus.RESERVED:
                     con.execute("DELETE FROM session_run_attempts WHERE id = ?", (row["id"],))
                 else:
                     con.execute(
                         "UPDATE session_run_attempts SET owner_id = ? WHERE id = ?",
                         (self.owner_id, row["id"]),
                     )
-                    adopted.append(row)
+                    adopted.append(attempt)
                 (self.lock_dir / owner).unlink(missing_ok=True)
         return adopted
 
@@ -138,9 +186,12 @@ class RunClaims:
                 "SELECT * FROM session_run_attempts WHERE session_id = ? ORDER BY sequence DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
-            if row is None or row["status"] not in {"reserved", "active", "stopping", "waiting", "paused", "failed"}:
+            if row is None:
                 return None
-            if row["status"] == "active":
+            attempt = RunAttempt.from_row(row)
+            if not attempt.status.can_stop:
+                return None
+            if attempt.status is AttemptStatus.ACTIVE:
                 turn = con.execute("SELECT metadata_json FROM session_turns WHERE id = ?", (row["turn_id"],)).fetchone()
                 if turn is not None and not (
                     load_json(turn["metadata_json"], {}).get("interrupted")
@@ -148,23 +199,23 @@ class RunClaims:
                 ):
                     return None
             # A live producer keeps the claim while its graph/checkpointer drains.
-            status = "stopping" if row["status"] in {"reserved", "active", "stopping"} else "cancelled"
-            con.execute("UPDATE session_run_attempts SET status = ? WHERE id = ?", (status, row["id"]))
+            status = AttemptStatus.STOPPING if attempt.status.holds_claim else AttemptStatus.CANCELLED
+            con.execute("UPDATE session_run_attempts SET status = ? WHERE id = ?", (status, attempt.id))
             envelope = data.get(RUN_ENVELOPE_DATA_KEY)
-            if isinstance(envelope, dict) and envelope.get("run_id") == row["run_id"]:
+            if isinstance(envelope, dict) and envelope.get("run_id") == attempt.run_id:
                 write_run_envelope(con, session, data, mark_run_envelope_status(
                     sync_envelope_active_time(envelope), "cancelled", detail="aborted",
                 ))
-            return SessionMutation(result=row["id"])
+            return SessionMutation(result=attempt.id)
 
         return mutate_session_row(self.db_path, session_id, mutate)
 
-    def classify(self, row: sqlite3.Row, status: str, detail: str, envelope: dict | None) -> None:
+    def classify(self, attempt: RunAttempt, status: AttemptStatus, detail: str, envelope: dict | None) -> None:
         def mutate(data, session, con):
             resolved = con.execute(
                 """UPDATE session_run_attempts SET status = ?, detail = ?
                    WHERE id = ? AND owner_id = ? AND status = 'active'""",
-                (status, detail, row["id"], self.owner_id),
+                (status, detail, attempt.id, self.owner_id),
             )
             if not resolved.rowcount:
                 return None
@@ -172,4 +223,4 @@ class RunClaims:
                 write_run_envelope(con, session, data, envelope)
             return SessionMutation()
 
-        mutate_session_row(self.db_path, row["session_id"], mutate)
+        mutate_session_row(self.db_path, attempt.session_id, mutate)
