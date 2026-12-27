@@ -18,7 +18,13 @@ _Avoid_: raw event, transcript blob
 
 **Run**:
 A bounded execution toward a learner-visible objective under a versioned **Workflow**, persisted independently of **Session Turns** across interrupts and resumes.
-_Avoid_: Session Turn, request, attempt
+_Avoid_: Session Turn, request
+
+**Execution Attempt**:
+The durable claim to open or execute one foreground turn of a conversational **Run**. A **Run** can have multiple **Execution Attempts** across resumes, and recovery can take over an abandoned claim.
+
+**Stream Attempt**:
+One sequence of conversational events from a **Run** that a learner can reconnect to by cursor. A resume or automatic recovery starts a new **Stream Attempt** even if the **Run** is unchanged; reconnect alone does not.
 
 **Workflow**:
 A named, versioned agent process—fixed, corrective, or autonomous—that defines its objective, permitted tools, **Completion Check**, and **Recovery Policy**.
@@ -69,8 +75,8 @@ A concrete example, analogy, or mental-model scenario used to explain a subtopic
 _Avoid_: example snippet, prompt memory
 
 **Operation Receipt**:
-The durable result of one committed study change, used to recover that same result when execution replays.
-_Avoid_: checkpoint, attempt
+The durable result of one committed study change, used to recover that same result on replay. Its identity is independent of any **Execution Attempt** or **Stream Attempt**.
+_Avoid_: checkpoint
 
 **Agent Notes**:
 Learner-editable Markdown notes for a subtopic that learn and revise agents can also write and update. They are working study notes, separate from read-only **Lesson Pages** and session history.
