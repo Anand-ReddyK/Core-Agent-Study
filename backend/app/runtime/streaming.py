@@ -957,21 +957,24 @@ async def stream_graph_event_frames(
                 raw_output = data.get("output")
                 if kind == "on_tool_error":
                     error = data.get("error")
-                    if (
-                        not classify_tool_errors
-                        or not isinstance(error, Exception)
-                        or isinstance(error, (GraphBubbleUp, RunOwnershipLost, RunBudgetExceeded))
-                    ):
-                        continue
-                    from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, read_failure_payload
+                    if classify_tool_errors:
+                        if (
+                            not isinstance(error, Exception)
+                            or isinstance(error, (GraphBubbleUp, RunOwnershipLost, RunBudgetExceeded))
+                        ):
+                            continue
+                        from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, read_failure_payload
 
-                    if name not in RECOVERABLE_READ_TOOLS:
-                        continue
-                    raw_output = json.dumps(read_failure_payload(name))
+                        if name not in RECOVERABLE_READ_TOOLS:
+                            continue
+                        raw_output = json.dumps(read_failure_payload(name))
+                    else:
+                        raw_output = str(error or "Tool execution failed")
                 safe_output = _redact_value(_serialize_tool_output(raw_output), secrets)
                 status = (
                     "error"
-                    if getattr(raw_output, "status", None) == "error"
+                    if kind == "on_tool_error"
+                    or getattr(raw_output, "status", None) == "error"
                     or (
                         classify_tool_errors
                         and _tool_output_looks_like_error(safe_output)
@@ -997,7 +1000,7 @@ async def stream_graph_event_frames(
                         **frame_scope,
                     },
                 )
-                artifact = _extract_artifact(raw_output)
+                artifact = _extract_artifact(raw_output) if kind == "on_tool_end" else None
                 if artifact is not None and session_id is not None:
                     artifact = _redact_value(artifact, secrets)
                     if _upsert_artifact(artifacts, artifact):
@@ -1086,32 +1089,6 @@ async def stream_graph_event_frames(
                                 **frame_scope,
                             },
                         )
-
-            elif kind == "on_tool_error":
-                raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
-                call_id = redact_secrets(str(raw_call_id), secrets)
-                name = redact_secrets(str(event.get("name") or "tool"), secrets)
-                err_obj = data.get("error")
-                safe_err = redact_secrets(str(err_obj or "Tool execution failed"), secrets)
-                if call_id not in tool_calls_by_id:
-                    tool_calls_by_id[call_id] = {
-                        "call_id": call_id,
-                        "name": name,
-                        "input": None,
-                    }
-                    tool_order.append(call_id)
-                tool_calls_by_id[call_id]["output"] = safe_err
-                tool_calls_by_id[call_id]["status"] = "error"
-                yield StreamEvent(
-                    "tool:end",
-                    {
-                        "call_id": call_id,
-                        "name": name,
-                        "output": safe_err,
-                        "status": "error",
-                        **frame_scope,
-                    },
-                )
 
         for frame in _flush_sanitizer():
             yield frame
