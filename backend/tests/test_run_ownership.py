@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -13,8 +14,11 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+from langgraph.graph import MessagesState, StateGraph
 import pytest
 
+from app.checkpointer import open_checkpointer
 from app.main import create_app
 from app.db import set_utc_clock
 from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
@@ -84,7 +88,7 @@ def test_competing_applications_claim_one_turn_but_another_session_proceeds(temp
         assert [turn["content"] for turn in turns] == ["Original", "Original result."]
 
 
-def _crash_worker(session_id, boundary):
+def _crash_worker(session_id, boundary, artifact_id=None):
     class ExitingProvider(FakeStudyModel):
         async def _astream(self, *args, **kwargs):
             os._exit(84)
@@ -109,12 +113,21 @@ def _crash_worker(session_id, boundary):
                             and '"status": "waiting"' in parameters[-1]
                         ):
                             os._exit(84)
+                        if (
+                            boundary == "failed" and sql.lstrip().startswith("INSERT INTO study_runs")
+                            and '"status": "failed"' in parameters[-1]
+                        ):
+                            self.crash_after = True
                         if sql.lstrip().startswith("INSERT INTO session_turns"):
                             if boundary == "result" and parameters[2] == "assistant":
                                 os._exit(84)
                             self.crash_after = boundary == "admission" and parameters[2] == "user"
                         elif boundary == "unknown" and sql.lstrip().startswith("INSERT INTO flashcards"):
                             self.crash_after = True
+                        elif boundary == "artifact_read" and sql.lstrip().startswith(
+                            "SELECT * FROM visual_artifacts WHERE artifact_id = ? AND subject_id = ?"
+                        ):
+                            os._exit(84)
                         elif boundary == "stop" and sql.startswith("UPDATE session_run_attempts SET status = ?"):
                             self.crash_after = parameters[0] == "stopping"
                         return super().execute(sql, parameters)
@@ -128,6 +141,16 @@ def _crash_worker(session_id, boundary):
             return real_connect(path, *args, **kwargs)
 
         with patch.object(sqlite3, "connect", connect):
+            if boundary == "failed":
+                class FailingProvider(FakeStudyModel):
+                    async def _astream(self, *args, **kwargs):
+                        raise ValueError("Provider failed before returning a reply.")
+                        yield
+
+                app = create_app()
+                app.state.model_factory = lambda *args, **kwargs: FailingProvider()
+                with TestClient(app) as client:
+                    _send(client, session_id, message="Explain the ledger.")
             if boundary == "stop":
                 started = Event()
 
@@ -146,15 +169,23 @@ def _crash_worker(session_id, boundary):
                         client.post(f"/api/sessions/{session_id}/stop")
                     finally:
                         os._exit(85)
-            calls = {"unknown": [FLASHCARD], "waiting": [ASSESSMENT]}.get(boundary, [])
+            calls = {
+                "unknown": [FLASHCARD],
+                "waiting": [ASSESSMENT],
+                "artifact_read": [{
+                    "id": "inspect-artifact",
+                    "name": "get_visual_artifact",
+                    "args": {"artifact_id": artifact_id},
+                }],
+            }.get(boundary, [])
             with _client(*calls) as client:
                 _send(client, session_id, message="Explain the ledger.")
     raise AssertionError(f"Did not reach {boundary}")
 
 
-def _crash(session_id, boundary):
+def _crash(session_id, boundary, *args):
     crashed = subprocess.run(
-        [sys.executable, __file__, session_id, boundary],
+        [sys.executable, __file__, session_id, boundary, *args],
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
         capture_output=True, text=True, timeout=30,
     )
@@ -189,6 +220,58 @@ def test_restart_continues_safe_read_with_original_turn_and_budget(temp_db_paths
         assert [turn["id"] for turn in client.get(f"/api/sessions/{session_id}/turns").json()["turns"]] == [
             user["id"], assistant["id"],
         ]
+
+
+def test_restart_does_not_retry_a_failed_run_with_pending_model_work(temp_db_paths):
+    with _client() as client:
+        _setup(client, temp_db_paths)
+        session_id = _new_session(client)
+    _crash(session_id, "failed")
+
+    with _client() as client:
+        state = client.get(f"/api/sessions/{session_id}/turns").json()
+        assert state["active_run"] is None
+        assert state["stalled_at"] == ["model"]
+        assert state["run_recovery"]["detail"] == "terminal_checkpoint"
+        assert [turn["content"] for turn in state["turns"]] == ["Explain the ledger."]
+        resumed = client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Continue", "resume_checkpoint": True,
+        })
+        assert resumed.status_code == 409
+        assert resumed.json()["error"]["code"] == "RUN_RECOVERY_PAUSED"
+
+
+def test_restart_continues_an_authorized_artifact_read_without_replaying_the_prompt(temp_db_paths):
+    artifacts = "/api/subjects/db/visual-artifacts"
+    with _client() as client:
+        _setup(client, temp_db_paths)
+        session_id = _new_session(client)
+        result = client.post(artifacts, json={
+            "title": "Ledger Editions",
+            "description": "Trace which edition a snapshot can see.",
+            "subtopic_id": "db.mvcc",
+            "html_content": "<div>Snapshot</div>",
+        })
+        assert result.status_code == 201, result.text
+        artifact = result.json()
+    _crash(session_id, "artifact_read", artifact["artifact_id"])
+
+    class ReadOnlyProvider(FakeStudyModel):
+        def _build_reply(self, messages):
+            assert {tool.name for tool in self.bound_tools} == {"get_visual_artifact"}
+            return super()._build_reply(messages)
+
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: ReadOnlyProvider()
+    with TestClient(app) as client:
+        user, assistant = _completed_turns(client, session_id)
+        assert user["content"] == "Explain the ledger."
+        assert assistant["metadata"]["run_envelope"]["status"] == "completed"
+        assert assistant["metadata"]["run_envelope"]["remaining_allowances"]["tool_calls"] == 14
+        output = json.loads(assistant["tool_calls"][0]["output"])
+        assert output["artifact_id"] == artifact["artifact_id"]
+        assert output["html_content"] == "<div>Snapshot</div>"
+        assert client.get(f"{artifacts}/{artifact['artifact_id']}").json() == artifact
 
 
 def test_recovered_read_cannot_dispatch_a_new_mutation(temp_db_paths):
@@ -295,10 +378,11 @@ def test_restart_leaves_unclassified_v12_checkpoint_on_its_original_thread(temp_
         con.execute("DROP TABLE session_run_attempts")
         con.execute("DELETE FROM schema_migrations WHERE version = 13")
 
-    with _client(FLASHCARD) as restarted:
+    with _client() as restarted:
         state = restarted.get(f"/api/sessions/{session_id}/turns").json()
         assert state["stalled_at"] == ["model"]
         assert state["thread_id"] == session_id
+        assert state["run_recovery"]["status"] == "paused"
         assert len(state["turns"]) == 1
         resumed = restarted.post("/api/chat/stream", json={
             "session_id": session_id, "message": "Continue", "resume_checkpoint": True,
@@ -306,6 +390,54 @@ def test_restart_leaves_unclassified_v12_checkpoint_on_its_original_thread(temp_
         assert resumed.status_code == 409
         assert resumed.json()["error"]["code"] == "RUN_RECOVERY_PAUSED"
         assert restarted.get(CARDS).json() == []
+        events = _send(restarted, session_id, message="A new question.")
+        assert next(frame for name, frame in events if name == "done")["thread_id"] != session_id
+        state = restarted.get(f"/api/sessions/{session_id}/turns").json()
+        assert [turn["content"] for turn in state["turns"]] == [
+            "Explain the ledger.", "A new question.", "Here is the explanation grounded in your Knowledge Pack.",
+        ]
+
+
+def test_legacy_anchor_without_an_operation_identity_pauses_before_dispatch(temp_db_paths):
+    anchors = "/api/subjects/db/teaching-anchors"
+    with _client() as client:
+        _setup(client, temp_db_paths)
+        session_id = _new_session(client)
+
+    async def write_legacy_checkpoint():
+        # Old Learn scheduled the entire tool batch directly from the model.
+        legacy = StateGraph(MessagesState)
+        legacy.add_node("model", lambda _: {})
+        legacy.add_node("tools", lambda _: {})
+        legacy.set_entry_point("model")
+        legacy.add_edge("model", "tools")
+        async with open_checkpointer(temp_db_paths["checkpoints_db"]) as checkpointer:
+            graph = legacy.compile(checkpointer=checkpointer)
+            await graph.aupdate_state(
+                {"configurable": {"thread_id": session_id}},
+                {"messages": [AIMessage(content="", tool_calls=[{
+                    "id": "legacy-anchor",
+                    "name": "save_teaching_anchor",
+                    "args": {"subtopic_id": "db.mvcc", "title": "Unclassified Ledger Editions"},
+                }])]},
+                as_node="model",
+            )
+
+    asyncio.run(write_legacy_checkpoint())
+    with _client() as client:
+        state = client.get(f"/api/sessions/{session_id}/turns").json()
+        assert state["stalled_at"] == ["tools"]
+        resumed = client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Continue", "resume_checkpoint": True,
+        })
+        assert resumed.status_code == 409
+        assert resumed.json()["error"]["code"] == "OPERATION_UNAVAILABLE"
+        assert state["run_recovery"]["status"] == "paused"
+        assert state["run_recovery"]["detail"] == "operation_unavailable"
+        assert client.get(anchors).json() == []
+        events = _send(client, session_id, message="A new question.")
+        assert next(frame for name, frame in events if name == "done")["thread_id"] != session_id
+        assert client.get(anchors).json() == []
 
 
 @pytest.mark.parametrize("boundary,detail", [("admission", "admission_interrupted"), ("unknown", "unknown_commit")])
@@ -374,4 +506,4 @@ def test_restart_materializes_completed_checkpoint_once_without_model_dispatch(t
 
 
 if __name__ == "__main__":
-    _crash_worker(sys.argv[1], sys.argv[2])
+    _crash_worker(*sys.argv[1:])

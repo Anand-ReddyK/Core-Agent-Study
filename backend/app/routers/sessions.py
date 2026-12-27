@@ -39,7 +39,7 @@ from app.routers.common import (
     make_model_resolver,
 )
 from app.runtime.model_usage import build_session_usage_report
-from app.runtime.run_recovery import RECOVERY_MESSAGES
+from app.runtime.recovery_policy import RECOVERY_MESSAGES, legacy_anchor_pending
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.readiness_gate import (
     READINESS_GATE_KEY,
@@ -585,8 +585,9 @@ async def list_session_turns(
     if session is None:
         raise ApiProblem(404, "SESSION_NOT_FOUND", f"Session '{session_id}' not found")
     thread_id = session["thread_id"] or session_id
+    mode = str(session["mode"])
     graph = build_request_graph(
-        request, require_checkpointer=False, mode=str(session["mode"]), db_path=db_path,
+        request, require_checkpointer=False, mode=mode, db_path=db_path,
     )
     state_snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}}) if graph is not None else None
 
@@ -643,10 +644,17 @@ async def list_session_turns(
         detail = attempt["detail"]
         if detail in RECOVERY_MESSAGES:
             recovery = {"status": attempt["status"], "detail": detail, "message": RECOVERY_MESSAGES[detail]}
+    if (attempt is None or attempt["status"] in {"waiting", "failed"}) and legacy_anchor_pending(mode, state_snapshot):
+        pending_interrupt = None
+        detail = "operation_unavailable"
+        recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
     active_run = ActiveRunOut.model_validate(active_info) if active_info is not None else None
     stalled_at: list[str] = []
     if active_run is None and pending_interrupt is None and state_snapshot is not None:
         stalled_at = [str(node) for node in (getattr(state_snapshot, "next", None) or ())]
+    if stalled_at and attempt is None and recovery is None:
+        detail = "incompatible_checkpoint"
+        recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
 
     return SessionTurnsResponse(
         session_id=session_id,

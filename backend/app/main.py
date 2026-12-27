@@ -6,7 +6,6 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from starlette.requests import HTTPConnection
 
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
@@ -41,6 +40,7 @@ from app.routers import (
     subjects,
     visual_artifacts,
 )
+from app.routers.common import build_session_graph, make_app_model_resolver
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.run_recovery import recover_session_runs
 
@@ -59,12 +59,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
-            app.state.run_registry = SessionRunRegistry(cfg.workbench_db_path)
+            registry = app.state.run_registry = SessionRunRegistry(cfg.workbench_db_path)
+            db_path = registry.claims.db_path
+            recovery_model_resolver = make_app_model_resolver(app.state, db_path)
+
+            def build_recovery_graph(mode: str):
+                return build_session_graph(
+                    app.state,
+                    db_path=db_path,
+                    model_resolver=recovery_model_resolver,
+                    mode=mode,
+                )
+
             try:
-                await recover_session_runs(HTTPConnection({"type": "http", "app": app}), app.state.run_registry)
+                await recover_session_runs(registry, build_graph=build_recovery_graph)
                 yield
             finally:
-                await app.state.run_registry.shutdown()
+                await registry.shutdown()
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
     app.state.model_factory = None

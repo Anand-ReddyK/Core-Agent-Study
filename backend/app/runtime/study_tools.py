@@ -707,6 +707,7 @@ def build_study_tools(
     model_resolver: Any | None = None,
     include_topic_context: bool = True,
     include_resource_agent: bool = False,
+    include_artifact_read: bool = False,
     http_transport: Any | None = None,
     allowed_roots: Any | None = None,
 ) -> list[Any]:
@@ -1360,6 +1361,8 @@ def build_study_tools(
             visualize_tools["reference_visual_artifact"],
             build_visualize_agent_tool(db_path, model_resolver),
         ]
+        if include_artifact_read:
+            visualization_tools.append(visualize_tools["get_visual_artifact"])
     else:
         visualization_tools = list(visualize_tools.values())
 

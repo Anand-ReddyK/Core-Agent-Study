@@ -43,6 +43,7 @@ from app.routers.common import (
 from app.routers.sessions import apply_session_target_override
 from app.runtime.live_verification import verify_learn_turn
 from app.runtime.readiness_gate import normalize_target_ids
+from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_envelope import (
     LEARN_WORKFLOW_NAME,
@@ -53,7 +54,6 @@ from app.runtime.run_envelope import (
     persist_run_envelope,
 )
 from app.runtime.runs import SessionRunRegistry
-from app.runtime.run_recovery import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS
 from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
@@ -136,8 +136,12 @@ def _check_resume_allowed(registry: SessionRunRegistry, session_id: str, envelop
     if status == "expired":
         raise ApiProblem(409, "RUN_EXPIRED", RECOVERY_MESSAGES["deadline_seconds"])
     if status == "paused" and latest["detail"] not in RESUMABLE_ANCHOR_DETAILS:
-        detail = latest["detail"]
-        raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES.get(detail, RECOVERY_MESSAGES["recovery_unavailable"]))
+        raise _recovery_paused(latest["detail"])
+
+
+def _recovery_paused(detail: str) -> ApiProblem:
+    code = "OPERATION_UNAVAILABLE" if detail == "operation_unavailable" else "RUN_RECOVERY_PAUSED"
+    return ApiProblem(409, code, RECOVERY_MESSAGES.get(detail, RECOVERY_MESSAGES["recovery_unavailable"]))
 
 
 def _build_verification_runner(
@@ -229,7 +233,15 @@ async def chat_stream(
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         latest = registry.claims.latest(body.session_id)
-        abandoned = latest is not None and latest["status"] in {"cancelled", "paused", "expired"}
+        stalled = getattr(state_snapshot, "next", None)
+        legacy_anchor = legacy_anchor_pending(session_mode, state_snapshot)
+        if body.resume_checkpoint and legacy_anchor:
+            raise _recovery_paused("operation_unavailable")
+        abandoned = legacy_anchor or (
+            latest["status"] in {"cancelled", "paused", "expired"}
+            if latest is not None
+            else bool(stalled) and pending is None
+        )
         if not body.resume_checkpoint and abandoned:
             # A new message must not enter an abandoned checkpoint's pending node.
             thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
@@ -242,15 +254,14 @@ async def chat_stream(
                 "Resolve the pending interrupt before sending a new message.",
             )
         if body.resume_checkpoint:
-            next_nodes = list(getattr(state_snapshot, "next", None) or ())
-            if not next_nodes:
+            if not stalled:
                 raise ApiProblem(
                     409,
                     "NO_CHECKPOINT_TO_RESUME",
                     f"Session '{body.session_id}' has no stalled checkpoint to resume.",
                 )
             if latest is None:
-                raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES["incompatible_checkpoint"])
+                raise _recovery_paused("incompatible_checkpoint")
         elif body.opener:
             if session_mode != "learn":
                 raise ApiProblem(
@@ -554,6 +565,8 @@ async def chat_resume(
         graph = _build_graph(request, db_path, mode=session_mode)
 
         state_snapshot = await graph.aget_state(config)
+        if legacy_anchor_pending(session_mode, state_snapshot):
+            raise _recovery_paused("operation_unavailable")
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         if pending is None:
             raise ApiProblem(

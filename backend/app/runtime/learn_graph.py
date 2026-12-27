@@ -96,6 +96,7 @@ def build_learn_graph(
         model_resolver=model_resolver,
         include_topic_context=False,
         include_resource_agent=True,
+        include_artifact_read=True,
         http_transport=http_transport,
         allowed_roots=allowed_roots,
     )
@@ -253,6 +254,9 @@ def build_learn_graph(
             str(state["model_id"]),
             session_id,
         )
+        visible_tools = tools
+        if read_only_recovery.get():
+            visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
         prior_types = {
             str(getattr(message, "type", "") or getattr(message, "role", "")).lower()
             for message in transcript_messages
@@ -268,7 +272,7 @@ def build_learn_graph(
                 provider_id=str(state.get("provider_id") or ""),
                 model_id=str(state.get("model_id") or ""),
                 secrets=secret_values,
-                tool_schemas=serialize_tool_schemas(tools),
+                tool_schemas=serialize_tool_schemas(visible_tools),
                 frozen_prefix=frozen_prefix,
                 tail_corrections=correction_text,
                 transcript=serialize_prompt_messages(
@@ -277,9 +281,6 @@ def build_learn_graph(
                 ),
                 capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
-        visible_tools = tools
-        if read_only_recovery.get():
-            visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
         runnable: Any = model.bind_tools(visible_tools) if hasattr(model, "bind_tools") else model
         try:
             response = await runnable.ainvoke(messages)

@@ -1,25 +1,23 @@
 """Classify an abandoned conversation attempt before any LangGraph dispatch."""
 
+from collections.abc import Callable
 from contextlib import aclosing, closing
 import logging
-from pathlib import Path
 import sqlite3
 from typing import Any
 
-from starlette.requests import HTTPConnection
-
 from app.db import RunFence, RunOwnershipLost, active_run_fence, connect_db, load_json, utc_now_iso
-from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
+from app.domain.providers import get_provider_record, provider_secrets, redact_secrets, validate_usable_provider
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
 from app.features.side_questions import freeze_after_successful_main_stream, resume_side_question_metadata
-from app.routers.common import build_request_graph, make_model_resolver, resolve_provider_and_model
-from app.runtime.anchor_operations import ANCHOR_TOOL, check_anchor_payload
 from app.runtime.readiness_gate import evaluate_learn_gate
+from app.runtime.recovery_policy import anchor_recovery_detail, is_safe_read, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_envelope import (
     LEARN_WORKFLOW_NAME,
     LEARN_WORKFLOW_VERSION,
+    TERMINAL_RUN_STATUSES,
     load_run_envelope,
     mark_run_envelope_status,
     persist_run_envelope,
@@ -33,67 +31,15 @@ from app.runtime.streaming import (
     extract_pending_interrupt,
     stream_graph_events,
 )
-from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, authorize_tool_dispatch, read_only_recovery
+from app.runtime.tool_outcomes import read_only_recovery
 
 
 logger = logging.getLogger(__name__)
-RESUMABLE_ANCHOR_DETAILS = frozenset({"anchor_receipt_available", "anchor_commit_not_found"})
-RECOVERY_MESSAGES = {
-    "admission_interrupted": "The accepted turn did not reach a matching checkpoint. Check the transcript before sending again.",
-    "incompatible_checkpoint": "The saved workflow or scope no longer matches the session. Start a new turn.",
-    "unknown_commit": "The last operation may have changed saved work. Review saved work before starting a new turn.",
-    "anchor_receipt_available": "The Teaching Anchor change was saved. Resume to recover its original result.",
-    "anchor_commit_not_found": "No Teaching Anchor change committed. Resume to continue the original operation.",
-    "deadline_seconds": "The recovered run exhausted its original active-time allowance.",
-    "recovery_unavailable": "The checkpoint could not be recovered safely. Check the transcript and saved work.",
-}
 
 
-def _safe_read(db_path: Path, state: dict[str, Any], nodes: tuple[str, ...]) -> bool:
-    if nodes in {("model",), ("check_readiness",), ("check_completion",)}:
-        return True
-    if nodes != ("tools",):
-        return False
-    messages = state.get("messages") or []
-    calls = getattr(messages[-1], "tool_calls", None) if messages else None
-    return bool(calls) and all(
-        call["name"] in RECOVERABLE_READ_TOOLS
-        and not authorize_tool_dispatch(
-            db_path, state, tool_name=call["name"], tool_registered=True,
-            allowed_tool_names=RECOVERABLE_READ_TOOLS, args=call["args"],
-        )
-        for call in calls
-    )
-
-
-def _anchor_recovery(con: sqlite3.Connection, state: dict[str, Any], nodes: tuple[str, ...], row: sqlite3.Row) -> str:
-    if nodes != ("dispatch_serial_tool",):
-        return "unknown_commit"
-    cursor = state.get("tool_cursor")
-    operation = (state.get("anchor_operations") or {}).get(str(cursor))
-    if not operation or operation.get("run_id") != row["run_id"] or not isinstance(cursor, int):
-        return "unknown_commit"
-    calls = next(
-        (message.tool_calls for message in reversed(state["messages"]) if getattr(message, "tool_calls", None)),
-        [],
-    )
-    if not 0 <= cursor < len(calls) or calls[cursor]["name"] != ANCHOR_TOOL:
-        return "unknown_commit"
-    try:
-        check_anchor_payload(operation, calls[cursor]["args"])
-    except ApiProblem:
-        return "unknown_commit"
-    result = con.execute(
-        """SELECT result_json FROM study_operations
-           WHERE run_id = ? AND slot = ? AND subject_id = ? AND action = ? AND payload_digest = ?""",
-        (row["run_id"], operation["slot"], operation["subject_id"], operation["action"], operation["payload_digest"]),
-    ).fetchone()
-    if result is None:
-        return "unknown_commit"
-    return "anchor_receipt_available" if result["result_json"] is not None else "anchor_commit_not_found"
-
-
-async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegistry, row: sqlite3.Row) -> None:
+async def _recover_attempt(
+    registry: SessionRunRegistry, row: sqlite3.Row, build_graph: Callable[[str], Any],
+) -> None:
     claims = registry.claims
     db_path = claims.db_path
     session_id, thread_id = row["session_id"], row["thread_id"]
@@ -105,15 +51,19 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
     envelope = load_run_envelope(db_path, session_id)
     if envelope and envelope.get("run_id") != row["run_id"]:
         envelope = None
+    if envelope is not None and envelope.get("status") == "cancelled":
+        claims.classify(row, "cancelled", "terminal_checkpoint", envelope)
+        return
 
-    def pause(detail: str, status: str = "paused") -> None:
-        snapshot = None
-        if envelope is not None:
-            snapshot = mark_run_envelope_status(
-                sync_envelope_active_time(envelope),
-                "exhausted" if status == "expired" else "blocked",
-                detail=detail,
-            )
+    def pause(detail: str, status: str = "paused", *, snapshot: dict | None = None) -> None:
+        if snapshot is None and envelope is not None:
+            snapshot = envelope
+            if envelope.get("status") not in TERMINAL_RUN_STATUSES:
+                snapshot = mark_run_envelope_status(
+                    sync_envelope_active_time(envelope),
+                    "exhausted" if status == "expired" else "blocked",
+                    detail=detail,
+                )
         transition_session_status(db_path, session_id, target_status="paused", allowed_from={"active"})
         claims.classify(row, status, detail, snapshot)
 
@@ -142,10 +92,7 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
         pause("incompatible_checkpoint")
         return
     metadata = load_json(user_turn["metadata_json"], {}) if user_turn else resume_side_question_metadata(db_path, session_id)
-    graph = build_request_graph(
-        connection, model_resolver=make_model_resolver(connection, db_path),
-        mode=mode, db_path=db_path,
-    )
+    graph = build_graph(mode)
     config = {"configurable": {"thread_id": thread_id}}
     if mode == "learn":
         config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
@@ -182,6 +129,21 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
     ):
         pause("incompatible_checkpoint")
         return
+    nodes = tuple(snapshot.next)
+    terminal = envelope if envelope.get("status") in TERMINAL_RUN_STATUSES else checkpoint_envelope
+    terminal_status = terminal.get("status")
+    if terminal_status == "cancelled":
+        claims.classify(row, "cancelled", "terminal_checkpoint", terminal)
+        return
+    if terminal_status in TERMINAL_RUN_STATUSES and (nodes or terminal_status == "failed"):
+        if terminal_status == "exhausted" and terminal.get("status_detail") == "deadline_seconds":
+            pause("deadline_seconds", "expired", snapshot=terminal)
+        else:
+            pause("terminal_checkpoint", snapshot=terminal)
+        return
+    if legacy_anchor_pending(mode, snapshot):
+        pause("operation_unavailable")
+        return
     if pending is not None:
         # A graph interrupt freezes active time even if the projection did not commit.
         waited_since = max(snapshot.created_at or "", envelope.get("updated_at") or "")
@@ -193,10 +155,8 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
         claims.classify(row, "waiting", "interrupt", waiting)
         return
 
-    nodes = tuple(snapshot.next)
     if not nodes:
-        terminal = checkpoint_envelope if checkpoint_envelope.get("status") != "running" else envelope
-        if terminal.get("status") not in {"completed", "blocked", "partial", "exhausted"}:
+        if terminal_status not in TERMINAL_RUN_STATUSES:
             pause("recovery_unavailable")
             return
         text = redact_secrets(
@@ -216,13 +176,16 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
         claims.classify(row, "completed", "checkpoint_result_recovered", terminal)
         return
 
+    if envelope.get("status") != "running":
+        pause("recovery_unavailable")
+        return
     envelope = sync_envelope_active_time(envelope)
     if envelope["remaining_allowances"]["deadline_seconds"] <= 0:
         pause("deadline_seconds", "expired")
         return
-    if not _safe_read(db_path, state, nodes):
+    if not is_safe_read(db_path, state, nodes):
         with closing(connect_db(db_path)) as con:
-            detail = _anchor_recovery(con, state, nodes, row)
+            detail = anchor_recovery_detail(con, state, nodes, row["run_id"])
         pause(detail)
         return
     with closing(connect_db(db_path)) as con:
@@ -238,11 +201,12 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
     ):
         pause("incompatible_checkpoint")
         return
+    provider_id, model_id = selection.get("provider_id"), selection.get("model_id")
+    if not provider_id or not model_id:
+        pause("recovery_unavailable")
+        return
     try:
-        provider, model_id = resolve_provider_and_model(
-            db_path, requested_provider_id=selection["provider_id"],
-            requested_model_id=selection["model_id"],
-        )
+        provider = validate_usable_provider(get_provider_record(db_path, provider_id), provider_id=provider_id)
     except ApiProblem:
         pause("recovery_unavailable")
         return
@@ -282,10 +246,10 @@ async def _recover_attempt(connection: HTTPConnection, registry: SessionRunRegis
         active_run_fence.reset(fence_token)
 
 
-async def recover_session_runs(connection: HTTPConnection, registry: SessionRunRegistry) -> None:
+async def recover_session_runs(registry: SessionRunRegistry, *, build_graph: Callable[[str], Any]) -> None:
     for row in registry.claims.adopt_abandoned():
         try:
-            await _recover_attempt(connection, registry, row)
+            await _recover_attempt(registry, row, build_graph)
         except RunOwnershipLost:
             registry.claims.finish(RunFence(registry.claims.db_path, row["id"], registry.claims.owner_id), "paused")
         except Exception as exc:
