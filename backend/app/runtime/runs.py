@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, closing
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from app.runtime.streaming import format_sse
 
 
 logger = logging.getLogger(__name__)
+REPLAY_EVENT_LIMIT = 1024
 
 
 def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
@@ -104,8 +106,10 @@ class SessionRun:
     current_stage: dict[str, Any] | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
     _stage_index_by_key: dict[str, int] = field(default_factory=dict)
-    events: list[str] = field(default_factory=list)
-    subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set)
+    stream_attempt_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    sequence: int = 0
+    events: deque[str] = field(default_factory=lambda: deque(maxlen=REPLAY_EVENT_LIMIT))
+    _changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
     turn_done: bool = False
     task_started: bool = False
@@ -132,20 +136,24 @@ class SessionRun:
         self.current_stage = record
 
     def publish(self, frame: str) -> None:
-        self.events.append(frame)
-        for queue in list(self.subscribers):
-            queue.put_nowait(frame)
+        self.sequence += 1
+        self.events.append(f"id: {self.cursor(self.sequence)}\n{frame}")
+        self._changed.set()
+
+    def cursor(self, sequence: int = 0) -> str:
+        return f"{self.run_id}:{self.stream_attempt_id}:{sequence}"
+
+    def retains(self, sequence: int) -> bool:
+        return self.sequence - len(self.events) <= sequence <= self.sequence
 
     def finish_subscribers(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        for queue in list(self.subscribers):
-            queue.put_nowait(None)
+        self._changed.set()
 
     def to_info(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
+            "stream_cursor": self.cursor(),
             "status": self.status,
             "current_stage": dict(self.current_stage) if self.current_stage is not None else None,
             "stages": [dict(s) for s in self.stages],
@@ -176,12 +184,29 @@ class SessionRunRegistry:
 
     def get_live_run(self, session_id: str) -> SessionRun | None:
         run = self._runs.get(session_id)
-        if run is not None and run.status == "running":
+        if run is not None and not run._closed and (
+            run.task is not None or self.claims.status(run.fence) == "active"
+        ):
             return run
         for background in reversed(self._background_runs.get(session_id, [])):
             if background.status == "running":
                 return background
         return None
+
+    def get_replay(self, session_id: str, cursor: str) -> tuple[SessionRun, int]:
+        _, _, raw_sequence = cursor.rpartition(":")
+        runs = [self._runs.get(session_id), *self._background_runs.get(session_id, [])]
+        if raw_sequence.isascii() and raw_sequence.isdecimal() and len(raw_sequence) <= 16:
+            sequence = int(raw_sequence)
+            for run in runs:
+                if run is not None and run.cursor(sequence) == cursor:
+                    if run.retains(sequence):
+                        return run, sequence
+                    break
+        raise ApiProblem(
+            409, "STREAM_CURSOR_EXPIRED",
+            "This stream cursor is unavailable. Reload the session turns to restore its state.",
+        )
 
     def reserve_run(
         self,
@@ -223,6 +248,7 @@ class SessionRunRegistry:
     def release_run(self, run: SessionRun) -> None:
         if run.task is None:
             self.claims.release(run.fence)
+            run.finish_subscribers()
             if self._runs.get(run.session_id) is run:
                 self._runs.pop(run.session_id, None)
 
@@ -406,25 +432,22 @@ class SessionRunRegistry:
             active_run_fence.reset(token)
         return run
 
-    async def subscribe(self, run: SessionRun) -> AsyncIterator[str]:
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
-        # Register before replaying so no live frame is missed between snapshot and subscribe.
-        replay = list(run.events)
-        already_closed = run._closed
-        if not already_closed:
-            run.subscribers.add(queue)
-        try:
-            for frame in replay:
-                yield frame
-            if already_closed:
+    async def subscribe(self, run: SessionRun, after: int = 0) -> AsyncIterator[str]:
+        while True:
+            if not run.retains(after):
+                yield format_sse("stream:reset", {})
                 return
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield item
-        finally:
-            run.subscribers.discard(queue)
+            if after < run.sequence:
+                index = after - (run.sequence - len(run.events))
+                after += 1
+                yield run.events[index]
+            elif run._closed:
+                return
+            else:
+                # Producer and subscribers share one loop; no publish can interleave
+                # between checking sequence and clearing the notification.
+                run._changed.clear()
+                await run._changed.wait()
 
     async def stop_run(
         self,

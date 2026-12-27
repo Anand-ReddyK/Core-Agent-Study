@@ -52,6 +52,7 @@ export interface StageEvent {
 
 export interface ActiveRunInfo {
   run_id: string
+  stream_cursor?: string | null
   status: 'running' | string
   current_stage: StageEvent | null
   stages: StageEvent[]

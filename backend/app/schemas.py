@@ -1108,6 +1108,7 @@ class SessionUpdate(BaseModel):
 
 class ActiveRunOut(BaseModel):
     run_id: str
+    stream_cursor: str | None = None
     status: str
     current_stage: dict[str, Any] | None = None
     stages: list[dict[str, Any]] = Field(default_factory=list)

@@ -401,6 +401,8 @@ def test_learn_interrupt_stays_resumable_and_updates_same_run_envelope(
         waiting_envelope = waiting_done["run_envelope"]
         assert waiting_envelope["status"] == "waiting"
         run_id = waiting_envelope["run_id"]
+        waiting_cursor = first.headers["X-Stream-Cursor"]
+        assert waiting_cursor.split(":")[0] == run_id
         assert _session_data(db_path, session_id)["run_envelope"]["run_id"] == run_id
         assert _session_data(db_path, session_id)["run_envelope"]["status"] == "waiting"
         assert client.get("/api/subjects/db/evidence?subtopic_id=db.mvcc").json() == []
@@ -419,6 +421,16 @@ def test_learn_interrupt_stays_resumable_and_updates_same_run_envelope(
         completed_envelope = completed_done["run_envelope"]
         assert completed_envelope["run_id"] == run_id
         assert completed_envelope["status"] == "completed"
+        resumed_cursor = resumed.headers["X-Stream-Cursor"]
+        assert resumed_cursor.split(":")[0] == run_id
+        assert resumed_cursor != waiting_cursor
+        assert f"id: {resumed_cursor.removesuffix(':0')}:1\n" in resumed.text
+        old_stream = client.get(
+            f"/api/sessions/{session_id}/run/stream",
+            headers={"Last-Event-ID": waiting_cursor},
+        )
+        assert old_stream.status_code == 409
+        assert old_stream.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
         assert (
             _session_data(db_path, session_id)["run_envelope"]["status"] == "completed"
         )
