@@ -4009,7 +4009,9 @@ def test_acceptance_preflight_skips_reads_for_stale_or_invalid_requests_and_rech
 def test_irrelevant_local_document_is_not_a_read_source_for_current_scope(
     temp_db_paths: dict[str, Path],
 ) -> None:
-    doc_path = temp_db_paths["tmp_path"] / "cooking.md"
+    notes_dir = temp_db_paths["tmp_path"] / "core-python"
+    notes_dir.mkdir()
+    doc_path = notes_dir / "cooking.md"
     doc_path.write_text(
         "# Cooking Basics\n\nBake bread at 200C for 20 minutes until golden.\n",
         encoding="utf-8",
