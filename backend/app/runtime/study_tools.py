@@ -139,7 +139,7 @@ def propose_and_record_assessment(
     subject_id: str = "",
     session_id: str = "",
     state: dict[str, Any] | None = None,
-) -> str:
+) -> str | dict[str, Any]:
     """Shared interrupt-gated assessment evidence helper for learn, revise, and interview."""
     state_dict = state or {}
     with closing(connect_db(db_path)) as con:
@@ -177,25 +177,32 @@ def propose_and_record_assessment(
         "rationale": rationale,
     }
 
-    event_id = propose_assessment_event(
-        db_path,
-        session_id=resolved_session_id,
-        subject_id=resolved_subject_id,
-        subtopic_id=subtopic_id,
-        subtopic_title=subtopic_title,
-        proposed=proposed,
-    )
+    approval = state_dict.get("assessment_approval")
+    if approval is not None:
+        event_id = approval["event_id"]
+        decision = approval["decision"]
+    else:
+        event_id = propose_assessment_event(
+            db_path,
+            session_id=resolved_session_id,
+            subject_id=resolved_subject_id,
+            subtopic_id=subtopic_id,
+            subtopic_title=subtopic_title,
+            proposed=proposed,
+        )
 
-    decision = interrupt(
-        {
-            "type": "assessment_confirmation",
-            "subject_id": resolved_subject_id,
-            "subtopic_id": subtopic_id,
-            "subtopic_title": subtopic_title,
-            "session_id": resolved_session_id or "",
-            "proposed": proposed,
-        }
-    )
+        decision = interrupt(
+            {
+                "type": "assessment_confirmation",
+                "subject_id": resolved_subject_id,
+                "subtopic_id": subtopic_id,
+                "subtopic_title": subtopic_title,
+                "session_id": resolved_session_id or "",
+                "proposed": proposed,
+            }
+        )
+        if state_dict.get("await_assessment_approval"):
+            return {"event_id": event_id, "decision": decision}
 
     if isinstance(decision, dict):
         if decision.get("action") == "skip" or decision.get("approved") is False:
@@ -1218,7 +1225,7 @@ def build_study_tools(
         subject_id: str = "",
         session_id: str = "",
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
-    ) -> str:
+    ) -> str | dict[str, Any]:
         """Propose an assessment evidence record; pauses via interrupt() for learner confirmation."""
         return propose_and_record_assessment(
             db_path,
