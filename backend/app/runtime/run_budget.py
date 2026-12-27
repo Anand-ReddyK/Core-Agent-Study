@@ -35,7 +35,7 @@ DEFAULT_ESTIMATED_COST_PER_TOKEN_USD = 0.00002
 POLICY_BLOCKING_CODES = frozenset(
     {
         "TOOL_NOT_ALLOWED", "OUT_OF_SCOPE", "SESSION_CLOSED", "SUBJECT_NOT_FOUND",
-        "OPERATION_UNAVAILABLE", "OPERATION_CONFLICT",
+        "OPERATION_UNAVAILABLE", "OPERATION_CONFLICT", "MUTATION_COMMIT_UNKNOWN",
     }
 )
 # Optional cross-reference errors do not mean the learner-facing answer failed.

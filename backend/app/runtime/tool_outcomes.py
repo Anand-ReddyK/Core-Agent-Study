@@ -9,6 +9,7 @@ certainty and allowed next actions. Later budget enforcement (#120) extends
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 from contextvars import ContextVar
@@ -38,6 +39,7 @@ from app.runtime.anchor_operations import (
 )
 from app.runtime.run_budget import (
     RunBudgetExceeded,
+    digest_value,
     extract_verified_milestone,
     get_active_run_budget,
 )
@@ -47,6 +49,8 @@ from app.runtime.streaming import emit_tool_activity
 logger = logging.getLogger(__name__)
 
 RECOVERABLE_READ_TOOLS = frozenset({"get_visual_artifact"})
+ASSESSMENT_TOOL = "record_assessment"
+UNKNOWN_COMMIT_CODE = "MUTATION_COMMIT_UNKNOWN"
 read_only_recovery = ContextVar("read_only_recovery", default=False)
 
 
@@ -540,6 +544,26 @@ def build_learn_tool_wrapper(
             )
             return _error_message(name, call_id, denial)
 
+        async def stop_uncertain_write() -> ToolMessage:
+            payload = tool_error_payload(
+                UNKNOWN_COMMIT_CODE,
+                "This operation may have changed saved work. Review saved work before starting a new turn.",
+                side_effect="unknown",
+                allowed_actions=["review_saved_work"],
+            )
+            if budget is not None:
+                budget.record_tool_outcome(
+                    call_id=call_id, name=name, args=raw_args, payload=payload, is_error=True,
+                )
+                budget._set_stop("repairs", blocked_code=UNKNOWN_COMMIT_CODE)
+            await _emit_wrapper_tool_activity(
+                name=name, call_id=call_id, input_data=raw_args, payload=payload,
+            )
+            return _error_message(name, call_id, payload)
+
+        if state.get("unsafe_legacy_tool_batch"):
+            return await stop_uncertain_write()
+
         tool = request.tool
         validation_error = _validate_tool_arguments(tool, name, raw_args)
         if validation_error is not None:
@@ -559,6 +583,17 @@ def build_learn_tool_wrapper(
                 payload=validation_error,
             )
             return _error_message(name, call_id, validation_error)
+
+        # Resource Agent lookup and artifact references may persist workbench changes.
+        unreceipted_write = name not in RECOVERABLE_READ_TOOLS and name != ANCHOR_TOOL
+        dispatch_slot = state.get("tool_dispatch_slot")
+        waiting_for_assessment = name == ASSESSMENT_TOOL and state.get("await_assessment_approval")
+        if (
+            unreceipted_write
+            and budget is not None
+            and dispatch_slot in budget.progress.get("unreceipted_dispatches", {})
+        ):
+            return await stop_uncertain_write()
 
         budget_call_id = call_id
         if name == ANCHOR_TOOL:
@@ -611,10 +646,33 @@ def build_learn_tool_wrapper(
                 )
                 return _error_message(name, call_id, payload)
 
+        assessment_approval = state.get("assessment_approval")
+        assessment_can_wait = name == ASSESSMENT_TOOL and assessment_approval is None
+        if unreceipted_write and not assessment_can_wait and budget is not None and dispatch_slot is not None:
+            # This orders durable intent before the write; it is not proof of commit.
+            budget.progress.setdefault("unreceipted_dispatches", {})[dispatch_slot] = {
+                "name": name,
+                "args_digest": digest_value({"args": dict(raw_args), "assessment_approval": assessment_approval}),
+            }
+            budget.sync_active_time()
+
         stop_before_execute = budget.stop_reason if budget is not None else None
         try:
             check_run_ownership()
-            result = await execute(request)
+            if waiting_for_assessment:
+                # Approval is graph state, not a completed or model-visible tool result.
+                args = tool.tool_call_schema.model_validate(raw_args).model_dump()
+                approval = await asyncio.to_thread(tool.func, **args, state=state)
+                check_run_ownership()
+                if isinstance(approval, dict):
+                    return ToolMessage(content="", artifact=approval, name=name, tool_call_id=call_id)
+                result = ToolMessage(content=approval, name=name, tool_call_id=call_id)
+                await _emit_wrapper_tool_activity(
+                    name=name, call_id=call_id, input_data=raw_args,
+                    payload=_parse_json_object(approval) or {},
+                )
+            else:
+                result = await execute(request)
             check_run_ownership()
         except (GraphBubbleUp, RunOwnershipLost):
             raise
@@ -654,6 +712,8 @@ def build_learn_tool_wrapper(
                 name,
                 detail,
             )
+            if unreceipted_write:
+                return await stop_uncertain_write()
             failure = tool_error_payload(
                 "TOOL_EXECUTION_FAILED",
                 f"Tool '{name}' failed unexpectedly: {detail}",
@@ -701,8 +761,10 @@ def build_learn_tool_wrapper(
             return _error_message(name, call_id, payload)
 
         normalized = _normalize_result(result, name=name, call_id=call_id, secrets=secrets)
+        parsed = _parse_json_object(getattr(normalized, "content", None))
+        if unreceipted_write and parsed is not None and parsed.get("side_effect") == "unknown":
+            return await stop_uncertain_write()
         if budget is not None:
-            parsed = _parse_json_object(getattr(normalized, "content", None))
             outcome_payload: Mapping[str, Any]
             if parsed is not None:
                 outcome_payload = parsed
