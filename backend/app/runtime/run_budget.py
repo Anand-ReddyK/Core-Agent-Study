@@ -14,6 +14,7 @@ import hashlib
 import json
 from typing import Any
 
+from app.db import check_run_ownership
 from app.runtime.model_usage import NormalizedUsage, extract_usage_from_message
 from app.runtime.run_envelope import (
     WAITING_STATUS,
@@ -833,6 +834,7 @@ class BudgetedModelProxy:
         return BudgetedModelProxy(bound)
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        check_run_ownership()
         budget = get_active_run_budget()
         if budget is not None:
             budget.reserve_model_call()
@@ -840,11 +842,13 @@ class BudgetedModelProxy:
             response = await self._inner.ainvoke(input, config=config, **kwargs)
         else:
             response = await self._inner.ainvoke(input, **kwargs)
+        check_run_ownership()
         if budget is not None:
             budget.consume_model_response(response, input)
         return response
 
     async def astream(self, input: Any, config: Any = None, **kwargs: Any):
+        check_run_ownership()
         budget = get_active_run_budget()
         if budget is not None:
             budget.reserve_model_call()
@@ -861,6 +865,7 @@ class BudgetedModelProxy:
             else inner_stream(input, **kwargs)
         )
         async for chunk in stream:
+            check_run_ownership()
             accumulated = chunk if accumulated is None else accumulated + chunk
             yield chunk
         if budget is not None:

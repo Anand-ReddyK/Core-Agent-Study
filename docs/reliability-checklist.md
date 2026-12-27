@@ -24,7 +24,7 @@ Use before shipping runtime, workflow, recovery, or agent-policy changes. Each i
 - [ ] An interrupt pause/resume keeps the same Run ID and updates the same Run Envelope; partial stopped turns persist with `aborted: true`; failed/cancelled envelopes retain live reserved allowances and milestone. **Implemented (#119, #120).**
 - [ ] Pending tool reservation replays safely by call ID plus argument digest; same call/arguments do not reserve twice, changed arguments reserve a new call, and stop/deadline blocks replay. **Implemented (#120); [`test_learn_pending_tool_reservation_replays_once_with_digest_safety`](../backend/tests/test_learn_run_budget_and_completion.py) and [`test_learn_pending_tool_replay_is_blocked_when_deadline_exhausted`](../backend/tests/test_learn_run_budget_and_completion.py).**
 - [ ] Commit domain mutations with an atomic operation receipt in the same workbench transaction; deduplicate replay and reject changed payloads/stale revisions. **Implemented for Learn Teaching Anchors (#123);** see [persistence boundaries](architecture/runtime.md#persistence-boundaries) and [process-death regressions](../backend/tests/test_teaching_anchor_durability.py).
-- [ ] Hold durable run ownership with stale-worker fencing, classify completed, waiting, safe-read, uncertain-mutation, cancelled, and expired runs before dispatch, and record crash admission/outbox state for accepted-before-checkpoint work; the current live envelope snapshot is process-local only. **Planned (#124).**
+- [ ] Hold durable run ownership with stale-worker fencing, classify completed, waiting, safe-read, uncertain-mutation, cancelled, and expired runs before dispatch, and record accepted-before-checkpoint admission. **Implemented for conversational chat claims and Learn read recovery (#124);** see [persistence boundaries](architecture/runtime.md#persistence-boundaries) and [public process-death tests](../backend/tests/test_run_ownership.py).
 - [ ] Reconnect streams by event cursor or authoritative snapshot without resending the prompt or replaying a turn. **Planned (#125).**
 
 ## Completion
@@ -38,7 +38,7 @@ Use before shipping runtime, workflow, recovery, or agent-policy changes. Each i
 
 - [ ] Preserve graph interrupts as `waiting` with the active clock paused; preserve cancellation and never convert a stop/exhaustion into success. **Implemented (#119, #120).**
 - [ ] Stop cancels the active Learn task in-process, delivers a terminal `cancelled`/`aborted` envelope to attached SSE, records `cancelled` with safe aborted partial-turn metadata preserving reserved allowances and milestone, and rejects cancelled checkpoint/interrupt resume with `409 RUN_CANCELLED`. **Implemented (#119, #120); [`test_learn_stop_delivers_cancel_envelope_and_rejects_resume`](../backend/tests/test_learn_lifecycle_recovery.py).**
-- [ ] A late or stale worker cannot commit a mutation or resume a cancelled/expired Run after Stop or restart; durable ownership, stale-worker fencing, and crash admission/outbox are future work. **Planned (#124).**
+- [ ] A late or stale worker cannot commit a workbench mutation or resume a cancelled/expired Run after Stop or restart. **Implemented (#124);** Stop commits before interrupting the worker; SQLite fences outstanding writes and the claim remains exclusive until the worker drains.
 - [ ] Provider/node retries cannot duplicate already-streamed tokens or abandoned tool arguments; a failed attempt is fenced or replaced before streaming again. **Planned (#127, #128).**
 
 ## Documentation

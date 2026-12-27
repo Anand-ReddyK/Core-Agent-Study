@@ -2,12 +2,15 @@
 
 from collections.abc import Callable
 from contextlib import closing
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
 from typing import Any
 
+from app.errors import ApiProblem
 from app.schema import (
     SCHEMA_V1_SQL,
     SCHEMA_V2_SQL,
@@ -21,6 +24,7 @@ from app.schema import (
     SCHEMA_V10_SQL,
     SCHEMA_V11_SQL,
     SCHEMA_V12_SQL,
+    SCHEMA_V13_SQL,
     SCHEMA_VERSION,
 )
 
@@ -37,6 +41,7 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (10, "learning_records", SCHEMA_V10_SQL),
     (11, "misconception_learning_record_link", SCHEMA_V11_SQL),
     (12, "study_runs_and_operation_receipts", SCHEMA_V12_SQL),
+    (13, "durable_session_run_attempts", SCHEMA_V13_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"
@@ -102,9 +107,73 @@ def dump_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+@dataclass(frozen=True)
+class RunFence:
+    db_path: Path
+    attempt_id: str
+    owner_id: str
+    allow_stopped_turn: bool = False
+
+    def check(self, con: sqlite3.Connection) -> None:
+        row = con.execute(
+            """SELECT a.status, s.status AS session_status
+               FROM session_run_attempts a JOIN sessions s ON s.id = a.session_id
+               WHERE a.id = ? AND a.owner_id = ?""",
+            (self.attempt_id, self.owner_id),
+        ).fetchone()
+        allowed = {"stopping"} if self.allow_stopped_turn else {"reserved", "active"}
+        if row is None or row["status"] not in allowed or row["session_status"] == "closed":
+            raise RunOwnershipLost()
+
+
+class RunOwnershipLost(ApiProblem):
+    def __init__(self) -> None:
+        super().__init__(409, "RUN_OWNERSHIP_LOST", "This execution attempt no longer owns the session.")
+
+
+active_run_fence: ContextVar[RunFence | None] = ContextVar("active_run_fence", default=None)
+
+
+def check_run_ownership() -> None:
+    fence = active_run_fence.get()
+    if fence is not None:
+        with closing(connect_db(fence.db_path)) as con:
+            fence.check(con)
+
+
+class _FencedConnection(sqlite3.Connection):
+    """Check inside the writer transaction so Stop and a study write have one order."""
+
+    fence: RunFence
+
+    def commit(self) -> None:
+        if self.in_transaction:
+            try:
+                self.fence.check(self)
+            except RunOwnershipLost:
+                self.rollback()
+                raise
+        super().commit()
+
+    def __exit__(self, exc_type, exc, traceback) -> bool:
+        if exc_type is not None:
+            return super().__exit__(exc_type, exc, traceback)
+        try:
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+        return False
+
+
 def connect_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(db_path, timeout=15.0)
+    fence = active_run_fence.get()
+    if fence is not None and db_path.resolve() == fence.db_path:
+        con = sqlite3.connect(db_path, timeout=15.0, factory=_FencedConnection)
+        con.fence = fence
+    else:
+        con = sqlite3.connect(db_path, timeout=15.0)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")

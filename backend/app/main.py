@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.requests import HTTPConnection
 
 from app.checkpointer import open_checkpointer
 from app.config import Settings, get_settings
@@ -41,6 +42,7 @@ from app.routers import (
     visual_artifacts,
 )
 from app.runtime.runs import SessionRunRegistry
+from app.runtime.run_recovery import recover_session_runs
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -57,13 +59,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         async with open_checkpointer(cfg.checkpoints_db_path) as checkpointer:
             app.state.checkpointer = checkpointer
+            app.state.run_registry = SessionRunRegistry(cfg.workbench_db_path)
             try:
+                await recover_session_runs(HTTPConnection({"type": "http", "app": app}), app.state.run_registry)
                 yield
             finally:
                 await app.state.run_registry.shutdown()
 
     app = FastAPI(title="Core Study Workbench API", version="0.1.0", lifespan=lifespan)
-    app.state.run_registry = SessionRunRegistry()
     app.state.model_factory = None
     app.state.http_transport = None
     app.state.allowed_doc_roots = None

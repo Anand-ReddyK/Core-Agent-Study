@@ -128,6 +128,11 @@ def test_learn_recovers_anchor_across_process_death(temp_db_paths, boundary):
     with _client() as client:
         anchors = client.get(ANCHORS).json()
         assert len(anchors) == (1 if boundary == "after" else 0)
+        state = client.get(f"/api/sessions/{session_id}/turns").json()
+        assert state["run_recovery"]["detail"] == (
+            "anchor_receipt_available" if boundary == "after" else "anchor_commit_not_found"
+        )
+        assert len(state["turns"]) == 1
         events = _send(client, session_id, message="Resume", resume_checkpoint=True)
         result, = _anchor_results(events)
         anchor, = client.get(ANCHORS).json()

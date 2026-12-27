@@ -352,24 +352,29 @@ def persist_run_envelope(db_path: Path, session_id: str, envelope: Mapping[str, 
     snapshot = copy.deepcopy(dict(envelope))
 
     def mutate(data, session, con) -> SessionMutation:
-        run_id = snapshot["run_id"]
-        subject_id = snapshot["subject_id"]
-        if session["subject_id"] != subject_id:
-            raise ValueError("Run subject does not match its session.")
-        saved = con.execute(
-            """
-            INSERT INTO study_runs (id, session_id, subject_id, envelope_json) VALUES (?, ?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET envelope_json = excluded.envelope_json
-            WHERE study_runs.session_id = excluded.session_id AND study_runs.subject_id = excluded.subject_id
-            """,
-            (run_id, session_id, subject_id, dump_json(snapshot)),
-        )
-        if saved.rowcount != 1:
-            raise ValueError("Run ID does not belong to this session.")
-        data[RUN_ENVELOPE_DATA_KEY] = snapshot
+        write_run_envelope(con, session, data, snapshot)
         return SessionMutation()
 
     mutate_session_row(db_path, session_id, mutate)
+
+
+def write_run_envelope(con, session, data, snapshot: dict[str, Any]) -> None:
+    """Write both Run projections inside the caller's workbench transaction."""
+    run_id = snapshot["run_id"]
+    subject_id = snapshot["subject_id"]
+    if session["subject_id"] != subject_id:
+        raise ValueError("Run subject does not match its session.")
+    saved = con.execute(
+        """
+        INSERT INTO study_runs (id, session_id, subject_id, envelope_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET envelope_json = excluded.envelope_json
+        WHERE study_runs.session_id = excluded.session_id AND study_runs.subject_id = excluded.subject_id
+        """,
+        (run_id, session["id"], subject_id, dump_json(snapshot)),
+    )
+    if saved.rowcount != 1:
+        raise ValueError("Run ID does not belong to this session.")
+    data[RUN_ENVELOPE_DATA_KEY] = snapshot
 
 
 def load_run_envelope(db_path: Path, session_id: str) -> dict[str, Any] | None:
