@@ -28,6 +28,13 @@ from pydantic import ValidationError
 
 from app.db import connect_db, load_json
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
+from app.errors import ApiProblem
+from app.runtime.anchor_operations import (
+    ANCHOR_TOOL,
+    anchor_budget_key,
+    check_anchor_payload,
+    load_anchor_operation,
+)
 from app.runtime.run_budget import (
     RunBudgetExceeded,
     extract_verified_milestone,
@@ -49,6 +56,8 @@ _ALLOWED_ACTIONS: dict[str, list[str]] = {
     "SESSION_CLOSED": ["open_active_session"],
     "TOOL_EXECUTION_FAILED": ["retry", "report_failure"],
     "BUDGET_EXHAUSTED": ["report_partial", "resume_with_new_budget"],
+    "OPERATION_CONFLICT": ["review_saved_anchor"],
+    "OPERATION_UNAVAILABLE": ["review_saved_anchor"],
 }
 
 
@@ -546,9 +555,44 @@ def build_learn_tool_wrapper(
             )
             return _error_message(name, call_id, validation_error)
 
+        budget_call_id = call_id
+        if name == ANCHOR_TOOL:
+            operation = state.get("anchor_operation")
+            try:
+                if operation is None or budget is None or operation["run_id"] != budget.envelope["run_id"]:
+                    raise ApiProblem(
+                        409, "OPERATION_UNAVAILABLE",
+                        "This checkpoint has no matching anchor operation. Check saved anchors before retrying.",
+                        field="operation",
+                    )
+                check_anchor_payload(operation, raw_args)
+                slot, receipt = load_anchor_operation(db_path, operation)
+                budget_call_id = anchor_budget_key(slot)
+            except ApiProblem as exc:
+                payload = tool_error_payload(exc.code, exc.message, field=exc.field)
+                if budget is not None:
+                    budget.record_tool_outcome(
+                        call_id=call_id, name=name, args=raw_args, payload=payload, is_error=True,
+                    )
+                    # A fresh tool call cannot resolve an ambiguous legacy operation.
+                    budget._set_stop("repairs", blocked_code=exc.code)
+                await _emit_wrapper_tool_activity(
+                    name=name, call_id=call_id, input_data=raw_args, payload=payload,
+                )
+                return _error_message(name, call_id, payload)
+            if receipt is not None:
+                if budget_call_id in budget.progress["pending_tool_calls"]:
+                    payload = json.loads(receipt)
+                    budget.record_tool_outcome(
+                        call_id=budget_call_id, name=name, args=raw_args, payload=payload, is_error=False,
+                    )
+                await emit_tool_activity(phase="start", call_id=call_id, name=name, input_data=raw_args)
+                await emit_tool_activity(phase="end", call_id=call_id, name=name, output_data=receipt, status="ok")
+                return ToolMessage(content=receipt, name=name, tool_call_id=call_id)
+
         if budget is not None:
             try:
-                budget.reserve_tool_call(call_id=call_id, name=name, args=raw_args)
+                budget.reserve_tool_call(call_id=budget_call_id, name=name, args=raw_args)
             except RunBudgetExceeded as exc:
                 payload = budget.budget_error_payload(exc.field)
                 if name == "consult_resource_agent":
@@ -578,7 +622,7 @@ def build_learn_tool_wrapper(
                 failure = budget.budget_error_payload(exc.field, side_effect="unknown")
             if budget is not None:
                 budget.record_tool_outcome(
-                    call_id=call_id,
+                    call_id=budget_call_id,
                     name=name,
                     args=raw_args,
                     payload=failure,
@@ -595,7 +639,7 @@ def build_learn_tool_wrapper(
             )
             return _error_message(name, call_id, failure)
         except Exception as exc:
-            if is_invalid_resume(exc):
+            if name == ANCHOR_TOOL or is_invalid_resume(exc):
                 raise
             detail = redact_secrets(str(exc) or exc.__class__.__name__, secrets)
             logger.error(
@@ -611,7 +655,7 @@ def build_learn_tool_wrapper(
             failure = _redact_payload(failure, secrets)
             if budget is not None:
                 budget.record_tool_outcome(
-                    call_id=call_id,
+                    call_id=budget_call_id,
                     name=name,
                     args=raw_args,
                     payload=failure,
@@ -634,7 +678,7 @@ def build_learn_tool_wrapper(
                 payload = _resource_agent_denial(payload)
             payload = _redact_payload(payload, secrets)
             budget.record_tool_outcome(
-                call_id=call_id,
+                call_id=budget_call_id,
                 name=name,
                 args=raw_args,
                 payload=payload,
@@ -663,7 +707,7 @@ def build_learn_tool_wrapper(
                 parsed is not None and _is_error_payload(parsed)
             )
             budget.record_tool_outcome(
-                call_id=call_id,
+                call_id=budget_call_id,
                 name=name,
                 args=raw_args,
                 payload=outcome_payload,

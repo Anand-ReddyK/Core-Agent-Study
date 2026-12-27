@@ -20,6 +20,7 @@ from app.schema import (
     SCHEMA_V9_SQL,
     SCHEMA_V10_SQL,
     SCHEMA_V11_SQL,
+    SCHEMA_V12_SQL,
     SCHEMA_VERSION,
 )
 
@@ -35,6 +36,7 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (9, "teach_aligned_workspace_model_foundation", SCHEMA_V9_SQL),
     (10, "learning_records", SCHEMA_V10_SQL),
     (11, "misconception_learning_record_link", SCHEMA_V11_SQL),
+    (12, "study_runs_and_operation_receipts", SCHEMA_V12_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"
@@ -106,6 +108,7 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
+    con.execute("PRAGMA synchronous = FULL")
     return con
 
 
@@ -127,9 +130,9 @@ def init_db(db_path: Path) -> dict[str, object]:
         for version, name, sql in MIGRATIONS:
             if version in applied:
                 continue
-            con.executescript(sql)
-            # executescript commits implicitly; re-verify foreign_keys stays enabled for writes.
-            con.execute("PRAGMA foreign_keys = ON")
+            # executescript commits any prior transaction; begin inside the script
+            # so an interrupted ALTER cannot outlive its migration marker.
+            con.executescript("BEGIN IMMEDIATE;\n" + sql)
             con.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
                 (version, name, utc_now_iso()),

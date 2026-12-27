@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
+from pydantic import Field
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
@@ -21,6 +22,7 @@ from app.domain.learning_records import (
     create_learning_record,
     resolve_misconception,
 )
+from app.domain.teaching_anchors import edit_teaching_anchor
 from app.domain.topic_context import load_topic_context
 from app.domain.visual_artifacts import (
     create_visual_artifact,
@@ -34,6 +36,7 @@ from app.features.study_history.timeline import (
     resolve_assessment_event,
 )
 from app.routers.common import canonical_term_key, replace_list_rows
+from app.runtime.anchor_operations import commit_anchor_operation
 
 VISUALIZE_SESSION_SUFFIX = ":visualize"
 
@@ -733,12 +736,14 @@ def build_study_tools(
     def save_teaching_anchor(
         subtopic_id: str,
         title: str,
-        scenario: str = "",
-        explanation_hook: str = "",
-        mental_model: str = "",
+        scenario: str | None = None,
+        explanation_hook: str | None = None,
+        mental_model: str | None = None,
+        anchor_id: str | None = None,
+        expected_revision: Annotated[int | None, Field(ge=1)] = None,
         state: Annotated[dict[str, Any], InjectedState] = {},  # noqa: B006
     ) -> str:
-        """Persist a concrete Teaching Anchor (example/analogy/mental model) for future revision."""
+        """Save a Teaching Anchor. In Learn, propose an edit by passing its ID and observed revision."""
         clean_title = (title or "").strip()
         if not clean_title:
             return _tool_error(
@@ -747,7 +752,16 @@ def build_study_tools(
                 "title",
             )
         now_iso = utc_now_iso()
-        anchor_id = f"anc-{uuid.uuid4().hex[:12]}"
+        operation = state.get("anchor_operation")
+        if anchor_id is not None and (operation is None or expected_revision is None):
+            return _tool_error(
+                "VALIDATION_ERROR", "Editing requires Learn approval and the observed revision.",
+                "expected_revision",
+            )
+        if anchor_id is None and expected_revision is not None:
+            return _tool_error("VALIDATION_ERROR", "Pass the ID of the anchor to edit.", "anchor_id")
+        if anchor_id is not None and not state.get("anchor_edits_approved"):
+            return json.dumps({"status": "skipped", "message": "Anchor edit was not approved."})
         with closing(connect_db(db_path)) as con:
             with con:
                 subject_id = _resolve_subject_id(con, state)
@@ -757,58 +771,69 @@ def build_study_tools(
                         "No active subject_id available.",
                         "subject_id",
                     )
-                sub_row = con.execute(
-                    "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
-                    (subtopic_id, subject_id),
-                ).fetchone()
-                if sub_row is None:
-                    return _tool_error(
-                        "SUBTOPIC_NOT_FOUND",
-                        f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'.",
-                        "subtopic_id",
+                def write_anchor() -> str:
+                    fields = {
+                        "title": clean_title, "scenario": scenario,
+                        "explanation_hook": explanation_hook, "mental_model": mental_model,
+                    }
+                    previous = None
+                    if anchor_id is not None:
+                        previous, current = edit_teaching_anchor(
+                            con, subject_id, anchor_id, fields,
+                            expected_revision=expected_revision, subtopic_id=subtopic_id,
+                        )
+                    else:
+                        sub_row = con.execute(
+                            "SELECT id FROM subtopics WHERE id = ? AND subject_id = ?",
+                            (subtopic_id, subject_id),
+                        ).fetchone()
+                        if sub_row is None:
+                            raise ApiProblem(
+                                404, "SUBTOPIC_NOT_FOUND",
+                                f"Subtopic '{subtopic_id}' not found in subject '{subject_id}'.",
+                                field="subtopic_id",
+                            )
+                        new_id = f"anc-{uuid.uuid4().hex[:12]}"
+                        session_id = _resolve_optional_session_id(con, subject_id, state)
+                        current = {
+                            **{key: value or "" for key, value in fields.items()},
+                            "id": new_id, "subtopic_id": subtopic_id, "session_id": session_id,
+                            "revision": 1,
+                        }
+                        con.execute(
+                            """
+                            INSERT INTO teaching_anchors (
+                                id, subject_id, subtopic_id, session_id,
+                                title, scenario, explanation_hook, mental_model,
+                                created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                new_id, subject_id, subtopic_id, session_id, clean_title,
+                                current["scenario"], current["explanation_hook"], current["mental_model"],
+                                now_iso, now_iso,
+                            ),
+                        )
+                    return json.dumps(
+                        {
+                            "entity_type": "teaching_anchor",
+                            "entity_id": current["id"],
+                            "action": "created" if previous is None else "updated",
+                            "subject_id": subject_id,
+                            "subtopic_id": subtopic_id,
+                            "previous_state": previous,
+                            "current_state": current,
+                        },
+                        ensure_ascii=False,
                     )
-                session_id = _resolve_optional_session_id(con, subject_id, state)
-                con.execute(
-                    """
-                    INSERT INTO teaching_anchors (
-                        id, subject_id, subtopic_id, session_id,
-                        title, scenario, explanation_hook, mental_model,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        anchor_id,
-                        subject_id,
-                        subtopic_id,
-                        session_id,
-                        clean_title,
-                        scenario,
-                        explanation_hook,
-                        mental_model,
-                        now_iso,
-                        now_iso,
-                    ),
-                )
-        return json.dumps(
-            {
-                "entity_type": "teaching_anchor",
-                "entity_id": anchor_id,
-                "action": "created",
-                "subject_id": subject_id,
-                "subtopic_id": subtopic_id,
-                "previous_state": None,
-                "current_state": {
-                    "id": anchor_id,
-                    "title": clean_title,
-                    "scenario": scenario,
-                    "explanation_hook": explanation_hook,
-                    "mental_model": mental_model,
-                    "subtopic_id": subtopic_id,
-                    "session_id": session_id,
-                },
-            },
-            ensure_ascii=False,
-        )
+
+                try:
+                    if operation is not None:
+                        return commit_anchor_operation(con, operation, write_anchor)
+                    return write_anchor()
+                except ApiProblem as exc:
+                    con.rollback()
+                    return _tool_error(exc.code, exc.message, exc.field)
 
     @tool
     def upsert_note(

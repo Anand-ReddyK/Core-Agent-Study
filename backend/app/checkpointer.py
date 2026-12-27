@@ -12,4 +12,5 @@ async def open_checkpointer(checkpoints_db_path: Path) -> AsyncIterator[AsyncSql
     checkpoints_db_path.parent.mkdir(parents=True, exist_ok=True)
     async with AsyncSqliteSaver.from_conn_string(str(checkpoints_db_path)) as saver:
         await saver.setup()
+        await saver.conn.execute("PRAGMA synchronous = FULL")
         yield saver

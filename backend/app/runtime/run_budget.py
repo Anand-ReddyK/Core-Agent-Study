@@ -26,13 +26,16 @@ from app.runtime.run_envelope import (
 
 
 # Explicit backstop in addition to the LangGraph recursion_limit configuration.
-LEARN_GRAPH_RECURSION_LIMIT = 30
+LEARN_GRAPH_RECURSION_LIMIT = 48
 LEARN_GRAPH_STEP_CEILING = 24
 # Conservative fallback when a provider does not report cost under a spending cap.
 DEFAULT_ESTIMATED_COST_PER_TOKEN_USD = 0.00002
 
 POLICY_BLOCKING_CODES = frozenset(
-    {"TOOL_NOT_ALLOWED", "OUT_OF_SCOPE", "SESSION_CLOSED", "SUBJECT_NOT_FOUND"}
+    {
+        "TOOL_NOT_ALLOWED", "OUT_OF_SCOPE", "SESSION_CLOSED", "SUBJECT_NOT_FOUND",
+        "OPERATION_UNAVAILABLE", "OPERATION_CONFLICT",
+    }
 )
 # Optional cross-reference errors do not mean the learner-facing answer failed.
 NON_COMPLETION_BLOCKING_CODES = frozenset({"ARTIFACT_NOT_FOUND"})
@@ -552,7 +555,8 @@ class RunBudget:
     ) -> None:
         """Compare tool arguments plus verified results and update progress."""
         self.sync_active_time()
-        self.clear_pending_tool_call(call_id)
+        pending = self.progress.get("pending_tool_calls")
+        cleared_pending = isinstance(pending, dict) and pending.pop(call_id, None) is not None
         args_digest = digest_value(dict(args))
         result_digest = digest_value(dict(payload))
         last_tool = self.progress.get("last_tool")
@@ -565,6 +569,8 @@ class RunBudget:
             # A rejected or failed call after the run has stopped must not add
             # defects or drive further repair work.
             if self.stop_reason is not None:
+                if cleared_pending:
+                    self._notify_changed()
                 return
             code = str(payload.get("code") or "TOOL_ERROR")
             field = payload.get("field")

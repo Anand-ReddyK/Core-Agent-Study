@@ -829,7 +829,8 @@ async def stream_graph_event_frames(
         return StreamEvent("done", _redact_value(payload, secrets))
 
     try:
-        async for event in graph.astream_events(graph_input, config=config, version="v2"):
+        durability = {"durability": "sync"} if budget is not None else {}
+        async for event in graph.astream_events(graph_input, config=config, version="v2", **durability):
             kind = event.get("event")
             run_id = str(event.get("run_id") or "")
             data = event.get("data") or {}

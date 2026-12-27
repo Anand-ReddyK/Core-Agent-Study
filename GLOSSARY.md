@@ -68,6 +68,10 @@ _Avoid_: tangent thread, mini-session
 A concrete example, analogy, or mental-model scenario used to explain a subtopic, preserved so future sessions reuse the same intuitive framing.
 _Avoid_: example snippet, prompt memory
 
+**Operation Receipt**:
+The durable result of one committed study change, used to recover that same result when execution replays.
+_Avoid_: checkpoint, attempt
+
 **Agent Notes**:
 Learner-editable Markdown notes for a subtopic that learn and revise agents can also write and update. They are working study notes, separate from read-only **Lesson Pages** and session history.
 _Avoid_: Session Notes, Lesson Pages
