@@ -72,17 +72,20 @@ def _openai_answer(text):
     )
 
 
-def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, monkeypatch):
+@pytest.mark.parametrize("original_provider", ["available", "disabled", "deleted", "key_cleared"])
+def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, monkeypatch, original_provider):
     client, session_id = learn
     grant = _grant(client)
     updated = client.patch("/api/providers/alternate", json={"api_key": "sk-replacement"})
     assert updated.status_code == 200, updated.text
     calls = []
+    verification_calls = []
 
     async def script(_transport, request):
-        if not json.loads(await request.aread()).get("tools"):
-            return _failure(401)  # The verification sidecar does not use the Learn grant.
         recipient = request.headers["authorization"]
+        if not json.loads(await request.aread()).get("tools"):
+            verification_calls.append(recipient)
+            return _failure(401)  # The verification sidecar does not use the Learn grant.
         calls.append(recipient)
         if recipient == "Bearer sk-replacement":
             return _openai_answer("Older versions remain visible.")
@@ -98,30 +101,58 @@ def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, 
     assert "provider_fallback_used" not in paused
     assert calls == ["Bearer sk-test-spec5"] * 2
 
+    if original_provider == "deleted":
+        removed = client.delete("/api/providers/openai")
+        assert removed.status_code == 204, removed.text
+    elif original_provider != "available":
+        changes = {"is_enabled": False}
+        if original_provider == "key_cleared":
+            changes["api_key"] = ""
+        disabled = client.patch("/api/providers/openai", json=changes)
+        assert disabled.status_code == 200, disabled.text
+
     value = {"action": "authorize_provider_fallback"}
+    corrected_grant = {**grant, "provider_updated_at": updated.json()["updated_at"]}
+    authorization = {"session_id": session_id, "value": value, "provider_fallback": corrected_grant}
     with TestClient(create_app()) as reopened:
         pending = reopened.get(f"/api/sessions/{session_id}/turns").json()["pending_interrupt"]
         assert pending["payload"]["type"] == "provider_fallback"
         assert "Settings" in pending["payload"]["message"]
-        rejected = reopened.post("/api/chat/resume", json={"session_id": session_id, "value": value})
-        assert rejected.status_code == 400, rejected.text
-        rejected = reopened.post("/api/chat/resume", json={
-            "session_id": session_id, "value": value,
-            "provider_fallback": {**grant, "provider_id": "openai"},
-        })
-        assert rejected.status_code == 400, rejected.text
-        response = reopened.post("/api/chat/resume", json={
-            "session_id": session_id, "value": value,
-            "provider_fallback": {**grant, "provider_updated_at": updated.json()["updated_at"]},
-        })
+        for fields in (
+            {},
+            {"provider_fallback": {**corrected_grant, "provider_id": "openai"}},
+            {"provider_fallback": {**corrected_grant, "subject_id": "another-subject"}},
+            {"provider_fallback": corrected_grant, "model_id": "gpt-4.1-mini"},
+        ):
+            rejected = reopened.post("/api/chat/resume", json={"session_id": session_id, "value": value, **fields})
+            assert rejected.status_code == 400, rejected.text
+            assert rejected.json()["error"]["code"] == "PROVIDER_FALLBACK_UNAVAILABLE"
+        if original_provider == "disabled":
+            changed = reopened.patch(f"/api/sessions/{session_id}", json={"model_id": "gpt-4.1-mini"})
+            assert changed.status_code == 200, changed.text
+            rejected = reopened.post("/api/chat/resume", json=authorization)
+            assert rejected.status_code == 409, rejected.text
+            assert rejected.json()["error"]["code"] == "PROVIDER_FALLBACK_UNAVAILABLE"
+            restored = reopened.patch(f"/api/sessions/{session_id}", json={"model_id": "gpt-4o-mini"})
+            assert restored.status_code == 200, restored.text
+        assert calls == ["Bearer sk-test-spec5"] * 2
+        response = reopened.post("/api/chat/resume", json=authorization)
     assert response.status_code == 200, response.text
     resumed = parse_sse(response.text)
-    done = _event(resumed, "done")["run_envelope"]
+    result = _event(resumed, "done")
+    assert result["interrupted"] is False
+    done = result["run_envelope"]
     assert done["run_id"] == paused["run_id"]
     assert done["provider_selection"] == paused["provider_selection"]
+    assert done["subject_id"] == "db"
+    assert done["target_subtopic_ids"] == ["db.mvcc"]
     assert done["usage_accounting"]["model_calls_started"] == 3
+    assert done["remaining_allowances"]["model_calls"] == paused["remaining_allowances"]["model_calls"] - 1
     assert [item["status"] for item in done["provider_fallback_outcomes"]] == ["denied", "attempted", "succeeded"]
     assert calls == ["Bearer sk-test-spec5", "Bearer sk-test-spec5", "Bearer sk-replacement"]
+    assert "Bearer sk-replacement" not in verification_calls
+    if original_provider != "available":
+        assert not verification_calls
     assert "Older versions remain visible." in repr(resumed)
     assert "sk-replacement" not in repr(resumed)
 
@@ -141,15 +172,57 @@ def test_disabled_fallback_can_be_declined_and_selected_model_retried_once(learn
     events = _send(client, session_id, provider_fallback=grant)
     assert _event(events, "interrupt")["payload"]["constraint"] == "recipient_unavailable"
     paused = _event(events, "done")["run_envelope"]
-    response = client.post("/api/chat/resume", json={
+    retry = {
         "session_id": session_id, "value": {"action": "retry_selected_model"},
-    })
+    }
+    disabled = client.patch("/api/providers/openai", json={"is_enabled": False})
+    assert disabled.status_code == 200, disabled.text
+    refused = client.post("/api/chat/resume", json=retry)
+    assert refused.status_code == 400, refused.text
+    error = refused.json()["error"]
+    assert error["code"] == "PROVIDER_DISABLED"
+    assert "Settings" in error["message"]
+    assert "authorize the fallback" in error["message"]
+    assert calls == ["Bearer sk-test-spec5"] * 2
+    pending = client.get(f"/api/sessions/{session_id}/turns").json()["pending_interrupt"]
+    assert pending["payload"]["type"] == "provider_fallback"
+
+    enabled = client.patch("/api/providers/openai", json={"is_enabled": True})
+    assert enabled.status_code == 200, enabled.text
+    response = client.post("/api/chat/resume", json=retry)
     assert response.status_code == 200, response.text
     done = _event(parse_sse(response.text), "done")["run_envelope"]
     assert done["run_id"] == paused["run_id"]
     assert "provider_fallback" not in done
     assert done["status"] == "failed"
     assert calls == ["Bearer sk-test-spec5"] * 3
+
+
+def test_stop_prevents_authorizing_a_paused_fallback_when_original_is_unavailable(learn, monkeypatch):
+    client, session_id = learn
+    grant = _grant(client)
+    updated = client.patch("/api/providers/alternate", json={"api_key": "sk-replacement"})
+    assert updated.status_code == 200, updated.text
+    calls = []
+
+    async def script(_transport, request):
+        calls.append(request.headers["authorization"])
+        return _failure(401)
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", script)
+    events = _send(client, session_id, provider_fallback=grant)
+    assert _event(events, "done")["run_envelope"]["status"] == "waiting"
+    removed = client.delete("/api/providers/openai")
+    assert removed.status_code == 204, removed.text
+    stopped = client.post(f"/api/sessions/{session_id}/stop")
+    assert stopped.status_code == 200, stopped.text
+    response = client.post("/api/chat/resume", json={
+        "session_id": session_id, "value": {"action": "authorize_provider_fallback"},
+        "provider_fallback": {**grant, "provider_updated_at": updated.json()["updated_at"]},
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "RUN_CANCELLED"
+    assert calls == ["Bearer sk-test-spec5"]
 
 
 def test_unauthorized_routes_reject_fallback_before_dispatch(learn, monkeypatch):

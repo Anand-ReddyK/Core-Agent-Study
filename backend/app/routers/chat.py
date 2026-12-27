@@ -17,7 +17,12 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command, StateSnapshot
 
 from app.db import active_run_fence, connect_db, load_json, utc_now_iso
-from app.domain.providers import ProviderRecord, provider_secrets
+from app.domain.providers import (
+    ProviderRecord,
+    get_provider_record,
+    provider_secrets,
+    validate_usable_provider,
+)
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
     record_learner_action,
@@ -185,11 +190,20 @@ class _PreparedChatRun:
     registry: SessionRunRegistry
     run: SessionRun
     session: sqlite3.Row
-    provider: ProviderRecord
-    model_id: str
     existing_learn_envelope: dict | None
     graph: Any
     config: dict[str, Any]
+
+    def resolve_selection(
+        self, db_path: Path, body: ChatStreamRequest | ChatResumeRequest,
+    ) -> tuple[ProviderRecord, str]:
+        return resolve_provider_and_model(
+            db_path,
+            requested_provider_id=body.provider_id,
+            requested_model_id=body.model_id,
+            fallback_provider_id=self.session["provider_id"],
+            fallback_model_id=self.session["model_id"],
+        )
 
 
 @contextmanager
@@ -221,14 +235,6 @@ def _prepare_chat_run(
             and (session_mode != "learn" or body.resume_checkpoint)
         ):
             raise ApiProblem(400, FALLBACK_ERROR, "Authorize fallback on a new Learn run.")
-        provider, model_id = resolve_provider_and_model(
-            db_path,
-            requested_provider_id=body.provider_id,
-            requested_model_id=body.model_id,
-            fallback_provider_id=session["provider_id"],
-            fallback_model_id=session["model_id"],
-        )
-        run.provider_id, run.model_id = provider.id, model_id
         existing_learn_envelope = load_run_envelope(db_path, body.session_id) if session_mode == "learn" else None
         if resuming:
             _check_resume_allowed(registry, body.session_id, existing_learn_envelope)
@@ -236,7 +242,7 @@ def _prepare_chat_run(
         if session_mode == "learn":
             config["recursion_limit"] = LEARN_GRAPH_RECURSION_LIMIT
         graph = _build_graph(request, db_path, mode=session_mode)
-        yield _PreparedChatRun(registry, run, session, provider, model_id, existing_learn_envelope, graph, config)
+        yield _PreparedChatRun(registry, run, session, existing_learn_envelope, graph, config)
     finally:
         active_run_fence.reset(fence_token)
         registry.release_run(run)
@@ -249,17 +255,20 @@ def _admit_chat_run(
     targets: list[str],
     envelope: dict | None,
     *,
+    provider_id: str,
+    model_id: str,
     user_turn_id: str | None = None,
     resume_interrupt: bool = False,
 ) -> None:
     run = prepared.run
+    run.provider_id, run.model_id = provider_id, model_id
     if envelope is not None:
         run.run_id = envelope["run_id"]
     admission = RunAdmission(
         mode=run.mode,
         subject_id=str(prepared.session["subject_id"]),
-        provider_id=prepared.provider.id,
-        model_id=prepared.model_id,
+        provider_id=provider_id,
+        model_id=model_id,
         targets=targets,
         input_checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
         message_count=len((snapshot.values or {}).get("messages") or []),
@@ -276,14 +285,16 @@ async def _launch_chat_stream(
     db_path: Path,
     graph_input: Any,
     *,
+    provider: ProviderRecord | None,
     targets: list[str],
     envelope: dict | None,
     turn_metadata: dict[str, Any],
     frozen_by_turn_id: str | None = None,
 ) -> StreamingResponse:
     run, registry = prepared.run, prepared.registry
-    provider_id, model_id = prepared.provider.id, prepared.model_id
-    secrets = provider_secrets(prepared.provider)
+    provider_id, model_id = run.provider_id, run.model_id
+    assert provider_id is not None and model_id is not None
+    secrets = provider_secrets(provider)
     verification_runner = _build_verification_runner(
         request, db_path, mode=run.mode, subject_id=str(prepared.session["subject_id"]),
         session_id=run.session_id, targets=targets, provider_id=provider_id, model_id=model_id,
@@ -332,7 +343,7 @@ async def chat_stream(
     with _prepare_chat_run(body, request, db_path, resuming=body.resume_checkpoint) as prepared:
         run, session = prepared.run, prepared.session
         thread_id, session_mode = run.thread_id, run.mode
-        provider, model_id = prepared.provider, prepared.model_id
+        provider, model_id = prepared.resolve_selection(db_path, body)
         graph, config = prepared.graph, prepared.config
         raw_targets = _session_targets(session)
         override_targets = (
@@ -463,7 +474,10 @@ async def chat_stream(
                 if body.provider_fallback is not None:
                     learn_envelope["provider_fallback"] = body.provider_fallback.model_dump()
         user_turn_id = f"turn-{uuid.uuid4().hex[:12]}" if not (body.resume_checkpoint or body.opener) else None
-        _admit_chat_run(prepared, db_path, state_snapshot, effective_targets, learn_envelope, user_turn_id=user_turn_id)
+        _admit_chat_run(
+            prepared, db_path, state_snapshot, effective_targets, learn_envelope,
+            provider_id=provider.id, model_id=model_id, user_turn_id=user_turn_id,
+        )
 
         if body.resume_checkpoint:
             record_learner_action(
@@ -574,7 +588,7 @@ async def chat_stream(
                     graph_input["artifact_id"] = body.artifact_id
 
         return await _launch_chat_stream(
-            prepared, request, db_path, graph_input, targets=effective_targets, envelope=learn_envelope,
+            prepared, request, db_path, graph_input, provider=provider, targets=effective_targets, envelope=learn_envelope,
             turn_metadata=turn_metadata, frozen_by_turn_id=main_user_turn_id if is_main_send else None,
         )
 
@@ -588,7 +602,6 @@ async def chat_resume(
     with _prepare_chat_run(body, request, db_path, resuming=True) as prepared:
         run, session = prepared.run, prepared.session
         thread_id, session_mode = run.thread_id, run.mode
-        provider, model_id = prepared.provider, prepared.model_id
         targets = _session_targets(session)
         state_snapshot = await prepared.graph.aget_state(prepared.config)
         if legacy_anchor_pending(session_mode, state_snapshot):
@@ -601,9 +614,9 @@ async def chat_resume(
                 f"Session '{body.session_id}' has no pending interrupt to resume.",
             )
         payload = pending.get("payload")
-        fallback_pause = (
-            session_mode == "learn" and isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
-        )
+        fallback_pause = isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
+        state = state_snapshot.values
+        checkpoint_envelope = state.get("run_envelope") or {}
         resume_value = body.value
         if fallback_pause:
             resume_value = body.value.get("action") if isinstance(body.value, dict) else None
@@ -611,13 +624,24 @@ async def chat_resume(
                 raise ApiProblem(400, FALLBACK_ERROR, "Choose how to continue the paused provider fallback.")
             if body.provider_id is not None or body.model_id is not None:
                 raise ApiProblem(400, FALLBACK_ERROR, "Resume with the original selected model.")
-            state = state_snapshot.values
-            if (provider.id, model_id, targets) != (
-                state.get("provider_id"), state.get("model_id"), state.get("target_subtopic_ids"),
+            provider_id, model_id = session["provider_id"], session["model_id"]
+            if session_mode != "learn" or not provider_id or not model_id or (
+                provider_id, model_id, str(session["subject_id"]), targets,
+            ) != (
+                state.get("provider_id"), state.get("model_id"),
+                state.get("subject_id"), state.get("target_subtopic_ids"),
             ):
                 raise ApiProblem(409, FALLBACK_ERROR, "Restore the original selected model and Learn targets to resume.")
+            envelope = prepared.existing_learn_envelope or {}
+            if (
+                not envelope.get("run_id")
+                or envelope["run_id"] != checkpoint_envelope.get("run_id")
+                or envelope.get("subject_id") != session["subject_id"]
+                or envelope.get("workflow") != checkpoint_envelope.get("workflow")
+            ):
+                raise _recovery_paused("incompatible_checkpoint")
             if resume_value == "authorize_provider_fallback":
-                previous = load_fallback_grant(prepared.existing_learn_envelope)
+                previous = load_fallback_grant(envelope)
                 grant = body.provider_fallback
                 if (
                     previous is None or grant is None
@@ -627,10 +651,25 @@ async def chat_resume(
                     raise ApiProblem(400, FALLBACK_ERROR, "Authorize a corrected fallback for the same provider and Subject.")
             elif body.provider_fallback is not None:
                 raise ApiProblem(400, FALLBACK_ERROR, "Retrying the selected model does not take a fallback grant.")
-        elif body.provider_fallback is not None:
-            raise ApiProblem(400, FALLBACK_ERROR, "Authorize fallback on a new Learn run or its fallback pause.")
 
-        checkpoint_workflow = (state_snapshot.values.get("run_envelope") or {}).get("workflow")
+            # The original selection identifies the Run. Only a retry needs a usable original provider.
+            provider = get_provider_record(db_path, provider_id)
+            if resume_value == "retry_selected_model":
+                try:
+                    validate_usable_provider(provider, provider_id=provider_id)
+                except ApiProblem as problem:
+                    raise ApiProblem(
+                        problem.status_code, problem.code,
+                        "Restore the original provider in Settings and retry, authorize the fallback, or stop this Run.",
+                        provider_id=problem.provider_id, field=problem.field,
+                    ) from None
+        else:
+            if body.provider_fallback is not None:
+                raise ApiProblem(400, FALLBACK_ERROR, "Authorize fallback on a new Learn run or its fallback pause.")
+            provider, model_id = prepared.resolve_selection(db_path, body)
+            provider_id = provider.id
+
+        checkpoint_workflow = checkpoint_envelope.get("workflow")
         if session_mode == "learn" and checkpoint_workflow and checkpoint_workflow != {
             "name": LEARN_WORKFLOW_NAME, "version": LEARN_WORKFLOW_VERSION,
         }:
@@ -641,11 +680,11 @@ async def chat_resume(
             _persist_session_selection(
                 db_path,
                 body.session_id,
-                provider_id=provider.id,
+                provider_id=provider_id,
                 model_id=model_id,
                 thread_id=thread_id,
             )
-            update_fields.update({"provider_id": provider.id, "model_id": model_id})
+            update_fields.update({"provider_id": provider_id, "model_id": model_id})
         learn_envelope: dict[str, Any] | None = None
         if session_mode == "learn":
             learn_envelope = continue_learn_run_envelope(
@@ -654,7 +693,7 @@ async def chat_resume(
                 objective="Resume Learn session.",
                 subject_id=str(session["subject_id"]),
                 target_subtopic_ids=targets,
-                provider_id=provider.id,
+                provider_id=provider_id,
                 model_id=model_id,
             )
             if fallback_pause:
@@ -664,7 +703,8 @@ async def chat_resume(
                     learn_envelope.pop("provider_fallback", None)
             update_fields["run_envelope"] = learn_envelope
         _admit_chat_run(
-            prepared, db_path, state_snapshot, targets, learn_envelope, resume_interrupt=True,
+            prepared, db_path, state_snapshot, targets, learn_envelope,
+            provider_id=provider_id, model_id=model_id, resume_interrupt=True,
         )
         command: Command = (
             Command(resume=resume_value, update=update_fields)
@@ -679,6 +719,6 @@ async def chat_resume(
         )
         resume_metadata = resume_side_question_metadata(db_path, body.session_id)
         return await _launch_chat_stream(
-            prepared, request, db_path, command, targets=targets, envelope=learn_envelope,
+            prepared, request, db_path, command, provider=provider, targets=targets, envelope=learn_envelope,
             turn_metadata=resume_metadata,
         )
