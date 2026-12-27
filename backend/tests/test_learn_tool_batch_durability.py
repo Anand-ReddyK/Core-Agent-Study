@@ -1,6 +1,7 @@
 """Learn tool batches persist each write before an unrelated approval can pause."""
 
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -137,9 +138,15 @@ def test_learn_stops_batch_if_assessment_result_is_uncertain(temp_db_paths):
 
         resumed = _approve(client, session_id)
         assert resumed.status_code == 200, resumed.text
-        done, = [frame for name, frame in parse_sse(resumed.text) if name == "done"]
+        events = parse_sse(resumed.text)
+        done, = [frame for name, frame in events if name == "done"]
         assert done["run_envelope"]["status"] == "blocked"
         assert done["run_envelope"]["status_detail"] == "MUTATION_COMMIT_UNKNOWN"
+        outcome, = [json.loads(frame["output"]) for name, frame in events if name == "tool:end"]
+        assert outcome["code"] == "MUTATION_COMMIT_UNKNOWN"
+        assert outcome["side_effect"] == "unknown"
+        assert outcome["allowed_actions"] == ["review_saved_work"]
+        assert not any(frame.get("name") == "create_flashcard" for _, frame in events)
         assert len(client.get("/api/subjects/db/evidence?subtopic_id=db.mvcc").json()) == 1
         assert client.get("/api/flashcards").json() == []
 

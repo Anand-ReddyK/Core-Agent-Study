@@ -396,6 +396,14 @@ export function SessionChatView({
         })
         return
       }
+      if (event.type === 'model:replace') {
+        updateLive((prev) =>
+          prev?.turnId === event.data.turn_id
+            ? { ...prev, content: event.data.content, thinking: event.data.thinking }
+            : prev,
+        )
+        return
+      }
       if (event.type === 'token') {
         updateLive((prev) => ({
           turnId: event.data.turn_id,

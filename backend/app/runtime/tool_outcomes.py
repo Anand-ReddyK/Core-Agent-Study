@@ -16,10 +16,12 @@ from contextvars import ContextVar
 import json
 import logging
 from pathlib import Path
+import random
+import sqlite3
 from typing import Any
 import uuid
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt.tool_node import (
     ToolCallRequest,
@@ -430,6 +432,37 @@ def _error_message(name: str, call_id: str, payload: dict[str, Any]) -> ToolMess
     )
 
 
+async def reject_malformed_tool_batch(response: AIMessage, allowed: frozenset[str]) -> list[AIMessage | ToolMessage]:
+    """Return paired, safe tool errors without dispatching any part of a malformed proposal."""
+    budget = get_active_run_budget()
+    calls = []
+    errors = []
+    entries = [(call, True) for call in response.invalid_tool_calls]
+    entries.extend((call, False) for call in response.tool_calls)
+    for call, malformed in entries:
+        if budget is not None and budget.check_active_dispatch() is not None:
+            break
+        name = call["name"] if call["name"] in allowed else "invalid_tool"
+        call_id = call["id"] or f"call-{uuid.uuid4().hex[:10]}"
+        payload = (
+            tool_error_payload(
+                "VALIDATION_ERROR", f"Send a complete JSON object for '{name}' arguments.",
+                field="arguments",
+            )
+            if malformed else tool_error_payload(
+                "TOOL_BATCH_NOT_DISPATCHED", "Nothing in this batch ran. Resend this call after fixing the malformed arguments.",
+                allowed_actions=["retry"],
+            )
+        )
+        if malformed and budget is not None:
+            budget.record_tool_outcome(call_id=call_id, name=name, args={}, payload=payload, is_error=True)
+        await _emit_wrapper_tool_activity(name=name, call_id=call_id, input_data={}, payload=payload)
+        calls.append({"name": name, "id": call_id, "args": {}, "type": "tool_call"})
+        errors.append(_error_message(name, call_id, payload))
+    # Retain the tool-call IDs for the provider protocol, never the malformed wire payload.
+    return [AIMessage(content="", tool_calls=calls), *errors]
+
+
 def _normalize_result(
     result: Any,
     *,
@@ -486,6 +519,15 @@ def _result_is_committed_success(name: str, result: Any) -> bool:
     # The Resource Agent can swallow a nested budget failure into an
     # unavailable answer, which must still surface as a budget stop.
     return name != "consult_resource_agent"
+
+
+def read_failure_payload(name: str) -> dict[str, Any]:
+    return tool_error_payload("TOOL_EXECUTION_FAILED", f"Could not read with '{name}'.")
+
+
+def _is_transient_read_error(exc: sqlite3.OperationalError) -> bool:
+    primary_code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+    return primary_code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
 
 
 def build_learn_tool_wrapper(
@@ -584,8 +626,9 @@ def build_learn_tool_wrapper(
             )
             return _error_message(name, call_id, validation_error)
 
+        safe_read = name in RECOVERABLE_READ_TOOLS
         # Resource Agent lookup and artifact references may persist workbench changes.
-        unreceipted_write = name not in RECOVERABLE_READ_TOOLS and name != ANCHOR_TOOL
+        unreceipted_write = not safe_read and name != ANCHOR_TOOL
         dispatch_slot = state.get("tool_dispatch_slot")
         waiting_for_assessment = name == ASSESSMENT_TOOL and state.get("await_assessment_approval")
         if (
@@ -672,7 +715,20 @@ def build_learn_tool_wrapper(
                     payload=_parse_json_object(approval) or {},
                 )
             else:
-                result = await execute(request)
+                try:
+                    result = await execute(request)
+                except sqlite3.OperationalError as exc:
+                    if not safe_read or not _is_transient_read_error(exc):
+                        raise
+                    delay = random.uniform(0, 0.05)
+                    if budget is not None:
+                        if budget.check_active_dispatch() is not None or delay >= budget.allowances["deadline_seconds"]:
+                            raise
+                    await asyncio.sleep(delay)
+                    check_run_ownership()
+                    if budget is not None:
+                        budget.reserve_tool_call(call_id=budget_call_id, name=name, args=raw_args, retry=True)
+                    result = await execute(request)
             check_run_ownership()
         except (GraphBubbleUp, RunOwnershipLost):
             raise
@@ -681,10 +737,10 @@ def build_learn_tool_wrapper(
                 failure = tool_error_payload(
                     "BUDGET_EXHAUSTED",
                     f"Learn run budget exhausted before '{name}' completed.",
-                    side_effect="unknown",
+                    side_effect="none" if safe_read else "unknown",
                 )
             else:
-                failure = budget.budget_error_payload(exc.field, side_effect="unknown")
+                failure = budget.budget_error_payload(exc.field, side_effect="none" if safe_read else "unknown")
             if budget is not None:
                 budget.record_tool_outcome(
                     call_id=budget_call_id,
@@ -714,12 +770,7 @@ def build_learn_tool_wrapper(
             )
             if unreceipted_write:
                 return await stop_uncertain_write()
-            failure = tool_error_payload(
-                "TOOL_EXECUTION_FAILED",
-                f"Tool '{name}' failed unexpectedly: {detail}",
-                side_effect="unknown",
-            )
-            failure = _redact_payload(failure, secrets)
+            failure = read_failure_payload(name)
             if budget is not None:
                 budget.record_tool_outcome(
                     call_id=budget_call_id,

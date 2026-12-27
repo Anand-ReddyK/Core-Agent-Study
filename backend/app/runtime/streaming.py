@@ -17,6 +17,7 @@ import uuid
 
 import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
+from langgraph.errors import GraphBubbleUp
 
 from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, connect_db, load_json, utc_now_iso
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
@@ -95,6 +96,13 @@ async def emit_stage(
         payload["detail"] = detail
     try:
         await adispatch_custom_event("stage", payload)
+    except RuntimeError:
+        return
+
+
+async def emit_model_replacement(attempt_id: str, reason: str) -> None:
+    try:
+        await adispatch_custom_event("model_replace", {"attempt_id": attempt_id, "reason": reason})
     except RuntimeError:
         return
 
@@ -680,6 +688,8 @@ async def stream_graph_event_frames(
     stage_index_by_key: dict[str, int] = {}
     current_stage: dict[str, Any] | None = None
     streamed_run_ids: set[str] = set()
+    model_output_starts: dict[str, tuple[int, int, ThinkTagSanitizer]] = {}
+    abandoned_models: set[str] = set()
     stream_started_mono = time.monotonic()
 
     pre_msg_count = 0
@@ -895,18 +905,21 @@ async def stream_graph_event_frames(
                         )
                     continue
 
-            if kind == "on_chat_model_stream":
-                if not model_text_stream:
+            if kind in {"on_chat_model_stream", "on_chat_model_end"}:
+                metadata = event.get("metadata") or {}
+                attempt_id = metadata.get("provider_model_attempt")
+                if not model_text_stream or metadata.get("provider_internal") or attempt_id in abandoned_models:
                     continue
-                chunk = data.get("chunk")
-                text_raw, think_raw = extract_chunk_deltas(chunk)
-                if text_raw or think_raw:
-                    streamed_run_ids.add(run_id)
-                for frame in _emit_normalized_deltas(text_raw, think_raw):
-                    yield frame
-
-            elif kind == "on_chat_model_end":
-                if model_text_stream:
+                if kind == "on_chat_model_stream":
+                    if attempt_id and attempt_id not in model_output_starts:
+                        model_output_starts[attempt_id] = (len(content_parts), len(thinking_parts), copy.copy(sanitizer))
+                    text_raw, think_raw = extract_chunk_deltas(data.get("chunk"))
+                    if text_raw or think_raw:
+                        streamed_run_ids.add(run_id)
+                    for frame in _emit_normalized_deltas(text_raw, think_raw):
+                        yield frame
+                else:
+                    model_output_starts.pop(attempt_id, None)
                     if run_id not in streamed_run_ids:
                         output = data.get("output")
                         text_raw, think_raw = extract_chunk_deltas(output)
@@ -937,11 +950,24 @@ async def stream_graph_event_frames(
                     },
                 )
 
-            elif kind == "on_tool_end":
+            elif kind in {"on_tool_end", "on_tool_error"}:
                 raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
                 call_id = redact_secrets(str(raw_call_id), secrets)
                 name = redact_secrets(str(event.get("name") or "tool"), secrets)
                 raw_output = data.get("output")
+                if kind == "on_tool_error":
+                    error = data.get("error")
+                    if (
+                        not classify_tool_errors
+                        or not isinstance(error, Exception)
+                        or isinstance(error, (GraphBubbleUp, RunOwnershipLost, RunBudgetExceeded))
+                    ):
+                        continue
+                    from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, read_failure_payload
+
+                    if name not in RECOVERABLE_READ_TOOLS:
+                        continue
+                    raw_output = json.dumps(read_failure_payload(name))
                 safe_output = _redact_value(_serialize_tool_output(raw_output), secrets)
                 status = (
                     "error"
@@ -979,7 +1005,18 @@ async def stream_graph_event_frames(
 
             elif kind == "on_custom_event":
                 custom_name = str(event.get("name") or "")
-                if custom_name == "stage" and isinstance(data, dict):
+                if custom_name == "model_replace" and model_text_stream:
+                    attempt_id = data["attempt_id"]
+                    abandoned_models.add(attempt_id)
+                    start = model_output_starts.pop(attempt_id, None)
+                    if start is not None:
+                        content_start, thinking_start, sanitizer = start
+                        del content_parts[content_start:]
+                        del thinking_parts[thinking_start:]
+                    yield StreamEvent("model:replace", {
+                        **frame_scope, **data, "content": "".join(content_parts), "thinking": "".join(thinking_parts),
+                    })
+                elif custom_name == "stage" and isinstance(data, dict):
                     stage_key = redact_secrets(str(data.get("stage") or "").strip(), secrets)
                     if stage_key:
                         stage_record: dict[str, Any] = {

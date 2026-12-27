@@ -134,6 +134,9 @@ def _text_from_message(message: Any) -> str:
 
 def estimate_tokens(input_payload: Any, response: Any) -> int:
     chars = len(canonical_json(input_payload)) + len(_text_from_message(response))
+    tool_arguments = getattr(response, "tool_call_chunks", None) or getattr(response, "tool_calls", None)
+    if tool_arguments:
+        chars += len(canonical_json(tool_arguments))
     return max(1, (chars + 3) // 4)
 
 
@@ -426,7 +429,9 @@ class RunBudget:
         self._notify_changed()
         return usage_info
 
-    def reserve_tool_call(self, *, call_id: str, name: str, args: Mapping[str, Any]) -> bool:
+    def reserve_tool_call(
+        self, *, call_id: str, name: str, args: Mapping[str, Any], retry: bool = False,
+    ) -> bool:
         """Reserve one tool call, replaying a pending interrupted call for free."""
         blocked = self.check_active_dispatch()
         if blocked is not None:
@@ -438,7 +443,8 @@ class RunBudget:
             self.progress["pending_tool_calls"] = pending
         existing = pending.get(call_id)
         if (
-            isinstance(existing, Mapping)
+            not retry
+            and isinstance(existing, Mapping)
             and existing.get("name") == name
             and existing.get("args_digest") == args_digest
         ):

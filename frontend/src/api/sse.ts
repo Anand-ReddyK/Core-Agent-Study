@@ -15,6 +15,7 @@ const KNOWN_EVENTS = new Set<string>([
   'stage',
   'token',
   'thinking',
+  'model:replace',
   'tool:start',
   'tool:end',
   'artifact',

@@ -8,15 +8,22 @@ from contextlib import AsyncExitStack
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import json
 import math
 import random
 from typing import Any
+import uuid
 
 import anthropic
 from google.genai.errors import APIError as GoogleAPIError
 import httpx
 import httpx2
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.exceptions import IncompleteStreamError
+from langchain_core.language_models.chat_models import merge_chat_generation_chunks
+from langchain_core.messages import AIMessage
+from langchain_core.messages.tool import invalid_tool_call
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.runnables.config import ensure_config, merge_configs
 from langgraph.errors import GraphBubbleUp
 import openai
@@ -24,7 +31,7 @@ import openai
 from app.db import RunOwnershipLost, check_run_ownership
 from app.errors import ApiProblem
 from app.runtime.run_budget import RunBudgetExceeded, get_active_run_budget
-from app.runtime.streaming import emit_stage
+from app.runtime.streaming import emit_model_replacement, emit_stage
 
 MODEL_ATTEMPT_TIMEOUT = 15.0
 MODEL_CALL_TIMEOUT = 30.0
@@ -76,6 +83,8 @@ def _provider_failure(exc: Exception) -> ProviderFailure:
         return ProviderFailure("PROVIDER_TIMEOUT", "The provider took too long to respond. Try again.", transient=True)
     if status in {500, 502, 503, 529}:
         return ProviderFailure("PROVIDER_UNAVAILABLE", "The provider is temporarily unavailable. Try again.", transient=True)
+    if isinstance(exc, IncompleteStreamError):
+        return ProviderFailure("PROVIDER_STREAM_INCOMPLETE", "The provider ended the reply early. Try again.", transient=True)
     if isinstance(
         exc,
         (
@@ -120,14 +129,48 @@ def _retry_delay(exc: Exception, attempt: int) -> float:
 
 class _AttemptOutput(BaseCallbackHandler):
     run_inline = True
-    delivered = False
+
+    def __init__(self) -> None:
+        self.chunks: list[ChatGenerationChunk] = []
+        self.completed = False
 
     def on_llm_new_token(self, token: str, **kwargs: Any) -> None:
-        # Even an empty text delta can contain reasoning or partial tool arguments.
-        self.delivered = True
+        chunk = kwargs.get("chunk")
+        if isinstance(chunk, ChatGenerationChunk):
+            self.chunks.append(chunk)
 
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
-        self.delivered = True
+        self.completed = True
+
+
+def _validate_tool_proposal(response: AIMessage, output: _AttemptOutput) -> AIMessage:
+    if not response.tool_calls:
+        return response
+    metadata = response.response_metadata
+    stop_reason = str(metadata.get("finish_reason") or metadata.get("stop_reason") or "").lower()
+    invalid_ids = set()
+    if stop_reason in {"length", "max_tokens", "model_context_window_exceeded"}:
+        invalid_ids = {call["id"] for call in response.tool_calls}
+    elif output.chunks:
+        # LangChain's incremental parser may auto-close JSON even in its final AIMessage.
+        merged = merge_chat_generation_chunks(output.chunks)
+        for call in getattr(merged.message, "tool_call_chunks", ()) if merged else ():
+            try:
+                arguments = json.loads(call["args"] or "")
+            except ValueError:
+                arguments = None
+            if not isinstance(arguments, dict):
+                invalid_ids.add(call["id"])
+    if not invalid_ids:
+        return response
+    return response.model_copy(update={
+        "tool_calls": [call for call in response.tool_calls if call["id"] not in invalid_ids],
+        "invalid_tool_calls": [
+            *response.invalid_tool_calls,
+            *(invalid_tool_call(name=call["name"], id=call["id"])
+              for call in response.tool_calls if call["id"] in invalid_ids),
+        ],
+    })
 
 
 async def invoke_provider_model(
@@ -138,7 +181,7 @@ async def invoke_provider_model(
     tools: list[Any] | None = None,
     learn_fallback_subject: str | None = None,
 ) -> Any:
-    """Retry only transient failures before output, using the original Run Budget."""
+    """Retry transient model failures before graph dispatch, fencing streamed output."""
     budget = get_active_run_budget()
     grant = (
         budget.envelope.get("provider_fallback")
@@ -223,18 +266,31 @@ async def invoke_provider_model(
                 time_left = remaining_time()
             if time_left <= 0:
                 raise ProviderFailure("PROVIDER_TIMEOUT", "The model call reached its deadline. Try again.")
+            attempt_id = uuid.uuid4().hex
             output = _AttemptOutput()
-            config = merge_configs(ensure_config(), {"callbacks": [output]})
+            config = merge_configs(ensure_config(), {
+                "callbacks": [output],
+                "metadata": {"provider_model_attempt": attempt_id, "provider_internal": tools is None},
+            })
             try:
                 async with asyncio.timeout(min(time_left, MODEL_ATTEMPT_TIMEOUT)):
-                    return await runnable.ainvoke(messages, config=config)
+                    response = await runnable.ainvoke(messages, config=config)
             except (RunOwnershipLost, RunBudgetExceeded, GraphBubbleUp):
                 raise
             except Exception as exc:
                 failure = _provider_failure(exc)
-                if output.delivered or not failure.transient or attempt == MODEL_MAX_ATTEMPTS:
+                partial = merge_chat_generation_chunks(output.chunks) if output.chunks and not output.completed else None
+                if partial is not None and budget is not None:
+                    budget.consume_model_response(partial.message, messages)
+                if output.completed or not failure.transient or attempt == MODEL_MAX_ATTEMPTS:
                     raise failure from None
                 delay = _retry_delay(exc, attempt)
                 if delay >= remaining_time():
                     raise failure from None
+                if partial is not None and tools is not None:
+                    await emit_model_replacement(attempt_id, failure.code)
+            else:
+                if tools is not None and isinstance(response, AIMessage):
+                    return _validate_tool_proposal(response, output)
+                return response
             await asyncio.sleep(delay)

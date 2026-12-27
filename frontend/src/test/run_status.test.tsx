@@ -59,6 +59,47 @@ describe('Run outcome visibility', () => {
     vi.restoreAllMocks()
   })
 
+  it('replaces an abandoned model suffix before the replacement reply finishes', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession()
+    server.baseState.sessions = [session]
+    const stream = createControlledSseResponse(undefined)
+    const cursor = 'run-retry:stream-retry'
+    stream.response.headers.set('X-Stream-Cursor', `${cursor}:0`)
+    server.runtime.onChatStream = () => stream.response
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    render(<SessionChatView session={session} />)
+    await userEvent.setup().type(await screen.findByLabelText(/chat message/i), 'Explain MVCC{Enter}')
+
+    const turn_id = 'turn-retry'
+    let sequence = 0
+    const push = (event: string, data: unknown) =>
+      stream.push(`id: ${cursor}:${++sequence}\n${sseEvent(event, data)}`)
+    const token = (text: string) => push('token', { text, turn_id })
+    token('Earlier verified context. ')
+    token('Abandoned answer.')
+    expect(await screen.findByText('Earlier verified context. Abandoned answer.')).toBeInTheDocument()
+    push('model:replace', {
+      turn_id, attempt_id: 'failed-model', reason: 'ENDPOINT_UNREACHABLE',
+      content: 'Earlier verified context. ', thinking: '',
+    })
+    token('Replacement answer.')
+    const content = 'Earlier verified context. Replacement answer.'
+    expect(await screen.findByText(content)).toBeInTheDocument()
+    expect(screen.queryByText(/Abandoned answer/)).not.toBeInTheDocument()
+
+    const turn = {
+      id: turn_id, session_id: session.id, role: 'assistant', content, thinking: null,
+      tool_calls: [], provider_id: 'openai', model_id: 'gpt-4o-mini', metadata: {},
+      position: 1, created_at: session.started_at,
+    }
+    push('final', { turn, provider_id: 'openai', model_id: 'gpt-4o-mini', thread_id: session.id })
+    push('done', { session_id: session.id })
+    stream.close()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /stop reply/i })).not.toBeInTheDocument())
+    expect(screen.getAllByText(content)).toHaveLength(1)
+  })
+
   it.each(['replayed', 'expired'] as const)(
     'restores the %s stream without resending or accepting stale frames',
     async (outcome) => {

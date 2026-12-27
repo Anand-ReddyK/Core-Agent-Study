@@ -1,6 +1,7 @@
 """Provider fault handling through Learn HTTP/SSE and real provider adapters."""
 
 import json
+import sqlite3
 from time import monotonic
 
 import httpx2 as httpx
@@ -136,7 +137,8 @@ def test_learn_times_out_each_attempt_within_one_deadline(learn, monkeypatch):
     ]["usage_accounting"]["model_calls_started"] == 3
 
 
-def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch, partial):
     client, _ = learn
     config = client.put(
         "/api/settings/resource-agent",
@@ -144,6 +146,12 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch):
     )
     assert config.status_code == 200, config.text
     requests = []
+
+    class BrokenLookup(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            reply = _reply("gpt-4.1-mini", {"content": '{"answer":"Abandoned lookup'}, finish_reason=None)
+            yield reply.content.split(b"data: [DONE]", 1)[0]
+            raise httpx.ReadError("opaque-provider-secret")
 
     async def script(_transport, request):
         data = json.loads(await request.aread())
@@ -168,6 +176,8 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch):
             }, finish_reason="tool_calls")
         if model == "gpt-4.1-mini":
             if requests.count(model) == 1:
+                if partial:
+                    return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenLookup())
                 return _error(429, **{"Retry-After": "0"})
             return _reply(model, {"role": "assistant", "content": '{"answer":"Older row versions remain visible."}'})
         return _reply(model, {"role": "assistant", "content": "MVCC explained."})
@@ -176,6 +186,8 @@ def test_resource_agent_retries_inside_parent_model_budget(learn, monkeypatch):
     events = _chat(learn)
     tool = next(data for event, data in events if event == "tool:end" and data["name"] == "consult_resource_agent")
     assert json.loads(tool["output"])["answer"] == "Older row versions remain visible."
+    assert "Abandoned lookup" not in repr(events)
+    assert [data["text"] for event, data in events if event == "token"] == ["MVCC explained."]
     assert requests[:4] == ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-mini", "gpt-4o-mini"]
     envelope = next(data for event, data in events if event == "done")["run_envelope"]
     assert envelope["usage_accounting"]["model_calls_started"] == 4
@@ -285,23 +297,170 @@ def test_native_sdk_does_not_stack_attempts(learn, monkeypatch, kind, model, sta
     assert "opaque-provider-secret" not in repr(events)
 
 
-def test_learn_does_not_retry_after_streaming_output(learn, monkeypatch):
+@pytest.mark.parametrize(("read_error", "reason"), [
+    (True, "ENDPOINT_UNREACHABLE"), (False, "PROVIDER_STREAM_INCOMPLETE"),
+])
+def test_learn_replaces_abandoned_attempt_before_retrying(learn, monkeypatch, read_error, reason):
     requests = []
 
     class BrokenStream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            response = _reply("gpt-4o-mini", {"role": "assistant", "content": "Partial answer."}, finish_reason=None)
+            response = _reply("gpt-4o-mini", {
+                "role": "assistant",
+                "content": "<think>Discard this reasoning</think>Partial answer.<thi",
+                "tool_calls": [{
+                    "index": 0, "id": "abandoned-card", "type": "function",
+                    "function": {
+                        "name": "create_flashcard",
+                        "arguments": '{"subtopic_id":"db.mvcc","front":"Never save","back":"Partial"',
+                    },
+                }],
+            }, finish_reason=None)
             yield response.content.split(b"data: [DONE]", 1)[0]
-            raise httpx.ReadError("opaque-provider-secret")
+            if read_error:
+                raise httpx.ReadError("opaque-provider-secret")
 
     async def interrupt_stream(_transport, request):
-        requests.append(request.url.host)
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
+        body = json.loads(await request.aread())
+        if not body.get("tools"):
+            return _reply(body["model"], {"role": "assistant", "content": "{}"})
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
+        return _reply("gpt-4o-mini", {"role": "assistant", "content": "One coherent answer."})
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", interrupt_stream)
     events = _chat(learn)
-    assert requests == ["api.openai.com"]
-    assert "Partial answer." in repr(events)
+    assert len(requests) == 2
+    assert requests[0]["messages"] == requests[1]["messages"]
+    assert [(event, data.get("text")) for event, data in events if event in {"token", "model:replace"}] == [
+        ("token", "Partial answer."), ("model:replace", None), ("token", "One coherent answer."),
+    ]
+    replacement, = [data for event, data in events if event == "model:replace"]
+    assert replacement["content"] == replacement["thinking"] == ""
+    assert replacement["reason"] == reason
     assert "opaque-provider-secret" not in repr(events)
-    assert not any(event in {"final", "tool:start"} for event, _ in events)
-    assert next(data for event, data in events if event == "error")["code"] == "ENDPOINT_UNREACHABLE"
+    assert not any(event in {"error", "tool:start"} for event, _ in events)
+    final, = [data["turn"] for event, data in events if event == "final"]
+    assert final["content"] == "One coherent answer."
+    assert final["thinking"] is None
+    assert replacement["turn_id"] == final["id"]
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["usage_accounting"]["model_calls_started"] == 2
+    assert envelope["usage_accounting"]["unknown_cost_calls"] == 2
+    client, session_id = learn
+    turns = client.get(f"/api/sessions/{session_id}/turns").json()["turns"]
+    saved, = [turn for turn in turns if turn["role"] == "assistant"]
+    assert saved["id"] == final["id"] and saved["content"] == final["content"]
+    assert client.get("/api/flashcards").json() == []
+
+
+def _tool_call(call_id, name, arguments, *, index=0):
+    return {
+        "index": index, "id": call_id, "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+@pytest.mark.parametrize("finish_reason", ["tool_calls", "length"])
+def test_learn_repairs_truncated_tool_json_without_executing_the_batch(learn, monkeypatch, finish_reason):
+    client, _ = learn
+    requests = []
+    arguments = {"subtopic_id": "db.mvcc", "front": "Corrected card", "back": "Versioned reads."}
+
+    async def script(_transport, request):
+        body = json.loads(await request.aread())
+        model = body["model"]
+        if not body.get("tools"):
+            return _reply(model, {"role": "assistant", "content": "{}"})
+        requests.append(body)
+        if len(requests) == 1:
+            malformed = json.dumps({**arguments, "front": "Malformed card"})
+            if finish_reason == "tool_calls":
+                malformed = malformed[:-1]
+            return _reply(model, {"role": "assistant", "tool_calls": [
+                _tool_call("truncated", "create_flashcard", malformed),
+                _tool_call("sibling", "create_flashcard", json.dumps({**arguments, "front": "Skipped sibling"}), index=1),
+            ]}, finish_reason=finish_reason)
+        if len(requests) == 2:
+            replies = {msg["tool_call_id"]: json.loads(msg["content"])
+                       for msg in body["messages"] if msg["role"] == "tool"}
+            assert replies["truncated"]["code"] == "VALIDATION_ERROR"
+            assert replies["truncated"]["field"] == "arguments"
+            assert replies["truncated"]["side_effect"] == "none"
+            assert "fix_arguments" in replies["truncated"]["allowed_actions"]
+            assert replies["sibling"]["side_effect"] == "none"
+            return _reply(model, {"role": "assistant", "tool_calls": [
+                _tool_call("corrected", "create_flashcard", json.dumps(arguments)),
+            ]}, finish_reason="tool_calls")
+        return _reply(model, {"role": "assistant", "content": "I saved the corrected card."})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", script)
+    events = _chat(learn)
+    assert not any(event == "error" for event, _ in events)
+    assert len(requests) == 3
+    errors = [json.loads(data["output"]) for event, data in events if event == "tool:end" and data["status"] == "error"]
+    assert [error["code"] for error in errors] == [
+        "VALIDATION_ERROR", "TOOL_BATCH_NOT_DISPATCHED" if finish_reason == "tool_calls" else "VALIDATION_ERROR",
+    ]
+    assert "Malformed card" not in repr(events)
+    card, = client.get("/api/flashcards").json()
+    assert card["front"] == "Corrected card"
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["status"] == "completed"
+    assert envelope["remaining_allowances"]["tool_calls"] == 14
+
+
+def test_learn_retries_a_busy_artifact_read_within_the_tool_budget(learn, monkeypatch):
+    client, _ = learn
+    created = client.post("/api/subjects/db/visual-artifacts", json={
+        "title": "MVCC sequence", "subtopic_id": "db.mvcc", "html_content": "<p>Version one</p>",
+    })
+    assert created.status_code == 201, created.text
+    artifact = created.json()
+    connect = sqlite3.connect
+    reads = 0
+
+    def connect_with_fault(path, *args, **kwargs):
+        base = kwargs.get("factory", sqlite3.Connection)
+
+        class BusyArtifactRead(base):
+            def execute(self, sql, parameters=()):
+                nonlocal reads
+                if sql.startswith("SELECT * FROM visual_artifacts WHERE artifact_id = ? AND subject_id = ?"):
+                    reads += 1
+                    if reads == 1:
+                        error = sqlite3.OperationalError("transient-storage-detail")
+                        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                        raise error
+                return super().execute(sql, parameters)
+
+        kwargs["factory"] = BusyArtifactRead
+        return connect(path, *args, **kwargs)
+
+    async def script(_transport, request):
+        body = json.loads(await request.aread())
+        model = body["model"]
+        if not body.get("tools"):
+            return _reply(model, {"role": "assistant", "content": "{}"})
+        outcomes = [json.loads(msg["content"]) for msg in body["messages"] if msg["role"] == "tool"]
+        if outcomes:
+            assert outcomes == [artifact]
+            return _reply(model, {"role": "assistant", "content": "The artifact shows version one."})
+        return _reply(model, {"role": "assistant", "tool_calls": [
+            _tool_call("read-artifact", "get_visual_artifact", json.dumps({"artifact_id": artifact["artifact_id"]})),
+        ]}, finish_reason="tool_calls")
+
+    monkeypatch.setattr(sqlite3, "connect", connect_with_fault)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", script)
+    events = _chat(learn)
+    assert reads == 2
+    assert not any(event == "error" for event, _ in events)
+    assert "transient-storage-detail" not in repr(events)
+    starts = {data["call_id"] for event, data in events if event == "tool:start"}
+    ends = {data["call_id"]: data["status"] for event, data in events if event == "tool:end"}
+    assert starts == ends.keys() and sorted(ends.values()) == ["error", "ok"]
+    envelope = next(data["run_envelope"] for event, data in events if event == "done")
+    assert envelope["status"] == "completed"
+    assert envelope["remaining_allowances"]["tool_calls"] == 13
+    assert client.get("/api/subjects/db/visual-artifacts").json() == [artifact]

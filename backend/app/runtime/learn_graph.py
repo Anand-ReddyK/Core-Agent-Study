@@ -9,7 +9,7 @@ from typing import Annotated, Any, TypedDict
 import asyncio
 import uuid
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -60,6 +60,7 @@ from app.runtime.tool_outcomes import (
     build_learn_tool_wrapper,
     handle_tool_validation_error,
     read_only_recovery,
+    reject_malformed_tool_batch,
 )
 
 
@@ -308,9 +309,14 @@ def build_learn_graph(
                 session_id,
                 pointer_ids,
             )
+        model_messages = (
+            await reject_malformed_tool_batch(response, allowed_tool_names)
+            if isinstance(response, AIMessage) and response.invalid_tool_calls
+            else [response]
+        )
         next_action = "stop" if (budget is not None and budget.stop_reason is not None) else ""
         return {
-            "messages": [response],
+            "messages": model_messages,
             "frozen_prefix": frozen_prefix,
             "frozen_prefix_identity": identity,
             "completion_feedback": None,
@@ -334,6 +340,8 @@ def build_learn_graph(
         if not messages:
             return "check_completion"
         last = messages[-1]
+        if isinstance(last, ToolMessage):
+            return route_after_tools(state)
         calls = getattr(last, "tool_calls", None)
         if not calls:
             return "check_completion"

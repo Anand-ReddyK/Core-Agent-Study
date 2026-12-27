@@ -1253,6 +1253,7 @@ export type ChatStreamEvent =
   | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: ChatTokenEventData }
   | { type: 'thinking'; data: ChatThinkingEventData }
+  | { type: 'model:replace'; data: { turn_id: string; attempt_id: string; reason: string; content: string; thinking: string } }
   | { type: 'tool:start'; data: ChatToolStartEventData }
   | { type: 'tool:end'; data: ChatToolEndEventData }
   | { type: 'artifact'; data: ChatArtifactEventData }
