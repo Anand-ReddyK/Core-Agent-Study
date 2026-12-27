@@ -214,6 +214,12 @@ def _prepare_chat_run(
         session = _load_open_session(db_path, body.session_id)
         thread_id = run.thread_id = str(session["thread_id"] or session["id"])
         session_mode = run.mode = str(session["mode"])
+        if (
+            isinstance(body, ChatStreamRequest)
+            and body.provider_fallback is not None
+            and (session_mode != "learn" or body.resume_checkpoint)
+        ):
+            raise ApiProblem(400, "PROVIDER_FALLBACK_UNAVAILABLE", "Authorize fallback on a new Learn run.")
         provider, model_id = resolve_provider_and_model(
             db_path,
             requested_provider_id=body.provider_id,
@@ -453,6 +459,8 @@ async def chat_stream(
                     model_id=model_id,
                     previous_envelope=prepared.existing_learn_envelope,
                 )
+                if body.provider_fallback is not None:
+                    learn_envelope["provider_fallback"] = body.provider_fallback.model_dump()
         user_turn_id = f"turn-{uuid.uuid4().hex[:12]}" if not (body.resume_checkpoint or body.opener) else None
         _admit_chat_run(prepared, db_path, state_snapshot, effective_targets, learn_envelope, user_turn_id=user_turn_id)
 

@@ -1,6 +1,7 @@
 """REST endpoints for LLM provider profiles and web search API settings."""
 
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -159,7 +160,7 @@ def create_provider(
         keep_empty=False,
     )
     default_model = normalize_api_key(payload.default_model)
-    now_iso = utc_now_iso()
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     try:
         with closing(connect_db(db_path)) as con:
@@ -267,7 +268,8 @@ def update_provider(
         else existing.default_model
     )
     endpoint_changed = base_url != existing.base_url or kind != existing.kind
-    now_iso = utc_now_iso()
+    # A profile revision authorizes a recipient; consecutive edits must not share a timestamp.
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     with closing(connect_db(db_path)) as con:
         with con:

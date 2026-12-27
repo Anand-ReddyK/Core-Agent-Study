@@ -19,7 +19,7 @@ import httpx
 from langchain_core.callbacks.manager import adispatch_custom_event
 
 from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, connect_db, load_json, utc_now_iso
-from app.domain.providers import redact_secrets
+from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
 from app.runtime._llm_json import extract_text_content
@@ -638,6 +638,11 @@ async def stream_graph_event_frames(
     current_run_envelope = (
         copy.deepcopy(run_envelope) if isinstance(run_envelope, dict) else None
     )
+    fallback_grant = (current_run_envelope or {}).get("provider_fallback")
+    if db_path is not None and isinstance(fallback_grant, dict):
+        alternate = get_provider_record(db_path, fallback_grant["provider_id"])
+        if alternate is not None and alternate.updated_at == fallback_grant["provider_updated_at"]:
+            secrets += provider_secrets(alternate)
 
     def _persist_live_envelope(snapshot: dict[str, Any]) -> None:
         nonlocal current_run_envelope

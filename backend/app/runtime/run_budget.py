@@ -347,16 +347,25 @@ class RunBudget:
                 return field
         return None
 
-    def reserve_model_call(self) -> None:
+    def require_model_call_available(self) -> None:
         blocked = self.check_model_dispatch()
         if blocked is not None:
             raise RunBudgetExceeded(blocked, self.envelope)
-        remaining = _numeric(self.allowances.get("model_calls"), default=0.0)
-        if remaining <= 0:
+        if _numeric(self.allowances.get("model_calls"), default=0.0) <= 0:
             self._set_stop("model_calls")
             raise RunBudgetExceeded("model_calls", self.envelope)
+
+    def record_provider_fallback(self, *, provider_id: str, model_id: str, reason: str) -> None:
+        self.envelope["provider_fallback_used"] = {
+            "provider_id": provider_id, "model_id": model_id, "reason": reason,
+        }
+        self._notify_changed()
+
+    def reserve_model_call(self) -> None:
+        self.require_model_call_available()
         if not self.register_step("model"):
             raise RunBudgetExceeded(self.stop_reason or "recursion_limit", self.envelope)
+        remaining = _numeric(self.allowances.get("model_calls"), default=0.0)
         self.allowances["model_calls"] = int(remaining - 1)
         self.accounting["model_calls_started"] = (
             int(self.accounting.get("model_calls_started") or 0) + 1

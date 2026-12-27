@@ -34,6 +34,7 @@ from app.runtime.live_verification import (
     format_verification_corrections,
     peek_verification_pointers,
 )
+from app.runtime.provider_policy import invoke_provider_model
 from app.runtime.readiness_gate import (
     PACK_GATE_LABEL,
     PACK_GATE_STAGE,
@@ -251,11 +252,6 @@ def build_learn_graph(
             *transcript_messages,
             *build_verification_tail_messages(pointers),
         ]
-        model = model_resolver(
-            str(state["provider_id"]),
-            str(state["model_id"]),
-            session_id,
-        )
         visible_tools = tools
         if read_only_recovery.get():
             visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
@@ -283,9 +279,14 @@ def build_learn_graph(
                 ),
                 capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
-        runnable: Any = model.bind_tools(visible_tools) if hasattr(model, "bind_tools") else model
         try:
-            response = await runnable.ainvoke(messages)
+            response = await invoke_provider_model(
+                lambda provider_id, model_id: model_resolver(provider_id, model_id, session_id),
+                (str(state["provider_id"]), str(state["model_id"])),
+                messages,
+                tools=visible_tools,
+                learn_fallback_subject=state.get("subject_id"),
+            )
         except RunBudgetExceeded:
             if budget is not None:
                 return {

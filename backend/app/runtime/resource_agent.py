@@ -9,7 +9,6 @@ Resource read excerpt.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import closing
 import copy
@@ -22,8 +21,9 @@ from typing import Any
 import uuid
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.errors import GraphBubbleUp
 
-from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.db import RunOwnershipLost, connect_db, dump_json, load_json, utc_now_iso
 from app.domain import resources as resource_domain
 from app.domain.knowledge_packs import (
     commit_research_batch,
@@ -34,11 +34,7 @@ from app.domain.knowledge_packs import (
 )
 from app.domain.lesson_page_render import strip_legacy_lesson_sections
 from app.domain.learning_records import list_learning_records
-from app.domain.providers import (
-    get_provider_record,
-    get_search_settings_record,
-    validate_usable_provider,
-)
+from app.domain.providers import get_search_settings_record
 from app.domain.resource_reads import (
     resource_read_fields,
     source_location_from_row,
@@ -51,6 +47,8 @@ from app.domain.topic_context import (
 from app.errors import ApiProblem
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
 from app.runtime.acquisition import _EXCERPT_CHAR_LIMIT, acquire_sources
+from app.runtime.provider_policy import ProviderFailure, invoke_provider_model
+from app.runtime.run_budget import RunBudgetExceeded
 from app.runtime.streaming import emit_stage, emit_tool_activity
 
 RESOURCE_SESSION_SUFFIX = ":resource"
@@ -71,7 +69,6 @@ _RESOURCE_REQUEST_ALIAS_FIELDS: tuple[str, ...] = (
     "subtopic_ids",
 )
 RESOURCE_AGENT_MODEL_SETTING_KEY = "resource_agent_model"
-RESOURCE_AGENT_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BUDGET_CHARS = 16_000
 # Smallest useful, fully valid cited response; lower requests clamp to this floor.
 MIN_RESPONSE_BUDGET_CHARS = 700
@@ -336,19 +333,12 @@ def resolve_resource_agent_model(
     fallback_provider_id: str,
     fallback_model_id: str,
 ) -> tuple[str, str]:
-    """Use the configured resource model role when usable, otherwise session selection."""
+    """Use the explicitly configured role, or inherit the session selection."""
     settings = get_resource_agent_model_settings(db_path)
     configured_provider = str(settings.get("provider_id") or "").strip()
     configured_model = str(settings.get("model_id") or "").strip()
     if configured_provider and configured_model:
-        try:
-            validate_usable_provider(
-                get_provider_record(db_path, configured_provider),
-                provider_id=configured_provider,
-            )
-            return configured_provider, configured_model
-        except ApiProblem:
-            pass
+        return configured_provider, configured_model
     return fallback_provider_id, fallback_model_id
 
 
@@ -2771,10 +2761,8 @@ async def _synthesize_web_answer(
         include_claims=True,
     )
     try:
-        model = model_resolver(provider_id, model_id, resource_session_id)
-        response = await asyncio.wait_for(
-            model.ainvoke(messages),
-            timeout=RESOURCE_AGENT_TIMEOUT_SECONDS,
+        response = await invoke_provider_model(
+            lambda pid, mid: model_resolver(pid, mid, resource_session_id), (provider_id, model_id), messages,
         )
         raw_text = extract_text_content(response)
         parsed_answer, parsed_suggested, status = _parse_model_answer(
@@ -2794,8 +2782,10 @@ async def _synthesize_web_answer(
             claims_raw if has_claims else None,
             has_claims,
         )
-    except _ResourceWebValidationError:
+    except (_ResourceWebValidationError, GraphBubbleUp, RunOwnershipLost, RunBudgetExceeded):
         raise
+    except ProviderFailure as exc:
+        raise _ResourceWebValidationError(exc.code, exc.message) from None
     except Exception as exc:
         raise _ResourceWebValidationError(
             "MODEL_VALIDATION_FAILED",
@@ -3581,6 +3571,7 @@ async def execute_resource_agent(
 
     answer = ""
     model_status = "not_called"
+    model_error: dict[str, str] | None = None
     web_failure_fields: dict[str, Any] = {}
     needs_web = web_researcher is not None and (
         not local_hits or not local_sufficient
@@ -3612,6 +3603,8 @@ async def execute_resource_agent(
         }
         try:
             web_result = await web_researcher(request, web_scope_info, list(local_hits))
+        except (GraphBubbleUp, RunOwnershipLost, RunBudgetExceeded):
+            raise
         except Exception:
             web_result = None
         if isinstance(web_result, dict):
@@ -3749,10 +3742,8 @@ async def execute_resource_agent(
             )
             messages = _build_resource_messages(request, scope_info, local_hits)
             try:
-                model = model_resolver(provider_id, model_id, resource_session_id)
-                response = await asyncio.wait_for(
-                    model.ainvoke(messages),
-                    timeout=RESOURCE_AGENT_TIMEOUT_SECONDS,
+                response = await invoke_provider_model(
+                    lambda pid, mid: model_resolver(pid, mid, resource_session_id), (provider_id, model_id), messages,
                 )
                 raw_text = extract_text_content(response)
                 parsed_answer, parsed_suggested, status = _parse_model_answer(
@@ -3768,8 +3759,9 @@ async def execute_resource_agent(
                     answer = _deterministic_answer(
                         local_hits, max(80, request.response_budget // 2)
                     )
-            except Exception:
+            except ProviderFailure as exc:
                 model_status = "unavailable"
+                model_error = {"code": exc.code, "message": exc.message}
                 answer = _deterministic_answer(
                     local_hits, max(80, request.response_budget // 2)
                 )
@@ -3790,6 +3782,7 @@ async def execute_resource_agent(
         "new_active_revision": new_active_revision,
         "suggested_next_step": suggested_next_step,
         "model_status": model_status,
+        **({"model_error": model_error} if model_error is not None else {}),
         "budget": {
             "max_chars": request.response_budget,
             "used_chars": len(answer) + sum(len(item["excerpt"]) for item in excerpts),

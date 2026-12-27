@@ -9,6 +9,7 @@ from starlette.datastructures import State
 
 from app.db import dump_json, load_json
 from app.domain.providers import (
+    COMPATIBLE_KINDS,
     ProviderRecord,
     get_provider_record,
     list_provider_records,
@@ -98,8 +99,22 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
 
 def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
     def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
+        from app.runtime.provider_policy import (
+            fallback_provider_revision,
+            fallback_unavailable,
+            single_provider_attempt,
+        )
+        from app.runtime.run_budget import get_active_run_budget
+
+        revision = fallback_provider_revision.get()
+        record = get_provider_record(db_path, provider_id)
+        if revision is not None and (
+            record is None or record.updated_at != revision or record.kind in COMPATIBLE_KINDS or record.base_url
+        ):
+            # Native model profiles do not establish capabilities on arbitrary endpoints.
+            raise fallback_unavailable()
         provider = validate_usable_provider(
-            get_provider_record(db_path, provider_id),
+            record,
             provider_id=provider_id,
         )
         factory = getattr(app_state, "model_factory", None)
@@ -108,7 +123,11 @@ def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
         else:
             from app.runtime.model_factory import build_chat_model
 
-            model = build_chat_model(provider, model_id, session_id=session_id)
+            model = build_chat_model(
+                provider, model_id, session_id=session_id,
+                single_attempt=revision is not None or single_provider_attempt.get() or get_active_run_budget() is not None,
+                native_fallback=revision is not None,
+            )
         from app.runtime.context_compaction import wrap_model_with_compaction
         from app.runtime.model_usage import USAGE_ROLE_SUFFIXES, wrap_model_with_usage
         from app.runtime.run_budget import wrap_model_with_run_budget
@@ -121,18 +140,18 @@ def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
             session_id=session_id,
             secrets=provider_secrets(provider),
         )
+        budgeted = wrap_model_with_run_budget(tracked)
         has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
-        if has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
-            return wrap_model_with_run_budget(tracked)
-        compacted = wrap_model_with_compaction(
-            tracked,
+        if revision is not None or has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
+            return budgeted
+        return wrap_model_with_compaction(
+            budgeted,
             db_path=db_path,
             session_id=session_id,
             provider_id=provider_id,
             model_id=model_id,
             model_resolver=resolve,
         )
-        return wrap_model_with_run_budget(compacted)
 
     return resolve
 
