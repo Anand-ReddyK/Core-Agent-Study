@@ -861,6 +861,19 @@ export interface ChatResumeRequest {
   value: unknown
   provider_id?: string | null
   model_id?: string | null
+  /** A fresh grant for an explicit authorize_provider_fallback resume. */
+  provider_fallback?: LearnProviderFallback | null
+}
+
+export type LearnProviderFallbackAction = 'authorize_provider_fallback' | 'retry_selected_model'
+
+export interface LearnProviderFallbackInterrupt {
+  type: 'provider_fallback'
+  code: 'PROVIDER_FALLBACK_UNAVAILABLE'
+  message: string
+  constraint: string
+  primary_error_code: string | null
+  actions: LearnProviderFallbackAction[]
 }
 
 export interface ChatTokenEventData {
@@ -1258,7 +1271,8 @@ export interface ChatDoneEventData {
 export interface ChatErrorEventData {
   code: string
   message: string
-  detail: string
+  detail?: string
+  recoverable?: boolean
 }
 
 export type ChatStreamEvent =

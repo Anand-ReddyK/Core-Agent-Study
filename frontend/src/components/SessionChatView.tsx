@@ -18,6 +18,7 @@ import {
   type DiagnosticsSettings,
   type DiagnosticsSettingsUpdate,
   type KnowledgePackDraft,
+  type LearnProviderFallbackInterrupt,
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
@@ -125,6 +126,17 @@ const SETTINGS_ERROR_CODES = new Set([
 ])
 
 const SEARCH_ERROR_CODE_SET = new Set<string>(SEARCH_ERROR_CODES)
+
+function isLearnProviderFallback(payload: unknown): payload is LearnProviderFallbackInterrupt {
+  if (!payload || typeof payload !== 'object') return false
+  const pause = payload as Partial<LearnProviderFallbackInterrupt>
+  return (
+    pause.type === 'provider_fallback' &&
+    pause.code === 'PROVIDER_FALLBACK_UNAVAILABLE' &&
+    typeof pause.message === 'string' &&
+    Array.isArray(pause.actions)
+  )
+}
 
 function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPayload {
   return Boolean(
@@ -902,7 +914,11 @@ export function SessionChatView({
       let sawAnyEvent = false
       let sawAbortedDone = false
       let streamErrorCode: string | undefined
+      let recoverableFallbackNotice = false
       let sawNewInterrupt = false
+      let sawFallbackInterrupt = false
+      let settledFallbackResume = false
+      const resumingFallback = session.mode === 'learn' && isLearnProviderFallback(options.submittedInterrupt?.payload)
       let finalProviderId = options.turnProvider
       let finalModelId = options.turnModel
 
@@ -914,9 +930,30 @@ export function SessionChatView({
                 return
               }
               sawAnyEvent = true
-              if (ev.type === 'error') streamErrorCode = ev.data.code
-              if (ev.type === 'done' && ev.data.aborted) sawAbortedDone = true
-              if (ev.type === 'interrupt') sawNewInterrupt = true
+              if (ev.type === 'error') {
+                streamErrorCode = ev.data.code
+                recoverableFallbackNotice = ev.data.code === 'PROVIDER_FALLBACK_UNAVAILABLE' &&
+                  ev.data.recoverable === true
+              }
+              if (ev.type === 'interrupt') {
+                sawNewInterrupt = true
+                sawFallbackInterrupt = session.mode === 'learn' && isLearnProviderFallback(ev.data.payload)
+              }
+              if (ev.type === 'done') {
+                if (ev.data.aborted) sawAbortedDone = true
+                settledFallbackResume = resumingFallback && !ev.data.interrupted
+                // The legacy error frame is guidance once the server confirms the pause.
+                if (
+                  recoverableFallbackNotice &&
+                  sawFallbackInterrupt &&
+                  ev.data.interrupted &&
+                  !ev.data.aborted &&
+                  ev.data.run_envelope?.status === 'waiting'
+                ) {
+                  streamErrorCode = undefined
+                  setError(null)
+                }
+              }
               if (ev.type === 'final') {
                 finalProviderId = ev.data.provider_id
                 finalModelId = ev.data.model_id
@@ -977,7 +1014,7 @@ export function SessionChatView({
         const isIncomplete = result.aborted || sawAbortedDone || Boolean(streamErrorCode)
         commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
         if (isIncomplete) {
-          options.onIncomplete?.(sawNewInterrupt)
+          if (!settledFallbackResume) options.onIncomplete?.(sawNewInterrupt)
           if (!result.aborted) {
             await syncSessionAfterRun({
               signal: controller.signal,
@@ -1014,7 +1051,7 @@ export function SessionChatView({
         } else {
           commitLiveTurnIfNeeded(true, streamErrorCode)
         }
-        options.onIncomplete?.(sawNewInterrupt)
+        if (!settledFallbackResume) options.onIncomplete?.(sawNewInterrupt)
         if (err instanceof ApiError) {
           setError({ code: err.code, message: err.detail })
         } else {
@@ -1313,6 +1350,7 @@ export function SessionChatView({
   ) => {
     if (!pendingInterrupt || streaming || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
+    const resumingFallback = session.mode === 'learn' && isLearnProviderFallback(prevInterrupt.payload)
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
@@ -1330,8 +1368,7 @@ export function SessionChatView({
           {
             session_id: session.id,
             value,
-            provider_id: effectiveProviderId,
-            model_id: effectiveModelId,
+            ...(!resumingFallback && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
           },
           handlers,
           signal,
@@ -1664,6 +1701,9 @@ export function SessionChatView({
     typeof (pendingInterrupt.payload as { question?: unknown }).question === 'string'
       ? (pendingInterrupt.payload as { question: string }).question
       : formatValue(pendingInterrupt?.payload)
+  const fallbackPause = session.mode === 'learn' && isLearnProviderFallback(pendingInterrupt?.payload)
+    ? pendingInterrupt.payload
+    : null
 
   const isSearchError = Boolean(error?.code && SEARCH_ERROR_CODE_SET.has(error.code))
   const canOpenSettingsFromError =
@@ -2011,7 +2051,38 @@ export function SessionChatView({
 
         {pendingInterrupt &&
           !readOnly &&
-          (isResearchPackReview(pendingInterrupt.payload) ? (
+          (fallbackPause ? (
+            <div className="space-y-2.5 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-xs text-warning-text-darker">
+              <div className="flex items-start gap-2" role="status">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-semibold">Run paused: fallback unavailable</p>
+                  <p className="wrap-break-word text-warning-text-deep">{fallbackPause.message}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings('providers')}
+                    className="rounded-lg border border-warning-line-strong bg-surface px-3 py-1.5 font-medium hover:bg-warning-soft-hover"
+                  >
+                    Open Provider Settings
+                  </button>
+                )}
+                {fallbackPause.actions.includes('retry_selected_model') && (
+                  <button
+                    type="button"
+                    disabled={streaming || effectiveReadOnly}
+                    onClick={() => void resumeWithValue({ action: 'retry_selected_model' })}
+                    className="rounded-lg bg-warning-strong px-3 py-1.5 font-medium text-on-accent hover:bg-warning-hover disabled:opacity-50"
+                  >
+                    Retry selected model
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : isResearchPackReview(pendingInterrupt.payload) ? (
             <ResearchPackReviewCard
               payload={pendingInterrupt.payload}
               busy={streaming}
