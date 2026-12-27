@@ -31,8 +31,19 @@ A named, versioned agent process—fixed, corrective, or autonomous—that defin
 _Avoid_: agent mode, planner
 
 **Run Envelope**:
-The durable record of a **Run**'s objective, **Subject**, workflow version, provider selection, remaining **Run Budget** allowances, last **Verified Milestone**, and lifecycle status.
+The durable record of a **Run**'s objective, **Subject**, workflow version, provider selection, remaining **Run Budget** allowances, last **Verified Milestone**, lifecycle status, and any **Provider Fallback Grant** and **Provider Fallback Outcomes**.
 _Avoid_: checkpoint, session state
+
+**Provider Fallback Grant**:
+Explicit permission for one alternate model attempt in a Learn **Run**, bound to a recipient's provider profile revision and model, the **Subject** and allowed data, required model capabilities, and a cost limit.
+_Avoid_: default backup provider, permission for other agents
+
+**Provider Fallback Outcome**:
+A recorded decision or result for a **Provider Fallback Grant**: denied before dispatch, attempted, succeeded, or failed. A denial records which constraint prevented the alternate attempt and can be addressed within the same **Run**.
+_Avoid_: authorization alone, change to the session model
+
+**Provider Fallback Used**:
+The alternate that returned a model response in a Learn **Run**. An alternate that was denied, only attempted, or failed was not used; the session's selected model remains the same.
 
 **Run Budget**:
 The finite independent allowances for model calls, tool calls, tokens, estimated cost, active time, repairs, and repeated failures that a **Run** can consume before stopping.

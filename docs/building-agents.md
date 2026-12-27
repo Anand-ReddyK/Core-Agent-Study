@@ -1,6 +1,6 @@
 # Building Agents
 
-Guide for adding or changing agent runtime behavior. Read the [runtime architecture](architecture/runtime.md), [ADR 0006](adr/0006-keep-langgraph-with-shared-policy-boundaries.md), and [reliability checklist](reliability-checklist.md) before touching runtime or workflow code. Shared model and tool policy is currently implemented only for Learn (#119, #120); do not assume another workflow enforces it until that workflow is migrated (#144, #146).
+Guide for adding or changing agent runtime behavior. Read the [runtime architecture](architecture/runtime.md), [ADR 0006](adr/0006-keep-langgraph-with-shared-policy-boundaries.md), and [reliability checklist](reliability-checklist.md) before touching runtime or workflow code. Learn enforces shared Run and tool policy (#119, #120, #128); Learn and Resource Agent model calls share provider retry policy (#127, #128). Broader workflow migration is planned (#144, #146).
 
 ## Choose the workflow class
 
@@ -31,7 +31,7 @@ Guide for adding or changing agent runtime behavior. Read the [runtime architect
 | Atomic Operation Receipts for replay-safe mutations | Implemented for Learn Teaching Anchors ([#123](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/123)); broader study-tool coverage is planned (#146). |
 | Durable Run ownership, stale-worker fencing, Stop, and recorded admission before checkpointing; startup classification and safe read recovery | Implemented for conversational chat claims and Learn read-only recovery ([#124](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/124)). |
 | Conversational stream reconnect by cursor or authoritative snapshot without replaying a turn | Implemented ([#125](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/125)). |
-| One provider/tool retry owner, partial-output fencing, tool recovery | Planned (#127, #128). |
+| One model retry owner and partial-output fencing; typed malformed-tool recovery and one transient artifact-read retry | Implemented ([#127](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/127), [#128](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/128)). See [model provider recovery](architecture/runtime.md#model-provider-recovery) for Learn and Resource Agent scope, and [Learn tool recovery](architecture/runtime.md#learn-mixed-tool-batches) for the retry allowlist. |
 | Shared progress plans and typed interactions | Planned (#130, #131, #133, #134). |
 | Migrating existing workflows (Revise, Coach, Interview, Research, Builder, onboarding) to shared policy | Planned (#144, #146). |
 
@@ -47,4 +47,5 @@ Key public suites:
 - [`test_teaching_anchor_durability.py`](../backend/tests/test_teaching_anchor_durability.py) — Teaching Anchor process-death and receipt replay.
 - [`test_run_ownership.py`](../backend/tests/test_run_ownership.py) — durable admission, stale-worker fencing, Stop, and restart classification.
 - [`test_stream_reconnect.py`](../backend/tests/test_stream_reconnect.py) — HTTP/SSE disconnect, Stop, and cursor expiry.
+- [`test_provider_faults.py`](../backend/tests/test_provider_faults.py) and [`test_learn_provider_fallback_lifecycle.py`](../backend/tests/test_learn_provider_fallback_lifecycle.py) — physical provider attempts, deadlines, partial-output replacement, and authorized fallback pause/resume.
 - [`run_status.test.tsx`](../frontend/src/test/run_status.test.tsx) — React run-status badges, remaining requirements, failed/cancelled envelope routing, stale frames, and reconnect snapshots.
