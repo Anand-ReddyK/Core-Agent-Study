@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import app.db as app_db
-from app.db import parse_iso_utc, utc_now_iso
-from app.features.live_study.session_policy import load_session_data, update_session_record
+from app.db import dump_json, parse_iso_utc, utc_now_iso
+from app.features.live_study.session_policy import SessionMutation, load_session_data, mutate_session_row
 
 
 RUN_ENVELOPE_VERSION = 1
@@ -351,15 +351,25 @@ def persist_run_envelope(db_path: Path, session_id: str, envelope: Mapping[str, 
         return
     snapshot = copy.deepcopy(dict(envelope))
 
-    def mutate(_existing: dict[str, Any] | None) -> dict[str, Any]:
-        return snapshot
+    def mutate(data, session, con) -> SessionMutation:
+        run_id = snapshot["run_id"]
+        subject_id = snapshot["subject_id"]
+        if session["subject_id"] != subject_id:
+            raise ValueError("Run subject does not match its session.")
+        saved = con.execute(
+            """
+            INSERT INTO study_runs (id, session_id, subject_id, envelope_json) VALUES (?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET envelope_json = excluded.envelope_json
+            WHERE study_runs.session_id = excluded.session_id AND study_runs.subject_id = excluded.subject_id
+            """,
+            (run_id, session_id, subject_id, dump_json(snapshot)),
+        )
+        if saved.rowcount != 1:
+            raise ValueError("Run ID does not belong to this session.")
+        data[RUN_ENVELOPE_DATA_KEY] = snapshot
+        return SessionMutation()
 
-    update_session_record(
-        db_path,
-        session_id,
-        RUN_ENVELOPE_DATA_KEY,
-        mutate,
-    )
+    mutate_session_row(db_path, session_id, mutate)
 
 
 def load_run_envelope(db_path: Path, session_id: str) -> dict[str, Any] | None:

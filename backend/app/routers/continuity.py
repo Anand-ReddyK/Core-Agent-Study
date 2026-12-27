@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 
 from app.db import connect_db, utc_now_iso
+from app.domain.teaching_anchors import edit_teaching_anchor
 from app.domain.topic_context import load_topic_context, row_to_anchor
 from app.errors import ApiProblem
 from app.routers.common import (
@@ -38,6 +39,7 @@ class TeachingAnchorUpdate(BaseModel):
     scenario: str | None = None
     explanation_hook: str | None = None
     mental_model: str | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
 
 
 class SessionSummaryGenerateRequest(BaseModel):
@@ -151,54 +153,15 @@ def update_teaching_anchor(
     payload: TeachingAnchorUpdate,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
-    now_iso = utc_now_iso()
     updates = payload.model_dump(exclude_unset=True)
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             ensure_subject_exists(con, subject_id)
-            row = con.execute(
-                "SELECT * FROM teaching_anchors WHERE id = ? AND subject_id = ?",
-                (anchor_id, subject_id),
-            ).fetchone()
-            if row is None:
-                raise ApiProblem(
-                    404,
-                    "TEACHING_ANCHOR_NOT_FOUND",
-                    f"Teaching anchor '{anchor_id}' not found in subject '{subject_id}'.",
-                )
-            next_title = (
-                str(updates["title"]).strip()
-                if "title" in updates and updates["title"] is not None
-                else str(row["title"])
+            _, updated = edit_teaching_anchor(
+                con, subject_id, anchor_id, updates, expected_revision=payload.expected_revision,
             )
-            if not next_title:
-                raise HTTPException(status_code=422, detail="Teaching anchor title cannot be empty.")
-            con.execute(
-                """
-                UPDATE teaching_anchors
-                SET title = ?, scenario = ?, explanation_hook = ?, mental_model = ?, updated_at = ?
-                WHERE id = ? AND subject_id = ?
-                """,
-                (
-                    next_title,
-                    updates["scenario"] if "scenario" in updates and updates["scenario"] is not None else row["scenario"],
-                    (
-                        updates["explanation_hook"]
-                        if "explanation_hook" in updates and updates["explanation_hook"] is not None
-                        else row["explanation_hook"]
-                    ),
-                    (
-                        updates["mental_model"]
-                        if "mental_model" in updates and updates["mental_model"] is not None
-                        else row["mental_model"]
-                    ),
-                    now_iso,
-                    anchor_id,
-                    subject_id,
-                ),
-            )
-            updated = con.execute("SELECT * FROM teaching_anchors WHERE id = ?", (anchor_id,)).fetchone()
-            return _row_to_anchor(updated)
+            return updated
 
 
 @router.delete(

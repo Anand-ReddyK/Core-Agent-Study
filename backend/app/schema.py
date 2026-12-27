@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -823,4 +823,30 @@ ALTER TABLE misconceptions ADD COLUMN learning_record_id TEXT
 
 CREATE INDEX IF NOT EXISTS idx_misconceptions_learning_record
     ON misconceptions (learning_record_id);
+"""
+
+
+SCHEMA_V12_SQL = """
+CREATE TABLE IF NOT EXISTS study_runs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    envelope_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_study_runs_session ON study_runs (session_id);
+
+CREATE TABLE IF NOT EXISTS study_operations (
+    run_id TEXT NOT NULL REFERENCES study_runs(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    payload_digest TEXT NOT NULL,
+    result_json TEXT,
+    PRIMARY KEY (run_id, slot),
+    UNIQUE (run_id, tool_call_id)
+);
+
+ALTER TABLE teaching_anchors ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
 """

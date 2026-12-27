@@ -10,11 +10,14 @@ import asyncio
 import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.types import interrupt
+from pydantic import ValidationError
 
 from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets
@@ -23,6 +26,7 @@ from app.features.live_study.diagnostics import (
     serialize_prompt_messages,
     serialize_tool_schemas,
 )
+from app.runtime.anchor_operations import ANCHOR_TOOL, AnchorOperation, prepare_anchor_operations
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.live_verification import (
     build_verification_tail_messages,
@@ -49,6 +53,7 @@ from app.runtime.study_tools import (
     resolve_session_subject_and_targets,
 )
 from app.runtime.tool_outcomes import (
+    authorize_tool_dispatch,
     build_learn_tool_wrapper,
     handle_tool_validation_error,
 )
@@ -70,6 +75,9 @@ class LearnState(TypedDict, total=False):
     run_envelope: dict[str, Any]
     next_action: str
     completion_feedback: str | None
+    anchor_operations: dict[str, AnchorOperation]
+    anchor_edits_approved: bool
+    tool_cursor: int
 
 
 def build_learn_graph(
@@ -89,9 +97,15 @@ def build_learn_graph(
         http_transport=http_transport,
         allowed_roots=allowed_roots,
     )
+    allowed_tool_names = frozenset(tool.name for tool in tools)
     learn_tool_wrapper = build_learn_tool_wrapper(
         db_path,
-        allowed_tool_names=[tool.name for tool in tools],
+        allowed_tool_names=allowed_tool_names,
+    )
+    tool_node = ToolNode(
+        tools,
+        awrap_tool_call=learn_tool_wrapper,
+        handle_tool_errors=handle_tool_validation_error,
     )
 
     async def check_readiness_node(state: LearnState) -> dict[str, Any]:
@@ -308,8 +322,110 @@ def build_learn_graph(
             return "check_completion"
         last = messages[-1]
         if getattr(last, "tool_calls", None):
-            return "tools"
+            return (
+                "prepare_anchors"
+                if any(call["name"] == ANCHOR_TOOL for call in last.tool_calls)
+                else "tools"
+            )
         return "check_completion"
+
+    async def prepare_anchors(state: LearnState) -> dict[str, Any]:
+        budget = get_active_run_budget()
+        operations = {}
+        if budget is not None and budget.check_active_dispatch() is None:
+            messages = state["messages"]
+            operations = await asyncio.to_thread(
+                prepare_anchor_operations,
+                db_path,
+                run_id=budget.envelope["run_id"],
+                session_id=state["session_id"],
+                subject_id=state["subject_id"],
+                message_position=len(messages),
+                calls=messages[-1].tool_calls,
+            )
+        return {"anchor_operations": operations, "tool_cursor": 0, "anchor_edits_approved": False}
+
+    def approve_anchor_edits(state: LearnState) -> dict[str, Any]:
+        budget = get_active_run_budget()
+        if budget is None or budget.check_active_dispatch() is not None:
+            return {}
+        calls = state["messages"][-1].tool_calls
+        proposals = []
+        schema = tool_node.tools_by_name[ANCHOR_TOOL].tool_call_schema
+        for index, operation in state["anchor_operations"].items():
+            if operation["action"] != "edit_anchor":
+                continue
+            args = calls[int(index)]["args"]
+            try:
+                proposal = schema.model_validate(args).model_dump(exclude_none=True)
+            except ValidationError:
+                continue
+            if (
+                not proposal.get("expected_revision")
+                or not str(proposal.get("title", "")).strip()
+                or authorize_tool_dispatch(
+                    db_path, state, tool_name=ANCHOR_TOOL, tool_registered=True,
+                    allowed_tool_names=allowed_tool_names, args=args,
+                )
+            ):
+                continue
+            proposals.append(proposal)
+        if not proposals:
+            return {}
+        fields = "\n\n".join(
+            "\n".join(f"{key.replace('_', ' ').capitalize()}: {value}" for key, value in proposal.items())
+            for proposal in proposals
+        )
+        decision = interrupt(
+            {
+                "type": "teaching_anchor_confirmation",
+                "question": (
+                    "Review the proposed Teaching Anchor edits. Type approve to apply them "
+                    f"or skip to keep the saved anchors.\n\n{fields}"
+                ),
+                "proposed": proposals,
+            }
+        )
+        return {
+            "anchor_edits_approved": isinstance(decision, str) and decision.strip().lower() == "approve",
+        }
+
+    async def dispatch_serial_tool(state: LearnState, config: RunnableConfig) -> dict[str, Any]:
+        # Each call gets its own checkpoint, so a sibling interrupt can't replay it.
+        cursor = state["tool_cursor"]
+        messages = state["messages"]
+        model_index = next(
+            i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)
+        )
+        model_message = messages[model_index]
+        call = model_message.tool_calls[cursor]
+        tool_input = {
+            **state,
+            "anchor_operation": state["anchor_operations"].get(str(cursor)),
+            "messages": [
+                *messages[:model_index],
+                model_message.model_copy(update={"tool_calls": [call]}),
+                *messages[model_index + 1:],
+            ],
+        }
+        result = await tool_node.ainvoke(tool_input, config)
+        return {**result, "tool_cursor": cursor + 1}
+
+    def route_serial_tools(state: LearnState) -> str:
+        budget = get_active_run_budget()
+        if budget is not None and budget.check_active_dispatch() is not None:
+            return "stop"
+        model_message = next(
+            message for message in reversed(state["messages"]) if isinstance(message, AIMessage)
+        )
+        if state["tool_cursor"] < len(model_message.tool_calls):
+            return "dispatch_serial_tool"
+        return route_after_tools(state)
+
+    def route_after_preparing_anchors(state: LearnState) -> str:
+        if any(operation["action"] == "edit_anchor" for operation in state["anchor_operations"].values()):
+            return "approve_anchor_edits"
+        return route_serial_tools(state)
 
     async def check_completion_node(state: LearnState) -> dict[str, Any]:
         del state
@@ -394,14 +510,10 @@ def build_learn_graph(
     builder = StateGraph(LearnState)
     builder.add_node("check_readiness", check_readiness_node)
     builder.add_node("model", call_model)
-    builder.add_node(
-        "tools",
-        ToolNode(
-            tools,
-            awrap_tool_call=learn_tool_wrapper,
-            handle_tool_errors=handle_tool_validation_error,
-        ),
-    )
+    builder.add_node("tools", tool_node)
+    builder.add_node("prepare_anchors", prepare_anchors)
+    builder.add_node("approve_anchor_edits", approve_anchor_edits)
+    builder.add_node("dispatch_serial_tool", dispatch_serial_tool)
     builder.add_node("check_completion", check_completion_node)
     builder.add_node("stop", stop_node)
     builder.add_edge(START, "check_readiness")
@@ -415,6 +527,7 @@ def build_learn_graph(
         route_after_model,
         {
             "tools": "tools",
+            "prepare_anchors": "prepare_anchors",
             "check_completion": "check_completion",
             "stop": "stop",
         },
@@ -423,6 +536,26 @@ def build_learn_graph(
         "tools",
         route_after_tools,
         {"model": "model", "stop": "stop"},
+    )
+    builder.add_conditional_edges(
+        "prepare_anchors",
+        route_after_preparing_anchors,
+        {
+            "approve_anchor_edits": "approve_anchor_edits",
+            "dispatch_serial_tool": "dispatch_serial_tool",
+            "model": "model",
+            "stop": "stop",
+        },
+    )
+    builder.add_conditional_edges(
+        "approve_anchor_edits",
+        route_serial_tools,
+        {"dispatch_serial_tool": "dispatch_serial_tool", "model": "model", "stop": "stop"},
+    )
+    builder.add_conditional_edges(
+        "dispatch_serial_tool",
+        route_serial_tools,
+        {"dispatch_serial_tool": "dispatch_serial_tool", "model": "model", "stop": "stop"},
     )
     builder.add_conditional_edges(
         "check_completion",
