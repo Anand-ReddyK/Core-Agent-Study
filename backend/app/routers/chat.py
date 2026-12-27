@@ -45,6 +45,7 @@ from app.routers.common import (
 from app.routers.sessions import apply_session_target_override
 from app.run_attempt import AttemptStatus
 from app.runtime.live_verification import verify_learn_turn
+from app.runtime.provider_fallback import FALLBACK_ERROR, FALLBACK_INTERRUPT, load_fallback_grant
 from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
@@ -219,7 +220,7 @@ def _prepare_chat_run(
             and body.provider_fallback is not None
             and (session_mode != "learn" or body.resume_checkpoint)
         ):
-            raise ApiProblem(400, "PROVIDER_FALLBACK_UNAVAILABLE", "Authorize fallback on a new Learn run.")
+            raise ApiProblem(400, FALLBACK_ERROR, "Authorize fallback on a new Learn run.")
         provider, model_id = resolve_provider_and_model(
             db_path,
             requested_provider_id=body.provider_id,
@@ -599,6 +600,36 @@ async def chat_resume(
                 "NO_PENDING_INTERRUPT",
                 f"Session '{body.session_id}' has no pending interrupt to resume.",
             )
+        payload = pending.get("payload")
+        fallback_pause = (
+            session_mode == "learn" and isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
+        )
+        resume_value = body.value
+        if fallback_pause:
+            resume_value = body.value.get("action") if isinstance(body.value, dict) else None
+            if resume_value not in ("authorize_provider_fallback", "retry_selected_model"):
+                raise ApiProblem(400, FALLBACK_ERROR, "Choose how to continue the paused provider fallback.")
+            if body.provider_id is not None or body.model_id is not None:
+                raise ApiProblem(400, FALLBACK_ERROR, "Resume with the original selected model.")
+            state = state_snapshot.values
+            if (provider.id, model_id, targets) != (
+                state.get("provider_id"), state.get("model_id"), state.get("target_subtopic_ids"),
+            ):
+                raise ApiProblem(409, FALLBACK_ERROR, "Restore the original selected model and Learn targets to resume.")
+            if resume_value == "authorize_provider_fallback":
+                previous = load_fallback_grant(prepared.existing_learn_envelope)
+                grant = body.provider_fallback
+                if (
+                    previous is None or grant is None
+                    or grant.provider_id != previous.provider_id
+                    or grant.subject_id != session["subject_id"]
+                ):
+                    raise ApiProblem(400, FALLBACK_ERROR, "Authorize a corrected fallback for the same provider and Subject.")
+            elif body.provider_fallback is not None:
+                raise ApiProblem(400, FALLBACK_ERROR, "Retrying the selected model does not take a fallback grant.")
+        elif body.provider_fallback is not None:
+            raise ApiProblem(400, FALLBACK_ERROR, "Authorize fallback on a new Learn run or its fallback pause.")
+
         checkpoint_workflow = (state_snapshot.values.get("run_envelope") or {}).get("workflow")
         if session_mode == "learn" and checkpoint_workflow and checkpoint_workflow != {
             "name": LEARN_WORKFLOW_NAME, "version": LEARN_WORKFLOW_VERSION,
@@ -626,14 +657,19 @@ async def chat_resume(
                 provider_id=provider.id,
                 model_id=model_id,
             )
+            if fallback_pause:
+                if body.provider_fallback is not None:
+                    learn_envelope["provider_fallback"] = body.provider_fallback.model_dump()
+                else:
+                    learn_envelope.pop("provider_fallback", None)
             update_fields["run_envelope"] = learn_envelope
         _admit_chat_run(
             prepared, db_path, state_snapshot, targets, learn_envelope, resume_interrupt=True,
         )
         command: Command = (
-            Command(resume=body.value, update=update_fields)
+            Command(resume=resume_value, update=update_fields)
             if update_fields
-            else Command(resume=body.value)
+            else Command(resume=resume_value)
         )
 
         record_learner_action(

@@ -9,7 +9,6 @@ from starlette.datastructures import State
 
 from app.db import dump_json, load_json
 from app.domain.providers import (
-    COMPATIBLE_KINDS,
     ProviderRecord,
     get_provider_record,
     list_provider_records,
@@ -99,20 +98,14 @@ def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
 
 def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
     def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
-        from app.runtime.provider_policy import (
-            fallback_provider_revision,
-            fallback_unavailable,
-            single_provider_attempt,
-        )
+        from app.runtime.provider_fallback import active_fallback_grant, check_fallback_recipient
+        from app.runtime.provider_policy import single_provider_attempt
         from app.runtime.run_budget import get_active_run_budget
 
-        revision = fallback_provider_revision.get()
+        grant = active_fallback_grant.get()
         record = get_provider_record(db_path, provider_id)
-        if revision is not None and (
-            record is None or record.updated_at != revision or record.kind in COMPATIBLE_KINDS or record.base_url
-        ):
-            # Native model profiles do not establish capabilities on arbitrary endpoints.
-            raise fallback_unavailable()
+        if grant is not None:
+            check_fallback_recipient(record, grant)
         provider = validate_usable_provider(
             record,
             provider_id=provider_id,
@@ -125,8 +118,8 @@ def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
 
             model = build_chat_model(
                 provider, model_id, session_id=session_id,
-                single_attempt=revision is not None or single_provider_attempt.get() or get_active_run_budget() is not None,
-                native_fallback=revision is not None,
+                single_attempt=grant is not None or single_provider_attempt.get() or get_active_run_budget() is not None,
+                native_fallback=grant is not None,
             )
         from app.runtime.context_compaction import wrap_model_with_compaction
         from app.runtime.model_usage import USAGE_ROLE_SUFFIXES, wrap_model_with_usage
@@ -142,7 +135,7 @@ def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
         )
         budgeted = wrap_model_with_run_budget(tracked)
         has_role_suffix = any(session_id.endswith(suffix) for suffix, _, _ in USAGE_ROLE_SUFFIXES)
-        if revision is not None or has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
+        if grant is not None or has_role_suffix or session_id.startswith(("onboarding-", "coach-", "coach-board")):
             return budgeted
         return wrap_model_with_compaction(
             budgeted,

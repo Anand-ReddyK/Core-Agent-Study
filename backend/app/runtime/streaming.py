@@ -30,6 +30,12 @@ from app.runtime.model_usage import (
     begin_usage_tracking,
     end_usage_tracking,
 )
+from app.runtime.provider_fallback import (
+    FALLBACK_INTERRUPT,
+    FallbackDenied,
+    check_fallback_recipient,
+    load_fallback_grant,
+)
 from app.runtime.run_budget import (
     RunBudget,
     RunBudgetExceeded,
@@ -646,11 +652,15 @@ async def stream_graph_event_frames(
     current_run_envelope = (
         copy.deepcopy(run_envelope) if isinstance(run_envelope, dict) else None
     )
-    fallback_grant = (current_run_envelope or {}).get("provider_fallback")
-    if db_path is not None and isinstance(fallback_grant, dict):
-        alternate = get_provider_record(db_path, fallback_grant["provider_id"])
-        if alternate is not None and alternate.updated_at == fallback_grant["provider_updated_at"]:
-            secrets += provider_secrets(alternate)
+    if db_path is not None:
+        try:
+            fallback_grant = load_fallback_grant(current_run_envelope)
+            if fallback_grant is not None:
+                alternate = get_provider_record(db_path, fallback_grant.provider_id)
+                check_fallback_recipient(alternate, fallback_grant)
+                secrets += provider_secrets(alternate)
+        except FallbackDenied:
+            pass  # No authorized alternate will receive model input for this grant.
 
     def _persist_live_envelope(snapshot: dict[str, Any]) -> None:
         nonlocal current_run_envelope
@@ -1279,6 +1289,13 @@ async def stream_graph_event_frames(
                     )
             if verification_stage is not None:
                 yield StreamEvent("stage", {**verification_stage, **frame_scope})
+            if interrupt_detail == FALLBACK_INTERRUPT:
+                # Older clients surface provider guidance via error frames.
+                yield StreamEvent("error", _redact_value({
+                    "code": pending_payload["code"],
+                    "message": pending_payload["message"],
+                    "recoverable": True,
+                }, secrets))
             yield StreamEvent(
                 "interrupt",
                 {**_redact_value(pending, secrets), **frame_scope},

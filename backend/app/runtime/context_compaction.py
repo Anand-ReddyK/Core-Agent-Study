@@ -20,7 +20,7 @@ from app.features.live_study.session_policy import SessionMutation, mutate_sessi
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _json_safe
 from app.runtime.live_verification import VERIFICATION_TAIL_HEADING
-from app.runtime.provider_policy import invoke_provider_model
+from app.runtime.provider_policy import check_compaction_write_deadline, invoke_provider_model
 from app.runtime.run_budget import RunBudgetExceeded, get_active_run_budget
 
 logger = logging.getLogger(__name__)
@@ -789,6 +789,7 @@ class CompactingModelProxy:
                 previous_summary=current_summary,
                 max_summary_tokens=summary_limit,
             )
+            check_compaction_write_deadline()
             current_compacted = old_end
             await asyncio.to_thread(
                 save_compaction_state,
