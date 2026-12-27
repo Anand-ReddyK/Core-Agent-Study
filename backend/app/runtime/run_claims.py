@@ -134,14 +134,17 @@ class RunClaims:
             ).fetchone()
         return AttemptStatus(row["status"]) if row else None
 
-    def finish(self, fence: RunFence, status: AttemptStatus, *, detail: str | None = None) -> AttemptStatus | None:
+    def finish(
+        self, fence: RunFence, status: AttemptStatus, *, detail: str | None = None, active_only: bool = False,
+    ) -> AttemptStatus | None:
         with closing(connect_db(self.db_path)) as con, con:
             finished = con.execute(
                 """UPDATE session_run_attempts
                    SET status = CASE WHEN status = 'stopping' THEN 'cancelled' ELSE ? END, detail = ?
                    WHERE id = ? AND owner_id = ? AND status IN ('reserved', 'active', 'stopping')
+                     AND (NOT ? OR status = 'active')
                    RETURNING status""",
-                (status, detail, fence.attempt_id, self.owner_id),
+                (status, detail, fence.attempt_id, self.owner_id, active_only),
             ).fetchone()
         return AttemptStatus(finished["status"]) if finished else None
 

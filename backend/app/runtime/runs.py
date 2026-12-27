@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing, closing
 from dataclasses import dataclass, field
+from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -15,8 +16,13 @@ from typing import Any
 import uuid
 
 from app.db import (
-    RunFence, RunOwnershipLost, active_run_fence, check_run_ownership,
-    connect_db, stream_ownership_check, utc_now_iso,
+    RunFence,
+    RunOwnershipLost,
+    active_run_fence,
+    check_run_ownership,
+    connect_db,
+    stream_ownership_check,
+    utc_now_iso,
 )
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
@@ -59,6 +65,16 @@ def _get_session_status(db_path: Path, session_id: str) -> str:
             (session_id,),
         ).fetchone()
     return str(row["status"]) if row is not None else "unknown"
+
+
+async def _settle_claim(write: Callable[[], None]) -> None:
+    """Keep the execution alive until its terminal SQLite write drains."""
+    settlement = asyncio.create_task(asyncio.to_thread(write))
+    try:
+        await asyncio.shield(settlement)
+    except asyncio.CancelledError:
+        await settlement
+        raise
 
 
 def _settle_aborted_run_envelope(
@@ -279,21 +295,19 @@ class SessionRunRegistry:
         )
         await asyncio.to_thread(check_run_ownership)
 
-        def settle_foreground(*, failed: bool, interrupted: bool) -> None:
-            if failed or interrupted:
+        def settle_foreground(status: AttemptStatus) -> None:
+            if status is not AttemptStatus.COMPLETED:
                 transition_session_status(
                     db_path, session_id, target_status="paused",
                     allowed_from={"active", "paused"},
                 )
             token = active_run_fence.set(None)
             try:
-                settled = self.claims.finish(
-                    run.fence,
-                    AttemptStatus.FAILED if failed else AttemptStatus.WAITING if interrupted else AttemptStatus.COMPLETED,
-                )
+                # A stopped claim stays exclusive until the producer closes its graph stream.
+                settled = self.claims.finish(run.fence, status, active_only=True)
             finally:
                 active_run_fence.reset(token)
-            if settled is None or settled.stopped:
+            if settled is None:
                 raise RunOwnershipLost()
 
         def finish_run() -> None:
@@ -351,15 +365,12 @@ class SessionRunRegistry:
                             saw_interrupt = saw_interrupt or bool((payload or {}).get("interrupted"))
                             # Settle the foreground claim before allowing overlapping verification.
                             if mode != "research":
-                                settlement = asyncio.create_task(asyncio.to_thread(
-                                    settle_foreground, failed=saw_error, interrupted=saw_interrupt,
-                                ))
-                                try:
-                                    await asyncio.shield(settlement)
-                                except asyncio.CancelledError:
-                                    # Don't release a claim while settlement is still writing.
-                                    await settlement
-                                    raise
+                                status = (
+                                    AttemptStatus.FAILED if saw_error
+                                    else AttemptStatus.WAITING if saw_interrupt
+                                    else AttemptStatus.COMPLETED
+                                )
+                                await _settle_claim(partial(settle_foreground, status))
                             saw_done = True
                             run.turn_done = True
                         run.publish(frame)
@@ -424,8 +435,8 @@ class SessionRunRegistry:
                 active_run_fence.reset(fence_token)
                 run.finished_at = utc_now_iso()
                 try:
-                    if not run.shutting_down:
-                        await asyncio.shield(asyncio.to_thread(finish_run))
+                    if not run.shutting_down and (not saw_done or mode == "research"):
+                        await _settle_claim(finish_run)
                 finally:
                     background = self._background_runs.get(session_id, [])
                     if run in background:
@@ -528,7 +539,8 @@ class SessionRunRegistry:
         for run in runs:
             if run.task is not None and not run.task.done():
                 run.shutting_down = True
-                run.task.cancel()
+                if not run.task.cancelling():
+                    run.task.cancel()
                 tasks.append(run.task)
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=timeout)

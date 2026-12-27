@@ -1,6 +1,6 @@
 """SQLite connection helpers and schema initialization."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -145,7 +145,7 @@ def check_run_ownership() -> None:
 
 
 @contextmanager
-def stream_ownership_check():
+def stream_ownership_check() -> Iterator[Callable[[], None]]:
     """Reuse one connection for fresh ownership reads on the streaming thread."""
     fence = active_run_fence.get()
     if fence is None:
