@@ -9,7 +9,7 @@ from typing import Annotated, Any, TypedDict
 import asyncio
 import uuid
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -34,6 +34,8 @@ from app.runtime.live_verification import (
     format_verification_corrections,
     peek_verification_pointers,
 )
+from app.runtime.provider_fallback import FALLBACK_INTERRUPT, FallbackDenied
+from app.runtime.provider_policy import invoke_provider_model
 from app.runtime.readiness_gate import (
     PACK_GATE_LABEL,
     PACK_GATE_STAGE,
@@ -59,6 +61,7 @@ from app.runtime.tool_outcomes import (
     build_learn_tool_wrapper,
     handle_tool_validation_error,
     read_only_recovery,
+    reject_malformed_tool_batch,
 )
 
 
@@ -82,6 +85,8 @@ class LearnState(TypedDict, total=False):
     anchor_edits_approved: bool
     tool_cursor: int
     assessment_approval: dict[str, Any] | None
+    provider_fallback_pause: dict[str, Any]
+    provider_fallback_resume_reason: str | None
 
 
 def build_learn_graph(
@@ -201,6 +206,7 @@ def build_learn_graph(
             "verification_pointers": pointers,
             "frozen_prefix": frozen_prefix,
             "frozen_prefix_identity": identity,
+            "provider_fallback_resume_reason": None,
         }
 
     def route_after_gate(state: LearnState) -> str:
@@ -251,11 +257,6 @@ def build_learn_graph(
             *transcript_messages,
             *build_verification_tail_messages(pointers),
         ]
-        model = model_resolver(
-            str(state["provider_id"]),
-            str(state["model_id"]),
-            session_id,
-        )
         visible_tools = tools
         if read_only_recovery.get():
             visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
@@ -283,9 +284,29 @@ def build_learn_graph(
                 ),
                 capture_opening=not (prior_types & {"ai", "assistant", "tool"}),
             )
-        runnable: Any = model.bind_tools(visible_tools) if hasattr(model, "bind_tools") else model
         try:
-            response = await runnable.ainvoke(messages)
+            response = await invoke_provider_model(
+                lambda provider_id, model_id: model_resolver(provider_id, model_id, session_id),
+                (str(state["provider_id"]), str(state["model_id"])),
+                messages,
+                tools=visible_tools,
+                learn_fallback_subject=state.get("subject_id"),
+                fallback_resume_reason=state.get("provider_fallback_resume_reason"),
+            )
+        except FallbackDenied as denied:
+            return {
+                "next_action": "wait_for_provider_fallback",
+                "provider_fallback_pause": {
+                    "type": FALLBACK_INTERRUPT,
+                    "code": denied.code,
+                    "message": denied.message,
+                    "constraint": denied.constraint,
+                    "primary_error_code": denied.primary_code,
+                    "actions": ["authorize_provider_fallback", "retry_selected_model"],
+                },
+                "provider_fallback_resume_reason": None,
+                "run_envelope": budget.snapshot() if budget is not None else {},
+            }
         except RunBudgetExceeded:
             if budget is not None:
                 return {
@@ -307,13 +328,19 @@ def build_learn_graph(
                 session_id,
                 pointer_ids,
             )
+        model_messages = (
+            await reject_malformed_tool_batch(response, allowed_tool_names)
+            if isinstance(response, AIMessage) and response.invalid_tool_calls
+            else [response]
+        )
         next_action = "stop" if (budget is not None and budget.stop_reason is not None) else ""
         return {
-            "messages": [response],
+            "messages": model_messages,
             "frozen_prefix": frozen_prefix,
             "frozen_prefix_identity": identity,
             "completion_feedback": None,
             "next_action": next_action,
+            "provider_fallback_resume_reason": None,
             "run_envelope": budget.snapshot() if budget is not None else {},
             "tool_cursor": 0,
             "anchor_operations": {},
@@ -322,6 +349,8 @@ def build_learn_graph(
         }
 
     def route_after_model(state: LearnState) -> str:
+        if state.get("next_action") == "wait_for_provider_fallback":
+            return "wait_for_provider_fallback"
         budget = get_active_run_budget()
         if budget is not None:
             budget.sync_active_time()
@@ -333,6 +362,8 @@ def build_learn_graph(
         if not messages:
             return "check_completion"
         last = messages[-1]
+        if isinstance(last, ToolMessage):
+            return route_after_tools(state)
         calls = getattr(last, "tool_calls", None)
         if not calls:
             return "check_completion"
@@ -341,6 +372,12 @@ def build_learn_graph(
         if any(call["name"] == ANCHOR_TOOL for call in calls):
             return "prepare_anchors"
         return route_serial_tools(state)
+
+    def wait_for_provider_fallback(state: LearnState) -> dict[str, Any]:
+        # This node can replay at resume without repeating the failed model attempts.
+        pause = state["provider_fallback_pause"]
+        interrupt(pause)
+        return {"provider_fallback_resume_reason": pause["primary_error_code"] or pause["code"]}
 
     async def prepare_anchors(state: LearnState) -> dict[str, Any]:
         budget = get_active_run_budget()
@@ -571,6 +608,7 @@ def build_learn_graph(
     builder.add_node("dispatch_serial_tool", dispatch_tool_group)
     builder.add_node("dispatch_parallel_reads", dispatch_tool_group)
     builder.add_node("wait_for_assessment", wait_for_assessment)
+    builder.add_node("wait_for_provider_fallback", wait_for_provider_fallback)
     builder.add_node("check_completion", check_completion_node)
     builder.add_node("stop", stop_node)
     builder.add_edge(START, "check_readiness")
@@ -594,8 +632,10 @@ def build_learn_graph(
             "tools": "tools",
             "prepare_anchors": "prepare_anchors",
             "check_completion": "check_completion",
+            "wait_for_provider_fallback": "wait_for_provider_fallback",
         },
     )
+    builder.add_edge("wait_for_provider_fallback", "model")
     builder.add_conditional_edges(
         "tools",
         route_after_tools,

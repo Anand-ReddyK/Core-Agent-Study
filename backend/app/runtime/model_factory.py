@@ -3,6 +3,7 @@
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx2
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -23,6 +24,11 @@ from app.runtime.role_suffix import strip_role_suffix
 _DEFAULT_ANTHROPIC_THINKING_BUDGET = 1024
 _DEFAULT_OPENAI_REASONING_EFFORT = "medium"
 _KEYLESS_PLACEHOLDER = "not-needed"
+_NATIVE_ENDPOINTS = {
+    "google": "https://generativelanguage.googleapis.com",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+}
 
 
 def _is_opencode_provider(provider: ProviderRecord, base_url: str | None) -> bool:
@@ -175,6 +181,8 @@ def build_chat_model(
     temperature: float | None = None,
     thinking: bool | dict[str, Any] | None = None,
     streaming: bool = True,
+    single_attempt: bool = False,
+    native_fallback: bool = False,
 ) -> BaseChatModel:
     """Instantiate a LangChain chat model for the given provider profile and model ID."""
     validate_usable_provider(provider)
@@ -195,6 +203,8 @@ def build_chat_model(
         required=(provider.kind in COMPATIBLE_KINDS),
         provider_id=provider.id,
     )
+    if native_fallback:
+        base_url = _NATIVE_ENDPOINTS[provider.kind]
 
     try:
         if provider.kind == "google":
@@ -204,6 +214,12 @@ def build_chat_model(
                 "streaming": streaming,
                 **_google_thinking_kwargs(thinking),
             }
+            if single_attempt:
+                # Google counts total attempts; OpenAI and Anthropic count retries.
+                kwargs["max_retries"] = 1
+            if native_fallback:
+                kwargs["vertexai"] = False
+                kwargs["client_args"] = {"follow_redirects": False}
             if base_url is not None:
                 kwargs["base_url"] = base_url
             if temperature is not None:
@@ -222,6 +238,10 @@ def build_chat_model(
                 "streaming": streaming,
                 **_openai_thinking_kwargs(thinking, compatible=is_compat),
             }
+            if single_attempt:
+                kwargs["max_retries"] = 0
+            if native_fallback:
+                kwargs["http_async_client"] = httpx2.AsyncClient(follow_redirects=False)
             if base_url is not None:
                 kwargs["base_url"] = base_url
             if temperature is not None:
@@ -237,6 +257,10 @@ def build_chat_model(
                 "streaming": streaming,
                 **_anthropic_thinking_kwargs(thinking),
             }
+            if single_attempt:
+                kwargs["max_retries"] = 0
+            if native_fallback:
+                kwargs["http_async_client"] = httpx2.AsyncClient(follow_redirects=False)
             if base_url is not None:
                 normalized_base = base_url.rstrip("/")
                 if normalized_base.endswith("/v1"):

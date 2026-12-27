@@ -12,13 +12,16 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables.config import var_child_runnable_config
+from langgraph.errors import GraphBubbleUp
 
 from app.domain.application_policy import load_section_policy
-from app.db import connect_db, load_json, utc_now_iso
+from app.db import RunOwnershipLost, connect_db, load_json, utc_now_iso
 from app.features.live_study.session_policy import SessionMutation, mutate_session_row
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _json_safe
 from app.runtime.live_verification import VERIFICATION_TAIL_HEADING
+from app.runtime.provider_policy import check_compaction_write_deadline, invoke_provider_model
+from app.runtime.run_budget import RunBudgetExceeded, get_active_run_budget
 
 logger = logging.getLogger(__name__)
 
@@ -596,7 +599,7 @@ async def _summarize_old_span(
             max_summary_tokens,
         )
     try:
-        model = model_resolver(provider_id, model_id, f"{session_id}{COMPACTION_SESSION_SUFFIX}")
+        compaction_session_id = f"{session_id}{COMPACTION_SESSION_SUFFIX}"
         prompt = [
             SystemMessage(content=_COMPACTION_SYSTEM_PROMPT),
             HumanMessage(
@@ -611,12 +614,22 @@ async def _summarize_old_span(
         # Keep background compaction calls out of the graph's foreground event stream.
         token = var_child_runnable_config.set(None)
         try:
-            response = await model.ainvoke(prompt)
+            if get_active_run_budget() is not None:
+                response = await invoke_provider_model(
+                    lambda pid, mid: model_resolver(pid, mid, compaction_session_id),
+                    (provider_id, model_id),
+                    prompt,
+                )
+            else:
+                model = model_resolver(provider_id, model_id, compaction_session_id)
+                response = await model.ainvoke(prompt)
         finally:
             var_child_runnable_config.reset(token)
         summary = extract_text_content(response).strip()
         if summary:
             return enforce_summary_limit(summary, max_summary_tokens)
+    except (RunOwnershipLost, RunBudgetExceeded, GraphBubbleUp):
+        raise
     except Exception:
         logger.warning(
             "Context compaction model call failed for session %s; using fallback summary",
@@ -776,6 +789,7 @@ class CompactingModelProxy:
                 previous_summary=current_summary,
                 max_summary_tokens=summary_limit,
             )
+            check_compaction_write_deadline()
             current_compacted = old_end
             await asyncio.to_thread(
                 save_compaction_state,
@@ -795,13 +809,16 @@ class CompactingModelProxy:
                 break
         return effective
 
-    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
-        prepared = input
+    async def prepare_invocation(self, input: Any) -> tuple[Any, Any]:
         if isinstance(input, (list, tuple)) and input and not isinstance(input[0], (list, tuple)):
-            prepared = await self._prepare_input(list(input))
+            input = await self._prepare_input(list(input))
+        return self._inner, input
+
+    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        inner, prepared = await self.prepare_invocation(input)
         if config is None:
-            return await self._inner.ainvoke(prepared, **kwargs)
-        return await self._inner.ainvoke(prepared, config=config, **kwargs)
+            return await inner.ainvoke(prepared, **kwargs)
+        return await inner.ainvoke(prepared, config=config, **kwargs)
 
 
 def wrap_model_with_compaction(

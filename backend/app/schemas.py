@@ -1185,6 +1185,16 @@ class SideQuestionInput(BaseModel):
     quote: SideQuestionQuoteInput | str | None = None
 
 
+class LearnProviderFallback(BaseModel):
+    provider_id: str = Field(pattern=SLUG_PATTERN)
+    provider_updated_at: str = Field(min_length=1, max_length=64)
+    model_id: str = Field(min_length=1, max_length=256)
+    subject_id: str = Field(min_length=1, max_length=128)
+    data_scope: Literal["learn_session_context"]
+    capabilities: list[Literal["tool_calling", "structured_output"]] = Field(min_length=1, max_length=2)
+    max_estimated_cost_usd: float = Field(gt=0, allow_inf_nan=False)
+
+
 class ChatStreamRequest(BaseModel):
     session_id: str = Field(min_length=1)
     message: str = ""
@@ -1199,6 +1209,7 @@ class ChatStreamRequest(BaseModel):
     side_question: SideQuestionInput | None = None
     side_question_group_id: str | None = None
     quote: SideQuestionQuoteInput | str | None = None
+    provider_fallback: LearnProviderFallback | None = None
 
     @model_validator(mode="after")
     def _require_message_for_learner_turn(self) -> "ChatStreamRequest":
@@ -1212,6 +1223,7 @@ class ChatResumeRequest(BaseModel):
     value: Any
     provider_id: str | None = None
     model_id: str | None = None
+    provider_fallback: LearnProviderFallback | None = None
 
 
 # --- Onboarding ---

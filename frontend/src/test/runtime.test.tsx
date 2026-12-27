@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { ApiError, api } from '../api/client'
-import type { ChatStreamEvent } from '../api/runtimeTypes'
+import type { ChatStreamEvent, ChatStreamRequest } from '../api/runtimeTypes'
 import { streamChat } from '../api/sse'
 import { ModelPickerPopover } from '../components/ModelPickerPopover'
 import {
@@ -150,6 +150,31 @@ describe('Spec 2 runtime API client & SSE parser', () => {
       code: 'INVALID_API_KEY',
       detail: 'Invalid API key',
     })
+  })
+
+  it('posts a fallback grant when explicitly supplied by the caller', async () => {
+    const server = installRuntimeMockFetch()
+    const session = server.baseState.sessions[0]
+    server.runtime.onChatStream = () =>
+      createChunkedSseResponse([sseEvent('done', { session_id: session.id })])
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const request = {
+      session_id: session.id,
+      message: 'Explain BFS',
+      provider_fallback: {
+        provider_id: 'anthropic',
+        provider_updated_at: '2026-12-27T12:00:00Z',
+        model_id: 'claude-sonnet-4-20250514',
+        subject_id: session.subject_id,
+        data_scope: 'learn_session_context',
+        capabilities: ['tool_calling', 'structured_output'],
+        max_estimated_cost_usd: 0.05,
+      },
+    } satisfies ChatStreamRequest
+
+    await streamChat(request, { onEvent: () => {} })
+
+    expect(server.calls.find((call) => call.url.endsWith('/api/chat/stream'))?.body).toEqual(request)
   })
 
   it('cancels stream cleanly on AbortSignal without throwing', async () => {
@@ -766,17 +791,19 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
     ).toBeInTheDocument()
   })
 
-  it('displays actionable error banner on SSE error frame with Open Settings shortcut', async () => {
+  it.each([
+    ['INVALID_API_KEY', 'Provider authentication failed. Check the API key in Settings.'],
+    ['PROVIDER_PERMISSION_DENIED', 'Check provider permissions and model access in Settings.'],
+    ['MODEL_UNAVAILABLE', 'The selected model is unavailable. Check model access in Settings.'],
+    ['PROVIDER_REQUEST_REJECTED', 'The provider rejected the request. Check model capabilities in Settings.'],
+    ['PROVIDER_FALLBACK_UNAVAILABLE', 'The authorized fallback no longer meets the requirements.'],
+  ])('opens provider Settings from the %s error banner', async (code, message) => {
     const server = installStudyRuntimeMockFetch()
     server.baseState.sessions[0].provider_id = 'openai'
     server.baseState.sessions[0].model_id = 'gpt-4o-mini'
     server.runtime.onChatStream = () =>
       createChunkedSseResponse([
-        sseEvent('error', {
-          code: 'INVALID_API_KEY',
-          message: 'OpenAI rejected the saved key.',
-          detail: 'OpenAI rejected the saved key.',
-        }),
+        sseEvent('error', { code, message, detail: message }),
       ])
 
     vi.stubGlobal('fetch', vi.fn(server.fetchMock))
@@ -787,9 +814,11 @@ describe('SessionChatView & SessionsTab streaming integration', () => {
     await user.type(composer, 'Test fail{Enter}')
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/INVALID_API_KEY/)
-    expect(alert).toHaveTextContent(/OpenAI rejected the saved key/)
-    expect(within(alert).getByRole('button', { name: /open settings/i })).toBeInTheDocument()
+    expect(alert).toHaveTextContent(code)
+    expect(alert).toHaveTextContent(message)
+    await user.click(within(alert).getByRole('button', { name: 'Open Settings' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    expect(await within(dialog).findByRole('button', { name: 'Add Provider' })).toBeVisible()
   })
 
   it('invalidates ModelPickerPopover cache on providersVersion bump and deduplicates manual override of a discovered model', async () => {

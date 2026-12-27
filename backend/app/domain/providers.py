@@ -387,7 +387,7 @@ def _parse_headers(raw_json: str | None) -> dict[str, str]:
     }
 
 
-def _row_to_provider_record(row: sqlite3.Row) -> ProviderRecord:
+def row_to_provider_record(row: sqlite3.Row) -> ProviderRecord:
     return ProviderRecord(
         id=row["id"],
         name=row["name"],
@@ -408,7 +408,7 @@ def get_provider_record(db_path: Path, provider_id: str) -> ProviderRecord | Non
             "SELECT * FROM provider_profiles WHERE id = ?",
             (provider_id,),
         ).fetchone()
-    return _row_to_provider_record(row) if row is not None else None
+    return row_to_provider_record(row) if row is not None else None
 
 
 def list_provider_records(db_path: Path) -> list[ProviderRecord]:
@@ -416,7 +416,7 @@ def list_provider_records(db_path: Path) -> list[ProviderRecord]:
         rows = con.execute(
             "SELECT * FROM provider_profiles ORDER BY id ASC"
         ).fetchall()
-    return [_row_to_provider_record(row) for row in rows]
+    return [row_to_provider_record(row) for row in rows]
 
 
 def get_search_settings_record(db_path: Path) -> SearchSettingsRecord | None:

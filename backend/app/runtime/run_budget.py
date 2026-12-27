@@ -16,6 +16,7 @@ from typing import Any
 
 from app.db import check_run_ownership, stream_ownership_check
 from app.runtime.model_usage import NormalizedUsage, extract_usage_from_message
+from app.runtime.provider_fallback import FallbackChoice
 from app.runtime.run_envelope import (
     WAITING_STATUS,
     ensure_envelope_fields,
@@ -134,6 +135,9 @@ def _text_from_message(message: Any) -> str:
 
 def estimate_tokens(input_payload: Any, response: Any) -> int:
     chars = len(canonical_json(input_payload)) + len(_text_from_message(response))
+    tool_arguments = getattr(response, "tool_call_chunks", None) or getattr(response, "tool_calls", None)
+    if tool_arguments:
+        chars += len(canonical_json(tool_arguments))
     return max(1, (chars + 3) // 4)
 
 
@@ -347,21 +351,35 @@ class RunBudget:
                 return field
         return None
 
-    def reserve_model_call(self) -> None:
+    def require_model_call_available(self) -> None:
         blocked = self.check_model_dispatch()
         if blocked is not None:
             raise RunBudgetExceeded(blocked, self.envelope)
-        remaining = _numeric(self.allowances.get("model_calls"), default=0.0)
-        if remaining <= 0:
+        if _numeric(self.allowances.get("model_calls"), default=0.0) <= 0:
             self._set_stop("model_calls")
             raise RunBudgetExceeded("model_calls", self.envelope)
+
+    def record_provider_fallback(
+        self, choice: FallbackChoice, status: str, **details: str,
+    ) -> None:
+        self.envelope.setdefault("provider_fallback_outcomes", []).append({**choice, "status": status, **details})
+        if status == "succeeded":
+            self.envelope["provider_fallback_used"] = dict(choice)
+        self._notify_changed()
+
+    def reserve_model_call(self, *, fallback_choice: FallbackChoice | None = None) -> None:
+        self.require_model_call_available()
         if not self.register_step("model"):
             raise RunBudgetExceeded(self.stop_reason or "recursion_limit", self.envelope)
+        remaining = _numeric(self.allowances.get("model_calls"), default=0.0)
         self.allowances["model_calls"] = int(remaining - 1)
         self.accounting["model_calls_started"] = (
             int(self.accounting.get("model_calls_started") or 0) + 1
         )
-        self._notify_changed()
+        if fallback_choice is not None:
+            self.record_provider_fallback(fallback_choice, "attempted")
+        else:
+            self._notify_changed()
 
     def consume_model_response(self, response: Any, input_payload: Any = None) -> dict[str, Any]:
         """Account provider or conservative estimated token/cost usage after a response."""
@@ -417,7 +435,9 @@ class RunBudget:
         self._notify_changed()
         return usage_info
 
-    def reserve_tool_call(self, *, call_id: str, name: str, args: Mapping[str, Any]) -> bool:
+    def reserve_tool_call(
+        self, *, call_id: str, name: str, args: Mapping[str, Any], retry: bool = False,
+    ) -> bool:
         """Reserve one tool call, replaying a pending interrupted call for free."""
         blocked = self.check_active_dispatch()
         if blocked is not None:
@@ -429,7 +449,8 @@ class RunBudget:
             self.progress["pending_tool_calls"] = pending
         existing = pending.get(call_id)
         if (
-            isinstance(existing, Mapping)
+            not retry
+            and isinstance(existing, Mapping)
             and existing.get("name") == name
             and existing.get("args_digest") == args_digest
         ):
@@ -833,11 +854,13 @@ class BudgetedModelProxy:
             return self
         return BudgetedModelProxy(bound)
 
-    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+    async def ainvoke(
+        self, input: Any, config: Any = None, *, fallback_choice: FallbackChoice | None = None, **kwargs: Any,
+    ) -> Any:
         check_run_ownership()
         budget = get_active_run_budget()
         if budget is not None:
-            budget.reserve_model_call()
+            budget.reserve_model_call(fallback_choice=fallback_choice)
         if config is not None:
             response = await self._inner.ainvoke(input, config=config, **kwargs)
         else:

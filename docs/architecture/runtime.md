@@ -8,10 +8,10 @@ This replaces the historical [shared architecture proposal](../suggestions/02-ar
 
 | Owner | Responsibility | Status |
 |---|---|---|
-| LangGraph | Route nodes, own checkpoints, preserve interrupts and cancellation, and provide conditional edges for bounded repair. | Implemented in the existing graphs. Framework-level retry, timeout, and error-handler policies are not activated; provider/tool retry ownership is planned (#127, #128). |
-| Workbench runtime | Own conversational session admission, Stop and restart classification; enforce **Subject** authority, **Run** budgets, typed outcomes, completion policy, and safe event delivery. | Durable claims and Stop apply to conversational chat; automatic recovery, budgets and typed tool outcomes apply to Learn (#119, #120, #124). Further workflow policy adoption is planned (#144, #146). |
+| LangGraph | Route nodes, own checkpoints, preserve interrupts and cancellation, and provide conditional edges for bounded repair. | Implemented in the existing graphs. Model retries and Learn safe-read retries are application-owned (#127, #128). |
+| Workbench runtime | Own conversational session admission, Stop and restart classification; enforce **Subject** authority, **Run** budgets, typed outcomes, completion policy, and safe event delivery. | Durable claims and Stop apply to conversational chat; automatic recovery, budgets and typed tool outcomes apply to Learn (#119, #120, #124). Learn and Resource Agent own model recovery at the invocation boundary (#127). Further workflow policy adoption is planned (#144, #146). |
 | Agent workflow | Define the objective, permitted tools, progress signals, completion check, and recovery policy for its workflow class. | Learn implemented (#119, #120); other workflows planned (#144, #146). |
-| Model | Propose actions, revise content, and choose among permitted tools or actions. | Existing behavior; provider fault handling planned (#127, #128). |
+| Model | Propose actions, revise content, and choose among permitted tools or actions. | Existing behavior. |
 | Learner | Answer pending questions, confirm consequential actions, and explicitly Stop a Run. | Interrupt/resume, durable Stop, and conversational stream reconnect implemented (#119, #120, #124, #125). |
 
 Decisions behind this split are recorded in [ADR 0006](../adr/0006-keep-langgraph-with-shared-policy-boundaries.md).
@@ -21,6 +21,12 @@ Decisions behind this split are recorded in [ADR 0006](../adr/0006-keep-langgrap
 A **Run** is distinct from a **Session Turn**. A Session Turn is one persisted learner or agent message; a Run is one bounded execution toward an objective that survives graph interrupts and resumes. The Learn **Run Envelope** is persisted per Run and projected onto the session record and assistant turn metadata, while existing `final`/`done` legacy fields remain intact for older clients. The [Run Budget](../../backend/app/runtime/run_budget.py) writes a fenced snapshot on budget transitions (reservations, usage consumption, milestones, waiting and terminal transitions). An execution attempt owns the conversational session only while it is opening or running a foreground turn.
 
 The persisted [Learn Run Envelope](../../backend/app/runtime/run_envelope.py) records version, run ID, workflow name/version, objective, subject, target subtopics, provider selection, remaining allowances and their limits, the last **Verified Milestone**, lifecycle status/detail, active elapsed time, progress, usage accounting, and remaining requirements.
+
+| Optional fallback field | Meaning |
+|---|---|
+| `provider_fallback` | The current **Provider Fallback Grant**, if supplied; a corrected grant replaces it and retrying the selected model clears it. |
+| `provider_fallback_outcomes` | Ordered **Provider Fallback Outcomes**. Each entry records `provider_id`, `model_id`, `reason` (the original provider error code), and `status` (`denied`, `attempted`, `succeeded`, or `failed`). A denial adds `constraint`; an alternate failure adds `error_code`. |
+| `provider_fallback_used` | The **Provider Fallback Used** (`provider_id`, `model_id`, `reason`), recorded only after the alternate returns a response. It does not replace `provider_selection`. |
 
 1. **Start or resume a Run.** `POST /api/chat/stream` creates a fresh Learn envelope before graph dispatch; a new Run receives fresh allowances and, within the same session, carries forward only the last Verified Milestone from the previous matching Learn envelope (same Subject and workflow version). Another session starts with no carried milestone; cross-session milestone carryover is not implemented. An interrupt resume uses `POST /api/chat/resume` and continues the same Run ID and envelope rather than starting a new Run. A cancelled Learn envelope rejects both stalled-checkpoint resume (`resume_checkpoint`) and interrupt resume with `409 RUN_CANCELLED` before dispatch; a new message starts a fresh Run.
 2. **Dispatch checks.** Before model or tool dispatch, policy syncs active time and checks the persisted deadline, any stop reason, zero token/cost caps on model dispatch, tool permissions, and session/subject scope. Nested model calls, including Resource Agent lookups, reserve against the same active parent **Run Budget**. A replayed pending tool call with the same call ID and argument digest resumes without reserving a second tool call when dispatch checks pass; changed arguments reserve a new call, and an exhausted deadline blocks replay. Pre-dispatch denials and argument validation failures return typed outcomes and do not reserve a tool call.
@@ -39,7 +45,7 @@ The persisted [Learn Run Envelope](../../backend/app/runtime/run_envelope.py) re
 | `partial` | Repair allowance ended after at least one Verified Milestone; saved work is reported honestly. | Implemented in policy (#120); durable downstream UX is planned (#148). |
 | `exhausted` | An independent allowance, active deadline, repeated-failure cap, repair cap, or graph-step ceiling stopped the Run before completion. | Implemented (#120). |
 | `blocked` | Missing Knowledge Pack or a policy-blocking tool defect prevented safe progress; unresolved defects and remaining requirements are retained. | Implemented (#119, #120). |
-| `failed` | Stream/provider/runtime exception mapped to a safe error code without secrets; live allowances and milestone survive the failed envelope. | Implemented (#119, #120); retry/fallback classification is planned (#127, #128). |
+| `failed` | Stream/provider/runtime exception mapped to a safe error code without secrets; live allowances and milestone survive the failed envelope. | Implemented (#119, #120, #127, #128); Learn and Resource Agent classify provider failures and recover transient partial streams within the original budget. |
 | `cancelled` | Stop records cancellation before signalling the local worker. Attached SSE reports `cancelled`/`aborted`, saved work remains visible, and resume is rejected (`RUN_CANCELLED`). | Implemented (#119, #120, #124). |
 
 ### Budgets and ceilings (Learn)
@@ -57,6 +63,45 @@ Central Learn defaults live in [`run_envelope.py`](../../backend/app/runtime/run
 | `repeated_failures` | 3 | Consecutive actions without progress; repeated identical tool arguments/results and new model responses without verified change count as no progress. | Implemented (#120). |
 
 Explicit graph ceilings are backstops, not the primary budget: Learn sets `LEARN_GRAPH_RECURSION_LIMIT = 48` in graph config to allow separate preparation, approval, and dispatch steps, and counts actual model, tool, and completion steps against `LEARN_GRAPH_STEP_CEILING = 24` in run policy. This guards against the LangGraph 1.3.5 self-loop probe that ran 10,007 steps. Other workflows do not yet share these defaults or ceilings; that migration is planned (#144, #146).
+
+### Model provider recovery
+
+Implemented for Learn and Resource Agent (#127, #128). One application policy allows at most three attempts per model invocation and 15 seconds per attempt. The 30-second call window starts before preparation and includes nested compaction synthesis, attempts and backoff; the remaining active Run deadline can shorten it. The runtime checks both deadlines before scheduling a compaction write. A dispatched synchronous SQLite write is awaited and the timeout does not replay it. Every physical attempt reserves a model call from the original Learn Run when running inside it, including nested compaction and Resource Agent retries. OpenAI and Anthropic SDK retries are disabled; Google is configured for one total attempt. Only transient failures retry the selected model. `Retry-After` takes precedence over capped jitter; if it does not fit, the invocation ends without switching early to an alternate.
+
+A partial model attempt is billed to the Run Budget using reported usage or its estimate. Before retrying a visible attempt, the runtime emits `model:replace` with the assistant turn ID, abandoned model attempt ID, safe failure reason, and the text and thinking to retain. React replaces only those fields on the matching live turn; existing tool activity and prior model output survive. The replacement participates in the normal Stream Attempt cursor sequence. Failed model chunks never reach tool dispatch. Nested Resource Agent synthesis stays inside its tool result.
+
+#### Learn fallback authorization and resume
+
+A new `POST /api/chat/stream` Learn request may include this object as `provider_fallback`. Other modes and `resume_checkpoint` do not accept a grant.
+
+```json
+{
+  "provider_id": "alternate",
+  "provider_updated_at": "<updated_at from GET /api/providers/alternate>",
+  "model_id": "gpt-4.1-mini",
+  "subject_id": "db",
+  "data_scope": "learn_session_context",
+  "capabilities": ["tool_calling", "structured_output"],
+  "max_estimated_cost_usd": 2.0
+}
+```
+
+The grant covers the Learn session context and transcript for one alternate attempt per Run. When eligible, the alternate can take the final attempt slot for a transient fault, or an earlier slot for a primary access or configuration fault. Generic request rejections do not authorize a switch. The grant must match the Subject and an enabled recipient's current profile revision, authorize the Run's remaining estimated-cost allowance, and name a different selection. It adds no allowance. The model's installed native profile must verify both `tool_calling` and `structured_output`, and the grant must explicitly authorize both; compatible and custom endpoints are ineligible.
+
+Use the exact `updated_at` from `GET /api/providers/{id}` as `provider_updated_at`. Treat it as an opaque revision: new revisions use precise UTC `Z` timestamps and advance even under a frozen or backward clock, including after deleting and recreating the same ID. Existing profile timestamps remain readable; `created_at` retains its existing UTC format. A concurrent stale provider update returns `409 PROVIDER_CHANGED`.
+
+An alternate dispatch emits a `provider_fallback` stage. Its `done` status and the envelope's `provider_fallback_used` are set only after the alternate returns a response. If it fails after reservation, the outcome is `failed`, with an error stage and no used record.
+
+If a grant fails a pre-dispatch constraint, Learn records a `denied` outcome and a stage `error`. SSE sends a recoverable `PROVIDER_FALLBACK_UNAVAILABLE` error, then an `interrupt` with `payload.type: "provider_fallback"` and `code`, `constraint`, `message`, `primary_error_code`, and `actions`; `done` reports `interrupted: true` and the Run is `waiting`. Check provider Settings for the constraint and continue through `POST /api/chat/resume` with the same `session_id` and either:
+
+- `value: {"action":"authorize_provider_fallback"}` and a corrected top-level `provider_fallback` for the same provider ID and Subject, using the current revision.
+- `value: {"action":"retry_selected_model"}` and no grant. This withdraws the grant and makes one more attempt with the original selection, subject to the remaining budget.
+
+This resumes the same Run and active-time allowance, preserving its original provider, model, Subject, and Learn targets. Do not send provider or model overrides. See the [fallback lifecycle HTTP/SSE tests](../../backend/tests/test_learn_provider_fallback_lifecycle.py).
+
+#### Resource Agent selection and degradation
+
+Resource Agent has its own purpose and payload and does not inherit the Learn grant. An unset Resource Agent model role inherits the session selection. An explicitly configured role is the synthesis recipient; if it is unusable, the agent does not send the payload to the session provider instead. When local synthesis hits a provider failure, the lookup can still return deterministic cited excerpts with `model_status: "unavailable"` and a safe `model_error` (`code`, `message`) in the tool result sent to the calling Learn model. If provider failure prevents web validation, the failed result does not commit new source material. See the [Resource Agent selection tests](../../backend/tests/test_resource_agent_selection.py) and [provider fault tests](../../backend/tests/test_provider_faults.py).
 
 ## Persistence boundaries
 
@@ -78,6 +123,8 @@ Startup keeps a committed assistant turn, restores the display text and envelope
 Learn dispatches writes serially in provider call order and checkpoints each before advancing. Adjacent allowlisted reads may run together. Assessment confirmation waits in a separate graph node and checkpoints the learner's decision before dispatching the assessment mutation. In a mixed flashcard/assessment batch, a card before the wait is already saved and is not dispatched again on resume; a card after the wait is dispatched only after the assessment returns. A successful batch uses one tool-call reservation per call across the pause and resume.
 
 For writes without an Operation Receipt, a durable dispatch record shows intent, not whether the write committed. An uncertain write result blocks the Run with `MUTATION_COMMIT_UNKNOWN` before any later sibling dispatches. If the process dies after assessment evidence commits but before dispatch is checkpointed, recovery reports `unknown_commit` and approval replay returns `409 RUN_RECOVERY_PAUSED`; the existing evidence is preserved and later tools do not run. See the [Learn mixed-batch HTTP/SSE and process-death tests](../../backend/tests/test_learn_tool_batch_durability.py).
+
+Malformed JSON tool arguments reject the entire proposed batch before dispatch. The model receives paired, bounded `VALIDATION_ERROR` and skipped-sibling outcomes and may propose a corrected batch within the repair allowance. The Learn retry allowlist contains only `get_visual_artifact`, a subject-scoped read. It retries once on `SQLITE_BUSY` or `SQLITE_LOCKED` using another reservation from the same tool allowance, subject to Stop and the active deadline. Non-transient errors and dispatched mutations are never automatically retried by tool policy.
 
 ### Conversational stream reconnect
 
@@ -103,8 +150,8 @@ The routing decision is based on stable error code, side-effect certainty, allow
 | Rejected sibling batch or committed sibling outcome | Once a stop or tool failure is recorded, later siblings stop before extra validation `tool:start`/`tool:end` events and dispatch; a tool write that commits before a sibling hits the tool limit is preserved with its Verified Milestone and explicit stop status. | Implemented (#120); [`test_learn_rejected_sibling_batch_stops_before_extra_validation_events_and_dispatch`](../../backend/tests/test_learn_run_budget_and_completion.py) and [`test_learn_parallel_committed_write_is_preserved_when_sibling_hits_tool_limit`](../../backend/tests/test_learn_run_budget_and_completion.py). |
 | Unresolved policy defect | A policy denial stops as `blocked`, persists in `progress.unresolved_defects` and `remaining_requirements`, and is not cleared by an unrelated successful or failed tool call; committed milestones remain. | Implemented (#119, #120); [`test_learn_unresolved_policy_defect_survives_unrelated_tool_success`](../../backend/tests/test_learn_run_budget_and_completion.py). |
 | Unexpected tool execution failure | Return a safe typed `TOOL_EXECUTION_FAILED` outcome with side-effect certainty instead of a raw exception; unexpected infrastructure failures are logged with redacted detail. | Implemented (#119); wrapper in [`tool_outcomes.py`](../../backend/app/runtime/tool_outcomes.py). |
-| Provider failure (401/403, 429, unreachable endpoint) | Map to safe stream error codes (`INVALID_API_KEY`, `RATE_LIMITED`, `ENDPOINT_UNREACHABLE`) and mark the Learn Run `failed`; secrets stay redacted. | Safe mapping implemented (#119) and asserted for session streams by [`test_chat_validation_and_runtime_errors_never_leak_secrets`](../../backend/tests/test_api_chat_stream.py); Learn `failed` envelope retention and stalled-checkpoint recovery asserted by [`test_learn_stalled_checkpoint_resume_preserves_live_budget_and_milestone`](../../backend/tests/test_learn_lifecycle_recovery.py). One retry owner, backoff, and authorized fallback are planned (#127, #128). |
-| Partial streamed output, lost connection, or abandoned attempt | Persist aborted partial turns and route their terminal Run Envelope by `turn_id`. Reconnect by cursor, ignore stale or duplicate frames, and refresh committed state when replay is unavailable. | Implemented (#120, #125); [HTTP/SSE reconnect tests](../../backend/tests/test_stream_reconnect.py) and [React run status tests](../../frontend/src/test/run_status.test.tsx). Provider retry replacement is planned (#128). |
+| Provider failure (authentication, permissions, rate limit, timeout, outage) | Retry transient failures within the original allowance and deadline. Learn may switch under a valid grant, pause on a denied grant, or return a safe error. Resource Agent can return local excerpts without model synthesis. | Implemented (#127, #128); [provider fault HTTP/SSE tests](../../backend/tests/test_provider_faults.py) and [Learn fallback lifecycle tests](../../backend/tests/test_learn_provider_fallback_lifecycle.py). |
+| Partial streamed output, lost connection, or abandoned attempt | Replace abandoned model output before a retry. Persist aborted partial turns on terminal stops and route their Run Envelope by `turn_id`. Reconnect by cursor, ignore stale or duplicate frames, and refresh committed state when replay is unavailable. | Implemented (#120, #125, #128); [HTTP/SSE reconnect tests](../../backend/tests/test_stream_reconnect.py) and [React run status tests](../../frontend/src/test/run_status.test.tsx). |
 | Crash, replay, or duplicate mutation | Learn Teaching Anchors return the matching receipt, reject changed arguments, and block stale edits. Startup classifies pending effects before dispatch; unknown effects pause, and late workers cannot commit workbench writes after Stop. | Implemented (#123, #124): [process-death and replay regressions](../../backend/tests/test_teaching_anchor_durability.py) and [public ownership tests](../../backend/tests/test_run_ownership.py). |
 | Contradictory claim, unsupported evidence, or context pressure | Existing verification/compaction behavior remains; shared recovery policy across Research and Builder is not yet implemented. | Compaction/frozen prefix existing; verified research repair is planned (#136, #137). |
 

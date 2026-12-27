@@ -829,6 +829,16 @@ export interface SessionTurnsResponse {
   side_question_groups?: SideQuestionGroupOut[]
 }
 
+export interface LearnProviderFallback {
+  provider_id: string
+  provider_updated_at: string
+  model_id: string
+  subject_id: string
+  data_scope: 'learn_session_context'
+  capabilities: ('tool_calling' | 'structured_output')[]
+  max_estimated_cost_usd: number
+}
+
 export interface ChatStreamRequest {
   session_id: string
   message?: string
@@ -842,6 +852,8 @@ export interface ChatStreamRequest {
   opener?: boolean
   side_question?: SideQuestionInput | null
   quote?: SideQuestionQuoteOut | string | null
+  /** Explicit authorization for a new Learn Run. */
+  provider_fallback?: LearnProviderFallback | null
 }
 
 export interface ChatResumeRequest {
@@ -849,6 +861,19 @@ export interface ChatResumeRequest {
   value: unknown
   provider_id?: string | null
   model_id?: string | null
+  /** A fresh grant for an explicit authorize_provider_fallback resume. */
+  provider_fallback?: LearnProviderFallback | null
+}
+
+export type LearnProviderFallbackAction = 'authorize_provider_fallback' | 'retry_selected_model'
+
+export interface LearnProviderFallbackInterrupt {
+  type: 'provider_fallback'
+  code: 'PROVIDER_FALLBACK_UNAVAILABLE'
+  message: string
+  constraint: string
+  primary_error_code: string | null
+  actions: LearnProviderFallbackAction[]
 }
 
 export interface ChatTokenEventData {
@@ -1246,13 +1271,15 @@ export interface ChatDoneEventData {
 export interface ChatErrorEventData {
   code: string
   message: string
-  detail: string
+  detail?: string
+  recoverable?: boolean
 }
 
 export type ChatStreamEvent =
   | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: ChatTokenEventData }
   | { type: 'thinking'; data: ChatThinkingEventData }
+  | { type: 'model:replace'; data: { turn_id: string; attempt_id: string; reason: string; content: string; thinking: string } }
   | { type: 'tool:start'; data: ChatToolStartEventData }
   | { type: 'tool:end'; data: ChatToolEndEventData }
   | { type: 'artifact'; data: ChatArtifactEventData }

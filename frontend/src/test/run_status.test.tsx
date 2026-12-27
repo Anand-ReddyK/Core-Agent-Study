@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionResponse } from '../api/types'
 import { SessionChatView } from '../components/SessionChatView'
 import {
+  createChunkedSseResponse,
   createControlledSseResponse,
   installRuntimeMockFetch,
   sseEvent,
@@ -57,6 +58,228 @@ const exhaustedEnvelope = {
 describe('Run outcome visibility', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('replaces an abandoned model suffix before the replacement reply finishes', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession()
+    server.baseState.sessions = [session]
+    const stream = createControlledSseResponse(undefined)
+    const cursor = 'run-retry:stream-retry'
+    stream.response.headers.set('X-Stream-Cursor', `${cursor}:0`)
+    server.runtime.onChatStream = () => stream.response
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+    render(<SessionChatView session={session} />)
+    await user.type(await screen.findByLabelText(/chat message/i), 'Explain MVCC{Enter}')
+    const request = server.calls.find((call) => call.url.endsWith('/api/chat/stream'))
+    expect(request?.body).toMatchObject({ message: 'Explain MVCC' })
+    expect(request?.body).not.toHaveProperty('provider_fallback')
+
+    const turn_id = 'turn-retry'
+    let sequence = 0
+    const push = (event: string, data: unknown) =>
+      stream.push(`id: ${cursor}:${++sequence}\n${sseEvent(event, data)}`)
+    const token = (text: string) => push('token', { text, turn_id })
+    const stage = {
+      stage: 'topic_context', label: 'Load topic context', status: 'done',
+      timestamp: session.started_at, turn_id,
+    }
+    const tool = {
+      call_id: 'lookup-1', name: 'lookup_note', input: { subtopic_id: 'algo-bfs' },
+      output: 'Found the queue invariant.', status: 'ok',
+    }
+    const artifact = {
+      artifact_id: 'queue-trace', title: 'Queue Trace', kind: 'markdown',
+      content: '`[A] -> [B, C]`',
+    }
+    push('stage', stage)
+    push('tool:start', { call_id: tool.call_id, name: tool.name, input: tool.input, turn_id })
+    push('tool:end', { ...tool, turn_id })
+    push('artifact', { ...artifact, turn_id })
+    token('Earlier verified context. ')
+    push('thinking', { text: 'Earlier reasoning. Abandoned reasoning.', turn_id })
+    token('Abandoned answer.')
+    expect(await screen.findByText('Earlier verified context. Abandoned answer.')).toBeInTheDocument()
+    const trace = screen.getByTestId('live-progress-card')
+    await user.click(within(trace).getByText('Reasoning…'))
+    expect(within(trace).getByText('Earlier reasoning. Abandoned reasoning.')).toBeVisible()
+    push('model:replace', {
+      turn_id, attempt_id: 'failed-model', reason: 'ENDPOINT_UNREACHABLE',
+      content: 'Earlier verified context. ', thinking: 'Earlier reasoning. ',
+    })
+    push('thinking', { text: 'Replacement reasoning.', turn_id })
+    token('Replacement answer.')
+    const content = 'Earlier verified context. Replacement answer.'
+    expect(await screen.findByText(content)).toBeInTheDocument()
+    expect(within(trace).getByText('Earlier reasoning. Replacement reasoning.')).toBeVisible()
+    expect(screen.queryByText(/Abandoned answer|Abandoned reasoning/)).not.toBeInTheDocument()
+    expect(within(trace).getByRole('listitem')).toHaveTextContent(stage.label)
+    await user.click(within(trace).getByText(tool.name))
+    expect(within(trace).getByText(tool.output)).toBeVisible()
+    expect(screen.getByText(artifact.title)).toBeVisible()
+
+    const turn = {
+      id: turn_id, session_id: session.id, role: 'assistant', content,
+      thinking: 'Earlier reasoning. Replacement reasoning.',
+      tool_calls: [tool], provider_id: 'openai', model_id: 'gpt-4o-mini',
+      metadata: { artifacts: [artifact], stages: [stage] },
+      position: 1, created_at: session.started_at,
+    }
+    push('final', { turn, provider_id: 'openai', model_id: 'gpt-4o-mini', thread_id: session.id })
+    push('done', { session_id: session.id })
+    stream.close()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /stop reply/i })).not.toBeInTheDocument())
+    expect(screen.getAllByText(content)).toHaveLength(1)
+  })
+
+  it('shows the authorized fallback stage live and in the finished Learn reply', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ is_running: true })
+    server.baseState.sessions = [session]
+    server.runtime.activeRunBySession = {
+      [session.id]: {
+        run_id: 'run-fallback', status: 'running', started_at: session.started_at,
+        current_stage: null, stages: [],
+      },
+    }
+    const stream = createControlledSseResponse(undefined)
+    stream.response.headers.set('X-Stream-Cursor', 'run-fallback:stream-fallback:0')
+    server.runtime.onRunStream = () => stream.response
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+
+    const user = userEvent.setup()
+    render(<SessionChatView session={session} />)
+    await screen.findByRole('button', { name: 'Stop reply' })
+
+    const stage = {
+      stage: 'provider_fallback', label: 'Using authorized fallback model', status: 'done',
+      detail: 'anthropic/claude-sonnet-4-20250514', timestamp: session.started_at, turn_id: 'turn-fallback',
+    }
+    let sequence = 0
+    const push = (event: string, data: unknown) =>
+      stream.push(`id: run-fallback:stream-fallback:${++sequence}\n${sseEvent(event, data)}`)
+    push('stage', stage)
+    const trace = within(screen.getByTestId('live-progress-card'))
+    expect(await trace.findByText(stage.detail)).toBeVisible()
+    expect(trace.getByRole('listitem')).toHaveTextContent(stage.label)
+
+    const turn = {
+      id: stage.turn_id, session_id: session.id, role: 'assistant',
+      content: 'The fallback completed the reply.', thinking: null, tool_calls: [],
+      provider_id: 'openai', model_id: 'gpt-4o-mini', metadata: { stages: [stage] },
+      position: 1, created_at: session.started_at,
+    }
+    push('final', { turn, provider_id: turn.provider_id, model_id: turn.model_id, thread_id: session.id })
+    push('done', { session_id: session.id })
+    stream.close()
+
+    const history = await screen.findByTestId('agent-steps-history')
+    await user.click(within(history).getByText('Worked'))
+    expect(within(history).getByText(stage.label)).toBeVisible()
+    expect(within(history).getByText(stage.detail)).toBeVisible()
+  })
+
+  it('pauses a denied fallback and retries only the selected model on the same Learn run', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeLearnSession({ is_running: true })
+    server.baseState.sessions = [session]
+    const message = 'The authorized provider is missing or disabled. Check Settings, then retry the selected model or authorize a corrected fallback for this run.'
+    const code = 'PROVIDER_FALLBACK_UNAVAILABLE'
+    const pause = {
+      interrupt_id: 'fallback-choice',
+      thread_id: session.id,
+      payload: {
+        type: 'provider_fallback', code, message, constraint: 'recipient_unavailable',
+        primary_error_code: 'PROVIDER_UNAVAILABLE',
+        actions: ['authorize_provider_fallback', 'retry_selected_model'],
+      },
+    }
+    const envelope = {
+      ...exhaustedEnvelope,
+      run_id: 'run-fallback-denied',
+      status: 'waiting',
+      status_detail: 'provider_fallback',
+      active_since: null,
+      remaining_requirements: [],
+      provider_fallback_outcomes: [{
+        status: 'denied', provider_id: 'alternate', model_id: 'gpt-4.1-mini',
+        reason: 'PROVIDER_UNAVAILABLE', constraint: 'recipient_unavailable',
+      }],
+    }
+    const done = { session_id: session.id, thread_id: session.id, aborted: false }
+    const stream = (attempt: string, events: string[]) => {
+      const cursor = `${envelope.run_id}:${attempt}`
+      const response = createChunkedSseResponse(events.map((event, i) => `id: ${cursor}:${i + 1}\n${event}`))
+      response.headers.set('X-Stream-Cursor', `${cursor}:0`)
+      return response
+    }
+    server.runtime.activeRunBySession = {
+      [session.id]: {
+        run_id: envelope.run_id, status: 'running', started_at: session.started_at,
+        current_stage: null, stages: [],
+      },
+    }
+    server.runtime.onRunStream = () => {
+      server.runtime.activeRunBySession = {}
+      server.runtime.pendingInterruptBySession[session.id] = pause
+      return stream('initial', [
+        sseEvent('stage', {
+          stage: 'provider_fallback', label: 'Authorized fallback model', status: 'error',
+          detail: `alternate/gpt-4.1-mini: ${message}`, timestamp: session.started_at, turn_id: 'turn-paused',
+        }),
+        sseEvent('error', { code, message, recoverable: true }),
+        sseEvent('interrupt', { ...pause, turn_id: 'turn-paused' }),
+        sseEvent('done', { ...done, turn_id: 'turn-paused', interrupted: true, run_envelope: envelope }),
+      ])
+    }
+    let retrySettled = false
+    server.runtime.onChatResume = () => {
+      retrySettled = true
+      server.runtime.pendingInterruptBySession[session.id] = null
+      const error = 'The provider is temporarily unavailable. Try again.'
+      return stream('resume', [
+        sseEvent('error', { code: 'PROVIDER_UNAVAILABLE', message: error, detail: error }),
+        sseEvent('done', {
+          ...done, turn_id: 'turn-retried', interrupted: false,
+          run_envelope: { ...envelope, status: 'failed', status_detail: 'PROVIDER_UNAVAILABLE' },
+        }),
+      ])
+    }
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (retrySettled && String(input) === `/api/sessions/${session.id}/turns`) {
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return server.fetchMock(input, init)
+    }))
+    const openSettings = vi.fn()
+    const user = userEvent.setup()
+    const { unmount } = render(<SessionChatView session={session} onOpenSettings={openSettings} />)
+
+    expect(await screen.findByText('Run paused: fallback unavailable')).toBeVisible()
+    expect(screen.getByText(message)).toBeVisible()
+    expect(screen.getByTestId('run-status-badge')).toHaveTextContent('Waiting for you')
+    expect(screen.queryByText('Stopped')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /select model/i })).toBeDisabled()
+    expect(screen.queryByRole('textbox', { name: 'Interrupt response' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /authorize/i })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open Provider Settings' }))
+    expect(openSettings).toHaveBeenCalledWith('providers')
+    expect(server.calls.filter((call) => call.url.endsWith('/api/chat/resume'))).toHaveLength(0)
+
+    unmount()
+    render(<SessionChatView session={{ ...session, status: 'paused', is_running: false }} onOpenSettings={openSettings} />)
+    await user.click(await screen.findByRole('button', { name: 'Retry selected model' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('PROVIDER_UNAVAILABLE')
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeEnabled())
+    const resumeCalls = server.calls.filter((call) => call.url.endsWith('/api/chat/resume'))
+    expect(resumeCalls.map((call) => call.body)).toEqual([
+      { session_id: session.id, value: { action: 'retry_selected_model' } },
+    ])
+    expect(server.calls.filter((call) => call.url.endsWith('/api/chat/stream'))).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Retry selected model' })).not.toBeInTheDocument()
   })
 
   it.each(['replayed', 'expired'] as const)(

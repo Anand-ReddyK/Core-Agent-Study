@@ -1,6 +1,7 @@
 """REST endpoints for LLM provider profiles and web search API settings."""
 
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -9,18 +10,18 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, parse_iso_utc, utc_now_iso
 from app.domain.providers import (
     SEARCH_PROVIDERS,
     ProviderKind,
     SearchProvider,
-    get_provider_record,
     list_provider_records,
     mask_secret,
     merge_headers_for_update,
     normalize_api_key,
     normalize_provider_id,
     provider_record_to_out,
+    row_to_provider_record,
     validate_base_url,
     validate_extra_headers,
     validate_provider_config,
@@ -31,6 +32,26 @@ from app.runtime.search_test import test_search_connection
 from app.schemas import _reject_explicit_nulls
 
 router = APIRouter(tags=["providers"])
+_PROVIDER_REVISION_KEY = "provider_revision_high_water_mark"
+
+
+def _advance_provider_revision(con: sqlite3.Connection, now_iso: str, previous: str | None = None) -> str:
+    """A grant's revision must never be reissued, even after deleting a profile."""
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (_PROVIDER_REVISION_KEY,)).fetchone()
+    revision_time = parse_iso_utc(now_iso)
+    assert revision_time is not None
+    for prior in (parse_iso_utc(row["value"]) if row else None, parse_iso_utc(previous)):
+        if prior is not None and revision_time <= prior:
+            revision_time = prior + timedelta(microseconds=1)
+    revision = revision_time.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    con.execute(
+        """
+        INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        """,
+        (_PROVIDER_REVISION_KEY, revision, now_iso),
+    )
+    return revision
 
 
 class ProviderCreate(BaseModel):
@@ -159,17 +180,20 @@ def create_provider(
         keep_empty=False,
     )
     default_model = normalize_api_key(payload.default_model)
-    now_iso = utc_now_iso()
+    created_at = utc_now_iso()
 
     try:
         with closing(connect_db(db_path)) as con:
             with con:
-                con.execute(
+                con.execute("BEGIN IMMEDIATE")
+                revision = _advance_provider_revision(con, utc_now_iso(precise=True))
+                row = con.execute(
                     """
                     INSERT INTO provider_profiles (
                         id, name, kind, base_url, api_key, extra_headers_json,
                         default_model, is_enabled, created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING *
                     """,
                     (
                         provider_id,
@@ -180,10 +204,10 @@ def create_provider(
                         dump_json(extra_headers),
                         default_model,
                         1 if payload.is_enabled else 0,
-                        now_iso,
-                        now_iso,
+                        created_at,
+                        revision,
                     ),
-                )
+                ).fetchone()
     except sqlite3.IntegrityError as exc:
         raise ApiProblem(
             409,
@@ -193,9 +217,7 @@ def create_provider(
             field="id",
         ) from exc
 
-    rec = get_provider_record(db_path, provider_id)
-    assert rec is not None
-    return provider_record_to_out(rec)
+    return provider_record_to_out(row_to_provider_record(row))
 
 
 @router.get("/api/providers/{provider_id}", response_model=ProviderOut)
@@ -267,17 +289,18 @@ def update_provider(
         else existing.default_model
     )
     endpoint_changed = base_url != existing.base_url or kind != existing.kind
-    now_iso = utc_now_iso()
-
     with closing(connect_db(db_path)) as con:
         with con:
-            con.execute(
+            con.execute("BEGIN IMMEDIATE")
+            revision = _advance_provider_revision(con, utc_now_iso(precise=True), existing.updated_at)
+            row = con.execute(
                 """
                 UPDATE provider_profiles
                 SET name = ?, kind = ?, base_url = ?, api_key = ?,
                     extra_headers_json = ?, default_model = ?, is_enabled = ?,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND updated_at = ?
+                RETURNING *
                 """,
                 (
                     name,
@@ -287,10 +310,18 @@ def update_provider(
                     dump_json(extra_headers),
                     default_model,
                     1 if is_enabled else 0,
-                    now_iso,
+                    revision,
                     provider_id,
+                    existing.updated_at,
                 ),
-            )
+            ).fetchone()
+            if row is None:
+                raise ApiProblem(
+                    409,
+                    "PROVIDER_CHANGED",
+                    f"Provider '{provider_id}' changed. Reload Settings and try again.",
+                    provider_id=provider_id,
+                )
             if endpoint_changed:
                 # Preserve manual models while clearing stale discovered rows from the old endpoint.
                 con.execute(
@@ -298,9 +329,7 @@ def update_provider(
                     (provider_id,),
                 )
 
-    updated = get_provider_record(db_path, provider_id)
-    assert updated is not None
-    return provider_record_to_out(updated)
+    return provider_record_to_out(row_to_provider_record(row))
 
 
 @router.delete("/api/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -310,17 +339,18 @@ def delete_provider(
 ) -> Response:
     with closing(connect_db(db_path)) as con:
         with con:
-            cur = con.execute(
-                "DELETE FROM provider_profiles WHERE id = ?",
+            row = con.execute(
+                "DELETE FROM provider_profiles WHERE id = ? RETURNING updated_at",
                 (provider_id,),
-            )
-            if cur.rowcount == 0:
+            ).fetchone()
+            if row is None:
                 raise ApiProblem(
                     404,
                     "PROVIDER_NOT_FOUND",
                     f"Provider '{provider_id}' not found.",
                     provider_id=provider_id,
                 )
+            _advance_provider_revision(con, utc_now_iso(precise=True), row["updated_at"])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
