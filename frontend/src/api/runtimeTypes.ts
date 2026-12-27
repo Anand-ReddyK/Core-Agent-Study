@@ -810,6 +810,12 @@ export interface SideQuestionTitleSettingsUpdate {
   model_id?: string | null
 }
 
+export interface RunRecovery {
+  status: string
+  detail: string
+  message: string
+}
+
 export interface SessionTurnsResponse {
   session_id: string
   thread_id: string | null
@@ -819,6 +825,7 @@ export interface SessionTurnsResponse {
   session_status?: 'active' | 'paused' | 'closed' | string
   active_run?: ActiveRunInfo | null
   stalled_at?: string[]
+  run_recovery?: RunRecovery | null
   side_question_groups?: SideQuestionGroupOut[]
 }
 

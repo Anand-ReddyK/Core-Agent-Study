@@ -196,6 +196,31 @@ describe('Side Questions sidebar, grouping, freeze, and read-only history', () =
     vi.restoreAllMocks()
   })
 
+  it('restores the Side Question and its quote when a disconnected send was not saved', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession()
+    const summary = 'MVCC keeps row versions with transaction IDs.'
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [turn({ id: 'turn-main-a', content: summary, position: 0 })]
+    server.runtime.onChatStream = () => {
+      throw new TypeError('Failed to fetch')
+    }
+    vi.stubGlobal('fetch', vi.fn(server.fetchMock))
+    const user = userEvent.setup()
+
+    render(<SessionChatView session={session} />)
+    await screen.findByText(summary)
+    await user.click(screen.getByRole('button', { name: /^ask in side question$/i }))
+    const sidebar = within(await screen.findByTestId('side-questions-sidebar'))
+    await user.type(sidebar.getByLabelText('Side question message'), 'Why keep old row versions?')
+    await user.click(sidebar.getByRole('button', { name: /send side question/i }))
+
+    expect(await screen.findByText(/could not confirm your submission/i)).toBeVisible()
+    expect(sidebar.getByLabelText('Side question message')).toHaveValue('Why keep old row versions?')
+    expect(sidebar.getByTestId('side-question-pending-quote')).toHaveTextContent(summary)
+    expect(server.calls.filter((call) => call.url.endsWith('/api/chat/stream'))).toHaveLength(1)
+  })
+
   it('quotes a reply, sends a same-conversation side question in the sidebar, and freezes after a main send', async () => {
     const server = installRuntimeMockFetch()
     const session = makeSession()
