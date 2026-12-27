@@ -25,7 +25,7 @@ RUN_ENVELOPE_METADATA_KEY = "run_envelope"
 LEARN_WORKFLOW_NAME = "learn"
 LEARN_WORKFLOW_VERSION = 1
 
-_TERMINAL_STATUSES = frozenset(
+TERMINAL_RUN_STATUSES = frozenset(
     {"completed", "failed", "cancelled", "blocked", "partial", "exhausted"}
 )
 WAITING_STATUS = "waiting"
@@ -215,7 +215,7 @@ def create_run_envelope(
         "status_detail": None,
         "started_at": moment,
         "updated_at": moment,
-        "finished_at": moment if status in _TERMINAL_STATUSES else None,
+        "finished_at": moment if status in TERMINAL_RUN_STATUSES else None,
         "active_elapsed_seconds": 0.0,
         "active_since": moment if status == "running" else None,
         "progress": default_run_progress(),
@@ -334,7 +334,7 @@ def mark_run_envelope_status(
     updated["status"] = str(status)
     updated["status_detail"] = str(detail) if detail is not None else None
     updated["updated_at"] = moment
-    if status in _TERMINAL_STATUSES:
+    if status in TERMINAL_RUN_STATUSES:
         updated["finished_at"] = moment
         updated["active_since"] = None
     elif status == WAITING_STATUS:

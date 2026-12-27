@@ -1,0 +1,82 @@
+"""Checkpoint dispatch and Teaching Anchor receipt decisions for recovery."""
+
+from pathlib import Path
+import sqlite3
+from typing import Any
+
+from app.errors import ApiProblem
+from app.runtime.anchor_operations import ANCHOR_TOOL, check_anchor_payload
+from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, authorize_tool_dispatch
+
+
+RESUMABLE_ANCHOR_DETAILS = frozenset({"anchor_receipt_available", "anchor_commit_not_found"})
+RECOVERY_MESSAGES = {
+    "admission_interrupted": "The accepted turn did not reach a matching checkpoint. Check the transcript before sending again.",
+    "incompatible_checkpoint": "The saved workflow or scope no longer matches the session. Start a new turn.",
+    "unknown_commit": "The last operation may have changed saved work. Review saved work before starting a new turn.",
+    "anchor_receipt_available": "The Teaching Anchor change was saved. Resume to recover its original result.",
+    "anchor_commit_not_found": "No Teaching Anchor change committed. Resume to continue the original operation.",
+    "operation_unavailable": "This checkpoint has no matching anchor operation. Check saved anchors before retrying.",
+    "deadline_seconds": "The recovered run exhausted its original active-time allowance.",
+    "terminal_checkpoint": "The previous run ended before its checkpoint settled. Start a new turn.",
+    "recovery_unavailable": "The checkpoint could not be recovered safely. Check the transcript and saved work.",
+}
+
+
+def _pending_tool_calls(state: dict[str, Any]) -> list[dict]:
+    messages = state.get("messages") or []
+    return (getattr(messages[-1], "tool_calls", None) or []) if messages else []
+
+
+def legacy_anchor_pending(mode: str, snapshot: Any) -> bool:
+    # Learn only dispatches prepared anchors on the serial route.
+    return (
+        mode == "learn"
+        and "tools" in (getattr(snapshot, "next", None) or ())
+        and any(call["name"] == ANCHOR_TOOL for call in _pending_tool_calls(snapshot.values))
+    )
+
+
+def is_safe_read(db_path: Path, state: dict[str, Any], nodes: tuple[str, ...]) -> bool:
+    if nodes in {("model",), ("check_readiness",), ("check_completion",)}:
+        return True
+    if nodes != ("tools",):
+        return False
+    calls = _pending_tool_calls(state)
+    return bool(calls) and all(
+        call["name"] in RECOVERABLE_READ_TOOLS
+        and not authorize_tool_dispatch(
+            db_path, state, tool_name=call["name"], tool_registered=True,
+            allowed_tool_names=RECOVERABLE_READ_TOOLS, args=call["args"],
+        )
+        for call in calls
+    )
+
+
+def anchor_recovery_detail(
+    con: sqlite3.Connection, state: dict[str, Any], nodes: tuple[str, ...], run_id: str,
+) -> str:
+    if nodes != ("dispatch_serial_tool",):
+        return "unknown_commit"
+    cursor = state.get("tool_cursor")
+    operation = (state.get("anchor_operations") or {}).get(str(cursor))
+    if not operation or operation.get("run_id") != run_id or not isinstance(cursor, int):
+        return "unknown_commit"
+    calls = next(
+        (message.tool_calls for message in reversed(state["messages"]) if getattr(message, "tool_calls", None)),
+        [],
+    )
+    if not 0 <= cursor < len(calls) or calls[cursor]["name"] != ANCHOR_TOOL:
+        return "unknown_commit"
+    try:
+        check_anchor_payload(operation, calls[cursor]["args"])
+    except ApiProblem:
+        return "unknown_commit"
+    result = con.execute(
+        """SELECT result_json FROM study_operations
+           WHERE run_id = ? AND slot = ? AND subject_id = ? AND action = ? AND payload_digest = ?""",
+        (run_id, operation["slot"], operation["subject_id"], operation["action"], operation["payload_digest"]),
+    ).fetchone()
+    if result is None:
+        return "unknown_commit"
+    return "anchor_receipt_available" if result["result_json"] is not None else "anchor_commit_not_found"

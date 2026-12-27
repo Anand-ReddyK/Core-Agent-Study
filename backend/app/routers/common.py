@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
-from starlette.requests import HTTPConnection
+from starlette.datastructures import State
 
 from app.db import dump_json, load_json
 from app.domain.providers import (
@@ -92,13 +92,17 @@ def resolve_provider_and_model(
     return provider, model_id
 
 
-def make_model_resolver(request: HTTPConnection, db_path: Path) -> ModelResolver:
+def make_model_resolver(request: Request, db_path: Path) -> ModelResolver:
+    return make_app_model_resolver(request.app.state, db_path)
+
+
+def make_app_model_resolver(app_state: State, db_path: Path) -> ModelResolver:
     def resolve(provider_id: str, model_id: str, session_id: str) -> Any:
         provider = validate_usable_provider(
             get_provider_record(db_path, provider_id),
             provider_id=provider_id,
         )
-        factory = getattr(request.app.state, "model_factory", None)
+        factory = getattr(app_state, "model_factory", None)
         if factory is not None:
             model = factory(provider, model_id, session_id=session_id)
         else:
@@ -133,87 +137,100 @@ def make_model_resolver(request: HTTPConnection, db_path: Path) -> ModelResolver
     return resolve
 
 
-def get_allowed_doc_roots(request: HTTPConnection) -> tuple[Path, ...]:
-    override = getattr(request.app.state, "allowed_doc_roots", None)
+def get_allowed_doc_roots(request: Request) -> tuple[Path, ...]:
+    return _allowed_doc_roots(request.app.state)
+
+
+def _allowed_doc_roots(app_state: State) -> tuple[Path, ...]:
+    override = getattr(app_state, "allowed_doc_roots", None)
     if override is not None:
         return tuple(Path(p).expanduser().resolve() for p in override)
-    settings = getattr(request.app.state, "settings", None)
+    settings = getattr(app_state, "settings", None)
     if settings is not None and getattr(settings, "allowed_doc_roots", None):
         return tuple(settings.allowed_doc_roots)
     return ()
 
 
 def build_request_graph(
-    request: HTTPConnection,
+    request: Request,
     *,
     model_resolver: ModelResolver | None = None,
     require_checkpointer: bool = True,
     mode: str | None = None,
     db_path: Path | None = None,
 ) -> Any | None:
-    checkpointer = getattr(request.app.state, "checkpointer", None)
+    return build_session_graph(
+        request.app.state,
+        db_path=db_path or get_db_path(request),
+        model_resolver=model_resolver,
+        require_checkpointer=require_checkpointer,
+        mode=mode,
+    )
+
+
+def build_session_graph(
+    app_state: State,
+    *,
+    db_path: Path,
+    model_resolver: ModelResolver | None = None,
+    require_checkpointer: bool = True,
+    mode: str | None = None,
+) -> Any | None:
+    checkpointer = getattr(app_state, "checkpointer", None)
     if checkpointer is None:
         if require_checkpointer:
             raise ApiProblem(500, "STREAM_ERROR", "Checkpointer is not initialized.")
         return None
-    override_builder = getattr(request.app.state, "chat_graph_builder", None)
+    tools = getattr(app_state, "chat_tools", None) or []
+    override_builder = getattr(app_state, "chat_graph_builder", None)
     if override_builder is not None:
-        tools = getattr(request.app.state, "chat_tools", None) or []
         return override_builder(checkpointer, model_resolver=model_resolver, tools=tools)
     if mode == "research":
         from app.runtime.research_graph import build_research_graph
 
-        resolved_db = db_path or request.app.state.settings.workbench_db_path
-        http_transport = getattr(request.app.state, "http_transport", None)
-        allowed_roots = get_allowed_doc_roots(request)
         return build_research_graph(
             checkpointer,
-            db_path=resolved_db,
+            db_path=db_path,
             model_resolver=model_resolver,
-            http_transport=http_transport,
-            allowed_roots=allowed_roots,
+            http_transport=getattr(app_state, "http_transport", None),
+            allowed_roots=_allowed_doc_roots(app_state),
         )
     if mode == "learn":
         from app.runtime.learn_graph import build_learn_graph
 
-        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_learn_graph(
             checkpointer,
-            db_path=resolved_db,
+            db_path=db_path,
             model_resolver=model_resolver,
-            http_transport=getattr(request.app.state, "http_transport", None),
-            allowed_roots=get_allowed_doc_roots(request),
+            http_transport=getattr(app_state, "http_transport", None),
+            allowed_roots=_allowed_doc_roots(app_state),
         )
     if mode == "revise":
         from app.runtime.revise_graph import build_revise_graph
 
-        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_revise_graph(
             checkpointer,
-            db_path=resolved_db,
+            db_path=db_path,
             model_resolver=model_resolver,
-            http_transport=getattr(request.app.state, "http_transport", None),
-            allowed_roots=get_allowed_doc_roots(request),
+            http_transport=getattr(app_state, "http_transport", None),
+            allowed_roots=_allowed_doc_roots(app_state),
         )
     if mode == "interview":
         from app.runtime.interview_graph import build_interview_graph
 
-        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_interview_graph(
             checkpointer,
-            db_path=resolved_db,
+            db_path=db_path,
             model_resolver=model_resolver,
         )
     if mode == "visualize":
         from app.runtime.visualize_graph import build_visualize_graph
 
-        resolved_db = db_path or request.app.state.settings.workbench_db_path
         return build_visualize_graph(
             checkpointer,
-            db_path=resolved_db,
+            db_path=db_path,
             model_resolver=model_resolver,
         )
-    tools = getattr(request.app.state, "chat_tools", None) or []
     return build_chat_graph(checkpointer, model_resolver=model_resolver, tools=tools)
 
 
