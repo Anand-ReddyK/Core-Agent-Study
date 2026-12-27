@@ -333,11 +333,12 @@ def resolve_resource_agent_model(
     fallback_provider_id: str,
     fallback_model_id: str,
 ) -> tuple[str, str]:
-    """Use the explicitly configured role, or inherit the session selection."""
+    """Inherit the session model only when no Resource Agent role is configured."""
     settings = get_resource_agent_model_settings(db_path)
     configured_provider = str(settings.get("provider_id") or "").strip()
     configured_model = str(settings.get("model_id") or "").strip()
     if configured_provider and configured_model:
+        # An unusable explicit role does not authorize sending excerpts to another provider.
         return configured_provider, configured_model
     return fallback_provider_id, fallback_model_id
 
@@ -3714,7 +3715,6 @@ async def execute_resource_agent(
     if not needs_web and local_hits:
         if model_resolver is None:
             model_status = "unavailable"
-            answer = _deterministic_answer(local_hits, max(80, request.response_budget // 2))
         else:
             fallback_provider_id = _clean_text(state.get("provider_id"))
             fallback_model_id = _clean_text(state.get("model_id"))
@@ -3755,16 +3755,12 @@ async def execute_resource_agent(
                     answer = parsed_answer
                     if parsed_suggested:
                         suggested_next_step = parsed_suggested
-                else:
-                    answer = _deterministic_answer(
-                        local_hits, max(80, request.response_budget // 2)
-                    )
             except ProviderFailure as exc:
                 model_status = "unavailable"
+                # Keep the cited result usable and tell the caller why synthesis was skipped.
                 model_error = {"code": exc.code, "message": exc.message}
-                answer = _deterministic_answer(
-                    local_hits, max(80, request.response_budget // 2)
-                )
+        if not answer:
+            answer = _deterministic_answer(local_hits, max(80, request.response_budget // 2))
 
     response_payload: dict[str, Any] = {
         "status": "ok",

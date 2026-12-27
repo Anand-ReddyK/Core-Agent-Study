@@ -14,7 +14,6 @@ import copy
 from pathlib import Path
 from typing import Any
 
-import app.db as app_db
 from app.db import dump_json, parse_iso_utc, utc_now_iso
 from app.features.live_study.session_policy import SessionMutation, load_session_data, mutate_session_row
 
@@ -33,9 +32,7 @@ WAITING_STATUS = "waiting"
 
 def now_iso() -> str:
     """Precise run clock that still honors the app's controlled-clock override."""
-    if getattr(app_db, "_clock_override", None) is not None:
-        return utc_now_iso()
-    return app_db.datetime.now(app_db.timezone.utc).isoformat()
+    return utc_now_iso(precise=True)
 
 
 def default_learn_allowances() -> dict[str, Any]:
