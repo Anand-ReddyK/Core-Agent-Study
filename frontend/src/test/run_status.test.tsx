@@ -215,7 +215,10 @@ describe('Run outcome visibility', () => {
       return response
     }
     server.runtime.activeRunBySession = {
-      [session.id]: { run_id: envelope.run_id, status: 'running', started_at: session.started_at },
+      [session.id]: {
+        run_id: envelope.run_id, status: 'running', started_at: session.started_at,
+        current_stage: null, stages: [],
+      },
     }
     server.runtime.onRunStream = () => {
       server.runtime.activeRunBySession = {}
