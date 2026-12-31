@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import closing
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -16,8 +18,11 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
+from app.checkpointer import open_checkpointer
 from app.db import connect_db
 from app.main import create_app
+from app.runtime.research_graph import build_research_graph
+from test_stream_reconnect import _frames, _serve
 
 
 def _seed_subject_with_topic(
@@ -377,6 +382,236 @@ def _make_research_transport(
         )
 
     return httpx.MockTransport(handler)
+
+
+@pytest.mark.asyncio
+async def test_research_stream_publishes_committed_progress_before_work_and_restores_after_restart(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as seed:
+        _seed_subject_with_topic(seed)
+        _seed_provider_and_search(seed)
+        session_id = seed.post(
+            "/api/sessions",
+            json={
+                "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+                "provider_id": "openai", "model_id": "gpt-4o-mini",
+            },
+        ).json()["id"]
+
+    search_started, release_search = asyncio.Event(), asyncio.Event()
+    draft_started, release_draft = asyncio.Event(), asyncio.Event()
+    transport = _make_research_transport()
+
+    async def scripted_http(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            search_started.set()
+            await asyncio.wait_for(release_search.wait(), 10)
+        return await transport.handle_async_request(request)
+
+    class BlockingDraft(_FakeResearchChatModel):
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            draft_started.set()
+            await asyncio.wait_for(release_draft.wait(), 10)
+            async for chunk in super()._astream(*args, **kwargs):
+                yield chunk
+
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: BlockingDraft(
+        response_text=json.dumps({"packs": [
+            _sample_pack("cn.foundations.models", source_id="web-cnp3-reference-models"),
+            _sample_pack("cn.foundations.switching", source_id="web-cnp3-reference-models"),
+        ]})
+    )
+    app.state.http_transport = httpx.MockTransport(scripted_http)
+    path = f"/api/sessions/{session_id}"
+    async with _serve(app) as client:
+        async with client.stream("POST", "/api/chat/stream", json={
+            "session_id": session_id, "message": "Research Foundations.",
+        }) as stream:
+            assert stream.status_code == 200
+            await asyncio.wait_for(search_started.wait(), 5)
+            try:
+                discovery = (await client.get(f"{path}/turns")).json()["progress"]
+                assert discovery["owner"]["session_id"] == session_id
+                assert discovery["objective"] == "Research Foundations."
+                assert {task["id"]: task["status"] for task in discovery["tasks"]} == {
+                    "discover": "in_progress",
+                    "read": "not_started",
+                    "draft": "not_started",
+                    "validate": "not_started",
+                }
+                frames = _frames(stream)
+                async for frame in frames:
+                    if frame["event"] == "progress" and json.loads(frame["data"])["revision"] == discovery["revision"]:
+                        assert json.loads(frame["data"]) == discovery
+                        break
+            finally:
+                release_search.set()
+
+            await asyncio.wait_for(draft_started.wait(), 5)
+            try:
+                drafting = (await client.get(f"{path}/turns")).json()["progress"]
+                assert drafting["revision"] > discovery["revision"]
+                assert {task["id"]: task["status"] for task in drafting["tasks"]} == {
+                    "discover": "completed",
+                    "read": "completed",
+                    "draft": "in_progress",
+                    "validate": "not_started",
+                }
+                async for frame in frames:
+                    if frame["event"] == "progress" and json.loads(frame["data"])["revision"] == drafting["revision"]:
+                        assert json.loads(frame["data"]) == drafting
+                        break
+            finally:
+                release_draft.set()
+            tail = [frame async for frame in frames]
+        progress_frame = next(frame for frame in reversed(tail) if frame["event"] == "progress")
+        reviewed = json.loads(progress_frame["data"])
+        assert reviewed["schema_version"] == 1
+        assert [task["status"] for task in reviewed["tasks"][:4]] == ["completed"] * 4
+        assert next(i for i, f in enumerate(tail) if f["event"] == "interrupt") > tail.index(progress_frame)
+        assert (await client.get(f"{path}/turns")).json()["progress"] == reviewed
+        replay = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
+        assert [frame async for frame in _frames(replay)] == tail[tail.index(progress_frame) + 1 :]
+
+    restarted = create_app()
+    restarted.state.model_factory = app.state.model_factory
+    restarted.state.http_transport = _make_research_transport()
+    async with _serve(restarted) as client:
+        restored = await client.get(f"{path}/turns")
+        assert restored.json()["progress"] == reviewed
+        assert restored.json()["has_pending_interrupt"] is True
+        expired = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
+        assert expired.status_code == 409
+        assert expired.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
+        stopped = await client.post(f"{path}/stop")
+        assert stopped.json()["run_status"] == "cancelled"
+        next_run = await client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Research Foundations again.",
+        })
+        assert next_run.status_code == 200, next_run.text
+        history = (await client.get(f"{path}/turns")).json()
+        assert history["progress"]["owner"]["run_id"] != reviewed["owner"]["run_id"]
+        assert history["progress_history"] == [reviewed]
+
+
+@pytest.mark.asyncio
+async def test_legacy_research_review_resumes_without_fabricating_progress(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    with TestClient(create_app()) as seed:
+        _seed_subject_with_topic(seed)
+        _seed_provider_and_search(seed)
+        session = seed.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()
+
+    # Populate a pre-progress checkpoint with the original input fields.
+    async with open_checkpointer(temp_db_paths["checkpoints_db"]) as saver:
+        graph = build_research_graph(
+            saver, db_path=temp_db_paths["workbench_db"],
+            model_resolver=lambda *args: _FakeResearchChatModel(response_text='{"packs": []}'),
+            http_transport=_make_research_transport(),
+        )
+        await graph.ainvoke(
+            {
+                "session_id": session["id"], "subject_id": "cn",
+                "provider_id": "openai", "model_id": "gpt-4o-mini",
+                "instructions": "Legacy research batch.",
+            },
+            config={"configurable": {"thread_id": session["thread_id"]}},
+            durability="sync",
+        )
+
+    path = f"/api/sessions/{session['id']}/turns"
+    async with _serve(create_app()) as client:
+        old = (await client.get(path)).json()
+        assert old["has_pending_interrupt"] is True
+        assert old["progress"] is None and old["progress_history"] == []
+        response = await client.post("/api/chat/resume", json={
+            "session_id": session["id"], "value": {"decision": "reject"},
+        })
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        assert [name for name, _ in events][-2:] == ["final", "done"]
+        assert all(name != "progress" for name, _ in events)
+        rest = (await client.get(path)).json()
+        assert rest["has_pending_interrupt"] is False
+        assert rest["progress"] is None and rest["progress_history"] == []
+
+
+def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_edits(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    models, switching = "cn.foundations.models", "cn.foundations.switching"
+    source_id = "web-cnp3-reference-models"
+    packs = [_sample_pack(target, source_id=source_id) for target in (models, switching)]
+    fake_model = _FakeResearchChatModel(response_text=json.dumps({"packs": packs}))
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: fake_model
+    app.state.http_transport = _make_research_transport()
+
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        sid = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        path = f"/api/sessions/{sid}/turns"
+        assert client.get(path).json()["progress"] is None
+        started = client.post("/api/chat/stream", json={"session_id": sid, "message": "Research Foundations."})
+        assert started.status_code == 200
+        before = client.get(path).json()["progress"]
+        assert [task["id"] for task in before["tasks"][4:]] == [f"review:{models}", f"review:{switching}"]
+        expected = {"run_id": before["owner"]["run_id"], "revision": before["revision"]}
+
+        invalid_switching = _sample_pack(switching, source_id=source_id)
+        invalid_switching["claims"][0]["locators"] = []
+        requested = {
+            "session_id": sid, "expected_progress": expected,
+            "value": {"decision": "approve", "packs": [invalid_switching, packs[0]]},
+        }
+        review = client.post("/api/chat/resume", json=requested)
+        assert review.status_code == 200, review.text
+        review_events = _parse_sse(review.text)
+        assert any(event == "interrupt" for event, _ in review_events)
+        frames = [data for event, data in review_events if event == "progress"]
+        assert [task["id"] for task in frames[0]["tasks"][4:]] == [f"review:{switching}", f"review:{models}"]
+        assert [task["status"] for task in frames[0]["tasks"][4:]] == ["in_progress", "in_progress"]
+        blocked = client.get(path).json()["progress"]
+        assert blocked == frames[-1]
+        assert blocked["owner"] == before["owner"]
+        assert blocked["revision"] > before["revision"]
+        assert blocked["tasks"][:4] == before["tasks"][:4]
+        assert [task["status"] for task in blocked["tasks"][4:]] == ["blocked", "blocked"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+
+        requested["value"] = {"decision": "approve", "packs": packs}
+        stale = client.post("/api/chat/resume", json=requested)
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "STALE_PROGRESS"
+        assert client.get(path).json()["progress"] == blocked
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+
+        requested["expected_progress"]["revision"] = blocked["revision"]
+        requested["value"]["packs"] = [packs[1]]
+        approved = client.post("/api/chat/resume", json=requested)
+        assert approved.status_code == 200, approved.text
+        saved = client.get(path).json()
+        assert saved["has_pending_interrupt"] is False
+        assert saved["progress"]["tasks"][:4] == before["tasks"][:4]
+        assert [task["status"] for task in saved["progress"]["tasks"][4:]] == ["completed", "skipped"]
+        assert saved["progress"]["tasks"][-1]["required"] is True
+        assert saved["progress"]["tasks"][-1]["reason"]
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+
+    with TestClient(create_app()) as restarted:
+        historical = restarted.get(path).json()
+        assert historical["session_status"] == "closed"
+        assert historical["progress"] == saved["progress"]
 
 
 def test_research_batch_stream_interrupt_approve_commits_and_unblocks_learn(
@@ -1200,6 +1435,14 @@ def test_research_offered_links_without_fetched_material_cannot_activate(
         assert offered.get("read") is False
         assert any(err.get("provider") == "fetch" for err in intr["search_errors"])
         assert any("read source" in err.lower() for err in intr["validation_errors"])
+        progress = client.get(f"/api/sessions/{sid}/turns").json()["progress"]
+        assert {task["id"]: task["status"] for task in progress["tasks"]} == {
+            "discover": "completed",
+            "read": "blocked",
+            "draft": "completed",
+            "validate": "blocked",
+            "review:cn.foundations.models": "not_started",
+        }
         blocked = client.post(
             "/api/chat/resume",
             json={"session_id": sid, "value": {"decision": "approve"}},

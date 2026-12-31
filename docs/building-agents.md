@@ -32,7 +32,7 @@ Guide for adding or changing agent runtime behavior. Read the [runtime architect
 | Durable Run ownership, stale-worker fencing, Stop, and recorded admission before checkpointing; startup classification and safe read recovery | Implemented for conversational chat claims and Learn read-only recovery ([#124](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/124)). |
 | Conversational stream reconnect by cursor or authoritative snapshot without replaying a turn | Implemented ([#125](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/125)). |
 | One model retry owner and partial-output fencing; typed malformed-tool recovery and one transient artifact-read retry | Implemented ([#127](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/127), [#128](https://github.com/Anand-ReddyK/Core-Agent-Study/issues/128)). See [model provider recovery](architecture/runtime.md#model-provider-recovery) for Learn and Resource Agent scope, and [Learn tool recovery](architecture/runtime.md#learn-mixed-tool-batches) for the retry allowlist. |
-| Shared progress plans and typed interactions | Planned (#130, #131, #133, #134). |
+| Shared progress snapshot and Research milestones | Implemented (#130); see [Research progress projection](architecture/runtime.md#research-progress-projection). Shared rendering and typed interactions are planned (#131, #133, #134). |
 | Migrating existing workflows (Revise, Coach, Interview, Research, Builder, onboarding) to shared policy | Planned (#144, #146). |
 
 ## Test at public seams

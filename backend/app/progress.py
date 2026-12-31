@@ -1,0 +1,36 @@
+"""Read-only wire contract for workflow-owned progress."""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ProgressStatus = Literal["not_started", "in_progress", "completed", "skipped", "blocked"]
+
+
+class ProgressOwner(BaseModel):
+    kind: Literal["research", "builder", "learn", "revise"]
+    run_id: str
+    subject_id: str | None = None
+    session_id: str | None = None
+    turn_id: str | None = None
+
+
+class ProgressTask(BaseModel):
+    id: str
+    label: str
+    status: ProgressStatus
+    depends_on: list[str] = Field(default_factory=list)
+    required: bool
+    reason: str | None = None
+
+
+class OrderedProgressTask(ProgressTask):
+    order: int = Field(ge=0)
+
+
+class ProgressSnapshot(BaseModel):
+    schema_version: Literal[1] = 1
+    owner: ProgressOwner
+    objective: str
+    revision: int = Field(ge=1)
+    tasks: list[OrderedProgressTask]

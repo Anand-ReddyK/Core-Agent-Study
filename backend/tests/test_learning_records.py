@@ -103,7 +103,7 @@ def _create_record(db_path: Path, subject_id: str, **kwargs: object) -> dict:
 def test_learning_records_schema_migration_exposes_v10_table(temp_db_paths: dict[str, Path]) -> None:
     with TestClient(create_app()) as client:
         health = client.get("/api/health").json()
-        assert health["db"]["schema_version"] == 13
+        assert health["db"]["schema_version"] == 14
 
     with closing(connect_db(temp_db_paths["workbench_db"])) as con:
         columns = {row[1] for row in con.execute("PRAGMA table_info(learning_records)").fetchall()}
@@ -577,8 +577,8 @@ def test_v9_to_v11_migration_keeps_legacy_notes_summaries_misconceptions_and_cre
 
     first = init_db(db_path)
     second = init_db(db_path)
-    assert first["schema_version"] == 13
-    assert second["schema_version"] == 13
+    assert first["schema_version"] == 14
+    assert second["schema_version"] == 14
 
     with TestClient(create_app()) as client:
         assert client.get("/api/subjects/legacy/learning-records").json() == []

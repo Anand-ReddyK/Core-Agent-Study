@@ -21,8 +21,10 @@ from app.domain.providers import (
     ProviderRecord,
     get_provider_record,
     provider_secrets,
+    redact_secrets,
     validate_usable_provider,
 )
+from app.domain.research_progress import require_research_progress_revision
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
     record_learner_action,
@@ -474,6 +476,8 @@ async def chat_stream(
                 if body.provider_fallback is not None:
                     learn_envelope["provider_fallback"] = body.provider_fallback.model_dump()
         user_turn_id = f"turn-{uuid.uuid4().hex[:12]}" if not (body.resume_checkpoint or body.opener) else None
+        if session_mode == "research" and body.resume_checkpoint and state_snapshot.values.get("progress_run_id"):
+            run.run_id = state_snapshot.values["progress_run_id"]
         _admit_chat_run(
             prepared, db_path, state_snapshot, effective_targets, learn_envelope,
             provider_id=provider.id, model_id=model_id, user_turn_id=user_turn_id,
@@ -575,6 +579,9 @@ async def chat_stream(
             if session_mode == "research":
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["instructions"] = body.message
+                graph_input["progress_run_id"] = run.run_id
+                graph_input["progress_turn_id"] = user_turn_id
+                graph_input["progress_objective"] = redact_secrets(body.message, provider_secrets(provider))
                 if body.topic_id is not None:
                     graph_input["topic_id"] = body.topic_id
                 if body.subtopic_ids is not None:
@@ -616,6 +623,14 @@ async def chat_resume(
         payload = pending.get("payload")
         fallback_pause = isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
         state = state_snapshot.values
+        progress_run_id = state.get("progress_run_id") if session_mode == "research" else None
+        if body.expected_progress is not None:
+            require_research_progress_revision(
+                db_path, body.session_id, progress_run_id,
+                body.expected_progress.run_id, body.expected_progress.revision,
+            )
+        if progress_run_id is not None:
+            run.run_id = progress_run_id
         checkpoint_envelope = state.get("run_envelope") or {}
         resume_value = body.value
         if fallback_pause:
