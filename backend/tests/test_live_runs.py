@@ -295,7 +295,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
         # 2. Approve transitions paused -> active -> closed (with ended_at set).
         resume = client.post(
             "/api/chat/resume",
-            json={"session_id": sid, "value": {"decision": "approve"}},
+            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
         )
         assert resume.status_code == 200, resume.text
         res_events = _parse_sse(resume.text)
@@ -324,10 +324,11 @@ def test_research_reject_also_closes_session(temp_db_paths: dict[str, Path]) -> 
         )
         assert r1.status_code == 200
         assert client.get(f"/api/sessions/{sid}").json()["status"] == "paused"
+        intr = next(data["payload"] for name, data in _parse_sse(r1.text) if name == "interrupt")
 
         r2 = client.post(
             "/api/chat/resume",
-            json={"session_id": sid, "value": {"decision": "reject"}},
+            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "reject"}},
         )
         assert r2.status_code == 200
         sess = client.get(f"/api/sessions/{sid}").json()

@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -867,4 +867,18 @@ CREATE TABLE session_run_attempts (
 CREATE INDEX idx_session_run_attempts_latest ON session_run_attempts(session_id, sequence DESC);
 CREATE UNIQUE INDEX idx_session_run_attempts_owner ON session_run_attempts(session_id)
 WHERE status IN ('reserved', 'active', 'stopping');
+"""
+
+SCHEMA_V14_SQL = """
+CREATE TABLE research_batch_progress (
+    sequence INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL REFERENCES session_turns(id) ON DELETE CASCADE,
+    objective TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    milestones_json TEXT NOT NULL
+);
+CREATE INDEX idx_research_batch_progress_session ON research_batch_progress(session_id, sequence DESC);
 """

@@ -21,8 +21,10 @@ from app.domain.providers import (
     ProviderRecord,
     get_provider_record,
     provider_secrets,
+    redact_secrets,
     validate_usable_provider,
 )
+from app.domain.research_progress import require_research_progress_revision
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import (
     record_learner_action,
@@ -54,7 +56,7 @@ from app.runtime.provider_fallback import FALLBACK_ERROR, FALLBACK_INTERRUPT, lo
 from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
-from app.runtime.run_claims import RunAdmission
+from app.runtime.run_claims import RunAdmission, RunAttempt
 from app.runtime.run_envelope import (
     LEARN_WORKFLOW_NAME,
     LEARN_WORKFLOW_VERSION,
@@ -248,6 +250,30 @@ def _prepare_chat_run(
         registry.release_run(run)
 
 
+def _research_resume_run_id(
+    prepared: _PreparedChatRun, snapshot: StateSnapshot, latest: RunAttempt | None,
+) -> str | None:
+    if prepared.run.mode != "research":
+        return None
+    state = snapshot.values
+    checkpoint_run_id = state.get("progress_run_id")
+    if checkpoint_run_id is None:  # Pre-progress checkpoint.
+        return None
+    admission = latest.read_admission() if latest is not None else None
+    if (
+        latest is None
+        or latest.run_id != checkpoint_run_id
+        or latest.thread_id != prepared.run.thread_id
+        or state.get("session_id") != prepared.run.session_id
+        or state.get("subject_id") != prepared.session["subject_id"]
+        or admission is None
+        or admission.mode != "research"
+        or admission.subject_id != prepared.session["subject_id"]
+    ):
+        raise _recovery_paused("incompatible_checkpoint")
+    return latest.run_id
+
+
 def _admit_chat_run(
     prepared: _PreparedChatRun,
     db_path: Path,
@@ -259,11 +285,14 @@ def _admit_chat_run(
     model_id: str,
     user_turn_id: str | None = None,
     resume_interrupt: bool = False,
+    continued_run_id: str | None = None,
 ) -> None:
     run = prepared.run
     run.provider_id, run.model_id = provider_id, model_id
     if envelope is not None:
         run.run_id = envelope["run_id"]
+    elif continued_run_id is not None:
+        run.run_id = continued_run_id
     admission = RunAdmission(
         mode=run.mode,
         subject_id=str(prepared.session["subject_id"]),
@@ -274,7 +303,7 @@ def _admit_chat_run(
         message_count=len((snapshot.values or {}).get("messages") or []),
         **({"resume_interrupt": True} if resume_interrupt else {"user_turn_id": user_turn_id}),
     )
-    prepared.registry.claims.admit(run.fence, run_id=run.run_id, thread_id=run.thread_id, admission=admission)
+    prepared.registry.admit_run(run, admission)
     if envelope is not None:
         persist_run_envelope(db_path, run.session_id, envelope)
 
@@ -380,6 +409,7 @@ async def chat_stream(
                 "PENDING_INTERRUPT",
                 "Resolve the pending interrupt before sending a new message.",
             )
+        continued_run_id = None
         if body.resume_checkpoint:
             if not stalled:
                 raise ApiProblem(
@@ -389,6 +419,7 @@ async def chat_stream(
                 )
             if latest is None:
                 raise _recovery_paused("incompatible_checkpoint")
+            continued_run_id = _research_resume_run_id(prepared, state_snapshot, latest)
         elif body.opener:
             if session_mode != "learn":
                 raise ApiProblem(
@@ -477,6 +508,7 @@ async def chat_stream(
         _admit_chat_run(
             prepared, db_path, state_snapshot, effective_targets, learn_envelope,
             provider_id=provider.id, model_id=model_id, user_turn_id=user_turn_id,
+            continued_run_id=continued_run_id,
         )
 
         if body.resume_checkpoint:
@@ -575,6 +607,9 @@ async def chat_stream(
             if session_mode == "research":
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["instructions"] = body.message
+                graph_input["progress_run_id"] = run.run_id
+                graph_input["progress_turn_id"] = user_turn_id
+                graph_input["progress_objective"] = redact_secrets(body.message, provider_secrets(provider))
                 if body.topic_id is not None:
                     graph_input["topic_id"] = body.topic_id
                 if body.subtopic_ids is not None:
@@ -616,6 +651,21 @@ async def chat_resume(
         payload = pending.get("payload")
         fallback_pause = isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
         state = state_snapshot.values
+        progress_run_id = None
+        if session_mode == "research":
+            latest = prepared.registry.claims.latest(body.session_id)
+            progress_run_id = _research_resume_run_id(prepared, state_snapshot, latest)
+        if progress_run_id is not None:
+            if not isinstance(payload, dict) or payload.get("kind") != "research_pack_review":
+                raise _recovery_paused("incompatible_checkpoint")
+            require_research_progress_revision(
+                db_path, body.session_id, progress_run_id,
+                body.expected_progress, payload.get("expected_progress"),
+            )
+        elif session_mode == "research" and isinstance(payload, dict) and "expected_progress" in payload:
+            raise _recovery_paused("incompatible_checkpoint")
+        elif body.expected_progress is not None:
+            raise ApiProblem(409, "STALE_PROGRESS", "No matching Research review is pending.")
         checkpoint_envelope = state.get("run_envelope") or {}
         resume_value = body.value
         if fallback_pause:
@@ -705,6 +755,7 @@ async def chat_resume(
         _admit_chat_run(
             prepared, db_path, state_snapshot, targets, learn_envelope,
             provider_id=provider_id, model_id=model_id, resume_interrupt=True,
+            continued_run_id=progress_run_id,
         )
         command: Command = (
             Command(resume=resume_value, update=update_fields)

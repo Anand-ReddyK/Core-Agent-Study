@@ -49,7 +49,7 @@ interface ChatStreamProgress {
 }
 
 class StreamDisconnected extends Error {}
-class StreamSnapshotRequired extends Error {}
+export class StreamSnapshotRequired extends Error {}
 
 function parseStreamCursor(value: string): StreamCursor | undefined {
   const match = /^([^:]+):([^:]+):([0-9]+)$/.exec(value)
@@ -118,6 +118,11 @@ async function readSse<TEvent>(
     if (chat?.cursor) throw new StreamDisconnected()
     throw new Error('Streaming response body is unavailable.')
   }
+  if (chat && (response.status !== 200 ||
+      response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream')) {
+    await response.body.cancel().catch(() => {})
+    throw new Error('Invalid chat event stream response.')
+  }
 
   const streamCursor = response.headers.get('X-Stream-Cursor')
   if (chat && streamCursor !== null) {
@@ -133,14 +138,16 @@ async function readSse<TEvent>(
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let lineBuffer = ''
+  let skipLeadingLf = false
   let currentEvent = ''
   let currentId = ''
   let dataLines: string[] = []
 
   const dispatch = () => {
     const cursor = chat?.cursor
+    if (chat && currentEvent === 'stream:reset') throw new StreamSnapshotRequired()
     if (chat && cursor && dataLines.length > 0) {
-      if (currentEvent === 'stream:reset') throw new StreamSnapshotRequired()
+      // The replay API requires a fresh sequence on each numbered SSE frame.
       const next = parseStreamCursor(currentId)
       if (!next) throw new StreamSnapshotRequired()
       if (!sameStreamAttempt(cursor, next) || next.sequence <= cursor.sequence) return
@@ -148,11 +155,20 @@ async function readSse<TEvent>(
       chat.cursor = next
       if (currentEvent === 'done') chat.done = true
     }
+    if (chat && currentEvent === 'progress' && dataLines.length > 0) {
+      let data: unknown = null
+      try {
+        data = JSON.parse(dataLines.join('\n'))
+      } catch {
+        // Let the workflow decide whether an unusable progress frame requires a durable read.
+      }
+      handlers.onEvent({ type: 'progress', data, runId: cursor?.runId } as TEvent)
+      return
+    }
     dispatchBlock(currentEvent, dataLines, handlers.onEvent)
   }
 
-  const processLine = (rawLine: string) => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+  const processLine = (line: string) => {
     if (line === '') {
       dispatch()
       currentEvent = ''
@@ -168,7 +184,7 @@ async function readSse<TEvent>(
 
     if (field === 'event') {
       currentEvent = value
-    } else if (field === 'id') {
+    } else if (field === 'id' && !value.includes('\0')) {
       currentId = value
     } else if (field === 'data') {
       dataLines.push(value)
@@ -187,31 +203,29 @@ async function readSse<TEvent>(
       })
       if (done) break
       if (value) {
-        lineBuffer += decoder.decode(value, { stream: true })
-        let newlineIdx = lineBuffer.indexOf('\n')
+        const text = decoder.decode(value, { stream: true })
+        if (text.length === 0) continue
+        lineBuffer += skipLeadingLf && text.startsWith('\n') ? text.slice(1) : text
+        skipLeadingLf = false
+        let newlineIdx = lineBuffer.search(/[\r\n]/)
         while (newlineIdx !== -1) {
           if (signal?.aborted) {
             await reader.cancel().catch(() => {})
             return { aborted: true }
           }
           const line = lineBuffer.slice(0, newlineIdx)
-          lineBuffer = lineBuffer.slice(newlineIdx + 1)
+          const carriageReturn = lineBuffer[newlineIdx] === '\r'
+          const next = lineBuffer[newlineIdx + 1]
+          skipLeadingLf = carriageReturn && next === undefined
+          lineBuffer = lineBuffer.slice(newlineIdx + (carriageReturn && next === '\n' ? 2 : 1))
           processLine(line)
-          newlineIdx = lineBuffer.indexOf('\n')
+          newlineIdx = lineBuffer.search(/[\r\n]/)
         }
       }
     }
 
-    if (!signal?.aborted) {
-      if (chat?.cursor) {
-        // A disconnected socket can end halfway through a frame.
-        if (!chat.done) throw new StreamDisconnected()
-      } else {
-        lineBuffer += decoder.decode()
-        if (lineBuffer.length > 0) processLine(lineBuffer)
-        if (dataLines.length > 0) dispatch()
-      }
-    }
+    // Only a blank line dispatches an event; EOF can arrive halfway through a frame.
+    if (!signal?.aborted && chat?.cursor && !chat.done) throw new StreamDisconnected()
     return { aborted: Boolean(signal?.aborted) }
   } catch (err) {
     await reader.cancel().catch(() => {})

@@ -29,6 +29,7 @@ from app.features.live_study.session_policy import (
 )
 from app.features.side_questions import list_side_question_groups
 from app.domain.lesson_pages import auto_generate_low_score_lessons
+from app.domain.research_progress import list_research_progress
 from app.errors import ApiProblem, api_error_response
 from app.run_attempt import AttemptStatus
 from app.features.study_history.timeline import record_lesson_page_event
@@ -598,7 +599,7 @@ async def list_session_turns(
     with closing(connect_db(db_path)) as con:
         con.execute("BEGIN")
         session = con.execute(
-            "SELECT id, status, thread_id, data_json FROM sessions WHERE id = ?",
+            "SELECT id, mode, status, thread_id, data_json FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -607,8 +608,10 @@ async def list_session_turns(
             "SELECT * FROM session_turns WHERE session_id = ? ORDER BY position ASC",
             (session_id,),
         ).fetchall()
-    if thread_id != (session["thread_id"] or session_id):
+        progress_history = list_research_progress(con, session_id) if session["mode"] == "research" else []
+    if mode != session["mode"] or thread_id != (session["thread_id"] or session_id):
         thread_id = session["thread_id"] or session_id
+        mode = str(session["mode"])
         state_snapshot = None
     side_question_groups = list_side_question_groups(
         session["data_json"],
@@ -669,6 +672,8 @@ async def list_session_turns(
         stalled_at=stalled_at,
         run_recovery=recovery,
         side_question_groups=side_question_groups,
+        progress=progress_history[0] if progress_history else None,
+        progress_history=progress_history[1:],
     )
 
 

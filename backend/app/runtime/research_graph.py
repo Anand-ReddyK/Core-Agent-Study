@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict, Unpack
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -24,7 +24,15 @@ from app.domain.knowledge_packs import (
     validate_pack_draft,
 )
 from app.domain.mission import mission_is_defined, render_mission_markdown
+from app.domain.research_progress import (
+    add_pack_reviews,
+    mark_pack_reviews,
+    read_research_progress_revision,
+    start_research_progress,
+    update_research_milestones,
+)
 from app.errors import ApiProblem
+from app.progress import ProgressOwner, ProgressRevision, ProgressStatus, ProgressTask
 from app.runtime._llm_json import (
     dedupe_strs as _dedupe_strs,
     extract_json_payload as _extract_json_payload,
@@ -33,7 +41,7 @@ from app.runtime._llm_json import (
 )
 from app.runtime.acquisition import acquire_sources, apply_read_provenance as _apply_read_provenance
 from app.runtime.chat_graph import ModelResolver
-from app.runtime.streaming import emit_stage, emit_tool_activity
+from app.runtime.streaming import emit_progress, emit_stage, emit_tool_activity
 
 _MAX_FETCH_URLS = 3
 _EXCERPT_CHAR_LIMIT = 4_000
@@ -76,6 +84,20 @@ class ResearchState(TypedDict, total=False):
     validation_errors: list[str]
     gathered_context: str
     decision: str | None
+    progress_run_id: str
+    progress_turn_id: str
+    progress_objective: str
+    draft_parse_errors: list[str]
+
+
+_MilestoneState = tuple[ProgressStatus, str | None]
+
+
+class _StageTransitions(TypedDict, total=False):
+    discover: _MilestoneState
+    read: _MilestoneState
+    draft: _MilestoneState
+    validate: _MilestoneState
 
 
 def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -443,6 +465,14 @@ def _derive_outcome_keys(state: ResearchState) -> list[str]:
     return _dedupe_strs(keys) or ["core"]
 
 
+def _has_scoped_drafts(state: ResearchState) -> bool:
+    packs = state.get("packs") or []
+    targets = set(state.get("target_subtopic_ids") or [])
+    return bool(packs) and not state.get("draft_parse_errors") and all(
+        str(pack.get("subtopic_id") or "").strip() in targets for pack in packs
+    )
+
+
 def _build_draft_prompt(state: ResearchState) -> list[BaseMessage]:
     targets = state.get("target_subtopics") or []
     sources = state.get("sources") or []
@@ -507,6 +537,44 @@ def build_research_graph(
 ) -> CompiledStateGraph:
     """Build the Topic-batch research LangGraph workflow with human review interrupt()."""
 
+    async def publish_milestones(
+        state: ResearchState, change: Callable[[list[ProgressTask]], list[ProgressTask]],
+        *, refresh_at_revision: int | None = None,
+    ) -> None:
+        if run_id := state.get("progress_run_id"):
+            with closing(connect_db(db_path)) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                snapshot = update_research_milestones(
+                    con, state["session_id"], run_id, change, refresh_at_revision=refresh_at_revision,
+                )
+            await emit_progress(snapshot)
+
+    async def mark_progress(
+        state: ResearchState,
+        *,
+        review_targets: Sequence[tuple[str, str]] = (),
+        **statuses: Unpack[_StageTransitions],
+    ) -> None:
+        transitions = dict(statuses)
+
+        def update(tasks: list[ProgressTask]) -> list[ProgressTask]:
+            revised = [
+                task.model_copy(update={"status": transitions[task.id][0], "reason": transitions[task.id][1]})
+                if task.id in transitions and task.status != "completed"
+                else task
+                for task in tasks
+            ]
+            return add_pack_reviews(revised, review_targets)
+
+        await publish_milestones(state, update)
+
+    async def update_pack_review(
+        state: ResearchState,
+        outcome: Literal["in_progress", "blocked", "rejected"],
+        targets: Sequence[str] = (),
+    ) -> None:
+        await publish_milestones(state, lambda tasks: mark_pack_reviews(tasks, outcome, targets))
+
     async def resolve_targets_node(state: ResearchState) -> dict[str, Any]:
         await emit_stage(
             "resolve_targets",
@@ -527,6 +595,25 @@ def build_research_graph(
     async def gather_sources_node(state: ResearchState) -> dict[str, Any]:
         subject_id = state.get("subject_id") or ""
         subject_label = (state.get("subject_title") or subject_id).strip()
+        if state.get("progress_run_id"):
+            await emit_progress(start_research_progress(
+                db_path,
+                owner=ProgressOwner(
+                    kind="research", run_id=state["progress_run_id"], session_id=state["session_id"],
+                    subject_id=subject_id, turn_id=state["progress_turn_id"],
+                ),
+                objective=state["progress_objective"],
+            ))
+
+        reading_started = False
+
+        async def acquisition_activity(**event: Any) -> None:
+            nonlocal reading_started
+            if not reading_started and event["phase"] == "start" and event["name"] in {"fetch_url", "read_local_doc"}:
+                reading_started = True
+                await mark_progress(state, read=("in_progress", None))
+            await emit_tool_activity(**event)
+
         await emit_stage(
             "gather_sources",
             "Gathering Sources",
@@ -553,7 +640,7 @@ def build_research_graph(
             allowed_roots=allowed_roots,
             include_context_sections=True,
             local_source_status="active",
-            on_tool_activity=emit_tool_activity,
+            on_tool_activity=acquisition_activity,
         )
         deduped_sources = _dedupe_sources(acquired["sources"])
         merged_sources, read_sources = _apply_read_provenance(
@@ -584,6 +671,16 @@ def build_research_graph(
     async def draft_packs_node(state: ResearchState) -> dict[str, Any]:
         if model_resolver is None:
             raise RuntimeError("Model resolver is required to execute research graph.")
+        await mark_progress(
+            state,
+            discover=("completed", None) if state.get("sources") else (
+                "skipped", "No source candidates were available."
+            ),
+            read=("completed", None) if state.get("read_sources") else (
+                "blocked", "No source material was successfully read. Check search or supply an approved document."
+            ),
+            draft=("in_progress", None),
+        )
         subtopic_count = len(state.get("target_subtopic_ids") or state.get("target_subtopics") or [])
         model_label = state.get("model_id") or "model"
         await emit_stage(
@@ -610,12 +707,29 @@ def build_research_graph(
             merged_sources,
             state.get("read_sources") or [],
         )
-        validation_errors = list(parse_errors)
+        return {
+            "sources": merged_sources,
+            "read_sources": read_sources,
+            "grounding_ready": bool(read_sources),
+            "packs": packs,
+            "draft_parse_errors": parse_errors,
+        }
+
+    async def validate_drafts_node(state: ResearchState) -> dict[str, Any]:
+        packs = state.get("packs") or []
+        validation_errors = list(state.get("draft_parse_errors") or [])
+        await mark_progress(
+            state,
+            draft=("completed", None) if _has_scoped_drafts(state) else (
+                "blocked", "The model did not return parseable drafts for the selected targets."
+            ),
+            validate=("in_progress", None),
+        )
         if packs:
             validation_errors.extend(
-                _validate_batch_drafts(db_path, state.get("subject_id") or "", packs, merged_sources)
+                _validate_batch_drafts(db_path, state.get("subject_id") or "", packs, state.get("sources") or [])
             )
-            validation_errors.extend(_grounding_errors(packs, read_sources))
+            validation_errors.extend(_grounding_errors(packs, state.get("read_sources") or []))
         elif not validation_errors:
             validation_errors.append("No Knowledge Pack drafts were generated.")
         summary_detail = (
@@ -629,15 +743,17 @@ def build_research_graph(
             "done",
             summary_detail,
         )
-        return {
-            "sources": merged_sources,
-            "read_sources": read_sources,
-            "grounding_ready": bool(read_sources),
-            "packs": packs,
-            "validation_errors": validation_errors,
-        }
+        return {"validation_errors": validation_errors}
 
     async def review_and_commit_node(state: ResearchState) -> Command:
+        await mark_progress(
+            state,
+            review_targets=[
+                (target["id"], target["title"]) for target in state.get("target_subtopics", [])
+            ],
+            validate=("blocked", "The initial drafts need corrections before approval.")
+            if state.get("validation_errors") or not _has_scoped_drafts(state) else ("completed", None),
+        )
         payload: dict[str, Any] = {
             "kind": "research_pack_review",
             "subject_id": state.get("subject_id"),
@@ -651,6 +767,11 @@ def build_research_graph(
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
+        revision = None
+        if run_id := state.get("progress_run_id"):
+            revision = read_research_progress_revision(db_path, state["session_id"], run_id)
+            if revision is not None:
+                payload["expected_progress"] = ProgressRevision(run_id=run_id, revision=revision).model_dump()
         await emit_stage(
             "review_and_commit",
             "Review & Commit",
@@ -658,6 +779,12 @@ def build_research_graph(
             "Waiting for review…",
         )
         resume_val = interrupt(payload)
+
+        async def retry_review(update: dict[str, Any]) -> Command:
+            if revision is not None:
+                # An edited draft can change the review even when the milestone states stay the same.
+                await publish_milestones(state, lambda tasks: tasks, refresh_at_revision=revision)
+            return Command(goto="review_and_commit", update=update)
 
         await emit_stage(
             "review_and_commit",
@@ -673,17 +800,13 @@ def build_research_graph(
                 "running",
                 "Invalid review payload; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "validation_errors": [
-                        "Resume payload must be an object with decision 'approve' or 'reject'."
-                    ]
-                },
-            )
+            return await retry_review({
+                "validation_errors": ["Resume payload must be an object with decision 'approve' or 'reject'."],
+            })
 
         decision = str(resume_val.get("decision") or "").strip().lower()
         if decision == "reject":
+            await update_pack_review(state, "rejected")
             await emit_stage(
                 "review_and_commit",
                 "Review & Commit",
@@ -708,35 +831,34 @@ def build_research_graph(
                 "running",
                 f"Unsupported decision '{decision}'; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "validation_errors": [
-                        f"Unsupported decision '{decision}'. Expected 'approve' or 'reject'."
-                    ]
-                },
-            )
+            return await retry_review({
+                "validation_errors": [f"Unsupported decision '{decision}'. Expected 'approve' or 'reject'."],
+            })
 
         submitted_packs = resume_val.get("packs")
         if submitted_packs is None:
             submitted_packs = state.get("packs") or []
+        submitted_ids = [
+            pack["subtopic_id"].strip()
+            for pack in submitted_packs
+            if isinstance(pack, dict) and isinstance(pack.get("subtopic_id"), str)
+        ] if isinstance(submitted_packs, list) else []
+        await update_pack_review(state, "in_progress", submitted_ids)
         submitted_sources = resume_val.get("sources")
         if submitted_sources is None:
             submitted_sources = state.get("sources") or []
         elif not isinstance(submitted_sources, list):
+            await update_pack_review(state, "blocked")
             await emit_stage(
                 "review_and_commit",
                 "Review & Commit",
                 "running",
                 "Validation issues found; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                    "validation_errors": ["'sources' must be a list of source objects."],
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
+                "validation_errors": ["'sources' must be a list of source objects."],
+            })
         merged_sources = _dedupe_sources(submitted_sources)
         merged_sources, read_sources = _apply_read_provenance(
             merged_sources,
@@ -751,22 +873,20 @@ def build_research_graph(
         )
         errors.extend(_grounding_errors(submitted_packs, read_sources))
         if errors:
+            await update_pack_review(state, "blocked")
             await emit_stage(
                 "review_and_commit",
                 "Review & Commit",
                 "running",
                 f"{len(errors)} validation issue(s) found; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                    "sources": merged_sources,
-                    "read_sources": read_sources,
-                    "grounding_ready": bool(read_sources),
-                    "validation_errors": errors,
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
+                "sources": merged_sources,
+                "read_sources": read_sources,
+                "grounding_ready": bool(read_sources),
+                "validation_errors": errors,
+            })
 
         await emit_stage(
             "review_and_commit",
@@ -775,7 +895,9 @@ def build_research_graph(
             f"Saving {len(submitted_packs)} Knowledge Pack(s)...",
         )
         try:
-            with closing(connect_db(db_path)) as con:
+            settled_progress = None
+            with closing(connect_db(db_path)) as con, con:
+                con.execute("BEGIN IMMEDIATE")
                 committed = commit_research_batch(
                     con,
                     state.get("subject_id") or "",
@@ -784,23 +906,28 @@ def build_research_graph(
                     author="agent:research",
                     reviewer_identity="user:workbench",
                 )
+                if run_id := state.get("progress_run_id"):
+                    saved_ids = [pack["subtopic_id"] for pack in committed["packs"]]
+                    settled_progress = update_research_milestones(
+                        con, state["session_id"], run_id,
+                        lambda tasks: mark_pack_reviews(tasks, "saved", saved_ids),
+                    )
         except (ApiProblem, ValueError, sqlite3.IntegrityError) as exc:
             err_msg = exc.message if isinstance(exc, ApiProblem) else str(exc)
+            await update_pack_review(state, "blocked")
             await emit_stage(
                 "review_and_commit",
                 "Review & Commit",
                 "running",
                 f"Commit failed: {err_msg}",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs,
-                    "sources": merged_sources,
-                    "validation_errors": [err_msg],
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs,
+                "sources": merged_sources,
+                "validation_errors": [err_msg],
+            })
 
+        await emit_progress(settled_progress)
         await emit_stage(
             "review_and_commit",
             "Review & Commit",
@@ -832,11 +959,13 @@ def build_research_graph(
     builder.add_node("resolve_targets", resolve_targets_node)
     builder.add_node("gather_sources", gather_sources_node)
     builder.add_node("draft_packs", draft_packs_node)
+    builder.add_node("validate_drafts", validate_drafts_node)
     builder.add_node("review_and_commit", review_and_commit_node)
 
     builder.add_edge(START, "resolve_targets")
     builder.add_edge("resolve_targets", "gather_sources")
     builder.add_edge("gather_sources", "draft_packs")
-    builder.add_edge("draft_packs", "review_and_commit")
+    builder.add_edge("draft_packs", "validate_drafts")
+    builder.add_edge("validate_drafts", "review_and_commit")
 
     return builder.compile(checkpointer=checkpointer)

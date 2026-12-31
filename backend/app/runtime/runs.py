@@ -33,7 +33,7 @@ from app.runtime.run_envelope import (
     persist_run_envelope,
     sync_envelope_active_time,
 )
-from app.runtime.run_claims import RunClaims
+from app.runtime.run_claims import RunAdmission, RunClaims
 from app.runtime.streaming import format_sse
 
 
@@ -246,12 +246,7 @@ class SessionRunRegistry:
             )
         run_id = f"run-{uuid.uuid4().hex[:12]}"
         fence = self.claims.reserve(session_id, run_id, thread_id, turn_id)
-        existing = self._runs.get(session_id)
-        if existing is not None and existing.status == "running":
-            # Preserve the prior completed-turn verification run for reconnect/tail
-            # without allowing a new run to overwrite it.
-            self._background_runs.setdefault(session_id, []).append(existing)
-        run = SessionRun(
+        return SessionRun(
             run_id=run_id,
             session_id=session_id,
             thread_id=thread_id,
@@ -262,8 +257,15 @@ class SessionRunRegistry:
             fence=fence,
             turn_id=turn_id,
         )
+
+    def admit_run(self, run: SessionRun, admission: RunAdmission) -> None:
+        self.claims.admit(run.fence, run_id=run.run_id, thread_id=run.thread_id, admission=admission)
+        # Keep the previous stream available until a new attempt passes admission.
+        session_id = run.session_id
+        existing = self._runs.get(session_id)
+        if existing is not None and existing.status == "running":
+            self._background_runs.setdefault(session_id, []).append(existing)
         self._runs[session_id] = run
-        return run
 
     def release_run(self, run: SessionRun) -> None:
         if run.task is None:

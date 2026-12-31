@@ -23,6 +23,7 @@ from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, conn
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
+from app.progress import ProgressSnapshot
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _to_json_safe
 from app.runtime.model_usage import (
@@ -111,6 +112,11 @@ async def emit_model_replacement(attempt_id: str, reason: str) -> None:
         await adispatch_custom_event("model_replace", {"attempt_id": attempt_id, "reason": reason})
     except RuntimeError:
         return
+
+
+async def emit_progress(snapshot: ProgressSnapshot | None) -> None:
+    if snapshot is not None:
+        await adispatch_custom_event("progress", snapshot.model_dump(mode="json"))
 
 
 async def emit_tool_activity(
@@ -1029,6 +1035,8 @@ async def stream_graph_event_frames(
                     yield StreamEvent("model:replace", {
                         **frame_scope, **data, "content": "".join(content_parts), "thinking": "".join(thinking_parts),
                     })
+                elif custom_name == "progress" and isinstance(data, dict):
+                    yield StreamEvent("progress", data)
                 elif custom_name == "stage" and isinstance(data, dict):
                     stage_key = redact_secrets(str(data.get("stage") or "").strip(), secrets)
                     if stage_key:
