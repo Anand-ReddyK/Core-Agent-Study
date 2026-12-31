@@ -27,6 +27,7 @@ from app.domain.mission import mission_is_defined, render_mission_markdown
 from app.domain.research_progress import (
     add_pack_reviews,
     mark_pack_reviews,
+    read_research_progress_revision,
     start_research_progress,
     update_research_milestones,
 )
@@ -751,6 +752,10 @@ def build_research_graph(
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
+        if run_id := state.get("progress_run_id"):
+            revision = read_research_progress_revision(db_path, state["session_id"], run_id)
+            if revision is not None:
+                payload["expected_progress"] = {"run_id": run_id, "revision": revision}
         await emit_stage(
             "review_and_commit",
             "Review & Commit",

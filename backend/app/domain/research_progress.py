@@ -160,10 +160,17 @@ def mark_pack_reviews(
     return [next(remaining) if task.id in reviews else task for task in milestones]
 
 
+def read_research_progress_revision(db_path: Path, session_id: str, run_id: str) -> int | None:
+    with closing(connect_db(db_path)) as con:
+        row = _load_batch(con, session_id, run_id)
+    return row["revision"] if row is not None else None
+
+
 def require_research_progress_revision(
     db_path: Path, session_id: str, run_id: str | None, expected_run_id: str, expected_revision: int,
 ) -> None:
-    with closing(connect_db(db_path)) as con:
-        row = _load_batch(con, session_id, run_id) if run_id == expected_run_id else None
-    if row is None or row["revision"] != expected_revision:
+    if (
+        run_id != expected_run_id
+        or read_research_progress_revision(db_path, session_id, expected_run_id) != expected_revision
+    ):
         raise ApiProblem(409, "STALE_PROGRESS", "Research progress changed. Reload before submitting review.")

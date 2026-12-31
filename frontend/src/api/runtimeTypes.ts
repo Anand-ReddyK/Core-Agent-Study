@@ -1,4 +1,5 @@
 import type { SubjectResponse } from './types'
+import type { ProgressRevision, ProgressSnapshot } from './progress'
 
 export interface ApiErrorDetail {
   code: string
@@ -219,6 +220,7 @@ export interface ResearchPackReviewPayload {
   grounding_ready?: boolean
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
+  expected_progress?: ProgressRevision
 }
 
 export interface OnboardingSubtopicDraft {
@@ -827,6 +829,8 @@ export interface SessionTurnsResponse {
   stalled_at?: string[]
   run_recovery?: RunRecovery | null
   side_question_groups?: SideQuestionGroupOut[]
+  progress?: ProgressSnapshot | null
+  progress_history?: ProgressSnapshot[]
 }
 
 export interface LearnProviderFallback {
@@ -863,6 +867,7 @@ export interface ChatResumeRequest {
   model_id?: string | null
   /** A fresh grant for an explicit authorize_provider_fallback resume. */
   provider_fallback?: LearnProviderFallback | null
+  expected_progress?: ProgressRevision
 }
 
 export type LearnProviderFallbackAction = 'authorize_provider_fallback' | 'retry_selected_model'
@@ -1277,6 +1282,7 @@ export interface ChatErrorEventData {
 
 export type ChatStreamEvent =
   | { type: 'stage'; data: StageEvent }
+  | { type: 'progress'; data: unknown; runId?: string }
   | { type: 'token'; data: ChatTokenEventData }
   | { type: 'thinking'; data: ChatThinkingEventData }
   | { type: 'model:replace'; data: { turn_id: string; attempt_id: string; reason: string; content: string; thinking: string } }

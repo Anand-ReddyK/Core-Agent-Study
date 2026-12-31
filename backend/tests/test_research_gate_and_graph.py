@@ -471,6 +471,9 @@ async def test_research_stream_publishes_committed_progress_before_work_and_rest
         assert reviewed["schema_version"] == 1
         assert [task["status"] for task in reviewed["tasks"][:4]] == ["completed"] * 4
         assert next(i for i, f in enumerate(tail) if f["event"] == "interrupt") > tail.index(progress_frame)
+        review_revision = {"run_id": reviewed["owner"]["run_id"], "revision": reviewed["revision"]}
+        review_frame = next(frame for frame in tail if frame["event"] == "interrupt")
+        assert json.loads(review_frame["data"])["payload"]["expected_progress"] == review_revision
         assert (await client.get(f"{path}/turns")).json()["progress"] == reviewed
         replay = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
         assert [frame async for frame in _frames(replay)] == tail[tail.index(progress_frame) + 1 :]
@@ -482,6 +485,7 @@ async def test_research_stream_publishes_committed_progress_before_work_and_rest
         restored = await client.get(f"{path}/turns")
         assert restored.json()["progress"] == reviewed
         assert restored.json()["has_pending_interrupt"] is True
+        assert restored.json()["pending_interrupt"]["payload"]["expected_progress"] == review_revision
         expired = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
         assert expired.status_code == 409
         assert expired.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
@@ -577,7 +581,7 @@ def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_ed
         review = client.post("/api/chat/resume", json=requested)
         assert review.status_code == 200, review.text
         review_events = _parse_sse(review.text)
-        assert any(event == "interrupt" for event, _ in review_events)
+        next_review = next(payload for event, payload in review_events if event == "interrupt")
         frames = [data for event, data in review_events if event == "progress"]
         assert [task["id"] for task in frames[0]["tasks"][4:]] == [f"review:{switching}", f"review:{models}"]
         assert [task["status"] for task in frames[0]["tasks"][4:]] == ["in_progress", "in_progress"]
@@ -585,6 +589,9 @@ def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_ed
         assert blocked == frames[-1]
         assert blocked["owner"] == before["owner"]
         assert blocked["revision"] > before["revision"]
+        assert next_review["payload"]["expected_progress"] == {
+            "run_id": blocked["owner"]["run_id"], "revision": blocked["revision"],
+        }
         assert blocked["tasks"][:4] == before["tasks"][:4]
         assert [task["status"] for task in blocked["tasks"][4:]] == ["blocked", "blocked"]
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0

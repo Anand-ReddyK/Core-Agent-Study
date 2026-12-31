@@ -31,7 +31,8 @@ import {
   type ToolCallSummary,
   type VerificationItem,
 } from '../api/runtimeTypes'
-import { resumeChat, streamChat, tailSessionRun, type SseStreamResult } from '../api/sse'
+import { resumeChat, streamChat, StreamSnapshotRequired, tailSessionRun, type SseStreamResult } from '../api/sse'
+import { isProgressRevision, readResearchProgress, type ProgressSnapshot } from '../api/progress'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -52,6 +53,7 @@ import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentCon
 import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
 import { ResearchPackReviewCard } from './ResearchPackReviewCard'
+import { ProgressList } from './ProgressList'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
 import { useVisualArtifacts } from '../hooks/useVisualArtifacts'
@@ -197,6 +199,8 @@ export function SessionChatView({
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
+  const [researchProgress, setResearchProgress] = useState<ProgressSnapshot[]>([])
+  const researchProgressRef = useRef(researchProgress)
   const [loadingTurns, setLoadingTurns] = useState(false)
   const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
@@ -244,6 +248,44 @@ export function SessionChatView({
   const effectiveStatus = sessionStatus ?? session.status
   const effectiveReadOnly = readOnly || effectiveStatus === 'closed'
   const debugMode = diagnostics?.debug_mode ?? false
+  const [latestProgress, ...earlierProgress] = researchProgress.filter(
+    ({ owner }) => session.mode === 'research' && owner.session_id === session.id &&
+      owner.subject_id === session.subject_id,
+  )
+
+  const updateResearchProgress = useCallback((snapshots: ProgressSnapshot[]) => {
+    researchProgressRef.current = snapshots
+    setResearchProgress(snapshots)
+  }, [])
+
+  const { id: sessionId, mode: sessionMode, subject_id: subjectId } = session
+  const researchSnapshot = useCallback(
+    (value: unknown) => readResearchProgress(value, { id: sessionId, mode: sessionMode, subject_id: subjectId }),
+    [sessionId, sessionMode, subjectId],
+  )
+  const restoreResearchProgress = useCallback((response: SessionTurnsResponse) => {
+    const snapshots = [response.progress, ...(Array.isArray(response.progress_history) ? response.progress_history : [])]
+      .map(researchSnapshot)
+      .filter((snapshot) => snapshot !== null)
+    if (snapshots.length === 0) return
+    const byRun = new Map(snapshots.map((snapshot) => [snapshot.owner.run_id, snapshot]))
+    for (const snapshot of researchProgressRef.current) {
+      const saved = byRun.get(snapshot.owner.run_id)
+      if (!saved || saved.revision <= snapshot.revision) byRun.set(snapshot.owner.run_id, snapshot)
+    }
+    updateResearchProgress([...byRun.values()])
+  }, [researchSnapshot, updateResearchProgress])
+
+  const acceptResearchProgress = useCallback((value: unknown, runId?: string) => {
+    const snapshot = researchSnapshot(value)
+    if (!snapshot || (runId !== undefined && runId !== snapshot.owner.run_id)) return
+    const previous = researchProgressRef.current
+    const index = previous.findIndex(({ owner }) => owner.run_id === snapshot.owner.run_id)
+    const revision = previous[index]?.revision ?? 0
+    if (index > 0 || snapshot.revision <= revision) return
+    if (snapshot.revision > revision + 1) throw new StreamSnapshotRequired()
+    updateResearchProgress([snapshot, ...(index === 0 ? previous.slice(1) : previous)])
+  }, [researchSnapshot, updateResearchProgress])
 
   const sideGroups = useMemo(
     () => buildSideQuestionGroups(turns, serverSideGroups, locallyFrozenGroupIds),
@@ -823,6 +865,7 @@ export function SessionChatView({
         const refreshed = await api.sessions.turns(session.id, options.signal)
         if (options.signal.aborted || stopRequestedRef.current) return null
         snapshot = refreshed
+        restoreResearchProgress(refreshed)
         running = options.authoritative
           ? Boolean(refreshed.active_run)
           : refreshed.active_run?.status === 'running'
@@ -869,7 +912,7 @@ export function SessionChatView({
       if (!options.authoritative || !running) await onRefreshSessions?.()
       return snapshot
     },
-    [onRefreshSessions, onSessionUpdated, session],
+    [onRefreshSessions, onSessionUpdated, restoreResearchProgress, session],
   )
 
   const runStream = useCallback(
@@ -934,6 +977,10 @@ export function SessionChatView({
                 return
               }
               sawAnyEvent = true
+              if (ev.type === 'progress') {
+                acceptResearchProgress(ev.data, ev.runId)
+                return
+              }
               if (ev.type === 'error') {
                 streamErrorCode = ev.data.code
                 recoverableFallbackNotice = ev.data.code === 'PROVIDER_FALLBACK_UNAVAILABLE' &&
@@ -1042,6 +1089,19 @@ export function SessionChatView({
         if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
+        if (options.submittedInterrupt && err instanceof ApiError && err.code === 'STALE_PROGRESS') {
+          const refreshed = await syncSessionAfterRun({ signal: controller.signal })
+          if (!controller.signal.aborted) {
+            let message = 'Research progress changed. Reload the conversation to see the current review.'
+            if (refreshed) {
+              message = refreshed.has_pending_interrupt
+                ? 'Research progress changed. Review the updated draft before submitting again.'
+                : 'Research progress changed. This review is no longer pending.'
+            }
+            setError({ message })
+          }
+          return
+        }
         if (
           options.ignoreNotFoundActiveRun &&
           err instanceof ApiError &&
@@ -1081,6 +1141,7 @@ export function SessionChatView({
       }
     },
     [
+      acceptResearchProgress,
       commitLiveTurnIfNeeded,
       handleStreamEvent,
       onSessionUpdated,
@@ -1110,6 +1171,7 @@ export function SessionChatView({
     setMainPendingQuote(null)
     setInterruptReply('')
     setTurns([])
+    updateResearchProgress([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
     setServerSideGroups([])
@@ -1129,6 +1191,7 @@ export function SessionChatView({
       .then((res) => {
         if (controller.signal.aborted) return
         setTurns(res.turns)
+        restoreResearchProgress(res)
         if (Array.isArray(res.side_question_groups)) {
           setServerSideGroups(res.side_question_groups)
         }
@@ -1354,6 +1417,13 @@ export function SessionChatView({
   ) => {
     if (!pendingInterrupt || streaming || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
+    const expectedProgress = session.mode === 'research' && isResearchPackReview(prevInterrupt.payload)
+      ? prevInterrupt.payload.expected_progress
+      : undefined
+    if (expectedProgress !== undefined && !isProgressRevision(expectedProgress)) {
+      setError({ message: 'Reload the conversation to submit the current Research review.' })
+      return
+    }
     setError(null)
     setPendingInterrupt(null)
     setInterruptReply('')
@@ -1371,6 +1441,7 @@ export function SessionChatView({
           {
             session_id: session.id,
             value,
+            ...(expectedProgress && { expected_progress: expectedProgress }),
             ...(!fallbackPause && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
           },
           handlers,
@@ -1542,6 +1613,7 @@ export function SessionChatView({
     let syncedFromBackend = false
     try {
       const refreshed = await api.sessions.turns(session.id)
+      restoreResearchProgress(refreshed)
       if (refreshed.session_status) {
         setSessionStatus(refreshed.session_status)
         stopStatus = refreshed.session_status
@@ -2007,6 +2079,27 @@ export function SessionChatView({
             providerId={live?.providerId ?? selectedProviderId}
             modelId={live?.modelId ?? selectedModelId}
             aborted={Boolean(live?.aborted)}
+          />
+        )}
+
+        {earlierProgress.length > 0 && (
+          <details className="rounded-xl border border-line bg-surface px-3.5 py-2 text-sm text-ink-secondary">
+            <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-primary-focus">
+              Earlier Research runs ({earlierProgress.length})
+            </summary>
+            <div className="mt-2 space-y-2">
+              {earlierProgress.map((snapshot) => (
+                <ProgressList key={snapshot.owner.run_id} snapshot={snapshot} />
+              ))}
+            </div>
+          </details>
+        )}
+        {latestProgress && (
+          <ProgressList
+            key={latestProgress.owner.run_id}
+            snapshot={latestProgress}
+            title="Research progress"
+            announce={!effectiveReadOnly}
           />
         )}
 
