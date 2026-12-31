@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict, Unpack
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -32,7 +32,7 @@ from app.domain.research_progress import (
     update_research_milestones,
 )
 from app.errors import ApiProblem
-from app.progress import ProgressOwner, ProgressStatus, ProgressTask
+from app.progress import ProgressOwner, ProgressRevision, ProgressStatus, ProgressTask
 from app.runtime._llm_json import (
     dedupe_strs as _dedupe_strs,
     extract_json_payload as _extract_json_payload,
@@ -88,6 +88,16 @@ class ResearchState(TypedDict, total=False):
     progress_turn_id: str
     progress_objective: str
     draft_parse_errors: list[str]
+
+
+_MilestoneState = tuple[ProgressStatus, str | None]
+
+
+class _StageTransitions(TypedDict, total=False):
+    discover: _MilestoneState
+    read: _MilestoneState
+    draft: _MilestoneState
+    validate: _MilestoneState
 
 
 def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -529,23 +539,28 @@ def build_research_graph(
 
     async def publish_milestones(
         state: ResearchState, change: Callable[[list[ProgressTask]], list[ProgressTask]],
+        *, refresh_at_revision: int | None = None,
     ) -> None:
         if run_id := state.get("progress_run_id"):
             with closing(connect_db(db_path)) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                snapshot = update_research_milestones(con, state["session_id"], run_id, change)
+                snapshot = update_research_milestones(
+                    con, state["session_id"], run_id, change, refresh_at_revision=refresh_at_revision,
+                )
             await emit_progress(snapshot)
 
     async def mark_progress(
         state: ResearchState,
         *,
         review_targets: Sequence[tuple[str, str]] = (),
-        **statuses: tuple[ProgressStatus, str | None],
+        **statuses: Unpack[_StageTransitions],
     ) -> None:
+        transitions = dict(statuses)
+
         def update(tasks: list[ProgressTask]) -> list[ProgressTask]:
             revised = [
-                task.model_copy(update={"status": statuses[task.id][0], "reason": statuses[task.id][1]})
-                if task.id in statuses and task.status != "completed"
+                task.model_copy(update={"status": transitions[task.id][0], "reason": transitions[task.id][1]})
+                if task.id in transitions and task.status != "completed"
                 else task
                 for task in tasks
             ]
@@ -752,10 +767,11 @@ def build_research_graph(
             "search_errors": state.get("search_errors") or [],
             "validation_errors": state.get("validation_errors") or [],
         }
+        revision = None
         if run_id := state.get("progress_run_id"):
             revision = read_research_progress_revision(db_path, state["session_id"], run_id)
             if revision is not None:
-                payload["expected_progress"] = {"run_id": run_id, "revision": revision}
+                payload["expected_progress"] = ProgressRevision(run_id=run_id, revision=revision).model_dump()
         await emit_stage(
             "review_and_commit",
             "Review & Commit",
@@ -763,6 +779,12 @@ def build_research_graph(
             "Waiting for review…",
         )
         resume_val = interrupt(payload)
+
+        async def retry_review(update: dict[str, Any]) -> Command:
+            if revision is not None:
+                # An edited draft can change the review even when the milestone states stay the same.
+                await publish_milestones(state, lambda tasks: tasks, refresh_at_revision=revision)
+            return Command(goto="review_and_commit", update=update)
 
         await emit_stage(
             "review_and_commit",
@@ -778,14 +800,9 @@ def build_research_graph(
                 "running",
                 "Invalid review payload; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "validation_errors": [
-                        "Resume payload must be an object with decision 'approve' or 'reject'."
-                    ]
-                },
-            )
+            return await retry_review({
+                "validation_errors": ["Resume payload must be an object with decision 'approve' or 'reject'."],
+            })
 
         decision = str(resume_val.get("decision") or "").strip().lower()
         if decision == "reject":
@@ -814,14 +831,9 @@ def build_research_graph(
                 "running",
                 f"Unsupported decision '{decision}'; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "validation_errors": [
-                        f"Unsupported decision '{decision}'. Expected 'approve' or 'reject'."
-                    ]
-                },
-            )
+            return await retry_review({
+                "validation_errors": [f"Unsupported decision '{decision}'. Expected 'approve' or 'reject'."],
+            })
 
         submitted_packs = resume_val.get("packs")
         if submitted_packs is None:
@@ -843,13 +855,10 @@ def build_research_graph(
                 "running",
                 "Validation issues found; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                    "validation_errors": ["'sources' must be a list of source objects."],
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
+                "validation_errors": ["'sources' must be a list of source objects."],
+            })
         merged_sources = _dedupe_sources(submitted_sources)
         merged_sources, read_sources = _apply_read_provenance(
             merged_sources,
@@ -871,16 +880,13 @@ def build_research_graph(
                 "running",
                 f"{len(errors)} validation issue(s) found; waiting for review…",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                    "sources": merged_sources,
-                    "read_sources": read_sources,
-                    "grounding_ready": bool(read_sources),
-                    "validation_errors": errors,
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
+                "sources": merged_sources,
+                "read_sources": read_sources,
+                "grounding_ready": bool(read_sources),
+                "validation_errors": errors,
+            })
 
         await emit_stage(
             "review_and_commit",
@@ -915,14 +921,11 @@ def build_research_graph(
                 "running",
                 f"Commit failed: {err_msg}",
             )
-            return Command(
-                goto="review_and_commit",
-                update={
-                    "packs": submitted_packs,
-                    "sources": merged_sources,
-                    "validation_errors": [err_msg],
-                },
-            )
+            return await retry_review({
+                "packs": submitted_packs,
+                "sources": merged_sources,
+                "validation_errors": [err_msg],
+            })
 
         await emit_progress(settled_progress)
         await emit_stage(

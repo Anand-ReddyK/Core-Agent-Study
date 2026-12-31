@@ -14,7 +14,7 @@ from pydantic import (
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
 from app.policy import DEFAULT_STUDY_CADENCE
-from app.progress import ProgressSnapshot
+from app.progress import ProgressRevision, ProgressSnapshot
 
 SubtopicTier = Literal["core", "prepared", "expert"]
 GlossaryTier = Literal["must-know", "recognise", "incidental"]
@@ -1221,18 +1221,13 @@ class ChatStreamRequest(BaseModel):
         return self
 
 
-class ProgressPrecondition(BaseModel):
-    run_id: str = Field(min_length=1)
-    revision: int = Field(strict=True, ge=1)
-
-
 class ChatResumeRequest(BaseModel):
     session_id: str = Field(min_length=1)
     value: Any
     provider_id: str | None = None
     model_id: str | None = None
     provider_fallback: LearnProviderFallback | None = None
-    expected_progress: ProgressPrecondition | None = None
+    expected_progress: ProgressRevision | None = None
 
 
 # --- Onboarding ---

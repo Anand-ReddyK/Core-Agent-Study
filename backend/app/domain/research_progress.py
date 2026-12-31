@@ -10,7 +10,7 @@ from pydantic import TypeAdapter
 
 from app.db import connect_db
 from app.errors import ApiProblem
-from app.progress import OrderedProgressTask, ProgressOwner, ProgressSnapshot, ProgressTask
+from app.progress import OrderedProgressTask, ProgressOwner, ProgressRevision, ProgressSnapshot, ProgressTask
 
 _TASKS = TypeAdapter(list[ProgressTask])
 
@@ -79,6 +79,8 @@ def update_research_milestones(
     session_id: str,
     run_id: str,
     change: Callable[[list[ProgressTask]], list[ProgressTask]],
+    *,
+    refresh_at_revision: int | None = None,
 ) -> ProgressSnapshot | None:
     """Apply one Research transition under the caller's workbench write transaction."""
     row = _load_batch(con, session_id, run_id)
@@ -86,7 +88,7 @@ def update_research_milestones(
         return None
     previous = _TASKS.validate_json(row["milestones_json"])
     tasks = change(previous)
-    if tasks == previous:
+    if tasks == previous and row["revision"] != refresh_at_revision:
         return None
     by_id = {task.id: task for task in tasks}
     for position, old in enumerate(previous):
@@ -167,10 +169,12 @@ def read_research_progress_revision(db_path: Path, session_id: str, run_id: str)
 
 
 def require_research_progress_revision(
-    db_path: Path, session_id: str, run_id: str | None, expected_run_id: str, expected_revision: int,
+    db_path: Path, session_id: str, run_id: str, expected: ProgressRevision | None, review_revision: object,
 ) -> None:
     if (
-        run_id != expected_run_id
-        or read_research_progress_revision(db_path, session_id, expected_run_id) != expected_revision
+        expected is None
+        or expected.run_id != run_id
+        or expected.model_dump() != review_revision
+        or read_research_progress_revision(db_path, session_id, run_id) != expected.revision
     ):
         raise ApiProblem(409, "STALE_PROGRESS", "Research progress changed. Reload before submitting review.")

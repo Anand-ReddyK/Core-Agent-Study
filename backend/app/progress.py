@@ -7,6 +7,11 @@ from pydantic import BaseModel, Field
 ProgressStatus = Literal["not_started", "in_progress", "completed", "skipped", "blocked"]
 
 
+class ProgressRevision(BaseModel):
+    run_id: str = Field(min_length=1)
+    revision: int = Field(strict=True, ge=1)
+
+
 class ProgressOwner(BaseModel):
     kind: Literal["research", "builder", "learn", "revise"]
     run_id: str
