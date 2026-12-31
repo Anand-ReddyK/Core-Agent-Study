@@ -65,6 +65,14 @@ _Avoid_: raw error, stack trace
 A persisted study change confirmed by tool output during a **Run**, recorded as the last verified milestone on that **Run**'s **Run Envelope** and reused by later **Runs** only within the same session and **Subject**; another session does not inherit it.
 _Avoid_: Mastery Milestone, checkpoint
 
+**Progress Snapshot**:
+The versioned, read-only record of a workflow's objective and ordered tasks for one owner, preserved across reloads and shown live and in history. It is distinct from a **Teaching Plan** and a **Verified Milestone**.
+_Avoid_: Teaching Plan, plan file, chat progress log
+
+**Research Milestone**:
+One ordered task in a Research **Progress Snapshot**, such as discovering sources, reading, drafting **Knowledge Packs**, validating, or reviewing a pack, with its dependencies, optional reason, and Not started, In progress, Completed, Skipped, or Blocked status. It tracks workflow progress and is neither a **Verified Milestone** nor a **Mastery Milestone**.
+_Avoid_: Verified Milestone, Mastery Milestone, editable checklist
+
 **Completion Check**:
 A workflow-owned verification before accepting completion that returns specific defects for bounded repair instead of trusting a new model response as progress.
 _Avoid_: self-report, done message
