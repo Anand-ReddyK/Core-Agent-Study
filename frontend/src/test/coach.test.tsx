@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import type { CoachBoardResponse, CoachHistoryResponse, RecommendationBoard } from '../api/runtimeTypes'
 import { createSeedState, installMockFetch } from './mockApi'
+import { createControlledSseResponse } from './mockRuntimeApi'
 
 function sseResponse(events: Array<{ event: string; data: unknown }>): Response {
   const body = events
@@ -222,11 +223,14 @@ function installCoachFetch() {
         ? 'No problem — I kept your previous Recommendation Board.'
         : 'Updated your active **Recommendation Board**!'
       history.messages.push({ id: 'a1', role: 'assistant', content: reply })
-      return sseResponse([
-        { event: 'token', data: { text: reply, thread_id: 'coach-board' } },
-        { event: 'final', data: { thread_id: 'coach-board', ...makePayload() } },
-        { event: 'done', data: { thread_id: 'coach-board', interrupted: false, aborted: false, duration_ms: 2100 } },
-      ])
+      const wire = createControlledSseResponse(init?.signal ?? undefined)
+      wire.push(`: keepalive\r\nid: nonchat-cursor\r\nevent: token\r`)
+      wire.push(`\ndata: ${JSON.stringify({ text: reply, thread_id: 'coach-board' })}\r\n\r\n`)
+      wire.push(`event: final\r\ndata: ${JSON.stringify({ thread_id: 'coach-board', ...makePayload() })}\r\n\r\n`)
+      wire.push('event: done\r\ndata: {"thread_id":"coach-board","interrupted":false,"aborted":false}\r\n\r\n')
+      wire.push('event: token\r\ndata: {"text":"Truncated Coach token","thread_id":"coach-board"}\r\n')
+      wire.close()
+      return wire.response
     }
 
     return origFetch(input, init)
@@ -303,7 +307,10 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
       /Accepted board update · 1 priority, 0 nudge/i,
     )
     expect(within(chatPane).getByText('Recommendation Board', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(chatPane).queryByText(/Truncated Coach token/)).not.toBeInTheDocument()
     expect(screen.queryByTestId('board-update-card')).not.toBeInTheDocument()
+    expect(coachCalls.filter(({ url }) => url === '/api/coach/stream')).toHaveLength(1)
+    expect(coachCalls.filter(({ url }) => url === '/api/coach/resume')).toHaveLength(1)
 
     // Fresh reset clears the previous coach conversation via POST /api/coach/reset
     await user.click(within(chatPane).getByRole('button', { name: /new coach chat/i }))

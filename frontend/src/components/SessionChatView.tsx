@@ -32,7 +32,7 @@ import {
   type VerificationItem,
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, StreamSnapshotRequired, tailSessionRun, type SseStreamResult } from '../api/sse'
-import { isProgressRevision, readResearchProgress, type ProgressSnapshot } from '../api/progress'
+import { isProgressRevision, isProgressSnapshot, ownsResearchProgress, type ProgressSnapshot } from '../api/progress'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -248,44 +248,50 @@ export function SessionChatView({
   const effectiveStatus = sessionStatus ?? session.status
   const effectiveReadOnly = readOnly || effectiveStatus === 'closed'
   const debugMode = diagnostics?.debug_mode ?? false
-  const [latestProgress, ...earlierProgress] = researchProgress.filter(
-    ({ owner }) => session.mode === 'research' && owner.session_id === session.id &&
-      owner.subject_id === session.subject_id,
-  )
-
   const updateResearchProgress = useCallback((snapshots: ProgressSnapshot[]) => {
     researchProgressRef.current = snapshots
     setResearchProgress(snapshots)
   }, [])
 
   const { id: sessionId, mode: sessionMode, subject_id: subjectId } = session
-  const researchSnapshot = useCallback(
-    (value: unknown) => readResearchProgress(value, { id: sessionId, mode: sessionMode, subject_id: subjectId }),
+  const isSessionProgress = useCallback(
+    (snapshot: ProgressSnapshot) => ownsResearchProgress(snapshot, { id: sessionId, mode: sessionMode, subject_id: subjectId }),
     [sessionId, sessionMode, subjectId],
   )
+  const [latestProgress, ...earlierProgress] = researchProgress.filter(isSessionProgress)
   const restoreResearchProgress = useCallback((response: SessionTurnsResponse) => {
     const snapshots = [response.progress, ...(Array.isArray(response.progress_history) ? response.progress_history : [])]
-      .map(researchSnapshot)
-      .filter((snapshot) => snapshot !== null)
+      .filter(isProgressSnapshot)
+      .filter(isSessionProgress)
     if (snapshots.length === 0) return
     const byRun = new Map(snapshots.map((snapshot) => [snapshot.owner.run_id, snapshot]))
+    const newer: ProgressSnapshot[] = []
+    const older: ProgressSnapshot[] = []
+    let reachedListedRun = false
     for (const snapshot of researchProgressRef.current) {
       const saved = byRun.get(snapshot.owner.run_id)
-      if (!saved || saved.revision <= snapshot.revision) byRun.set(snapshot.owner.run_id, snapshot)
+      // A delayed read can predate the Run already showing live.
+      if (!saved) {
+        (reachedListedRun ? older : newer).push(snapshot)
+        continue
+      }
+      reachedListedRun = true
+      if (saved.revision <= snapshot.revision) byRun.set(snapshot.owner.run_id, snapshot)
     }
-    updateResearchProgress([...byRun.values()])
-  }, [researchSnapshot, updateResearchProgress])
+    updateResearchProgress([...newer, ...byRun.values(), ...older])
+  }, [isSessionProgress, updateResearchProgress])
 
-  const acceptResearchProgress = useCallback((value: unknown, runId?: string) => {
-    const snapshot = researchSnapshot(value)
-    if (!snapshot || (runId !== undefined && runId !== snapshot.owner.run_id)) return
+  const acceptResearchProgress = useCallback((snapshot: unknown, runId?: string) => {
+    if (sessionMode !== 'research') return
+    if (!isProgressSnapshot(snapshot)) throw new StreamSnapshotRequired()
+    if (!isSessionProgress(snapshot) || (runId !== undefined && runId !== snapshot.owner.run_id)) return
     const previous = researchProgressRef.current
     const index = previous.findIndex(({ owner }) => owner.run_id === snapshot.owner.run_id)
     const revision = previous[index]?.revision ?? 0
     if (index > 0 || snapshot.revision <= revision) return
     if (snapshot.revision > revision + 1) throw new StreamSnapshotRequired()
     updateResearchProgress([snapshot, ...(index === 0 ? previous.slice(1) : previous)])
-  }, [researchSnapshot, updateResearchProgress])
+  }, [isSessionProgress, sessionMode, updateResearchProgress])
 
   const sideGroups = useMemo(
     () => buildSideQuestionGroups(turns, serverSideGroups, locallyFrozenGroupIds),

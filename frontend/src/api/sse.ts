@@ -156,12 +156,11 @@ async function readSse<TEvent>(
       if (currentEvent === 'done') chat.done = true
     }
     if (chat && currentEvent === 'progress' && dataLines.length > 0) {
-      let data: unknown
+      let data: unknown = null
       try {
         data = JSON.parse(dataLines.join('\n'))
       } catch {
-        // A complete SSE frame has a cursor even when its progress payload is invalid.
-        return
+        // Let the workflow decide whether an unusable progress frame requires a durable read.
       }
       handlers.onEvent({ type: 'progress', data, runId: cursor?.runId } as TEvent)
       return

@@ -53,7 +53,7 @@ function isTask(value: unknown): value is ProgressTask {
     value.depends_on.every(isId) && (value.reason === null || typeof value.reason === 'string')
 }
 
-function isProgressSnapshot(value: unknown): value is ProgressSnapshot {
+export function isProgressSnapshot(value: unknown): value is ProgressSnapshot {
   if (!isRecord(value) || value.schema_version !== 1) return false
   const { owner } = value
   if (!isRecord(owner) || !ownerKinds.some((kind) => kind === owner.kind) ||
@@ -69,11 +69,9 @@ function isProgressSnapshot(value: unknown): value is ProgressSnapshot {
     tasks.every((task) => task.order < tasks.length && task.depends_on.every((id) => ids.has(id) && id !== task.id))
 }
 
-export function readResearchProgress(
-  value: unknown, session: { id: string; subject_id: string; mode: string },
-): ProgressSnapshot | null {
-  if (session.mode !== 'research' || !isProgressSnapshot(value)) return null
-  const owner = value.owner
-  return owner.kind === 'research' && owner.session_id === session.id &&
-    owner.subject_id === session.subject_id && owner.turn_id !== null ? value : null
+export function ownsResearchProgress(
+  { owner }: ProgressSnapshot, session: { id: string; subject_id: string; mode: string },
+): boolean {
+  return session.mode === 'research' && owner.kind === 'research' && owner.session_id === session.id &&
+    owner.subject_id === session.subject_id && owner.turn_id !== null
 }

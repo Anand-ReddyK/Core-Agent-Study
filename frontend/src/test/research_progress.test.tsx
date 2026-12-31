@@ -46,13 +46,13 @@ function snapshot(revision: number, tasks = TASKS, runId = 'research-run', objec
   }
 }
 
-function serverWithTurns(readFields: () => Record<string, unknown> = () => ({})) {
+function serverWithTurns(readFields: () => Record<string, unknown> | Promise<Record<string, unknown>> = () => ({})) {
   const server = installRuntimeMockFetch()
   server.baseState.sessions = [SESSION]
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await server.fetchMock(input, init)
     if (!String(input).endsWith('/turns')) return response
-    return Response.json({ ...await response.json(), ...readFields() })
+    return Response.json({ ...await response.json(), ...await readFields() })
   })
   vi.stubGlobal('fetch', fetchMock)
   return { ...server, fetchMock }
@@ -88,7 +88,7 @@ it('restores a read-only milestone list with explicit statuses, dependencies and
   expect(history).toHaveTextContent('Completed')
 })
 
-it('reorders live pending milestones, ignores duplicates and malformed frames, and reconnects from the accepted SSE ID', async () => {
+it('reorders live pending milestones, ignores duplicates, and reconnects from the last complete SSE frame', async () => {
   let persisted = snapshot(1)
   const server = serverWithTurns(() => ({ progress: persisted }))
   const initial = createControlledSseResponse(undefined)
@@ -110,14 +110,12 @@ it('reorders live pending milestones, ignores duplicates and malformed frames, a
   }).replaceAll('\n', '\r')}`)
   initial.push(`id: research-run:attempt:1\n${sseEvent('progress', snapshot(3, TASKS, 'research-run', 'Duplicate cursor'))}`)
   initial.push(`id: research-run:attempt:2\n${sseEvent('progress', snapshot(1, TASKS, 'research-run', 'Old projection'))}`)
-  initial.push('id: research-run:attempt:3\nevent: progress\ndata: {broken\n\n')
-  initial.push(`id: research-run:attempt:4\n${sseEvent('progress', { ...persisted, revision: 3, tasks: null })}`)
-  initial.push(`id: research-run:attempt:5\n${sseEvent('progress', snapshot(3, TASKS, 'research-run', 'Truncated frame')).trimEnd()}\n`)
+  initial.push(`id: research-run:attempt:3\n${sseEvent('progress', snapshot(3, TASKS, 'research-run', 'Truncated frame')).trimEnd()}\n`)
   initial.close()
 
   await waitFor(() => {
     const reattach = server.fetchMock.mock.calls.find(([url]) => String(url).endsWith('/run/stream'))
-    expect(new Headers(reattach?.[1]?.headers).get('Last-Event-ID')).toBe('research-run:attempt:4')
+    expect(new Headers(reattach?.[1]?.headers).get('Last-Event-ID')).toBe('research-run:attempt:2')
   })
   const rows = within(progress).getAllByRole('listitem')
   expect(rows[0]).toBe(originalRow)
@@ -127,12 +125,68 @@ it('reorders live pending milestones, ignores duplicates and malformed frames, a
   expect(progress).toHaveTextContent('Research transport protocols')
 
   persisted = snapshot(3, reordered, 'research-run', 'Replayed objective')
-  replay.push(`id: research-run:attempt:5\n${sseEvent('progress', persisted)}`)
-  replay.push(`id: research-run:attempt:6\n${sseEvent('done', { interrupted: false, aborted: false })}`)
+  replay.push(`id: research-run:attempt:3\n${sseEvent('progress', persisted)}`)
+  replay.push(`id: research-run:attempt:4\n${sseEvent('done', { interrupted: false, aborted: false })}`)
   replay.close()
   await within(progress).findByText('Replayed objective')
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeEnabled())
   expect(server.calls.filter((call) => call.url.endsWith('/chat/stream'))).toHaveLength(1)
+})
+
+it('keeps the live run first and accepts its next revision after a delayed initial read', async () => {
+  let finishInitialRead!: (fields: Record<string, unknown>) => void
+  const initialRead = new Promise<Record<string, unknown>>((resolve) => { finishInitialRead = resolve })
+  const server = serverWithTurns(() => initialRead)
+  const wire = createControlledSseResponse(undefined)
+  wire.response.headers.set('X-Stream-Cursor', 'research-run:attempt:0')
+  server.runtime.onChatStream = () => wire.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+  await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Prioritize UDP{Enter}')
+  wire.push(`id: research-run:attempt:1\n${sseEvent('progress', snapshot(1, TASKS, 'research-run', 'Live Run'))}`)
+  await screen.findByText('Live Run')
+
+  finishInitialRead({ progress: snapshot(7, TASKS, 'old-run', 'Older Run') })
+  await user.click(await screen.findByText('Earlier Research runs (1)'))
+  const panel = screen.getByRole('region', { name: 'Research progress' })
+  expect(panel).toHaveTextContent('Live Run')
+  expect(screen.getByRole('region', { name: 'Older Run' })).toBeInTheDocument()
+
+  wire.push(`id: research-run:attempt:2\n${sseEvent('progress', snapshot(2, TASKS, 'research-run', 'Live Run updated'))}`)
+  await within(panel).findByText('Live Run updated')
+})
+
+it.each([
+  ['invalid JSON', 'data: {broken\n\n'],
+  ['missing revision', `data: ${JSON.stringify({ ...snapshot(3), revision: undefined })}\n\n`],
+  ['invalid revision', `data: ${JSON.stringify({ ...snapshot(3), revision: -1 })}\n\n`],
+  ['malformed tasks', `data: ${JSON.stringify({ ...snapshot(3), tasks: null })}\n\n`],
+])('reads committed progress after %s and keeps accepted state through a stale read', async (_fault, data) => {
+  let persisted = snapshot(1, TASKS, 'earlier-run', 'Earlier Research')
+  let activeRun: Record<string, unknown> | null = null
+  const server = serverWithTurns(() => ({ progress: persisted, active_run: activeRun }))
+  const wire = createControlledSseResponse(undefined)
+  wire.response.headers.set('X-Stream-Cursor', 'research-run:attempt:0')
+  server.runtime.onChatStream = () => wire.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+  await screen.findByText('Earlier Research')
+  await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Prioritize UDP{Enter}')
+  wire.push(`id: research-run:attempt:1\n${sseEvent('progress', snapshot(1, TASKS, 'research-run', 'Accepted Research'))}`)
+  const panel = () => screen.getByRole('region', { name: 'Research progress' })
+  await waitFor(() => expect(panel()).toHaveTextContent('Accepted Research'))
+
+  activeRun = { run_id: 'research-run', status: 'running', started_at: SESSION.started_at }
+  wire.push(`id: research-run:attempt:2\nevent: progress\n${data}`)
+  await waitFor(() => expect(server.calls.filter((call) => call.url.endsWith('/turns'))).toHaveLength(2))
+  expect(panel()).toHaveTextContent('Accepted Research')
+  expect(screen.getByText('Earlier Research runs (1)')).toBeInTheDocument()
+
+  activeRun = null
+  persisted = snapshot(3, TASKS, 'research-run', 'Recovered Research')
+  await within(panel()).findByText('Recovered Research', {}, { timeout: 2500 })
+  expect(server.calls.filter((call) => call.url.endsWith('/chat/stream'))).toHaveLength(1)
+  expect(server.calls.some((call) => call.url.endsWith('/run/stream'))).toBe(false)
 })
 
 it.each(['cursor gap', 'revision gap', 'expired cursor', 'stream reset'])(
@@ -179,7 +233,7 @@ it.each(['cursor gap', 'revision gap', 'expired cursor', 'stream reset'])(
   },
 )
 
-it('sends the revision of the displayed review and requires a fresh explicit decision after a conflict', async () => {
+it('uses the draft-bound revision restored by /turns even when the review Run is in history', async () => {
   let revision = 2
   const reviewBody = (number: number) => ({
     kind: 'research_pack_review',
@@ -190,7 +244,8 @@ it('sends the revision of the displayed review and requires a fresh explicit dec
     expected_progress: { run_id: 'research-run', revision: number },
   })
   const server = serverWithTurns(() => ({
-    progress: snapshot(revision),
+    progress: snapshot(7, TASKS, 'latest-run', 'Another Research Run'),
+    progress_history: [snapshot(revision + 1)],
     has_pending_interrupt: true,
     pending_interrupt: { interrupt_id: `review-${revision}`, thread_id: SESSION.id, payload: reviewBody(revision) },
   }))
@@ -218,6 +273,47 @@ it('sends the revision of the displayed review and requires a fresh explicit dec
   expect(resumes()).toHaveLength(2)
   expect(resumes()[1].body).toMatchObject({
     expected_progress: { run_id: 'research-run', revision: 3 }, value: { decision: 'reject' },
+  })
+})
+
+it.each(['live', 'recovered'])('submits a %s review with its draft-bound revision', async (source) => {
+  const review = {
+    interrupt_id: 'review-4',
+    thread_id: SESSION.id,
+    payload: {
+      kind: 'research_pack_review',
+      subject_id: SESSION.subject_id,
+      topic_title: 'TCP review',
+      packs: [],
+      sources: [],
+      expected_progress: { run_id: 'research-run', revision: 4 },
+    },
+  }
+  let pending = false
+  const server = serverWithTurns(() => ({
+    has_pending_interrupt: pending,
+    pending_interrupt: pending ? review : null,
+  }))
+  const wire = createControlledSseResponse(undefined)
+  wire.response.headers.set('X-Stream-Cursor', 'research-run:attempt:0')
+  server.runtime.onChatStream = () => wire.response
+  server.runtime.onChatResume = (_body, signal) => createControlledSseResponse(signal).response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+  await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Research TCP{Enter}')
+  pending = true
+  if (source === 'live') {
+    wire.push(`id: research-run:attempt:1\n${sseEvent('interrupt', review)}`)
+    wire.push(`id: research-run:attempt:2\n${sseEvent('done', { interrupted: true, aborted: false })}`)
+    wire.close()
+  } else {
+    wire.push(`id: research-run:attempt:1\n${sseEvent('progress', { ...snapshot(4), revision: undefined })}`)
+  }
+  await screen.findByText(/TCP review/)
+  expect(server.calls.some((call) => call.url.endsWith('/chat/resume'))).toBe(false)
+  await user.click(screen.getByRole('button', { name: 'Reject Draft' }))
+  expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).toMatchObject({
+    expected_progress: { run_id: 'research-run', revision: 4 }, value: { decision: 'reject' },
   })
 })
 
@@ -257,7 +353,8 @@ it('does not infer milestones from legacy stages, unrelated snapshots, or an unv
   server.runtime.onChatResume = (_body, signal) => {
     const wire = createControlledSseResponse(signal)
     wire.push(sseEvent('stage', { stage: 'read', label: 'Reading', status: 'running' }))
-    wire.push(sseEvent('progress', { ...snapshot(1), schema_version: 9 }))
+    const foreign = snapshot(1)
+    wire.push(sseEvent('progress', { ...foreign, owner: { ...foreign.owner, session_id: 'unrelated-session' } }))
     return wire.response
   }
   const user = userEvent.setup()
