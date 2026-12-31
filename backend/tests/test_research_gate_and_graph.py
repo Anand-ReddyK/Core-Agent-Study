@@ -500,6 +500,94 @@ async def test_research_stream_publishes_committed_progress_before_work_and_rest
         assert history["progress_history"] == [reviewed]
 
 
+def test_research_pending_versioned_review_restart_checks_claim_and_precondition(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    target = "cn.foundations.models"
+    pack = _sample_pack(target, source_id="web-cnp3-reference-models")
+    first = create_app()
+    first.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(
+        response_text=json.dumps({"packs": [pack]}),
+    )
+    first.state.http_transport = _make_research_transport()
+    with TestClient(first) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        sid = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": [target],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        path = f"/api/sessions/{sid}/turns"
+        started = client.post("/api/chat/stream", json={
+            "session_id": sid, "message": "Research model layers.",
+        })
+        assert started.status_code == 200, started.text
+        intr = next(
+            data["payload"] for name, data in _parse_sse(started.text) if name == "interrupt"
+        )
+        assert intr["kind"] == "research_pack_review"
+        expected = intr["expected_progress"]
+        committed = client.get(path).json()["progress"]
+        assert expected == {
+            "run_id": committed["owner"]["run_id"], "revision": committed["revision"],
+        }
+        original_cursor = started.headers["X-Stream-Cursor"]
+
+    restarted = create_app()
+    restarted.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(
+        response_text=json.dumps({"packs": [pack]}),
+    )
+    restarted.state.http_transport = _make_research_transport()
+    replay_path = f"/api/sessions/{sid}/run/stream"
+    with TestClient(restarted) as client:
+        before = client.get(path).json()
+        assert before["progress"] == committed
+        assert before["has_pending_interrupt"] is True
+        assert before["pending_interrupt"]["payload"]["expected_progress"] == expected
+        assert before["active_run"] is None
+        expired = client.get(replay_path, headers={"Last-Event-ID": original_cursor})
+        assert expired.status_code == 409
+        assert expired.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
+
+        decision = {
+            "session_id": sid, "value": {"decision": "approve", "packs": [pack]},
+        }
+        for precondition in (
+            {},
+            {"expected_progress": {"run_id": "another-run", "revision": expected["revision"]}},
+            {"expected_progress": {"run_id": expected["run_id"], "revision": expected["revision"] - 1}},
+        ):
+            stale = client.post("/api/chat/resume", json={**decision, **precondition})
+            assert stale.status_code == 409, stale.text
+            assert stale.json()["error"]["code"] == "STALE_PROGRESS"
+            assert client.get(path).json() == before
+            assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+            replay = client.get(replay_path, headers={"Last-Event-ID": original_cursor})
+            assert replay.status_code == 409
+            assert replay.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
+
+        approved = client.post("/api/chat/resume", json={
+            **decision, "expected_progress": expected,
+        })
+        assert approved.status_code == 200, approved.text
+        events = _parse_sse(approved.text)
+        assert [name for name, _ in events][-2:] == ["final", "done"]
+        final_progress = next(
+            data for name, data in reversed(events) if name == "progress"
+        )
+        saved = client.get(path).json()
+        assert saved["has_pending_interrupt"] is False
+        assert saved["progress"] == final_progress
+        assert next(
+            task for task in saved["progress"]["tasks"] if task["id"] == f"review:{target}"
+        )["status"] == "completed"
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        replay = client.get(
+            replay_path, headers={"Last-Event-ID": approved.headers["X-Stream-Cursor"]},
+        )
+        assert replay.status_code == 200 and replay.text == approved.text
+
+
 @pytest.mark.parametrize("matching_claim", [True, False])
 def test_research_checkpoint_recovery_preserves_progress_and_checks_run_identity(
     temp_db_paths: dict[str, Path], matching_claim: bool,
@@ -885,7 +973,9 @@ def test_research_review_cannot_complete_over_skipped_required_read(
         assert intr["validation_errors"]
         assert intr["grounding_ready"]
 
-        # Stage an unmet durable prerequisite; the read-only progress API cannot edit tasks.
+        # Defensive stored/legacy state: no public transition can skip a required
+        # prerequisite after read completed, and the progress API is read-only.
+        # Stage it directly without a revision bump; the guard must still fail closed.
         with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
             con.execute(
                 """UPDATE research_batch_progress SET milestones_json = json_set(
