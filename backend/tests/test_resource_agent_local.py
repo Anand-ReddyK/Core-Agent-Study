@@ -755,7 +755,12 @@ def test_resource_agent_response_budget_malformed_none_multi_target_and_scope_er
         )
 
         session_id = _create_session(client, mode="revise")
-        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
+            # A generated note ID can contain the no-match query's "999" token.
+            con.execute(
+                "UPDATE notes SET id = 'note-abcdef999abc' WHERE subject_id = 'db' AND subtopic_id = 'db.mvcc'"
+            )
+
             def counts() -> dict[str, int]:
                 return {
                     table: int(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
@@ -890,7 +895,7 @@ def test_resource_agent_response_budget_malformed_none_multi_target_and_scope_er
                 "response_budget": 1000,
             }
         )
-        assert none_payload["status"] == "ok"
+        assert none_payload["status"] == "ok", none_payload
         assert none_payload["match_type"] == "none"
         assert none_payload["excerpts"] == []
         assert none_payload["citations"] == []
