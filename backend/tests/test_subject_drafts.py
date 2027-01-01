@@ -474,10 +474,11 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
         )
         proposal = next(data["proposal"] for name, data in _parse_sse(reply.text) if name == "final")
         assert proposal["section"] == "milestones"
-        renamed = _patch_doc(
-            client, draft_id, lambda doc: doc["subject"].update(title="Changed title"),
+        recadenced = _patch_doc(
+            client, draft_id,
+            lambda doc: doc["subject"]["cadence"].update(target_session_minutes=55),
         )
-        pending = next(i for i in renamed["interactions"] if i["id"] == proposal["id"])
+        pending = next(i for i in recadenced["interactions"] if i["id"] == proposal["id"])
         assert pending["status"] == "pending" and pending["revision"] > proposal["base_revision"]
 
         # Learner edits the proposed value, then declines without changing the draft.

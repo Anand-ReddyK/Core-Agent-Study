@@ -814,7 +814,8 @@ async def chat_resume(
             continued_run_id=progress_run_id,
         )
         if body.interaction is not None:
-            resume_value = {body.interaction.id: resume_value}
+            # The Study Question's public ID is distinct from its native interrupt ID.
+            resume_value = {pending["interrupt_id"]: resume_value}
         command: Command = (
             Command(resume=resume_value, update=update_fields)
             if update_fields

@@ -1161,13 +1161,15 @@ async def stream_graph_event_frames(
                 }
             if isinstance(verification_result, dict):
                 verification_result = _redact_value(verification_result, secrets)
-                review = (
+                projected_review = (
                     verification_review(assistant_turn_id, session_id, current_run_envelope, verification_result)
                     if session_id is not None and current_run_envelope is not None
                     and not base_turn_metadata.get("side_question_group_id") else None
                 )
-                if review is not None:
-                    review = review.model_dump(mode="json")
+                review = (
+                    _redact_value(projected_review.model_dump(mode="json"), secrets)
+                    if projected_review is not None else None
+                )
                 stage_status = (
                     "error"
                     if verification_result.get("status") == "unavailable"
