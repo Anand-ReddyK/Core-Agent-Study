@@ -1113,7 +1113,7 @@ def test_research_rechecks_protected_edits_and_scope_at_activation(
         assert saved["has_pending_interrupt"] is False
         assert saved["progress"]["tasks"][:4] == before["tasks"][:4]
         assert saved["progress"]["tasks"][-1]["status"] == "blocked"
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == (0 if scope_changed else 1)
 
     with TestClient(create_app()) as restarted:
         historical = restarted.get(path).json()

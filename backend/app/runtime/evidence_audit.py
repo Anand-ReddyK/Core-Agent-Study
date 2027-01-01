@@ -48,20 +48,47 @@ def _defect(claim: EvidenceClaim, code: str, message: str) -> EvidenceDefect:
     }
 
 
+def _locator_matches(locator: str | dict[str, Any], cited_reads: dict[str, dict[str, Any]]) -> bool:
+    if isinstance(locator, str):
+        if not locator.strip().lower().startswith(("https://", "http://", "file://")):
+            return True
+        locator = {"url": locator}
+
+    source_id = locator.get("source_id")
+    if source_id is not None:
+        if not isinstance(source_id, str) or source_id.strip() not in cited_reads:
+            return False
+        source_id = source_id.strip()
+        cited_reads = {source_id: cited_reads[source_id]}
+
+    url = locator.get("url")
+    if url is not None and (not isinstance(url, str) or not url.strip()):
+        return False
+    metadata = {key: locator[key] for key in ("version", "passage_id") if locator.get(key) is not None}
+    return any(
+        all(read.get(key) == value for key, value in metadata.items())
+        and (url is None or (
+            read.get("url") and read_record_for_source({"id": sid, "url": url}, cited_reads, {}) is not None
+        ))
+        for sid, read in cited_reads.items()
+    )
+
+
 async def audit_claims(
     claims: Sequence[EvidenceClaim],
     read_sources: list[dict[str, Any]],
     *,
     critic: Critic,
+    wisdom_source_ids: set[str],
     previous: dict[str, ClaimVerdict] | None = None,
-    competing_reads: list[dict[str, Any]] | None = None,
 ) -> tuple[list[EvidenceDefect], dict[str, set[str]], dict[str, ClaimVerdict]]:
     """Check citation provenance, then judge eligible claims against the captured passages.
 
+    Wisdom is a registry classification; IDs sharing a capture can have different classifications.
     The cache keys exclude claim and citation aliases. They include the claim context,
     cited passages, and the entire competing evidence set.
     """
-    reads, read_urls = read_provenance_maps(read_sources)
+    reads, _ = read_provenance_maps(read_sources)
     passages: dict[str, dict[str, Any]] = {}
     passage_ids: dict[str, str] = {}
     def passage_identity(read: dict[str, Any]) -> str:
@@ -73,8 +100,6 @@ async def audit_claims(
         passages[identity] = passage
         return identity
 
-    for read in read_provenance_maps(competing_reads)[0].values():
-        passage_identity(read)
     for source_id, read in reads.items():
         passage_ids[source_id] = passage_identity(read)
 
@@ -92,28 +117,27 @@ async def audit_claims(
         if all(reads[sid].get("authority_rank") == 0 for sid in claim.source_ids):
             defects.append(_defect(claim, "supplementary_only", "Community material cannot ground a factual claim."))
             continue
-        for locator in claim.locators:
-            if not isinstance(locator, dict):
-                continue
-            sid = locator.get("source_id")
-            read = reads.get(sid) if isinstance(sid, str) and sid in claim.source_ids else None
-            url = locator.get("url")
-            if read is None or (
-                url and read_record_for_source({"id": sid, "url": url}, reads, read_urls) is None
-            ) or any(locator.get(key) is not None and locator[key] != read.get(key) for key in ("version", "passage_id")):
-                defects.append(_defect(claim, "locator_mismatch", "A locator does not identify the cited read's location, passage or version."))
-                break
-        else:
-            case = {
-                "statement": claim.statement,
-                "scope": claim.scope,
-                "required_outcomes": claim.required_outcomes,
-                "citations": sorted({passage_ids[sid] for sid in claim.source_ids}),
-            }
-            key = read_passage_id(json.dumps([claim.target_id, case, corpus], sort_keys=True))
-            cases.append((claim, key))
-            if key not in cache:
-                pending[key] = case
+        wisdom_cited = wisdom_source_ids & set(claim.source_ids)
+        if wisdom_cited:
+            defects.append(_defect(
+                claim, "wisdom_citation",
+                f"Wisdom resources are supplementary context; remove citations: {', '.join(sorted(wisdom_cited))}.",
+            ))
+            continue
+        cited_reads = {sid: reads[sid] for sid in claim.source_ids}
+        if any(not _locator_matches(locator, cited_reads) for locator in claim.locators):
+            defects.append(_defect(claim, "locator_mismatch", "A locator does not identify the cited read's location, passage or version."))
+            continue
+        case = {
+            "statement": claim.statement,
+            "scope": claim.scope,
+            "required_outcomes": claim.required_outcomes,
+            "citations": sorted({passage_ids[sid] for sid in claim.source_ids}),
+        }
+        key = read_passage_id(json.dumps([claim.target_id, case, corpus], sort_keys=True))
+        cases.append((claim, key))
+        if key not in cache:
+            pending[key] = case
 
     if pending:
         result = await critic([

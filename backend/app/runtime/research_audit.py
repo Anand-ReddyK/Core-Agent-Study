@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from app.domain.knowledge_packs import validate_pack_draft
+from app.domain.knowledge_packs import _cited_draft_source_ids, validate_pack_draft
 from app.runtime._llm_json import dedupe_strs
 from app.runtime.evidence_audit import ClaimVerdict, Critic, EvidenceClaim, EvidenceDefect, audit_claims
 
@@ -31,7 +31,7 @@ async def audit_research_packs(
     parse_errors: list[str],
     critic: Critic,
     previous: dict[str, ClaimVerdict] | None,
-    competing_reads: list[dict[str, Any]] | None = None,
+    wisdom_source_ids: set[str],
 ) -> tuple[list[EvidenceDefect], dict[str, list[str]], dict[str, ClaimVerdict]]:
     defects = [defect("", "parse_error", message) for message in parse_errors]
     if not targets:
@@ -77,6 +77,14 @@ async def audit_research_packs(
             defects.append(defect(
                 target_id, "unread_source", f"Pack cites sources that were not actually read: {', '.join(sorted(unread))}.",
             ))
+        wisdom_listed = (set(_ids(raw_sources)) & wisdom_source_ids) - _cited_draft_source_ids({
+            "claims": pack["claims"], "misconceptions": pack.get("misconceptions"),
+        })
+        if wisdom_listed:
+            defects.append(defect(
+                target_id, "wisdom_citation",
+                f"Wisdom resources are supplementary context; remove pack citations: {', '.join(sorted(wisdom_listed))}.",
+            ))
         missing_outcomes = sorted(key for key in required if key not in _outcomes(pack["outcomes"]))
         if missing_outcomes:
             defects.append(defect(target_id, "missing_outcomes", f"Pack must include required outcomes: {', '.join(missing_outcomes)}."))
@@ -103,7 +111,7 @@ async def audit_research_packs(
             ))
 
     support_defects, covered, cache = await audit_claims(
-        claims, read_sources, critic=critic, previous=previous, competing_reads=competing_reads,
+        claims, read_sources, critic=critic, previous=previous, wisdom_source_ids=wisdom_source_ids,
     )
     defects.extend(support_defects)
     for target_id, target in target_lookup.items():
