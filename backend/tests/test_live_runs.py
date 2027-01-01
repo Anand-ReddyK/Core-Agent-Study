@@ -102,13 +102,13 @@ def _seed_cn_research_env(client: TestClient) -> str:
     return sess.json()["id"]
 
 
-def _valid_pack_response(source_id: str = "SRC-WEB") -> str:
+def _valid_pack_response(source_id: str = "SRC-WEB", url: str = "https://example.test/ip") -> str:
     payload = {
         "sources": [
             {
                 "id": source_id,
                 "title": "IP Docs",
-                "url": "https://example.test/ip",
+                "url": url,
                 "authority_type": "primary_documentation",
                 "evidence_quality": "primary",
             }
@@ -132,7 +132,7 @@ def _valid_pack_response(source_id: str = "SRC-WEB") -> str:
                             {
                                 "source_id": source_id,
                                 "section": "Overview",
-                                "url": "https://example.test/ip",
+                                "url": url,
                             }
                         ],
                     }
@@ -155,6 +155,20 @@ class _StaticChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "static-live"
 
+    def _response(self, messages: list[BaseMessage]) -> str:
+        if not str(messages[0].content).startswith("Independently audit"):
+            return self.response_text
+        evidence = json.loads(str(messages[-1].content))
+        sentence = "CIDR allocates variable-length prefixes."
+        return json.dumps({"verdicts": {
+            key: {
+                "verdict": "supported" if claim["statement"] == sentence else "unsupported",
+                "covers": [],
+                "quotes": {ref: sentence for ref in claim["citations"]},
+            }
+            for key, claim in evidence["claims"].items()
+        }})
+
     def _generate(
         self,
         messages: list[BaseMessage],
@@ -162,7 +176,7 @@ class _StaticChatModel(BaseChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.response_text))])
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self._response(messages)))])
 
     async def _agenerate(
         self,
@@ -177,7 +191,7 @@ class _StaticChatModel(BaseChatModel):
             await self.release_event.wait()
         if self.delay_seconds > 0:
             await asyncio.sleep(self.delay_seconds)
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.response_text))])
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self._response(messages)))])
 
     async def _astream(
         self,
@@ -192,10 +206,11 @@ class _StaticChatModel(BaseChatModel):
             await self.release_event.wait()
         if self.delay_seconds > 0:
             await asyncio.sleep(self.delay_seconds)
-        chunk = AIMessageChunk(content=self.response_text)
+        response = self._response(messages)
+        chunk = AIMessageChunk(content=response)
         if run_manager:
             await run_manager.on_llm_new_token(
-                self.response_text,
+                response,
                 chunk=ChatGenerationChunk(message=chunk),
             )
         yield ChatGenerationChunk(message=chunk)
@@ -221,7 +236,7 @@ def _mock_transport(*, page_status: int = 200) -> httpx.MockTransport:
         return httpx.Response(
             200,
             headers={"content-type": "text/html; charset=utf-8"},
-            text="<html><head><title>IP Docs</title></head><body><h1>IP</h1><p>CIDR basics.</p></body></html>",
+            text="<html><head><title>IP Docs</title></head><body><h1>IP</h1><p>CIDR allocates variable-length prefixes.</p></body></html>",
         )
 
     return httpx.MockTransport(handler)
@@ -232,7 +247,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
 ) -> None:
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: _StaticChatModel(
-        response_text=_valid_pack_response(source_id="REG")
+        response_text=_valid_pack_response(source_id="REG", url="https://example.test/registered")
     )
     app.state.http_transport = _mock_transport(page_status=402)
 
@@ -260,7 +275,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
 
         stage_events = [data for name, data in events if name == "stage"]
         stage_keys = [s["stage"] for s in stage_events]
-        for expected in ("resolve_targets", "gather_sources", "draft_packs", "review_and_commit"):
+        for expected in ("resolve_targets", "gather_sources", "draft_packs", "audit_evidence", "review_and_commit"):
             assert expected in stage_keys
 
         tool_starts = [data for name, data in events if name == "tool:start"]
@@ -288,6 +303,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
             "resolve_targets",
             "gather_sources",
             "draft_packs",
+            "audit_evidence",
             "review_and_commit",
         ]
         assert client.get(f"/api/sessions/{sid}").json()["status"] == "paused"
