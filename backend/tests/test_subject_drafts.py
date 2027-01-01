@@ -439,6 +439,11 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         model_payload = json.loads(str(model.recorded_messages[-1][-1].content))
         assert model_payload["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
         assert model_payload["draft"]["subject"]["title"] == "Python Prep"
+        [review] = model_payload["proposals"]
+        assert review["id"] == stale_goal["id"]
+        assert review["status"] == "stale"
+        assert review["stale_reason"] == stale_goal["stale_reason"]
+        assert "value" not in review
         assert model_payload["revision"] == patched_json["revision"]
 
         # Accepting the new proposal applies it once and updates the draft.
@@ -507,6 +512,10 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
             json={"action": "regenerate"},
         )
         assert reply2.status_code == 200, reply2.text
+        [latest_decision] = json.loads(str(model.recorded_messages[-1][-1].content))["proposals"]
+        assert latest_decision["id"] == proposal["id"]
+        assert latest_decision["status"] == "declined"
+        assert "value" not in latest_decision and "user_value" not in latest_decision
         reply2_final = next(data for name, data in _parse_sse(reply2.text) if name == "final")
         assert reply2_final["proposal"]["section"] == "milestones"
         accepted = client.post(
@@ -4300,6 +4309,18 @@ def test_draft_source_id_rename_preserves_curriculum_references_read_provenance_
         assert historical["status"] == "declined"
         assert historical["source_ids"] == ["WEB-PYTHON-DOCS"]
         assert historical["value"] == historical_value
+
+        model.responses = ['{"message":"The current citation supports the iterator protocol."}']
+        discussion = client.post(
+            f"/api/subject-drafts/{draft_id}/messages", json={"message": "Which sources are active?"},
+        )
+        assert discussion.status_code == 200, discussion.text
+        assert _parse_sse(discussion.text)[-1][0] == "done"
+        context = json.loads(str(model.recorded_messages[-1][1].content))
+        assert context["grounding"]["active_citation_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [r["source_id"] for r in context["grounding"]["read_sources"]] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [p["id"] for p in context["proposals"]] == ["prop-declined-history"]
+        assert "Declined audit record" not in str(model.recorded_messages[-1][1].content)
 
         created = client.post(f"/api/subject-drafts/{draft_id}/create")
         assert created.status_code == 201, created.text
