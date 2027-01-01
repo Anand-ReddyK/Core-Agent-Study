@@ -547,7 +547,6 @@ export function SessionsTab({
                   onOpenSettings={onOpenSettings}
                   onSessionUpdated={onSessionUpdated}
                   onRefreshSessions={onRefreshSessions ?? onRefresh}
-                  onResearchApproved={onRefresh}
                   onResearchSaved={onRefresh}
                 />
               </div>

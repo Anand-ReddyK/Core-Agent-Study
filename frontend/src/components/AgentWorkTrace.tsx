@@ -8,6 +8,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { StageEvent, StageStatus, ToolCallSummary } from '../api/runtimeTypes'
+import { StageDetails } from './StageDetails'
 
 const WORKING_KEYWORDS = ['Tinkering', 'Reasoning', 'Planning', 'Working'] as const
 
@@ -140,7 +141,13 @@ export function CompactToolCallRow({ tool }: { tool: ToolCallSummary }) {
   )
 }
 
-function StageList({ stages }: { stages: StageEvent[] }) {
+function StageList({
+  stages,
+  onOpenSearchSettings,
+}: {
+  stages: StageEvent[]
+  onOpenSearchSettings?: () => void
+}) {
   return (
     <ol className="space-y-1 px-1 py-0.5 text-[11px]">
       {stages.map((stage) => (
@@ -160,6 +167,12 @@ function StageList({ stages }: { stages: StageEvent[] }) {
             {stage.detail && (
               <p className="mt-0.5 text-[10px] text-ink-subtle">{stage.detail}</p>
             )}
+            {stage.details && (
+              <StageDetails
+                details={stage.details}
+                onOpenSearchSettings={onOpenSearchSettings}
+              />
+            )}
           </div>
         </li>
       ))}
@@ -176,6 +189,7 @@ export interface AgentWorkTraceProps {
   startedAt?: string | null
   durationMs?: number | null
   className?: string
+  onOpenSearchSettings?: () => void
 }
 
 export function AgentWorkTrace({
@@ -187,6 +201,7 @@ export function AgentWorkTrace({
   startedAt = null,
   durationMs = null,
   className = '',
+  onOpenSearchSettings,
 }: AgentWorkTraceProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [keywordIdx, setKeywordIdx] = useState(0)
@@ -233,7 +248,7 @@ export function AgentWorkTrace({
           )}
         </summary>
         <div className="mt-1.5 space-y-1.5 pl-4">
-          {hasStages && <StageList stages={stages} />}
+          {hasStages && <StageList stages={stages} onOpenSearchSettings={onOpenSearchSettings} />}
           {hasThinking && <ThinkingLine text={thinking!} />}
           {toolCalls.map((tool) => (
             <CompactToolCallRow key={tool.call_id} tool={tool} />
@@ -282,7 +297,7 @@ export function AgentWorkTrace({
         </span>
       </div>
 
-      {hasStages && <StageList stages={stages} />}
+      {hasStages && <StageList stages={stages} onOpenSearchSettings={onOpenSearchSettings} />}
       {hasThinking && <ThinkingLine text={thinking!} active />}
       {toolCalls.map((tool) => (
         <CompactToolCallRow key={tool.call_id} tool={tool} />

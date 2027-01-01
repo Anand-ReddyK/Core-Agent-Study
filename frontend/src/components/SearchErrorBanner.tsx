@@ -89,7 +89,7 @@ export function SearchErrorBanner({
                       )}
                       <span className="font-medium">{label}</span>
                     </div>
-                    <p className="text-warning-text-deep">{err.message}</p>
+                    <p className="wrap-anywhere text-warning-text-deep">{err.message}</p>
                   </li>
                 )
               })}
