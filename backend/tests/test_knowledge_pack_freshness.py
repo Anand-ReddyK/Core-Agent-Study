@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import MIGRATIONS, connect_db
+from app.db import MIGRATIONS, connect_db, set_utc_clock
 from app.main import create_app
 from study_support import FakeStudyModel
 from test_research_gate_and_graph import (
@@ -71,6 +71,7 @@ def _write_v15_packs(db_path: Path, *, extra_locator: bool = False, source_state
         checksum = hashlib.sha256(f"CNP3|{source_url}||active|{now}".encode()).hexdigest()
         checksums = {} if source_state == "missing_checksum" else {"CNP3": checksum}
         for revision, title, status in [(1, first["title"], "superseded"), (2, "Updated approval", "active")]:
+            reviewed_at = f"2026-12-01T00:00:0{revision}Z"
             content = {
                 **{key: value for key, value in first.items() if key != "subtopic_id"},
                 "schema_version": 1, "target": TARGET, "title": title,
@@ -87,14 +88,14 @@ def _write_v15_packs(db_path: Path, *, extra_locator: bool = False, source_state
                        author, created_at, reviewed_at, published_at, source_checksums_json, data_json
                    ) VALUES (?, ?, ?, ?, ?, ?, 'agent:research', ?, ?, ?, ?, ?)""",
                 (TARGET, revision, f"{TARGET}@r{revision}", TARGET, digest, status,
-                 now, now, now, json.dumps(checksums), json.dumps(payload)),
+                 now, reviewed_at, now, json.dumps(checksums), json.dumps(payload)),
             )
             con.execute(
                 """INSERT INTO knowledge_pack_reviews (
                        review_id, pack_id, revision, content_digest, reviewer_identity, reviewer_kind,
                        fresh_context, decision, reviewed_at, created_at
                    ) VALUES (?, ?, ?, ?, 'user:workbench', 'human', 1, 'approved', ?, ?)""",
-                (f"review-{revision}", TARGET, revision, digest, now, now),
+                (f"review-{revision}", TARGET, revision, digest, reviewed_at, now),
             )
         if source_state == "changed":
             con.execute("UPDATE sources SET url = 'https://example.org/pre-upgrade' WHERE id = 'CNP3'")
@@ -150,38 +151,55 @@ def test_approved_revisions_cannot_restore_after_a_grounding_source_changes(
 ) -> None:
     if legacy:
         _write_v15_packs(temp_db_paths["workbench_db"])
-    with TestClient(create_app()) as client:
-        if not legacy:
-            _seed_subject_with_topic(client)
-            _seed_source(client)
-            first = client.put(PACK_URL, json=_sample_pack(TARGET))
-            assert first.status_code == 200, first.text
-            second = client.put(PACK_URL, json=_sample_pack(TARGET, title="Updated approval"))
-            assert second.status_code == 200, second.text
+        revision_one_approval = {
+            "actor": "user:workbench", "kind": "human", "reviewed_at": "2026-12-01T00:00:01Z",
+        }
+        revision_two_approval = {
+            "actor": "user:workbench", "kind": "human", "reviewed_at": "2026-12-01T00:00:02Z",
+        }
+    now = "2027-01-01T12:00:00Z"
+    set_utc_clock(lambda: now)
+    try:
+        with TestClient(create_app()) as client:
+            if not legacy:
+                _seed_subject_with_topic(client)
+                _seed_source(client)
+                first = client.put(PACK_URL, json=_sample_pack(TARGET))
+                assert first.status_code == 200, first.text
+                revision_one_approval = first.json()["approval"]
+                now = "2027-01-01T12:00:01Z"
+                second = client.put(PACK_URL, json=_sample_pack(TARGET, title="Updated approval"))
+                assert second.status_code == 200, second.text
+                revision_two_approval = second.json()["approval"]
 
-        _assert_readiness(client, True)
-        before = client.get(PACK_URL).json()
-        assert before["revisions"][1]["restorable"] is True
-        assert before["approval"]["actor"] == ("user:workbench" if legacy else "user:manual-edit")
-        restore_url = f"{PACK_URL}/revisions/1/restore"
-        active = 2
-        if restored_before_change:
-            restored = client.post(restore_url, json={"expected_revision": active})
-            assert restored.status_code == 200, restored.text
-            assert restored.json()["approval"] == before["approval"]
-            assert restored.json()["verification"] is None
-            active = 3
+            _assert_readiness(client, True)
+            before = client.get(PACK_URL).json()
+            assert before["revisions"][1]["restorable"] is True
+            assert before["approval"] == revision_two_approval
+            assert before["approval"]["actor"] == ("user:workbench" if legacy else "user:manual-edit")
+            assert before["approval"]["reviewed_at"] != revision_one_approval["reviewed_at"]
+            restore_url = f"{PACK_URL}/revisions/1/restore"
+            active = 2
+            if restored_before_change:
+                restored = client.post(restore_url, json={"expected_revision": active})
+                assert restored.status_code == 200, restored.text
+                assert restored.json()["approval"] == revision_one_approval
+                assert restored.json()["approval"] != before["approval"]
+                assert restored.json()["verification"] is None
+                active = 3
 
-        changed = client.patch(SOURCE_URL, json={"url": "https://example.org/replacement"})
-        assert changed.status_code == 200, changed.text
-        _assert_readiness(client, False)
-        detail = client.get(PACK_URL).json()
-        assert detail["stale_reason"] == "A cited source changed or is no longer available."
-        assert detail["revisions"][-1]["restorable"] is False
-        restore = client.post(restore_url, json={"expected_revision": active})
-        assert restore.status_code == 409, restore.text
-        assert restore.json()["error"]["code"] == "PACK_RESTORE_UNAVAILABLE"
-        assert client.get(PACK_URL).json()["latest_revision"] == active
+            changed = client.patch(SOURCE_URL, json={"url": "https://example.org/replacement"})
+            assert changed.status_code == 200, changed.text
+            _assert_readiness(client, False)
+            detail = client.get(PACK_URL).json()
+            assert detail["stale_reason"] == "A cited source changed or is no longer available."
+            assert detail["revisions"][-1]["restorable"] is False
+            restore = client.post(restore_url, json={"expected_revision": active})
+            assert restore.status_code == 409, restore.text
+            assert restore.json()["error"]["code"] == "PACK_RESTORE_UNAVAILABLE"
+            assert client.get(PACK_URL).json()["latest_revision"] == active
+    finally:
+        set_utc_clock(None)
 
 
 def test_v15_approved_pack_uses_upgrade_curriculum_for_learn_and_restore(
