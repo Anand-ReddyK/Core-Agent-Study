@@ -68,6 +68,7 @@ def build_question_tool(db_path: Path):
     ):
         """Ask one actual study question and wait for an explicit reply. Provide only learner-facing content.
 
+        Use this for questions that require an answer, and keep rhetorical questions in ordinary prose.
         Use understanding_check for teaching, diagnostic_probe for non-scoring probes, and formal_assessment
         for formal questions. Choices need stable IDs. Offer hint and unknown only when appropriate.
         A submission does not record mastery; use the existing assessment confirmation for scoring.

@@ -250,10 +250,7 @@ def build_learn_graph(
             )
         pointers = list(state.get("verification_pointers") or [])
         correction_text = format_verification_corrections(pointers)
-        sys_prompt = (
-            frozen_prefix + "\n\nUse `ask_study_question` for questions you actually want the learner to answer. "
-            "Keep rhetorical questions and ordinary explanations in prose."
-        )
+        sys_prompt = frozen_prefix
         transcript_messages = list(state.get("messages") or [])
         feedback = state.get("completion_feedback")
         messages = [
