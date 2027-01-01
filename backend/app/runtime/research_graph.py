@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Annotated, Any, TypedDict, Unpack
@@ -49,6 +50,8 @@ from app.runtime.research_audit import audit_research_packs, defect_messages
 from app.runtime.research_activation import activation_conflicts, capture_scope, publish_verified_batch
 from app.runtime.source_identity import read_provenance_maps, read_record_for_source
 from app.runtime.streaming import emit_progress, emit_stage, emit_tool_activity
+
+logger = logging.getLogger(__name__)
 
 _MAX_FETCH_URLS = 8
 _EXCERPT_CHAR_LIMIT = 4_000
@@ -108,7 +111,7 @@ class ResearchState(TypedDict, total=False):
     pack_baseline: dict[str, Any]
     registered_checksums: dict[str, str]
     activation_conflict: dict[str, Any]
-    confirmed_revisions: dict[str, Any] | None
+    confirmed_preconditions: dict[str, Any] | None
 
 
 _MilestoneState = tuple[ProgressStatus, str | None]
@@ -558,7 +561,7 @@ def build_research_graph(
         return {
             **result, "repair_attempts": 0, "repair_stop_reason": None,
             "audit_cache": {}, "audit_defects": [], "verified_claim_ids": {},
-            "activation_conflict": {}, "confirmed_revisions": None, "decision": None,
+            "activation_conflict": {}, "confirmed_preconditions": None, "decision": None,
         }
 
     async def gather_sources_node(state: ResearchState) -> dict[str, Any]:
@@ -789,7 +792,7 @@ def build_research_graph(
         await emit_stage("activate_verified", "Save Verified Knowledge Packs", "committing")
         settled_progress = None
         conflict: dict[str, Any] = {}
-        decision = "replace" if state.get("confirmed_revisions") is not None else "automatic"
+        decision = "replace" if state.get("confirmed_preconditions") is not None else "automatic"
         try:
             with closing(connect_db(db_path)) as con, con:
                 con.execute("BEGIN IMMEDIATE")
@@ -799,7 +802,7 @@ def build_research_graph(
                         con, subject_id=subject_id, session_id=session_id,
                         targets=state["target_subtopic_ids"], requested=state["requested_scope"],
                         expected_scope=state["activation_scope"], baseline=state["pack_baseline"],
-                        confirmed=state.get("confirmed_revisions"),
+                        confirmed=state.get("confirmed_preconditions"),
                     )
                     if changed_scope or conflict:
                         conflict["scope_changed"] = changed_scope
@@ -819,7 +822,11 @@ def build_research_graph(
         except RunOwnershipLost:
             raise
         except (ApiProblem, sqlite3.IntegrityError, ValueError) as exc:
-            reason = exc.message if isinstance(exc, ApiProblem) else "The batch could not be saved as a whole."
+            if isinstance(exc, ApiProblem):
+                reason = exc.message
+            else:
+                logger.exception("Research batch activation failed unexpectedly for run %s", run_id)
+                reason = "The batch could not be saved as a whole."
             await publish_milestones(state, lambda tasks: mark_activation(tasks, "blocked", reason))
             await emit_stage("activate_verified", "Save Verified Knowledge Packs", "error", reason)
             return Command(goto=END, update={
@@ -851,7 +858,7 @@ def build_research_graph(
             "expected_progress": ProgressRevision(run_id=run_id, revision=revision).model_dump(),
         })
         if not conflict["scope_changed"] and answer == "replace":
-            return Command(goto="activate_verified", update={"confirmed_revisions": conflict["preconditions"]})
+            return Command(goto="activate_verified", update={"confirmed_preconditions": conflict["preconditions"]})
         reason = "Scope changed. Start Research again with the current scope." if conflict["scope_changed"] else (
             "Kept the saved Knowledge Packs."
         )

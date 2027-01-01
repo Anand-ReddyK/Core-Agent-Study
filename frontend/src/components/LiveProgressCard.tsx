@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, ChevronRight, Loader2, XCircle } from 'lucide-react'
 import type { StageEvent, StageStatus } from '../api/runtimeTypes'
+import { StageDetails } from './StageDetails'
 
 interface LiveProgressCardProps {
   active: boolean
@@ -8,6 +9,7 @@ interface LiveProgressCardProps {
   currentStage?: StageEvent | null
   startedAt?: string | null
   className?: string
+  onOpenSearchSettings?: () => void
 }
 
 export function upsertStageEvent(stages: StageEvent[], next: StageEvent): StageEvent[] {
@@ -49,6 +51,7 @@ export function LiveProgressCard({
   currentStage = null,
   startedAt = null,
   className = '',
+  onOpenSearchSettings,
 }: LiveProgressCardProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -101,6 +104,12 @@ export function LiveProgressCard({
                 </div>
                 {stage.detail && (
                   <p className="mt-0.5 text-[11px] text-ink-subtle">{stage.detail}</p>
+                )}
+                {stage.details && (
+                  <StageDetails
+                    details={stage.details}
+                    onOpenSearchSettings={onOpenSearchSettings}
+                  />
                 )}
               </div>
             </li>
@@ -173,6 +182,12 @@ export function LiveProgressCard({
                 </div>
                 {stage.detail && (
                   <p className="mt-0.5 text-[11px] text-ink-muted">{stage.detail}</p>
+                )}
+                {stage.details && (
+                  <StageDetails
+                    details={stage.details}
+                    onOpenSearchSettings={onOpenSearchSettings}
+                  />
                 )}
               </div>
             </li>
