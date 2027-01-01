@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -885,4 +885,11 @@ CREATE INDEX idx_research_batch_progress_session ON research_batch_progress(sess
 
 SCHEMA_V15_SQL = """
 ALTER TABLE subject_draft_proposals ADD COLUMN decision_revision INTEGER;
+"""
+
+SCHEMA_V16_SQL = """
+ALTER TABLE knowledge_pack_revisions ADD COLUMN verification_json TEXT;
+ALTER TABLE knowledge_pack_revisions ADD COLUMN restored_from_revision INTEGER;
+ALTER TABLE knowledge_pack_revisions ADD COLUMN approval_revision INTEGER;
+ALTER TABLE research_batch_progress ADD COLUMN activation_json TEXT;
 """

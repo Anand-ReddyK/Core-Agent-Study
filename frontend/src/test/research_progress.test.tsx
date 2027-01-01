@@ -60,6 +60,61 @@ function serverWithTurns(readFields: () => Record<string, unknown> | Promise<Rec
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('offers checkpoint recovery for a batch that saved before the connection ended', async () => {
+  const server = serverWithTurns(() => ({
+    stalled_at: ['activate_verified'],
+    run_recovery: {
+      status: 'paused',
+      detail: 'research_receipt_available',
+      message: 'The verified Knowledge Packs were saved. Resume to recover the saved result.',
+    },
+  }))
+  const restarted = createControlledSseResponse(undefined)
+  server.runtime.onChatStream = () => restarted.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+
+  await screen.findByText(/Resume to recover the saved result/)
+  await user.click(screen.getByRole('button', { name: 'Resume from Checkpoint' }))
+  expect(server.calls.find((call) => call.url.endsWith('/chat/stream'))?.body).toMatchObject({
+    session_id: SESSION.id,
+    resume_checkpoint: true,
+  })
+  restarted.close()
+})
+
+it('keeps a protected edit with the exact decision revision after reopening Research', async () => {
+  const progress = snapshot(5)
+  const server = serverWithTurns(() => ({
+    progress,
+    has_pending_interrupt: true,
+    pending_interrupt: {
+      interrupt_id: 'protected-edit', thread_id: SESSION.id,
+      payload: {
+        kind: 'research_activation_conflict', subject_id: SESSION.subject_id,
+        scope_changed: false,
+        conflicts: [{ subtopic_id: 'networking.transport.tcp', revision: 2, reason: 'protected_edit' }],
+        expected_progress: { run_id: 'research-run', revision: 5 },
+      },
+    },
+  }))
+  const resumed = createControlledSseResponse(undefined)
+  server.runtime.onChatResume = () => resumed.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+
+  await screen.findByText('Saved Knowledge Packs need a decision')
+  expect(screen.getByText(/networking.transport.tcp/)).toHaveTextContent('protected edit')
+  expect(screen.getByRole('button', { name: 'Replace with verified batch' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Keep saved Knowledge Packs' }))
+  expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).toMatchObject({
+    expected_progress: { run_id: 'research-run', revision: 5 },
+    value: 'keep',
+  })
+  resumed.close()
+})
+
 it('restores a read-only milestone list with explicit statuses, dependencies and older runs', async () => {
   serverWithTurns(() => ({
     progress: snapshot(4),

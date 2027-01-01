@@ -150,6 +150,8 @@ export interface KnowledgePackRevisionSummary {
   reviewed_at: string | null
   published_at: string | null
   superseded_at: string | null
+  restored_from_revision?: number | null
+  restorable?: boolean
 }
 
 export interface KnowledgePackDraft {
@@ -183,6 +185,15 @@ export interface KnowledgePackDetailResponse {
   claims: KnowledgePackClaim[]
   dependencies: Array<Record<string, unknown>>
   revisions: KnowledgePackRevisionSummary[]
+  stale_reason?: string | null
+  verification?: { actor: string; verified_at: string } | null
+  approval?: { actor: string; kind: string; reviewed_at: string | null } | null
+  evidence_summary?: {
+    claim_ids: string[]
+    repair_attempts: number
+    sources: ReadSourcePayload[]
+  } | null
+  restored_from_revision?: number | null
 }
 
 export interface CandidateSource {
@@ -222,6 +233,18 @@ export interface ResearchPackReviewPayload {
   search_errors: SearchErrorPayload[]
   validation_errors: string[]
   expected_progress?: ProgressRevision
+}
+
+export interface ResearchActivationConflict {
+  kind: 'research_activation_conflict'
+  subject_id: string
+  scope_changed: boolean
+  conflicts: Array<{
+    subtopic_id: string
+    revision: number | null
+    reason: 'protected_edit' | 'revision_changed'
+  }>
+  expected_progress: ProgressRevision
 }
 
 export interface OnboardingSubtopicDraft {

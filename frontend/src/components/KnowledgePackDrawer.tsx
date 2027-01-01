@@ -7,7 +7,7 @@ import type {
   KnowledgePackDraft,
   KnowledgePackMisconception,
 } from '../api/runtimeTypes'
-import { statusBadgeClass } from '../lib/format'
+import { safeHttpUrl, statusBadgeClass } from '../lib/format'
 import {
   cloneLocator,
   formatLocatorDisplay,
@@ -70,6 +70,8 @@ export function KnowledgePackDrawer({
   const [error, setError] = useState<string | null>(null)
   const [validationErrors, setValidationErrors] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
+  const [restoreRevision, setRestoreRevision] = useState<number | null>(null)
+  const [revisionConflict, setRevisionConflict] = useState(false)
 
   const loadPack = useCallback(
     async (signal?: AbortSignal) => {
@@ -80,6 +82,8 @@ export function KnowledgePackDrawer({
       setValidationErrors([])
       setNotice(null)
       setEditMode(false)
+      setRestoreRevision(null)
+      setRevisionConflict(false)
       try {
         const res = await api.knowledgePacks.get(subjectId, subtopicId, signal)
         setDetail(res)
@@ -109,7 +113,7 @@ export function KnowledgePackDrawer({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!subtopicId || !draft) return
+    if (!subtopicId || !draft || !detail) return
     setSaving(true)
     setError(null)
     setValidationErrors([])
@@ -118,6 +122,7 @@ export function KnowledgePackDrawer({
       const updated = await api.knowledgePacks.update(subjectId, subtopicId, {
         ...draft,
         subtopic_id: subtopicId,
+        expected_revision: detail.latest_revision,
       })
       setDetail(updated)
       setDraft(buildEditableDraft(updated))
@@ -128,9 +133,30 @@ export function KnowledgePackDrawer({
       if (err instanceof ApiError) {
         setError(err.detail)
         setValidationErrors(err.validationErrors ?? [])
+        setRevisionConflict(err.status === 409)
       } else {
         setError(getErrorMessage(err))
       }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleRestore = async () => {
+    if (!subtopicId || !detail || restoreRevision === null) return
+    setSaving(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const restored = await api.knowledgePacks.restore(subjectId, subtopicId, restoreRevision, detail.latest_revision)
+      setDetail(restored)
+      setDraft(buildEditableDraft(restored))
+      setNotice(`Restored revision ${restoreRevision} as revision ${restored.revision}.`)
+      setRestoreRevision(null)
+      await onSaved?.()
+    } catch (err) {
+      setError(getErrorMessage(err))
+      setRevisionConflict(err instanceof ApiError && err.status === 409)
     } finally {
       setSaving(false)
     }
@@ -173,6 +199,11 @@ export function KnowledgePackDrawer({
                   onDismiss={() => setError(null)}
                 />
               )}
+              {revisionConflict && (
+                <button type="button" onClick={() => void loadPack()} className="text-sm font-medium text-primary-strong underline">
+                  Reload Knowledge Pack
+                </button>
+              )}
               {validationErrors.length > 0 && (
                 <div
                   role="alert"
@@ -205,7 +236,7 @@ export function KnowledgePackDrawer({
                       No Active Knowledge Pack
                     </h3>
                     <p className="text-xs text-warning-text-deep">
-                      <strong>{subtopicTitle || subtopicId}</strong> needs an approved Knowledge Pack before starting a{' '}
+                      <strong>{subtopicTitle || subtopicId}</strong> needs a current Knowledge Pack before starting a{' '}
                       <code className="rounded bg-warning-soft-hover px-1 py-0.5">learn</code> session.
                     </p>
                   </div>
@@ -259,6 +290,7 @@ export function KnowledgePackDrawer({
                         </span>
                       )}
                       {detail.valid_until && <span>Valid until {detail.valid_until}</span>}
+                      {detail.restored_from_revision && <span>Restored from revision {detail.restored_from_revision}</span>}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {!editMode && (
@@ -290,6 +322,7 @@ export function KnowledgePackDrawer({
                       )}
                     </div>
                   </div>
+                  {detail.stale_reason && <FeedbackBanner tone="error" message={detail.stale_reason} />}
 
                   {editMode ? (
                     <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
@@ -368,7 +401,7 @@ export function KnowledgePackDrawer({
                         </button>
                         <button
                           type="submit"
-                          disabled={saving}
+                          disabled={saving || revisionConflict}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-4 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
                         >
                           <Save className="h-3.5 w-3.5" />
@@ -388,6 +421,35 @@ export function KnowledgePackDrawer({
                           </p>
                         )}
                       </div>
+
+                      {detail.verification && (
+                        <section aria-label="Revision evidence" className="space-y-2 rounded-lg border border-line bg-surface-subtle p-3 text-xs text-ink-secondary">
+                          <h4 className="font-semibold text-ink">Machine verified by {detail.verification.actor}</h4>
+                          {detail.evidence_summary && (
+                            <>
+                              <p>Verified claims: {detail.evidence_summary.claim_ids.length} · Repair attempts: {detail.evidence_summary.repair_attempts}</p>
+                              <ul className="space-y-2">
+                                {detail.evidence_summary.sources.map((source) => {
+                                  const href = source.url && safeHttpUrl(source.url)
+                                  const label = source.title || source.source_id
+                                  return (
+                                    <li key={source.source_id ?? source.id} className="space-y-1 wrap-anywhere">
+                                      {href ? <a href={href} target="_blank" rel="noreferrer" className="font-medium text-primary-strong underline">{label}</a> : <strong>{label}</strong>}
+                                      {source.local_path && <p className="font-mono">{source.local_path}</p>}
+                                      <blockquote className="border-l border-line-strong pl-2">{source.excerpt}</blockquote>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </>
+                          )}
+                        </section>
+                      )}
+                      {detail.approval && (
+                        <p className="text-xs text-ink-secondary">
+                          {detail.approval.kind === 'human' ? 'Learner approval' : 'Legacy review'} · {detail.approval.actor}
+                        </p>
+                      )}
 
                       <section className="space-y-2">
                         <h4 className="text-xs font-semibold tracking-wide text-ink-subtle uppercase">
@@ -418,7 +480,7 @@ export function KnowledgePackDrawer({
                             {claim.locators?.length > 0 && (
                               <ul className="space-y-0.5 text-[11px] text-ink-subtle">
                                 {claim.locators.map((loc, idx) => (
-                                  <li key={idx} className="font-mono">
+                                  <li key={idx} className="wrap-anywhere font-mono">
                                     {formatLocatorDisplay(loc)}
                                   </li>
                                 ))}
@@ -451,6 +513,39 @@ export function KnowledgePackDrawer({
                             )}
                           </section>
                         )}
+                      {detail.revisions.some((item) => item.revision !== detail.revision) && (
+                        <section aria-label="Revision history" className="space-y-2 text-xs">
+                          <h4 className="font-semibold text-ink">Revision history</h4>
+                          <ul className="divide-y divide-line">
+                            {detail.revisions.filter((item) => item.revision !== detail.revision).map((item) => (
+                              <li key={item.revision} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                                <span>Revision {item.revision}{!item.restorable && ' · unavailable to restore'}</span>
+                                {item.restorable && (
+                                  <button type="button" disabled={saving || revisionConflict}
+                                    className="rounded border border-line px-2 py-1 text-primary-strong"
+                                    onClick={() => setRestoreRevision(item.revision)}>
+                                    Restore revision {item.revision}
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                          {restoreRevision !== null && (
+                            <div role="group" aria-label="Confirm revision restore" className="space-y-2 rounded-lg border border-line bg-surface-subtle p-3">
+                              <p>Restore revision {restoreRevision} as a new revision? The current revision will remain in history.</p>
+                              <div className="flex gap-2">
+                                <button type="button" disabled={saving || revisionConflict} onClick={() => void handleRestore()}
+                                  className="rounded bg-primary-solid px-2 py-1 text-on-accent">
+                                  Confirm restore
+                                </button>
+                                <button type="button" disabled={saving} onClick={() => setRestoreRevision(null)} className="rounded border border-line px-2 py-1">
+                                  Cancel restore
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </section>
+                      )}
                     </div>
                   )}
                 </>

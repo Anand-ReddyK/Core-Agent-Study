@@ -43,7 +43,7 @@ from app.routers.common import (
     make_model_resolver,
 )
 from app.runtime.model_usage import build_session_usage_report
-from app.runtime.recovery_policy import RECOVERY_MESSAGES, legacy_anchor_pending
+from app.runtime.recovery_policy import RECOVERY_MESSAGES, legacy_anchor_pending, legacy_research_pending
 from app.runtime.runs import SessionRunRegistry
 from app.runtime.readiness_gate import (
     READINESS_GATE_KEY,
@@ -667,9 +667,14 @@ async def list_session_turns(
         pending_interrupt = None
         detail = "operation_unavailable"
         recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
+    retired_research = legacy_research_pending(mode, state_snapshot)
+    if retired_research:
+        pending_interrupt = None
+        detail = "legacy_research_review"
+        recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
     active_run = ActiveRunOut.model_validate(active_info) if active_info is not None else None
     stalled_at: list[str] = []
-    if active_run is None and pending_interrupt is None and state_snapshot is not None:
+    if active_run is None and pending_interrupt is None and state_snapshot is not None and not retired_research:
         stalled_at = [str(node) for node in (getattr(state_snapshot, "next", None) or ())]
     if stalled_at and attempt is None and recovery is None:
         detail = "incompatible_checkpoint"

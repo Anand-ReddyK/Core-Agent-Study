@@ -1051,6 +1051,14 @@ export const api = {
         },
       )
     },
+    restore(
+      subjectId: string, subtopicId: string, revision: number, expectedRevision: number,
+    ): Promise<KnowledgePackDetailResponse> {
+      return request<KnowledgePackDetailResponse>(
+        `/api/subjects/${enc(subjectId)}/knowledge-packs/${enc(subtopicId)}/revisions/${revision}/restore`,
+        { method: 'POST', body: JSON.stringify({ expected_revision: expectedRevision }) },
+      )
+    },
     readiness(
       subjectId: string,
       mode: string,

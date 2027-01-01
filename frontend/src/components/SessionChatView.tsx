@@ -23,6 +23,7 @@ import {
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
+  type ResearchActivationConflict,
   type ResearchPackReviewPayload,
   type RunRecovery,
   type SessionTurnOut,
@@ -95,6 +96,7 @@ interface SessionChatViewProps {
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
   onResearchApproved?: () => Promise<void> | void
+  onResearchSaved?: () => Promise<void> | void
 }
 
 interface LiveAssistantState {
@@ -151,6 +153,11 @@ function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPa
   )
 }
 
+function isResearchActivationConflict(payload: unknown): payload is ResearchActivationConflict {
+  return Boolean(payload && typeof payload === 'object' &&
+    (payload as Partial<ResearchActivationConflict>).kind === 'research_activation_conflict')
+}
+
 function markVerificationStage(
   stages: StageEvent[],
   verification: VerificationItem,
@@ -198,6 +205,7 @@ export function SessionChatView({
   onSessionUpdated,
   onRefreshSessions,
   onResearchApproved,
+  onResearchSaved,
 }: SessionChatViewProps) {
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderOut[]>([])
@@ -326,7 +334,11 @@ export function SessionChatView({
     if (index > 0 || snapshot.revision <= revision) return
     if (snapshot.revision > revision + 1) throw new StreamSnapshotRequired()
     updateResearchProgress([snapshot, ...(index === 0 ? previous.slice(1) : previous)])
-  }, [isSessionProgress, sessionMode, updateResearchProgress])
+    if (snapshot.tasks.some((task) => task.id === 'activate' && task.status === 'completed') &&
+        !previous[index]?.tasks.some((task) => task.id === 'activate' && task.status === 'completed')) {
+      void onResearchSaved?.()
+    }
+  }, [isSessionProgress, onResearchSaved, sessionMode, updateResearchProgress])
 
   const sideGroups = useMemo(
     () => buildSideQuestionGroups(turns, serverSideGroups, locallyFrozenGroupIds),
@@ -1225,6 +1237,9 @@ export function SessionChatView({
                 ? 'Research progress changed. Review the updated draft before submitting again.'
                 : 'Research progress changed. This review is no longer pending.'
             }
+            if (isResearchActivationConflict(options.submittedInterrupt.payload)) {
+              message = 'Research progress changed. Check the current decision before submitting again.'
+            }
             setError({ message })
           }
           return
@@ -1508,7 +1523,8 @@ export function SessionChatView({
 
   const canResumeCheckpoint = stalledAt.length > 0 && (
     !runRecovery || (runRecovery.status === 'paused' && (
-      runRecovery.detail === 'anchor_receipt_available' || runRecovery.detail === 'anchor_commit_not_found'
+      runRecovery.detail === 'anchor_receipt_available' || runRecovery.detail === 'anchor_commit_not_found' ||
+      runRecovery.detail === 'research_receipt_available' || runRecovery.detail === 'research_commit_not_found'
     ))
   )
 
@@ -1603,7 +1619,8 @@ export function SessionChatView({
     if (!pendingInterrupt || streaming || answering || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
     if (decision && !belongsToSession(decision)) return
-    const expectedProgress = session.mode === 'research' && isResearchPackReview(prevInterrupt.payload)
+    const expectedProgress = session.mode === 'research' &&
+      (isResearchPackReview(prevInterrupt.payload) || isResearchActivationConflict(prevInterrupt.payload))
       ? prevInterrupt.payload.expected_progress
       : undefined
     if (expectedProgress !== undefined && !isProgressRevision(expectedProgress)) {
@@ -2470,6 +2487,37 @@ export function SessionChatView({
                 {decisionActions}
               </div>
             )
+          ) : isResearchActivationConflict(pendingInterrupt.payload) ? (
+            <section aria-label="Research batch decision" className="space-y-2 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-sm text-ink-secondary">
+              <h4 className="font-semibold text-ink">Saved Knowledge Packs need a decision</h4>
+              {pendingInterrupt.payload.scope_changed ? (
+                <p>Research scope changed. Keep the saved packs and start Research again with the current scope.</p>
+              ) : (
+                <>
+                  <p>Saving the verified batch will replace the current revisions below. You can restore previous revisions from the pack drawer.</p>
+                  <ul className="list-disc pl-5 text-xs">
+                    {pendingInterrupt.payload.conflicts.map((conflict) => (
+                      <li key={conflict.subtopic_id} className="wrap-anywhere">
+                        {conflict.subtopic_id} · {conflict.revision === null ? 'no active revision' : `revision ${conflict.revision}`} ·{' '}
+                        {conflict.reason === 'protected_edit' ? 'protected edit' : 'changed since Research began'}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={interactionSecondaryButton} disabled={streaming || answering}
+                  onClick={() => void resumeWithValue('keep')}>
+                  Keep saved Knowledge Packs
+                </button>
+                {!pendingInterrupt.payload.scope_changed && (
+                  <button type="button" className={interactionSecondaryButton} disabled={streaming || answering}
+                    onClick={() => void resumeWithValue('replace')}>
+                    Replace with verified batch
+                  </button>
+                )}
+              </div>
+            </section>
           ) : isResearchPackReview(pendingInterrupt.payload) ? (
             <ResearchPackReviewCard
               payload={pendingInterrupt.payload}

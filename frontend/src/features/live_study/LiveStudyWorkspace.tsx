@@ -167,7 +167,7 @@ export function LiveStudyWorkspace({
           onOpenSettings={onOpenSettings}
           onSessionUpdated={applyUpdated}
           onRefreshSessions={onRefreshWorkspace}
-          onResearchApproved={onRefreshWorkspace}
+          onResearchSaved={onRefreshWorkspace}
         />
       </div>
     </section>

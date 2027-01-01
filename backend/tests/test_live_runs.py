@@ -275,7 +275,7 @@ def test_research_emits_stages_tools_and_transitions_session_status(
 
         stage_events = [data for name, data in events if name == "stage"]
         stage_keys = [s["stage"] for s in stage_events]
-        for expected in ("resolve_targets", "gather_sources", "draft_packs", "audit_evidence", "review_and_commit"):
+        for expected in ("resolve_targets", "gather_sources", "draft_packs", "audit_evidence", "activate_verified"):
             assert expected in stage_keys
 
         tool_starts = [data for name, data in events if name == "tool:start"]
@@ -287,15 +287,15 @@ def test_research_emits_stages_tools_and_transitions_session_status(
         assert fetch_end["output"]["status_code"] == 402
         assert fetch_end["output"]["settings_url"] is None
 
-        intr = next(data for name, data in events if name == "interrupt")["payload"]
-        fetch_err = next(e for e in intr["search_errors"] if e.get("status_code") == 402)
+        acquisition = next(s["details"] for s in stage_events if s["stage"] == "gather_sources" and "details" in s)
+        fetch_err = next(e for e in acquisition["search_errors"] if e.get("status_code") == 402)
         assert fetch_err["provider"] == "fetch"
         assert fetch_err["settings_url"] is None
 
-        # Interrupted session transitions to 'paused' and persists metadata.stages.
+        assert not any(name == "interrupt" for name, _ in events)
         turns_body = client.get(f"/api/sessions/{sid}/turns").json()
-        assert turns_body["session_status"] == "paused"
-        assert turns_body["has_pending_interrupt"] is True
+        assert turns_body["session_status"] == "closed"
+        assert turns_body["has_pending_interrupt"] is False
         assert turns_body["active_run"] is None
         assert turns_body["stalled_at"] == []
         assistant = turns_body["turns"][-1]
@@ -304,20 +304,9 @@ def test_research_emits_stages_tools_and_transitions_session_status(
             "gather_sources",
             "draft_packs",
             "audit_evidence",
-            "review_and_commit",
+            "activate_verified",
         ]
-        assert client.get(f"/api/sessions/{sid}").json()["status"] == "paused"
-
-        # 2. Approve transitions paused -> active -> closed (with ended_at set).
-        resume = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        assert resume.status_code == 200, resume.text
-        res_events = _parse_sse(resume.text)
-        res_stages = [data for name, data in res_events if name == "stage"]
-        assert any(s["stage"] == "review_and_commit" and s["status"] == "committing" for s in res_stages)
-        assert any(s["stage"] == "review_and_commit" and s["status"] == "done" for s in res_stages)
+        assert [s["status"] for s in stage_events if s["stage"] == "activate_verified"] == ["committing", "done"]
 
         sess_after = client.get(f"/api/sessions/{sid}").json()
         assert sess_after["status"] == "closed"
@@ -325,12 +314,12 @@ def test_research_emits_stages_tools_and_transitions_session_status(
         assert sess_after["closed_at"] is not None
 
 
-def test_research_reject_also_closes_session(temp_db_paths: dict[str, Path]) -> None:
+def test_research_with_no_usable_reads_closes_without_saving(temp_db_paths: dict[str, Path]) -> None:
     app = create_app()
     app.state.model_factory = lambda provider, model_id, session_id=None: _StaticChatModel(
         response_text=_valid_pack_response()
     )
-    app.state.http_transport = _mock_transport(page_status=200)
+    app.state.http_transport = _mock_transport(page_status=404)
 
     with TestClient(app) as client:
         sid = _seed_cn_research_env(client)
@@ -339,14 +328,8 @@ def test_research_reject_also_closes_session(temp_db_paths: dict[str, Path]) -> 
             json={"session_id": sid, "message": "Research IP Addressing"},
         )
         assert r1.status_code == 200
-        assert client.get(f"/api/sessions/{sid}").json()["status"] == "paused"
-        intr = next(data["payload"] for name, data in _parse_sse(r1.text) if name == "interrupt")
-
-        r2 = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "reject"}},
-        )
-        assert r2.status_code == 200
+        assert "No Knowledge Packs were saved" in r1.text
+        assert not any(name == "interrupt" for name, _ in _parse_sse(r1.text))
         sess = client.get(f"/api/sessions/{sid}").json()
         assert sess["status"] == "closed"
         assert sess["ended_at"] is not None
@@ -450,8 +433,9 @@ async def test_session_run_detach_reconnect_and_stop(temp_db_paths: dict[str, Pa
 
             reconnected_events = _parse_sse("".join(reconnect_frames))
             assert any(name == "stage" and data["stage"] == "resolve_targets" for name, data in reconnected_events)
-            assert any(name == "interrupt" for name, _ in reconnected_events)
-            assert (await client.get(f"/api/sessions/{sid1}")).json()["status"] == "paused"
+            assert any(name == "final" for name, _ in reconnected_events)
+            assert not any(name == "interrupt" for name, _ in reconnected_events)
+            assert (await client.get(f"/api/sessions/{sid1}")).json()["status"] == "closed"
 
             # No active run remains -> 404 NO_ACTIVE_RUN
             no_run = await client.get(f"/api/sessions/{sid1}/run/stream")
