@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionResponse } from '../api/types'
+import type { Interaction } from '../api/interactions'
 import type { SessionTurnOut } from '../api/runtimeTypes'
 import { SessionChatView } from '../components/SessionChatView'
 import { SettingsModal } from '../components/SettingsModal'
@@ -194,6 +195,82 @@ function installSideQuestionHandler(controller: RuntimeMockController) {
 describe('Side Questions sidebar, grouping, freeze, and read-only history', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('pauses an open Side Question until the pending Learn question is answered', async () => {
+    const server = installRuntimeMockFetch()
+    const session = makeSession()
+    const question: Interaction = {
+      version: 1,
+      id: 'bfs-question',
+      revision: 1,
+      kind: 'question',
+      status: 'pending',
+      subject_id: session.subject_id,
+      session_id: session.id,
+      run_id: 'learn-run',
+      objective: 'Practice BFS',
+      prompt: 'Why does BFS use a queue?',
+      blocking: true,
+      question_type: 'understanding_check',
+      instructions: null,
+      allowed_answers: ['text'],
+      choices: [],
+      feedback: null,
+      history: [],
+      resolution: null,
+    }
+    let current = question
+    server.baseState.sessions = [session]
+    server.runtime.turnsBySession[session.id] = [
+      turn({ id: 'main', content: 'BFS visits neighbors in layers.', position: 0 }),
+      turn({
+        id: 'side-user',
+        role: 'user',
+        position: 1,
+        content: 'What is a layer?',
+        metadata: { side_question_group_id: 'sq-layers' },
+      }),
+    ]
+    const { requests } = installSideQuestionHandler(server)
+    server.runtime.onChatResume = (_request, signal) => {
+      const resolution = { action: 'answer' as const, revision: 1, answer: { kind: 'text' as const, value: 'First in, first out.' } }
+      current = { ...question, status: 'resolved', resolution, history: [resolution] }
+      const stream = createControlledSseResponse(signal)
+      stream.push(sseEvent('interaction', current))
+      stream.push(sseEvent('done', { session_id: session.id, thread_id: session.id, interrupted: false, aborted: false }))
+      stream.close()
+      return stream.response
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await server.fetchMock(input, init)
+      if (!String(input).endsWith('/turns')) return response
+      return Response.json({ ...await response.json(), interactions: [current] })
+    }))
+    const user = userEvent.setup()
+
+    render(<SessionChatView session={session} />)
+    const card = await screen.findByRole('region', { name: 'Understanding check' })
+    await user.click(screen.getByRole('button', { name: /side question: what is a layer/i }))
+    const sidebar = within(await screen.findByTestId('side-questions-sidebar'))
+    const composer = sidebar.getByLabelText('Side question message')
+    const send = sidebar.getByRole('button', { name: 'Send side question' })
+    expect(composer).toBeDisabled()
+    expect(send).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Ask in Side Question' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Quote reply' })).toBeEnabled()
+    fireEvent.submit(send.closest('form')!)
+    expect(requests).toHaveLength(0)
+
+    await user.type(within(card).getByRole('textbox', { name: 'Your answer' }), 'First in, first out.')
+    await user.click(within(card).getByRole('button', { name: 'Submit answer' }))
+    await waitFor(() => expect(composer).toBeEnabled())
+    await user.type(composer, 'What is the next layer?')
+    await user.click(send)
+    expect(requests).toEqual([expect.objectContaining({
+      message: 'What is the next layer?',
+      side_question: { group_id: 'sq-layers' },
+    })])
   })
 
   it('restores the Side Question and its quote when a disconnected send was not saved', async () => {

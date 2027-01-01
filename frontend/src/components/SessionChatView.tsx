@@ -1869,14 +1869,14 @@ export function SessionChatView({
 
   const quoteInSideQuestion = useCallback(
     (quote: SideQuestionQuote) => {
-      if (effectiveReadOnly) return
+      if (effectiveReadOnly || pendingQuestion) return
       const groupId = `sq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       setActiveSideGroupId(groupId)
       setSidePendingQuote(quote)
       setSideDraft('')
       setSidePanelOpen(true)
     },
-    [effectiveReadOnly],
+    [effectiveReadOnly, pendingQuestion],
   )
 
   const closeSidePanel = useCallback(() => {
@@ -1895,7 +1895,8 @@ export function SessionChatView({
       streaming ||
       answering ||
       effectiveReadOnly ||
-      pendingInterrupt
+      pendingInterrupt ||
+      pendingQuestion
     ) {
       return
     }
@@ -1965,6 +1966,7 @@ export function SessionChatView({
     effectiveProviderId,
     effectiveReadOnly,
     pendingInterrupt,
+    pendingQuestion,
     runStream,
     session.id,
     sideDraft,
@@ -2325,7 +2327,7 @@ export function SessionChatView({
                     content={turn.content}
                     turnId={turn.id}
                     onQuote={quoteMainReply}
-                    onSideQuote={quoteInSideQuestion}
+                    onSideQuote={pendingQuestion ? undefined : quoteInSideQuestion}
                     disabled={effectiveReadOnly}
                   >
                     <AssistantMessageBody
@@ -2721,7 +2723,7 @@ export function SessionChatView({
         turns={activeSideTurns}
         liveElement={sideLiveElement}
         streaming={streaming && sideStreamGroupId === activeSideGroupId}
-        pendingInterrupt={Boolean(pendingInterrupt)}
+        pendingInterrupt={Boolean(pendingInterrupt || pendingQuestion)}
         draft={sideDraft}
         onDraftChange={setSideDraft}
         pendingQuote={sidePendingQuote}

@@ -86,19 +86,22 @@ def test_plain_chat_and_detours_do_not_answer_or_replace_the_question(temp_db_pa
         session_id = _create_session(client)
         turn_url = f"/api/sessions/{session_id}/turns"
 
-        def chat(message):
-            response = client.post("/api/chat/stream", json={"session_id": session_id, "message": message})
+        def chat(message, **options):
+            response = client.post("/api/chat/stream", json={"session_id": session_id, "message": message, **options})
             assert response.status_code == 200, response.text
             return dict(parse_sse(response.text))
 
         first = chat("Explain briefly.")
         assert first["final"]["turn"]["content"] == "A prose question?"
         assert client.get(turn_url).json()["interactions"] == []
-        question = chat("Quiz me.")["interaction"]
+        issued = chat("Quiz me.")
+        question = issued["interaction"]
         main_thread = client.get(turn_url).json()["thread_id"]
 
-        detour = chat("What does snapshot mean?")
+        detour = chat("What does snapshot mean?", quote="A prose question?")
         assert detour["final"]["turn"]["content"] == "A prose question?"
+        assert detour["final"]["thread_id"] != main_thread
+        assert "run_envelope" not in detour["done"]
         assert "interaction" not in detour
         snapshot = client.get(turn_url).json()
         assert snapshot["interactions"] == [question]
@@ -112,7 +115,85 @@ def test_plain_chat_and_detours_do_not_answer_or_replace_the_question(temp_db_pa
             "session_id": session_id, "interaction": {key: question[key] for key in ("id", "revision", "version")},
             "value": {"kind": "text", "value": "My answer"},
         })
-        assert dict(parse_sse(answer.text))["done"]["run_envelope"]["run_id"] == question["run_id"]
+        frames = dict(parse_sse(answer.text))
+        assert frames["interaction"]["status"] == "resolved"
+        envelope = frames["done"]["run_envelope"]
+        assert envelope["run_id"] == question["run_id"]
+        assert envelope["remaining_allowances"]["model_calls"] == (
+            issued["done"]["run_envelope"]["remaining_allowances"]["model_calls"] - 1
+        )
+
+
+@pytest.mark.parametrize("side_request", [
+    {"side_question": {"group_id": "sq-quoted", "quote": "A prose question?"}},
+    {"side_question_group_id": "sq-legacy", "quote": "A prose question?"},
+])
+def test_pending_learn_question_rejects_side_questions_without_changing_the_session(temp_db_paths, side_request):
+    app = create_app()
+    model = QuestionModel()
+    app.state.model_factory = lambda *args, **kwargs: model
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client)
+        session_url = f"/api/sessions/{session_id}"
+        start = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Quiz me."})
+        question = dict(parse_sse(start.text))["interaction"]
+        before = client.get(f"{session_url}/turns").json()
+        selection_fields = ("provider_id", "model_id", "thread_id", "targets", "updated_at")
+        session_before = client.get(session_url).json()
+
+        rejected = client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Can you explain the example?", **side_request,
+        })
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["error"]["code"] == "PENDING_INTERACTION"
+        assert client.get(f"{session_url}/turns").json() == before
+        session_after = client.get(session_url).json()
+        assert {key: session_after[key] for key in selection_fields} == {
+            key: session_before[key] for key in selection_fields
+        }
+        assert len(model.recorded_messages) == 1
+
+        answer = client.post("/api/chat/resume", json={
+            "session_id": session_id,
+            "interaction": {key: question[key] for key in ("id", "revision", "version")},
+            "value": {"kind": "text", "value": "My answer"},
+        })
+        assert answer.status_code == 200, answer.text
+        frames = dict(parse_sse(answer.text))
+        assert frames["interaction"]["status"] == "resolved"
+        assert frames["done"]["run_envelope"]["run_id"] == question["run_id"]
+
+
+def test_detour_and_answer_reject_a_question_with_changed_learn_targets(temp_db_paths):
+    app = create_app()
+    model = QuestionModel()
+    app.state.model_factory = lambda *args, **kwargs: model
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client)
+        session_url = f"/api/sessions/{session_id}"
+        start = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Quiz me."})
+        question = dict(parse_sse(start.text))["interaction"]
+        changed = client.patch(session_url, json={"targets": []})
+        assert changed.status_code == 200, changed.text
+        before = client.get(f"{session_url}/turns").json()
+
+        detour = client.post("/api/chat/stream", json={"session_id": session_id, "message": "What's MVCC?"})
+        answer = client.post("/api/chat/resume", json={
+            "session_id": session_id,
+            "interaction": {key: question[key] for key in ("id", "revision", "version")},
+            "value": {"kind": "unknown"},
+        })
+        for response in (detour, answer):
+            assert response.status_code == 409, response.text
+            assert response.json()["error"]["code"] == "STALE_INTERACTION"
+        assert client.get(f"{session_url}/turns").json() == before
+        assert len(model.recorded_messages) == 1
 
 
 @pytest.mark.parametrize("answer", [

@@ -13,7 +13,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.types import Command, StateSnapshot
 
 from app.db import active_run_fence, connect_db, load_json, utc_now_iso
@@ -43,6 +43,7 @@ from app.features.side_questions import (
     side_turn_metadata,
     update_side_question_group_title,
 )
+from app.interactions import Interaction
 from app.routers.common import (
     build_request_graph,
     get_db_path,
@@ -72,7 +73,12 @@ from app.runtime.streaming import (
     extract_pending_interrupt,
     stream_graph_events,
 )
-from app.runtime.study_questions import pending_question, resolved_questions, validate_question_answer
+from app.runtime.study_questions import (
+    build_detour_context,
+    pending_question,
+    resolved_questions,
+    validate_question_answer,
+)
 from app.schemas import ChatResumeRequest, ChatStreamRequest
 
 
@@ -208,6 +214,12 @@ class _PreparedChatRun:
             fallback_provider_id=self.session["provider_id"],
             fallback_model_id=self.session["model_id"],
         )
+
+    def require_question_scope(self, question: Interaction, state: dict, targets: list[str]) -> None:
+        if (question.session_id, question.subject_id, question.run_id) != (
+            self.run.session_id, self.session["subject_id"], (self.existing_learn_envelope or {}).get("run_id"),
+        ) or targets != state.get("target_subtopic_ids"):
+            raise ApiProblem(409, "STALE_INTERACTION", "This question's study scope has changed.")
 
 
 @contextmanager
@@ -392,6 +404,7 @@ async def chat_stream(
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         question = pending_question(pending)
+        side_question = requested_side_question(body)
         latest = prepared.registry.claims.latest(body.session_id)
         stalled = getattr(state_snapshot, "next", None)
         legacy_anchor = legacy_anchor_pending(session_mode, state_snapshot)
@@ -402,31 +415,23 @@ async def chat_stream(
             if latest is not None
             else bool(stalled) and pending is None
         )
-        detour_messages: list = []
+        detour_messages: list[BaseMessage] = []
         if not body.resume_checkpoint and abandoned:
             # A new message must not enter an abandoned checkpoint's pending node.
             thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
             config["configurable"]["thread_id"] = thread_id
             state_snapshot = await graph.aget_state(config)
         elif question is not None and not (body.resume_checkpoint or body.opener):
+            if side_question is not None:
+                raise ApiProblem(
+                    409, "PENDING_INTERACTION", "Answer or stop the study question before sending a Side Question.",
+                )
             if body.provider_fallback is not None or effective_targets != raw_targets:
                 raise ApiProblem(409, "PENDING_INTERACTION", "Answer or stop the question before changing Learn scope.")
-            with closing(connect_db(db_path)) as con:
-                recent_turns = con.execute(
-                    """SELECT role, content FROM session_turns WHERE session_id = ?
-                       AND content <> '' ORDER BY position DESC LIMIT 12""",
-                    (body.session_id,),
-                ).fetchall()
-            detour_messages = [
-                SystemMessage(content=(
-                    str(state_snapshot.values.get("frozen_prefix") or "")
-                    + "\n\nAnswer the learner's detour. Leave the pending study question open. "
-                    "Do not evaluate an answer, issue a new question, or claim to make any study changes."
-                )),
-                *[(HumanMessage if row["role"] == "user" else AIMessage)(content=row["content"][:2000])
-                  for row in reversed(recent_turns)],
-                AIMessage(content=f"The study question remains open: {question.prompt}"),
-            ]
+            prepared.require_question_scope(question, state_snapshot.values, raw_targets)
+            detour_messages = build_detour_context(
+                db_path, question, frozen_prefix=state_snapshot.values.get("frozen_prefix") or "",
+            )
             # A detour is a separate read-only conversation attempt, leaving the Learn checkpoint and budget intact.
             thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
             run.mode, run.detour = "study", True
@@ -469,7 +474,6 @@ async def chat_stream(
         if override_targets is not None and override_targets != normalize_target_ids(raw_targets):
             apply_session_target_override(db_path, body.session_id, targets=override_targets)
 
-        side_question = requested_side_question(body)
         turn_metadata: dict[str, Any] = {}
         is_main_send = False
         main_user_turn_id: str | None = None
@@ -618,8 +622,6 @@ async def chat_stream(
                     body.message,
                     side_quote,
                 )
-            if run.detour:
-                turn_metadata["interaction_detour"] = question.id
             user_turn = append_session_turn(
                 db_path,
                 session_id=body.session_id,
@@ -691,10 +693,7 @@ async def chat_resume(
         elif question is not None:
             raise ApiProblem(409, "INTERACTION_REQUIRED", "Answer the current question using its ID and revision.")
         if question is not None:
-            if (question.session_id, question.subject_id, question.run_id) != (
-                body.session_id, session["subject_id"], (prepared.existing_learn_envelope or {}).get("run_id"),
-            ) or targets != state.get("target_subtopic_ids"):
-                raise ApiProblem(409, "STALE_INTERACTION", "This question's study scope has changed.")
+            prepared.require_question_scope(question, state, targets)
             resume_value = validate_question_answer(question, resume_value).model_dump(mode="json")
             if (body.provider_id or session["provider_id"], body.model_id or session["model_id"]) != (
                 state.get("provider_id"), state.get("model_id"),

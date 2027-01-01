@@ -1,17 +1,19 @@
-"""Learn's checkpoint-owned questions and response validation."""
+"""Learn's checkpoint-owned questions, responses, and detour context."""
 
 from collections.abc import Iterable
+from contextlib import closing
 import json
 from pathlib import Path
 import re
 from typing import Annotated, Any
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.interactions import (
@@ -140,6 +142,27 @@ def pending_question(pending: dict | None) -> Interaction | None:
     if isinstance(payload, dict) and payload.get("type") == QUESTION_INTERRUPT:
         return Interaction.model_validate(payload["interaction"])
     return None
+
+
+def build_detour_context(db_path: Path, question: Interaction, *, frozen_prefix: str) -> list[BaseMessage]:
+    with closing(connect_db(db_path)) as con:
+        recent_turns = con.execute(
+            """SELECT role, content FROM session_turns WHERE session_id = ?
+               AND content <> '' ORDER BY position DESC LIMIT 12""",
+            (question.session_id,),
+        ).fetchall()
+    instructions = (
+        "Answer the learner's detour. Leave the pending study question open. "
+        "Do not evaluate an answer, issue a new question, or claim to make any study changes."
+    )
+    return [
+        SystemMessage(content=f"{frozen_prefix}\n\n{instructions}"),
+        *[
+            (HumanMessage if row["role"] == "user" else AIMessage)(content=row["content"][:2000])
+            for row in reversed(recent_turns)
+        ],
+        AIMessage(content=f"The study question remains open: {question.prompt}"),
+    ]
 
 
 def resolved_questions(messages: Iterable[Any]) -> list[Interaction]:
