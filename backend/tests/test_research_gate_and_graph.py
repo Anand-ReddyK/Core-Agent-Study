@@ -384,6 +384,166 @@ def _make_research_transport(
     return httpx.MockTransport(handler)
 
 
+def test_research_backfills_reads_and_reports_missing_coverage_without_alias_inflation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    base = "https://docs.example.test"
+    candidates = ["dead", "blocked", "old", "mirror", "replacement"]
+    target_ids = ["cn.foundations.models", "cn.foundations.switching", "cn.foundations.routing"]
+    fetched: list[str] = []
+    passage = "Reference Models distinguish service interfaces from implementations."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [
+                {"title": name, "url": f"{base}/{name}"} for name in candidates
+            ]})
+        fetched.append(str(request.url))
+        assert request.url.host == "docs.example.test"
+        match request.url.path:
+            case "/dead":
+                return httpx.Response(404)
+            case "/blocked":
+                return httpx.Response(302, headers={"location": "http://127.0.0.1/private"})
+            case "/old":
+                return httpx.Response(301, headers={"location": "/new/"})
+            case "/new/" | "/mirror":
+                return httpx.Response(200, text=passage, headers={"etag": '"v2"'})
+            case "/replacement":
+                return httpx.Response(200, text="Packet Switching forwards packets independently.")
+            case _:
+                raise AssertionError(f"Unexpected fetch: {request.url}")
+
+    proposed_sources = [
+        {"id": "OBSERVED", "title": "Observed", "url": f"{base}/new/"},
+        {"id": "GUESSED", "title": "Guessed", "url": f"{base}/new"},
+    ]
+    fake_model = _FakeResearchChatModel(response_text=json.dumps({
+        "sources": proposed_sources, "packs": [_sample_pack(target_ids[0], source_id="REGISTERED")],
+    }))
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: fake_model
+    app.state.http_transport = httpx.MockTransport(handler)
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client, subtopics=list(zip(
+            target_ids, ["Reference Models", "Packet Switching", "Shortest Path Routing"],
+        )))
+        _seed_source(client, source_id="REGISTERED", title="Old reference", url=f"{base}/old")
+        _seed_provider_and_search(client)
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        started = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Research Foundations."})
+        assert started.status_code == 200, started.text
+        events = _parse_sse(started.text)
+        review = next((data["payload"] for name, data in events if name == "interrupt"), None)
+        assert review is not None, events
+        assert fetched == [f"{base}/{name}" for name in ["old", "new/", "dead", "blocked", "mirror", "replacement"]]
+        reads = {record["source_id"]: record for record in review["read_sources"]}
+        assert reads["OBSERVED"]["passage_id"] == reads["REGISTERED"]["passage_id"]
+        assert reads["OBSERVED"]["excerpt"] == reads["REGISTERED"]["excerpt"] == passage
+        assert reads["OBSERVED"]["version"] == reads["REGISTERED"]["version"] == '"v2"'
+        assert reads["REGISTERED"]["url"] == f"{base}/new/"
+        assert reads["REGISTERED"]["observed_urls"] == [f"{base}/old", f"{base}/new/"]
+        assert "GUESSED" not in reads
+        assert "web-blocked" not in reads
+        assert "web-dead" not in reads
+        assert {error["status_code"] for error in review["search_errors"]} == {404, None}
+        coverage = review["evidence_coverage"]
+        assert coverage["stop_reason"] == "candidate_exhausted"
+        assert coverage["missing_target_ids"] == [target_ids[2]]
+        assert len(coverage["passages_by_target"][target_ids[0]]) == 1
+        assert len(coverage["passages_by_target"][target_ids[1]]) == 1
+        prompt = "\n".join(str(message.content) for message in fake_model.recorded_messages[0])
+        assert f"{base}/dead" not in prompt and f"{base}/blocked" not in prompt
+        turns = client.get(f"/api/sessions/{session_id}/turns").json()
+        last_progress = [data for name, data in events if name == "progress"][-1]
+        assert turns["progress"] == last_progress
+        assert "Shortest Path Routing" in next(
+            task["reason"] for task in last_progress["tasks"] if task["id"] == "read"
+        )
+        changed = client.patch("/api/subjects/cn/sources/REGISTERED", json={"url": f"{base}/new"})
+        assert changed.status_code == 200, changed.text
+        resumed = client.post("/api/chat/resume", json={
+            "session_id": session_id, "expected_progress": review["expected_progress"],
+            "value": {"decision": "approve"},
+        })
+        retry = next(data["payload"] for name, data in _parse_sse(resumed.text) if name == "interrupt")
+        assert any("registered source changed" in error for error in retry["validation_errors"])
+        edited_sources = [
+            {**source, "url": f"{base}/new"} if source["id"] == "REGISTERED" else source
+            for source in review["sources"]
+        ]
+        resumed = client.post("/api/chat/resume", json={
+            "session_id": session_id, "expected_progress": retry["expected_progress"],
+            "value": {"decision": "approve", "sources": edited_sources},
+        })
+        retry = next(data["payload"] for name, data in _parse_sse(resumed.text) if name == "interrupt")
+        assert any("REGISTERED" in error and "read" in error for error in retry["validation_errors"])
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+
+
+def test_research_reads_local_first_then_targets_only_missing_material(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    local = temp_db_paths["tmp_path"] / "local.txt"
+    local.write_text("Reference Models separate responsibilities by layer.", encoding="utf-8")
+    primary = "https://docs.example.test/primary"
+    expert = "https://docs.example.test/expert"
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            query = json.loads(request.content)["query"]
+            requested.append(query)
+            return httpx.Response(200, json={"results": [] if not query.endswith("primary documentation") else [
+                {"title": "Packet Switching Annex", "url": "https://docs.example.test/annex"},
+            ]})
+        requested.append(str(request.url))
+        if str(request.url) == primary:
+            return httpx.Response(200, text="The introduction covers circuit switching.")
+        if str(request.url) == expert:
+            return httpx.Response(200, text="This chapter covers congestion control.")
+        assert request.url.path == "/annex", request.url
+        return httpx.Response(200, text="Packet Switching forwards packets independently.")
+
+    app = create_app()
+    app.state.http_transport = httpx.MockTransport(handler)
+    app.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(response_text="{}")
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client, subtopics=[
+            ("cn.foundations.models", "Reference Models"), ("cn.foundations.switching", "Packet Switching"),
+        ])
+        for source_id, url, authority, quality in (
+            ("a-expert", expert, "authoritative_textbook", "reference"),
+            ("z-primary", primary, "primary_standard", "primary"),
+        ):
+            assert client.post("/api/subjects/cn/sources", json={
+                "id": source_id, "url": url, "authority_type": authority,
+                "evidence_quality": quality, "title": "Packet Switching",
+            }).status_code == 201
+        _seed_provider_and_search(client)
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        response = client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Research Foundations.", "local_paths": [str(local)],
+        })
+        events = _parse_sse(response.text)
+        tool_names = [data["name"] for name, data in events if name == "tool:start"]
+        assert tool_names == ["read_local_doc", "search_web", "fetch_url", "fetch_url", "search_web", "fetch_url"]
+        assert requested == [
+            "CN Foundations Packet Switching", primary, expert, "CN Foundations Packet Switching primary documentation",
+            "https://docs.example.test/annex",
+        ]
+        review = next(data["payload"] for name, data in events if name == "interrupt")
+        assert review["evidence_coverage"]["stop_reason"] == "sufficient"
+        assert review["evidence_coverage"]["missing_target_ids"] == []
+
+
 @pytest.mark.asyncio
 async def test_research_stream_publishes_committed_progress_before_work_and_restores_after_restart(
     temp_db_paths: dict[str, Path],
