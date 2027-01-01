@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import closing
 import json
 from pathlib import Path
@@ -95,7 +95,7 @@ def _sample_pack(
     source_id: str = "CNP3",
     title: str = "OSI and TCP/IP models",
 ) -> dict[str, Any]:
-    return {
+    pack = {
         "subtopic_id": subtopic_id,
         "title": title,
         "version_scope": "Conceptual reference models from CNP3 third edition.",
@@ -130,6 +130,9 @@ def _sample_pack(
             }
         ],
     }
+    if source_id.startswith("local-"):
+        pack["claims"][0]["locators"][0].pop("url")
+    return pack
 
 
 def test_learn_gate_blocks_unpacked_subtopic_and_readiness_mirrors(
@@ -293,10 +296,25 @@ def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
 class _FakeResearchChatModel(BaseChatModel):
     response_text: str = ""
     recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+    script: Callable[[list[BaseMessage]], str] | None = None
 
     @property
     def _llm_type(self) -> str:
         return "fake-research"
+
+    def _response(self, messages: list[BaseMessage]) -> str:
+        if self.script:
+            return self.script(messages)
+        if str(messages[0].content).startswith("Independently audit"):
+            payload = json.loads(str(messages[-1].content))
+            return json.dumps({"verdicts": {
+                key: {
+                    "verdict": "supported", "covers": list(claim["required_outcomes"]),
+                    "quotes": {ref: payload["passages"][ref]["excerpt"] for ref in claim["citations"]},
+                }
+                for key, claim in payload["claims"].items()
+            }})
+        return self.response_text
 
     def _generate(
         self,
@@ -306,7 +324,8 @@ class _FakeResearchChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         self.recorded_messages.append(list(messages))
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.response_text))])
+        response = self._response(messages)
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=response))])
 
     async def _astream(
         self,
@@ -316,9 +335,10 @@ class _FakeResearchChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         self.recorded_messages.append(list(messages))
-        chunk = AIMessageChunk(content=self.response_text)
+        response = self._response(messages)
+        chunk = AIMessageChunk(content=response)
         if run_manager:
-            await run_manager.on_llm_new_token(self.response_text, chunk=ChatGenerationChunk(message=chunk))
+            await run_manager.on_llm_new_token(response, chunk=ChatGenerationChunk(message=chunk))
         yield ChatGenerationChunk(message=chunk)
 
 
@@ -382,6 +402,308 @@ def _make_research_transport(
         )
 
     return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("repair_succeeds", [False, True])
+def test_research_audits_and_repairs_three_targets(
+    temp_db_paths: dict[str, Path], repair_succeeds: bool,
+) -> None:
+    models, switching, routing = [f"cn.foundations.{name}" for name in ("models", "switching", "routing")]
+    base = "https://docs.example.test"
+    passages = {
+        "models": "Reference Models separate responsibilities by layer.",
+        "switching": "Packet Switching forwards packets independently.",
+        "routing": "Shortest Path Routing uses link weights, not the alphabetical order of routers.",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [
+                {"title": name, "url": f"{base}/{name}"}
+                for name in ("dead", "models", "switching", "routing", "unneeded")
+            ]})
+        if request.url.path == "/dead":
+            return httpx.Response(404)
+        return httpx.Response(200, text=passages[request.url.path.removeprefix("/")])
+
+    def pack(target: str, claim_id: str, statement: str, source: str) -> dict[str, Any]:
+        result = _sample_pack(target, source_id=f"web-{source}")
+        result["title"] = target.rsplit(".", 1)[-1]
+        result["version_scope"] = "Conceptual"
+        result["misconceptions"] = []
+        claim = result["claims"][0]
+        claim.update(claim_id=claim_id, statement=statement)
+        claim["locators"][0]["url"] = f"{base}/{source}"
+        return result
+
+    good = pack(models, "valid", passages["models"], "models")
+    irrelevant = pack(switching, "irrelevant", "Packet Switching sorts packets by source address.", "models")
+    unread = pack(switching, "unread", "Packets must all use the same path.", "dead")
+    irrelevant["claims"] += unread["claims"]
+    irrelevant["claims"] += pack(switching, "invented-quote", "Packet headers specify a 12-hop limit.", "switching")["claims"]
+    irrelevant["claims"] += pack(switching, "keep", "Packets are forwarded independently.", "switching")["claims"]
+    contradicted = pack(routing, "contradiction", "Shortest Path Routing uses alphabetical order.", "routing")
+    repair_requests = []
+    critic_requests = []
+
+    def script(messages: list[BaseMessage]) -> str:
+        system = str(messages[0].content)
+        if system.startswith("Independently audit"):
+            payload = json.loads(str(messages[-1].content))
+            critic_requests.append(payload)
+            verdicts = {}
+            for key, claim in payload["claims"].items():
+                statement = claim["statement"]
+                verdicts[key] = {
+                    "verdict": "contradicted" if statement.endswith("uses alphabetical order.")
+                    else "unsupported" if "sorts packets" in statement else "supported",
+                    "covers": ["order"] if statement == passages["switching"] else [],
+                    "quotes": {
+                        ref: "The critic invented this supporting span." if "12-hop" in statement
+                        else payload["passages"][ref]["excerpt"]
+                        for ref in claim["citations"]
+                    },
+                }
+            return json.dumps({"verdicts": verdicts})
+        if system.startswith("Repair the affected"):
+            repair_requests.append(json.loads(str(messages[-1].content)))
+            if repair_succeeds and len(repair_requests) == 1:
+                fixed = pack(switching, "fixed", passages["switching"], "switching")
+                fixed["outcomes"]["order"] = "Explain how packets are independently forwarded."
+                forged = {**good, "title": "Replacement was not requested"}
+                return json.dumps({"packs": [forged, fixed]})
+            if repair_succeeds:
+                fixed = pack(routing, "fixed", passages["routing"], "routing")
+                return json.dumps({"packs": [fixed]})
+            replacements = json.loads(json.dumps([irrelevant, contradicted]))
+            for replacement in replacements:
+                for claim in replacement["claims"]:
+                    claim["claim_id"] += "-renamed"
+                    source_id = claim["source_ids"][0]
+                    alias = f"{source_id}-alias"
+                    claim["source_ids"] = [alias]
+                    claim["locators"][0]["source_id"] = alias
+            return json.dumps({"packs": replacements})
+        return json.dumps({
+            "packs": [good, irrelevant, contradicted],
+            "sources": [{"id": f"web-{source}-alias", "url": f"{base}/{source}"} for source in ("dead", *passages)],
+        })
+
+    model = _FakeResearchChatModel(script=script)
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: model
+    app.state.http_transport = httpx.MockTransport(handler)
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client, subtopics=[
+            (models, "Reference Models"), (switching, "Packet Switching"), (routing, "Shortest Path Routing"),
+        ])
+        intended_outcome = client.patch(f"/api/curriculum/subtopics/{switching}", json={
+            "outcomes": {"order": "Explain how packets are independently forwarded."},
+        })
+        assert intended_outcome.status_code == 200, intended_outcome.text
+        _seed_provider_and_search(client)
+        pack_url = f"/api/subjects/cn/knowledge-packs/{models}"
+        if not repair_succeeds:
+            _seed_source(client, source_id="web-models", title="Reference Models", url=f"{base}/models")
+            previous = client.put(pack_url, json=good)
+            assert previous.status_code == 200, previous.text
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": [models, switching, routing],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        response = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Research all three."})
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        assert [name for name, _ in events][-2:] == ["final", "done"]
+        assert not any(name == "interrupt" for name, _ in events)
+        repair = repair_requests[0]
+        assert [item["subtopic_id"] for item in repair["packs"]] == [switching, routing]
+        assert {"unread_source", "unsupported", "contradicted", "uncertain"} <= {item["code"] for item in repair["defects"]}
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == (3 if repair_succeeds else 1)
+        if repair_succeeds:
+            assert len(repair_requests) == len(critic_requests) - 1 == 2
+            assert [item["subtopic_id"] for item in repair_requests[1]["packs"]] == [routing]
+            audits = [
+                data["details"]["defects"] for name, data in events
+                if name == "stage" and data["stage"] == "audit_evidence" and data["status"] == "done"
+            ]
+            assert len(audits[0]) > len(audits[1]) > len(audits[2]) == 0
+            assert "Verified and saved 3" in response.text
+            assert len(critic_requests) == 3
+            models_saved = client.get(pack_url).json()
+            assert models_saved["claims"][0]["statement"] == good["claims"][0]["statement"]
+            saved = client.get(f"/api/subjects/cn/knowledge-packs/{switching}").json()
+            assert [claim["claim_id"] for claim in saved["claims"]] == ["keep", "fixed"]
+            return
+
+        assert not any(name == "interrupt" for name, _ in events), events
+        assert events[-1][1]["interrupted"] is False
+        assert len(repair_requests) == len(critic_requests) == 1
+        status = client.get(f"/api/sessions/{session_id}/turns").json()
+        assert status["has_pending_interrupt"] is False
+        assert status["progress"]["tasks"][-1]["status"] == "blocked"
+        assert "No Knowledge Packs were saved" in response.text
+        persisted = client.get(pack_url).json()
+        assert persisted["active_revision"] == 1
+        assert persisted["content_digest"] == previous.json()["content_digest"]
+
+
+def test_research_backfills_reads_and_reports_missing_coverage_without_alias_inflation(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    base = "https://docs.example.test"
+    candidates = ["dead", "blocked", "old", "mirror", "replacement"]
+    target_ids = ["cn.foundations.models", "cn.foundations.switching", "cn.foundations.routing"]
+    fetched: list[str] = []
+    passage = "Reference Models distinguish service interfaces from implementations."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [
+                {"title": name, "url": f"{base}/{name}"} for name in candidates
+            ]})
+        fetched.append(str(request.url))
+        assert request.url.host == "docs.example.test"
+        match request.url.path:
+            case "/dead":
+                return httpx.Response(404)
+            case "/blocked":
+                return httpx.Response(302, headers={"location": "http://127.0.0.1/private"})
+            case "/old":
+                return httpx.Response(301, headers={"location": "/new/"})
+            case "/new/" | "/mirror":
+                return httpx.Response(200, text=passage, headers={"etag": '"v2"'})
+            case "/replacement":
+                return httpx.Response(200, text="Packet Switching forwards packets independently.")
+            case _:
+                raise AssertionError(f"Unexpected fetch: {request.url}")
+
+    proposed_sources = [
+        {"id": "OBSERVED", "title": "Observed", "url": f"{base}/new/"},
+        {"id": "GUESSED", "title": "Guessed", "url": f"{base}/new"},
+    ]
+    pack = _sample_pack(target_ids[0], source_id="REGISTERED")
+    pack["claims"][0]["locators"][0]["url"] = f"{base}/old"
+    fake_model = _FakeResearchChatModel(response_text=json.dumps({"sources": proposed_sources, "packs": [pack]}))
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: fake_model
+    app.state.http_transport = httpx.MockTransport(handler)
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client, subtopics=list(zip(
+            target_ids, ["Reference Models", "Packet Switching", "Shortest Path Routing"],
+        )))
+        _seed_source(client, source_id="REGISTERED", title="Old reference", url=f"{base}/old")
+        _seed_provider_and_search(client)
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        started = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Research Foundations."})
+        assert started.status_code == 200, started.text
+        events = _parse_sse(started.text)
+        assert not any(name == "interrupt" for name, _ in events)
+        acquisition = next(data["details"] for name, data in events if name == "stage" and "details" in data)
+        assert fetched == [f"{base}/{name}" for name in ["old", "new/", "dead", "blocked", "mirror", "replacement"]]
+        repair = next(messages for messages in fake_model.recorded_messages if str(messages[0].content).startswith("Repair the affected"))
+        reads = {record["source_id"]: record for record in json.loads(str(repair[-1].content))["read_sources"]}
+        assert reads["OBSERVED"]["passage_id"] == reads["REGISTERED"]["passage_id"]
+        assert reads["OBSERVED"]["excerpt"] == reads["REGISTERED"]["excerpt"] == passage
+        assert reads["OBSERVED"]["version"] == reads["REGISTERED"]["version"] == '"v2"'
+        assert reads["REGISTERED"]["url"] == f"{base}/new/"
+        assert reads["REGISTERED"]["observed_urls"] == [f"{base}/old", f"{base}/new/"]
+        assert "GUESSED" not in reads
+        assert "web-blocked" not in reads
+        assert "web-dead" not in reads
+        assert {error["status_code"] for error in acquisition["search_errors"]} == {404, None}
+        coverage = acquisition["evidence_coverage"]
+        assert coverage["stop_reason"] == "candidate_exhausted"
+        assert coverage["missing_target_ids"] == [target_ids[2]]
+        assert len(coverage["passages_by_target"][target_ids[0]]) == 1
+        assert len(coverage["passages_by_target"][target_ids[1]]) == 1
+        prompt = "\n".join(str(message.content) for message in fake_model.recorded_messages[0])
+        assert f"{base}/dead" not in prompt and f"{base}/blocked" not in prompt
+        turns = client.get(f"/api/sessions/{session_id}/turns").json()
+        last_progress = [data for name, data in events if name == "progress"][-1]
+        assert turns["progress"] == last_progress
+        assert "Shortest Path Routing" in next(
+            task["reason"] for task in last_progress["tasks"] if task["id"] == "read"
+        )
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": [target_ids[0]],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        verified = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Research the reference model."})
+        assert "Verified and saved 1" in verified.text, verified.text
+        pack_path = f"/api/subjects/cn/knowledge-packs/{target_ids[0]}"
+        assert client.get(pack_path).json()["status"] == "active"
+        changed = client.patch("/api/subjects/cn/sources/REGISTERED", json={"url": f"{base}/new"})
+        assert changed.status_code == 200, changed.text
+        detail = client.get(pack_path).json()
+        assert detail["status"] == "stale"
+        assert detail["stale_reason"] == "A cited source changed or is no longer available."
+        assert detail["evidence_summary"]["sources"][0]["url"] != f"{base}/new"
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+        assert not client.get("/api/subjects/cn/readiness", params={"target": target_ids[0]}).json()["ready"]
+
+
+def test_research_reads_local_first_then_targets_only_missing_material(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    local = temp_db_paths["tmp_path"] / "local.txt"
+    local.write_text("Reference Models separate responsibilities by layer.", encoding="utf-8")
+    primary = "https://docs.example.test/primary"
+    expert = "https://docs.example.test/expert"
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.tavily.com":
+            query = json.loads(request.content)["query"]
+            requested.append(query)
+            return httpx.Response(200, json={"results": [] if not query.endswith("primary documentation") else [
+                {"title": "Packet Switching Annex", "url": "https://docs.example.test/annex"},
+            ]})
+        requested.append(str(request.url))
+        if str(request.url) == primary:
+            return httpx.Response(200, text="The introduction covers circuit switching.")
+        if str(request.url) == expert:
+            return httpx.Response(200, text="This chapter covers congestion control.")
+        assert request.url.path == "/annex", request.url
+        return httpx.Response(200, text="Packet Switching forwards packets independently.")
+
+    app = create_app()
+    app.state.http_transport = httpx.MockTransport(handler)
+    app.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(response_text="{}")
+    app.state.allowed_doc_roots = (temp_db_paths["tmp_path"],)
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client, subtopics=[
+            ("cn.foundations.models", "Reference Models"), ("cn.foundations.switching", "Packet Switching"),
+        ])
+        for source_id, url, authority, quality in (
+            ("a-expert", expert, "authoritative_textbook", "reference"),
+            ("z-primary", primary, "primary_standard", "primary"),
+        ):
+            assert client.post("/api/subjects/cn/sources", json={
+                "id": source_id, "url": url, "authority_type": authority,
+                "evidence_quality": quality, "title": "Packet Switching",
+            }).status_code == 201
+        _seed_provider_and_search(client)
+        session_id = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        response = client.post("/api/chat/stream", json={
+            "session_id": session_id, "message": "Research Foundations.", "local_paths": [str(local)],
+        })
+        events = _parse_sse(response.text)
+        tool_names = [data["name"] for name, data in events if name == "tool:start"]
+        assert tool_names == ["read_local_doc", "search_web", "fetch_url", "fetch_url", "search_web", "fetch_url"]
+        assert requested == [
+            "CN Foundations Packet Switching", primary, expert, "CN Foundations Packet Switching primary documentation",
+            "https://docs.example.test/annex",
+        ]
+        acquisition = next(data["details"] for name, data in events if name == "stage" and "details" in data)
+        assert acquisition["evidence_coverage"]["stop_reason"] == "sufficient"
+        assert acquisition["evidence_coverage"]["missing_target_ids"] == []
 
 
 @pytest.mark.asyncio
@@ -469,11 +791,10 @@ async def test_research_stream_publishes_committed_progress_before_work_and_rest
         progress_frame = next(frame for frame in reversed(tail) if frame["event"] == "progress")
         reviewed = json.loads(progress_frame["data"])
         assert reviewed["schema_version"] == 1
-        assert [task["status"] for task in reviewed["tasks"][:4]] == ["completed"] * 4
-        assert next(i for i, f in enumerate(tail) if f["event"] == "interrupt") > tail.index(progress_frame)
-        review_revision = {"run_id": reviewed["owner"]["run_id"], "revision": reviewed["revision"]}
-        review_frame = next(frame for frame in tail if frame["event"] == "interrupt")
-        assert json.loads(review_frame["data"])["payload"]["expected_progress"] == review_revision
+        assert [task["status"] for task in reviewed["tasks"]] == ["completed"] * 5
+        assert next(i for i, f in enumerate(tail) if f["event"] == "final") > tail.index(progress_frame)
+        assert not any(frame["event"] == "interrupt" for frame in tail)
+        assert (await client.get("/api/subjects/cn/knowledge-packs")).json()["packed_count"] == 2
         assert (await client.get(f"{path}/turns")).json()["progress"] == reviewed
         replay = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
         assert [frame async for frame in _frames(replay)] == tail[tail.index(progress_frame) + 1 :]
@@ -484,27 +805,18 @@ async def test_research_stream_publishes_committed_progress_before_work_and_rest
     async with _serve(restarted) as client:
         restored = await client.get(f"{path}/turns")
         assert restored.json()["progress"] == reviewed
-        assert restored.json()["has_pending_interrupt"] is True
-        assert restored.json()["pending_interrupt"]["payload"]["expected_progress"] == review_revision
+        assert restored.json()["has_pending_interrupt"] is False
         expired = await client.get(f"{path}/run/stream", headers={"Last-Event-ID": progress_frame["id"]})
         assert expired.status_code == 409
         assert expired.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
-        stopped = await client.post(f"{path}/stop")
-        assert stopped.json()["run_status"] == "cancelled"
-        next_run = await client.post("/api/chat/stream", json={
-            "session_id": session_id, "message": "Research Foundations again.",
-        })
-        assert next_run.status_code == 200, next_run.text
-        history = (await client.get(f"{path}/turns")).json()
-        assert history["progress"]["owner"]["run_id"] != reviewed["owner"]["run_id"]
-        assert history["progress_history"] == [reviewed]
+        assert restored.json()["session_status"] == "closed"
 
 
-def test_research_pending_versioned_review_restart_checks_claim_and_precondition(
+def test_research_conflict_survives_restart_and_requires_current_precondition(
     temp_db_paths: dict[str, Path],
 ) -> None:
     target = "cn.foundations.models"
-    pack = _sample_pack(target, source_id="web-cnp3-reference-models")
+    pack = _sample_pack(target, source_id="LOCAL-EDIT")
     first = create_app()
     first.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(
         response_text=json.dumps({"packs": [pack]}),
@@ -512,6 +824,10 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
     first.state.http_transport = _make_research_transport()
     with TestClient(first) as client:
         _seed_subject_with_topic(client)
+        _seed_source(client, source_id="LOCAL-EDIT")
+        pack_path = f"/api/subjects/cn/knowledge-packs/{target}"
+        saved_edit = client.put(pack_path, json=_sample_pack(target, source_id="LOCAL-EDIT", title="Manual edit"))
+        assert saved_edit.status_code == 200, saved_edit.text
         _seed_provider_and_search(client)
         sid = client.post("/api/sessions", json={
             "subject_id": "cn", "mode": "research", "targets": [target],
@@ -522,12 +838,14 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
             "session_id": sid, "message": "Research model layers.",
         })
         assert started.status_code == 200, started.text
-        event = next(data for name, data in _parse_sse(started.text) if name == "interrupt")
+        event = next((data for name, data in _parse_sse(started.text) if name == "interrupt"), None)
+        assert event is not None, started.text
         intr = event["payload"]
         proposal = event["interaction"]
-        assert intr["kind"] == "research_pack_review"
+        assert intr["kind"] == "research_activation_conflict"
+        assert intr["conflicts"] == [{"subtopic_id": target, "revision": 1, "reason": "protected_edit"}]
         expected = intr["expected_progress"]
-        assert proposal["kind"] == "proposal" and proposal["blocking"] is True
+        assert proposal["kind"] == "confirmation" and proposal["blocking"] is True
         assert proposal["subject_id"] == "cn" and proposal["session_id"] == sid
         assert (proposal["run_id"], proposal["revision"]) == (expected["run_id"], expected["revision"])
         assert proposal["objective"] == "Research model layers."
@@ -555,7 +873,7 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
         assert expired.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
 
         decision = {
-            "session_id": sid, "value": {"decision": "approve", "packs": [pack]},
+            "session_id": sid, "value": "replace",
             "interaction": {key: proposal[key] for key in ("id", "version", "revision")},
         }
         for precondition in (
@@ -567,7 +885,7 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
             assert stale.status_code == 409, stale.text
             assert stale.json()["error"]["code"] == "STALE_PROGRESS"
             assert client.get(path).json() == before
-            assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+            assert client.get(pack_path).json()["pack"]["title"] == "Manual edit"
             replay = client.get(replay_path, headers={"Last-Event-ID": original_cursor})
             assert replay.status_code == 409
             assert replay.json()["error"]["code"] == "STREAM_CURSOR_EXPIRED"
@@ -585,13 +903,17 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
         assert saved["has_pending_interrupt"] is False
         assert saved["progress"] == final_progress
         assert next(
-            task for task in saved["progress"]["tasks"] if task["id"] == f"review:{target}"
+            task for task in saved["progress"]["tasks"] if task["id"] == "activate"
         )["status"] == "completed"
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        detail = client.get(pack_path).json()
+        assert detail["revision"] == 2 and detail["approval"] is None
+        assert detail["verification"]["actor"] == "agent:research"
         replay = client.get(
             replay_path, headers={"Last-Event-ID": approved.headers["X-Stream-Cursor"]},
         )
         assert replay.status_code == 200 and replay.text == approved.text
+        assert client.post("/api/chat/resume", json={**decision, "expected_progress": expected}).status_code == 409
+        assert client.get(pack_path).json()["revision"] == 2
 
 
 @pytest.mark.parametrize("matching_claim", [True, False])
@@ -666,26 +988,20 @@ def test_research_checkpoint_recovery_preserves_progress_and_checks_run_identity
         assert new_attempt != old_attempt
         events = _parse_sse(recovered.text)
         progress = [data for event, data in events if event == "progress"]
-        assert [frame["revision"] for frame in progress] == [3, 4, 5]
+        assert [frame["revision"] for frame in progress] == [3, 4, 5, 6]
         assert all(frame["owner"] == initial["owner"] for frame in progress)
-        review = next(data["payload"] for event, data in events if event == "interrupt")
-        assert review["expected_progress"] == {"run_id": run_id, "revision": 5}
+        assert not any(event == "interrupt" for event, _ in events)
         restored = client.get(path).json()
         assert restored["progress"] == progress[-1]
         assert restored["progress_history"] == []
         assert [turn["content"] for turn in restored["turns"] if turn["role"] == "user"] == [
             "Research model layers.",
         ]
-        resumed_review = client.post("/api/chat/resume", json={
-            "session_id": sid, "expected_progress": review["expected_progress"], "value": {"decision": "approve"},
-        })
-        assert resumed_review.status_code == 200, resumed_review.text
-        assert resumed_review.headers["X-Stream-Cursor"].split(":")[0] == run_id
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
 
 
 @pytest.mark.asyncio
-async def test_legacy_research_review_resumes_without_fabricating_progress(
+async def test_legacy_research_review_stays_paused_without_fabricating_progress(
     temp_db_paths: dict[str, Path],
 ) -> None:
     with TestClient(create_app()) as seed:
@@ -696,45 +1012,49 @@ async def test_legacy_research_review_resumes_without_fabricating_progress(
             "provider_id": "openai", "model_id": "gpt-4o-mini",
         }).json()
 
-    # Populate a pre-progress checkpoint with the original input fields.
+    # Populate a pre-progress review checkpoint with its original fields.
     async with open_checkpointer(temp_db_paths["checkpoints_db"]) as saver:
         graph = build_research_graph(
             saver, db_path=temp_db_paths["workbench_db"],
             model_resolver=lambda *args: _FakeResearchChatModel(response_text='{"packs": []}'),
             http_transport=_make_research_transport(),
         )
-        await graph.ainvoke(
+        await graph.aupdate_state(
+            {"configurable": {"thread_id": session["thread_id"]}},
             {
                 "session_id": session["id"], "subject_id": "cn",
                 "provider_id": "openai", "model_id": "gpt-4o-mini",
-                "instructions": "Legacy research batch.",
+                "instructions": "Legacy research batch.", "packs": [],
             },
-            config={"configurable": {"thread_id": session["thread_id"]}},
-            durability="sync",
+            as_node="validate_drafts",
         )
 
     path = f"/api/sessions/{session['id']}/turns"
     async with _serve(create_app()) as client:
         old = (await client.get(path)).json()
-        assert old["has_pending_interrupt"] is True
+        assert old["has_pending_interrupt"] is False
+        assert old["run_recovery"]["detail"] == "legacy_research_review"
         assert old["progress"] is None and old["progress_history"] == []
         response = await client.post("/api/chat/resume", json={
             "session_id": session["id"], "value": {"decision": "reject"},
         })
-        assert response.status_code == 200, response.text
-        events = _parse_sse(response.text)
-        assert [name for name, _ in events][-2:] == ["final", "done"]
-        assert all(name != "progress" for name, _ in events)
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "RUN_RECOVERY_PAUSED"
+        response = await client.post("/api/chat/stream", json={
+            "session_id": session["id"], "message": "Continue.", "resume_checkpoint": True,
+        })
+        assert response.status_code == 409, response.text
         rest = (await client.get(path)).json()
         assert rest["has_pending_interrupt"] is False
         assert rest["progress"] is None and rest["progress_history"] == []
 
 
-def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_edits(
-    temp_db_paths: dict[str, Path],
+@pytest.mark.parametrize("scope_changed", [False, True])
+def test_research_rechecks_protected_edits_and_scope_at_activation(
+    temp_db_paths: dict[str, Path], scope_changed: bool,
 ) -> None:
     models, switching = "cn.foundations.models", "cn.foundations.switching"
-    source_id = "web-cnp3-reference-models"
+    source_id = "CNP3"
     packs = [_sample_pack(target, source_id=source_id) for target in (models, switching)]
     fake_model = _FakeResearchChatModel(response_text=json.dumps({"packs": packs}))
     app = create_app()
@@ -743,90 +1063,57 @@ def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_ed
 
     with TestClient(app) as client:
         _seed_subject_with_topic(client)
+        _seed_source(client)
         _seed_provider_and_search(client)
+        models_url = f"/api/subjects/cn/knowledge-packs/{models}"
+        original = _sample_pack(models, title="Original manual edit")
+        assert client.put(models_url, json=original).status_code == 200
         sid = client.post("/api/sessions", json={
             "subject_id": "cn", "mode": "research", "targets": ["cn.foundations"],
             "provider_id": "openai", "model_id": "gpt-4o-mini",
         }).json()["id"]
         path = f"/api/sessions/{sid}/turns"
         assert client.get(path).json()["progress"] is None
-        started = client.post("/api/chat/stream", json={"session_id": sid, "message": "Research Foundations."})
+        started = client.post("/api/chat/stream", json={
+            "session_id": sid, "message": "Research Foundations.", "subtopic_ids": [models, switching],
+        })
         assert started.status_code == 200
         before = client.get(path).json()["progress"]
-        assert [task["id"] for task in before["tasks"][4:]] == [f"review:{models}", f"review:{switching}"]
-        expected = {"run_id": before["owner"]["run_id"], "revision": before["revision"]}
-
-        # An invalid replacement can change the pending draft without changing any tasks.
-        empty_review = client.post("/api/chat/resume", json={
-            "session_id": sid, "expected_progress": expected, "value": {"decision": "approve", "packs": []},
-        })
-        assert empty_review.status_code == 200, empty_review.text
-        empty_events = _parse_sse(empty_review.text)
-        empty_draft = next(data["payload"] for event, data in empty_events if event == "interrupt")
-        assert empty_draft["packs"] == []
-        revised = client.get(path).json()["progress"]
-        assert revised["tasks"] == before["tasks"]
-        assert revised["revision"] > before["revision"]
-        stale_draft = client.post("/api/chat/resume", json={
-            "session_id": sid, "expected_progress": expected, "value": {"decision": "reject"},
-        })
-        assert stale_draft.status_code == 409 and stale_draft.json()["error"]["code"] == "STALE_PROGRESS"
-        expected = empty_draft["expected_progress"]
-
-        invalid_switching = _sample_pack(switching, source_id=source_id)
-        invalid_switching["claims"][0]["locators"] = []
+        assert before["tasks"][-1]["status"] == "blocked"
+        first = next(data["payload"] for name, data in _parse_sse(started.text) if name == "interrupt")
+        assert first["conflicts"][0]["revision"] == 1
+        if scope_changed:
+            assert client.patch(f"/api/curriculum/subtopics/{models}", json={"title": "Changed scope"}).status_code == 200
+        else:
+            assert client.put(models_url, json={**original, "title": "New manual edit"}).status_code == 200
         requested = {
-            "session_id": sid, "expected_progress": expected,
-            "value": {"decision": "approve", "packs": [invalid_switching, packs[0]]},
+            "session_id": sid, "expected_progress": first["expected_progress"], "value": "replace",
         }
         review = client.post("/api/chat/resume", json=requested)
         assert review.status_code == 200, review.text
-        review_events = _parse_sse(review.text)
-        next_review = next(payload for event, payload in review_events if event == "interrupt")
-        frames = [data for event, data in review_events if event == "progress"]
-        assert [task["id"] for task in frames[0]["tasks"][4:]] == [f"review:{switching}", f"review:{models}"]
-        assert [task["status"] for task in frames[0]["tasks"][4:]] == ["in_progress", "in_progress"]
-        before_rejection = client.get(path).json()
-        blocked = before_rejection["progress"]
-        assert blocked == frames[-1]
-        assert blocked["owner"] == before["owner"]
-        assert blocked["revision"] > before["revision"]
-        assert next_review["payload"]["expected_progress"] == {
-            "run_id": blocked["owner"]["run_id"], "revision": blocked["revision"],
-        }
-        assert blocked["tasks"][:4] == before["tasks"][:4]
-        assert [task["status"] for task in blocked["tasks"][4:]] == ["blocked", "blocked"]
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
-
-        decision = {"session_id": sid, "value": {"decision": "approve", "packs": packs}}
-        for precondition in (
-            {},
-            {"expected_progress": None},
-            {"expected_progress": expected},
-            {"expected_progress": {"run_id": "another-run", "revision": blocked["revision"]}},
-        ):
-            stale = client.post("/api/chat/resume", json={**decision, **precondition})
-            assert stale.status_code == 409, stale.text
-            assert stale.json()["error"]["code"] == "STALE_PROGRESS"
-            assert client.get(path).json() == before_rejection
-            assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
-            replay = client.get(
-                f"/api/sessions/{sid}/run/stream",
-                headers={"Last-Event-ID": review.headers["X-Stream-Cursor"]},
-            )
-            assert replay.status_code == 200 and replay.text == review.text
-
-        requested["expected_progress"]["revision"] = blocked["revision"]
-        requested["value"]["packs"] = [packs[1]]
-        approved = client.post("/api/chat/resume", json=requested)
-        assert approved.status_code == 200, approved.text
+        current = next(data["payload"] for name, data in _parse_sse(review.text) if name == "interrupt")
+        assert current["scope_changed"] is scope_changed
+        assert current["conflicts"] == ([] if scope_changed else [
+            {"subtopic_id": models, "revision": 2, "reason": "protected_edit"},
+        ])
+        assert current["expected_progress"]["revision"] > first["expected_progress"]["revision"]
+        assert client.get(models_url).json()["pack"]["title"] == ("Original manual edit" if scope_changed else "New manual edit")
+        assert client.get(f"/api/subjects/cn/knowledge-packs/{switching}").status_code == 404
+        assert client.post("/api/chat/resume", json=requested).json()["error"]["code"] == "STALE_PROGRESS"
+        if scope_changed:
+            assert client.post("/api/chat/resume", json={
+                **requested, "expected_progress": current["expected_progress"],
+            }).json()["error"]["code"] == "INVALID_RESEARCH_DECISION"
+        kept = client.post("/api/chat/resume", json={
+            **requested, "expected_progress": current["expected_progress"], "value": "keep",
+        })
+        assert kept.status_code == 200, kept.text
+        assert ("Start Research again" if scope_changed else "Kept the saved Knowledge Packs") in kept.text
         saved = client.get(path).json()
         assert saved["has_pending_interrupt"] is False
         assert saved["progress"]["tasks"][:4] == before["tasks"][:4]
-        assert [task["status"] for task in saved["progress"]["tasks"][4:]] == ["completed", "skipped"]
-        assert saved["progress"]["tasks"][-1]["required"] is True
-        assert saved["progress"]["tasks"][-1]["reason"]
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
+        assert saved["progress"]["tasks"][-1]["status"] == "blocked"
+        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == (0 if scope_changed else 1)
 
     with TestClient(create_app()) as restarted:
         historical = restarted.get(path).json()
@@ -834,7 +1121,7 @@ def test_research_review_reorders_only_remaining_milestones_and_rejects_stale_ed
         assert historical["progress"] == saved["progress"]
 
 
-def test_research_batch_stream_interrupt_approve_commits_and_unblocks_learn(
+def test_research_batch_automatically_saves_verified_packs_and_unblocks_learn(
     temp_db_paths: dict[str, Path],
 ) -> None:
     draft_payload = {
@@ -890,56 +1177,27 @@ def test_research_batch_stream_interrupt_approve_commits_and_unblocks_learn(
         )
         assert stream_resp.status_code == 200, stream_resp.text
         events = _parse_sse(stream_resp.text)
-        intr_events = [data for name, data in events if name == "interrupt"]
-        assert len(intr_events) == 1
-        intr = intr_events[0]["payload"]
-        assert intr["kind"] == "research_pack_review"
-        assert intr["subject_id"] == "cn"
-        assert intr["topic_id"] == "cn.foundations"
-        assert intr["target_subtopic_ids"] == [
-            "cn.foundations.models",
-            "cn.foundations.switching",
-        ]
-        assert len(intr["packs"]) == 2
-        assert intr["search_errors"] == []
-        assert intr["validation_errors"] == []
-        assert any(s["id"] == "CNP3-WEB" for s in intr["sources"])
-
-        # Turns endpoint surfaces pending interrupt cleanly
-        turns_resp = client.get(f"/api/sessions/{sid}/turns")
-        assert turns_resp.status_code == 200
-        turns_body = turns_resp.json()
-        assert turns_body["has_pending_interrupt"] is True
-        assert turns_body["pending_interrupt"]["payload"]["kind"] == "research_pack_review"
-
-        # Approve with an inline title edit
-        edited_packs = json.loads(json.dumps(intr["packs"]))
-        edited_packs[0]["title"] = "OSI & TCP/IP Models (Approved)"
-        resume_resp = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid,
-                "expected_progress": intr["expected_progress"],
-                "value": {
-                    "decision": "approve",
-                    "packs": edited_packs,
-                    "sources": intr["sources"],
-                },
-            },
-        )
-        assert resume_resp.status_code == 200, resume_resp.text
-        res_events = _parse_sse(resume_resp.text)
-        assert [name for name, _ in res_events][-2:] == ["final", "done"]
-        done_ev = next(data for name, data in res_events if name == "done")
-        assert done_ev["interrupted"] is False
+        assert not [data for name, data in events if name == "interrupt"]
+        assert [name for name, _ in events][-2:] == ["final", "done"]
+        assert events[-1][1]["interrupted"] is False
+        turns = client.get(f"/api/sessions/{sid}/turns").json()
+        assert turns["has_pending_interrupt"] is False
+        assert turns["progress"]["tasks"][-1]["status"] == "completed"
+        assert client.post("/api/chat/resume", json={
+            "session_id": sid, "value": {"decision": "approve"},
+        }).status_code == 409
 
         # Verify persisted packs and candidate source
         pack_summary = client.get("/api/subjects/cn/knowledge-packs").json()
         assert pack_summary["packed_count"] == 2
         assert pack_summary["missing_count"] == 0
         models_detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models").json()
-        assert models_detail["pack"]["title"] == "OSI & TCP/IP Models (Approved)"
+        assert models_detail["pack"]["title"] == "OSI & TCP/IP Models"
         assert models_detail["active_revision"] == 1
+        assert models_detail["verification"]["actor"] == "agent:research"
+        assert models_detail["approval"] is None
+        assert models_detail["evidence_summary"]["sources"][0]["excerpt"]
+        assert len(models_detail["revisions"]) == 1
         src_ids = {s["id"] for s in client.get("/api/subjects/cn/sources").json()}
         assert "CNP3-WEB" in src_ids
 
@@ -955,20 +1213,67 @@ def test_research_batch_stream_interrupt_approve_commits_and_unblocks_learn(
         assert learn_sess.status_code == 201, learn_sess.text
 
 
-def test_research_review_cannot_complete_over_skipped_required_read(
+def test_restore_verified_pack_as_new_revision_and_refuse_stale_history(
     temp_db_paths: dict[str, Path],
 ) -> None:
     target = "cn.foundations.models"
-    source_id = "web-cnp3-reference-models"
-    invalid_draft = _sample_pack(target, source_id=source_id)
-    invalid_draft["claims"][0]["locators"] = []
+    source = "web-cnp3-reference-models"
+    pack = _sample_pack(target, source_id=source)
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(response_text=json.dumps({"packs": [pack]}))
+    app.state.http_transport = _make_research_transport()
+    with TestClient(app) as client:
+        _seed_subject_with_topic(client)
+        _seed_provider_and_search(client)
+        packs_url = f"/api/subjects/cn/knowledge-packs/{target}"
+        sid = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": [target],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        assert "Verified and saved 1" in client.post("/api/chat/stream", json={
+            "session_id": sid, "message": "Research the reference models.",
+        }).text
+        initial = client.get(packs_url).json()
+        updated = client.put(packs_url, json={**pack, "title": "Manual correction", "expected_revision": 1})
+        assert updated.status_code == 200, updated.text
+        assert client.get(packs_url).json()["approval"]["kind"] == "human"
+        readiness = "/api/subjects/cn/readiness"
+        assert client.get(readiness, params={"target": target}).json()["ready"]
+        restore = f"{packs_url}/revisions/1/restore"
+        stale = client.post(restore, json={"expected_revision": 1})
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "STALE_PACK_REVISION"
+        restored = client.post(restore, json={"expected_revision": 2})
+        assert restored.status_code == 200, restored.text
+        detail = restored.json()
+        assert detail["active_revision"] == 3 and detail["restored_from_revision"] == 1
+        assert detail["content_digest"] == initial["content_digest"]
+        assert detail["approval"] is None and detail["verification"] == initial["verification"]
+        assert detail["evidence_summary"] == initial["evidence_summary"]
+        assert client.post(restore, json={"expected_revision": 2}).status_code == 409
+        assert client.get(readiness, params={"target": target}).json()["ready"]
+        assert client.patch(f"/api/curriculum/subtopics/{target}", json={"title": "Changed scope"}).status_code == 200
+        assert not client.get(readiness, params={"target": target}).json()["ready"]
+        stale = client.post(restore, json={"expected_revision": 3})
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "PACK_RESTORE_UNAVAILABLE"
+        assert client.get(packs_url).json()["revision"] == 3
+
+
+def test_research_activation_cannot_complete_over_skipped_required_read(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    target = "cn.foundations.models"
+    source_id = "CNP3"
+    draft = _sample_pack(target, source_id=source_id)
     app = create_app()
     app.state.http_transport = _make_research_transport()
     app.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(
-        response_text=json.dumps({"packs": [invalid_draft]}),
+        response_text=json.dumps({"packs": [draft]}),
     )
     with TestClient(app) as client:
         _seed_subject_with_topic(client)
+        _seed_source(client)
+        pack_path = f"/api/subjects/cn/knowledge-packs/{target}"
+        assert client.put(pack_path, json=_sample_pack(target, title="Protected")).status_code == 200
         _seed_provider_and_search(client)
         sid = client.post("/api/sessions", json={
             "subject_id": "cn", "mode": "research", "targets": [target],
@@ -976,8 +1281,7 @@ def test_research_review_cannot_complete_over_skipped_required_read(
         }).json()["id"]
         started = client.post("/api/chat/stream", json={"session_id": sid, "message": "Research models."})
         intr = next(data["payload"] for name, data in _parse_sse(started.text) if name == "interrupt")
-        assert intr["validation_errors"]
-        assert intr["grounding_ready"]
+        assert intr["kind"] == "research_activation_conflict"
 
         # Defensive stored/legacy state: no public transition can skip a required
         # prerequisite after read completed, and the progress API is read-only.
@@ -985,28 +1289,28 @@ def test_research_review_cannot_complete_over_skipped_required_read(
         with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
             con.execute(
                 """UPDATE research_batch_progress SET milestones_json = json_set(
-                       milestones_json, '$[1].status', 'skipped', '$[1].reason', 'Source reading was skipped.'
+                       milestones_json, '$[1].status', 'skipped', '$[1].reason', 'Source reading was skipped.',
+                       '$[3].status', 'blocked', '$[3].reason', 'Required reading was skipped.'
                    ) WHERE run_id = ?""",
                 (intr["expected_progress"]["run_id"],),
             )
         blocked = client.post("/api/chat/resume", json={
             "session_id": sid, "expected_progress": intr["expected_progress"],
-            "value": {"decision": "approve", "packs": [_sample_pack(target, source_id=source_id)]},
+            "value": "replace",
         })
         assert blocked.status_code == 200, blocked.text
         events = _parse_sse(blocked.text)
-        pending = next(data["payload"] for name, data in events if name == "interrupt")
-        assert any("unfulfilled dependencies" in error for error in pending["validation_errors"])
+        assert "No Knowledge Packs were saved." in blocked.text
         assert all(
             task["status"] != "completed"
             for name, data in events if name == "progress"
-            for task in data["tasks"] if task["id"] == f"review:{target}"
+            for task in data["tasks"] if task["id"] == "activate"
         )
         restored = client.get(f"/api/sessions/{sid}/turns").json()
         tasks = {task["id"]: task for task in restored["progress"]["tasks"]}
         assert tasks["read"]["required"] and tasks["read"]["status"] == "skipped"
-        assert tasks[f"review:{target}"]["status"] == "blocked"
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
+        assert tasks["activate"]["status"] == "blocked"
+        assert client.get(pack_path).json()["pack"]["title"] == "Protected"
 
 
 def test_research_search_errors_propagate_without_crashing(
@@ -1046,146 +1350,41 @@ def test_research_search_errors_propagate_without_crashing(
             )
             assert resp.status_code == 200
             events = _parse_sse(resp.text)
-            intr = next(data for name, data in events if name == "interrupt")["payload"]
-            assert intr["kind"] == "research_pack_review"
-            assert any(err["code"] == expected_code for err in intr["search_errors"])
-            assert all(err["settings_url"] == "#/settings/search" for err in intr["search_errors"])
+            errors = _research_search_errors(events)
+            assert any(err["code"] == expected_code for err in errors)
+            assert all(err["settings_url"] == "#/settings/search" for err in errors)
 
 
-def test_research_reject_does_not_persist_and_learn_stays_blocked(
-    temp_db_paths: dict[str, Path],
-) -> None:
-    fake_model = _FakeResearchChatModel(
-        response_text=json.dumps(
-            {
-                "packs": [_sample_pack("cn.foundations.models", source_id="CNP3")],
-            }
-        )
-    )
+def test_research_activation_rolls_back_after_a_later_pack_fails(temp_db_paths: dict[str, Path]) -> None:
+    models, switching = "cn.foundations.models", "cn.foundations.switching"
+    source = "web-cnp3-reference-models"
+    packs = [_sample_pack(models, source_id=source), {**_sample_pack(switching, source_id=source), "pack_id": models}]
     app = create_app()
-    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
+    app.state.model_factory = lambda *args, **kwargs: _FakeResearchChatModel(response_text=json.dumps({"packs": packs}))
     app.state.http_transport = _make_research_transport()
-
     with TestClient(app) as client:
         _seed_subject_with_topic(client)
-        _seed_source(client, subject_id="cn", source_id="CNP3")
         _seed_provider_and_search(client)
-
-        sid = client.post(
-            "/api/sessions",
-            json={
-                "subject_id": "cn",
-                "mode": "research",
-                "targets": ["cn.foundations.models"],
-                "provider_id": "openai",
-                "model_id": "gpt-4o-mini",
-            },
-        ).json()["id"]
-
-        stream_resp = client.post(
-            "/api/chat/stream",
-            json={"session_id": sid, "message": "Research models."},
-        )
-        intr = next(data["payload"] for name, data in _parse_sse(stream_resp.text) if name == "interrupt")
-
-        missing_revision = client.post("/api/chat/resume", json={
-            "session_id": sid, "value": {"decision": "reject"},
-        })
-        assert missing_revision.status_code == 409
-        assert missing_revision.json()["error"]["code"] == "STALE_PROGRESS"
-        res_resp = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "reject"}},
-        )
-        assert res_resp.status_code == 200
-        res_events = _parse_sse(res_resp.text)
-        assert [name for name, _ in res_events][-2:] == ["final", "done"]
-        rejected = next(data for name, data in res_events if name == "progress")
-        review = next(task for task in rejected["tasks"] if task["id"].startswith("review:"))
-        assert review["status"] == "skipped"
-        assert review["required"] is True
-        assert review["reason"] == "The learner rejected this batch."
-        assert client.get(f"/api/sessions/{sid}/turns").json()["progress"] == rejected
+        sid = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "research", "targets": [models, switching],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        }).json()["id"]
+        result = client.post("/api/chat/stream", json={"session_id": sid, "message": "Research both topics."})
+        assert result.status_code == 200
+        assert "already used by subtopic" in result.text
+        assert "No Knowledge Packs were saved." in result.text
+        assert client.get(f"/api/sessions/{sid}/turns").json()["progress"]["tasks"][-1]["status"] == "blocked"
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
-        blocked = client.post(
-            "/api/sessions",
-            json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
-        )
-        assert blocked.status_code == 409
-        assert blocked.json()["error"]["code"] == "pack_missing"
+        for target in (models, switching):
+            assert client.get(f"/api/subjects/cn/knowledge-packs/{target}").status_code == 404
+        assert client.get("/api/subjects/cn/sources").json() == []
 
 
-def test_research_invalid_approve_reinterrupts_with_validation_errors(
-    temp_db_paths: dict[str, Path],
-) -> None:
-    bad_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
-    good_pack = _sample_pack("cn.foundations.models", source_id="CNP3")
-    bad_pack["claims"][0]["locators"] = []
-    bad_pack["claims"][0]["source_ids"] = ["NONEXISTENT"]
-
-    fake_model = _FakeResearchChatModel(
-        response_text=json.dumps({"packs": [bad_pack]})
+def _research_search_errors(events: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    return next(
+        data["details"]["search_errors"] for name, data in events
+        if name == "stage" and "search_errors" in data.get("details", {})
     )
-    app = create_app()
-    app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
-    app.state.http_transport = _make_research_transport()
-
-    with TestClient(app) as client:
-        _seed_subject_with_topic(client)
-        _seed_source(client, subject_id="cn", source_id="CNP3")
-        _seed_provider_and_search(client)
-
-        sid = client.post(
-            "/api/sessions",
-            json={
-                "subject_id": "cn",
-                "mode": "research",
-                "targets": ["cn.foundations.models"],
-                "provider_id": "openai",
-                "model_id": "gpt-4o-mini",
-            },
-        ).json()["id"]
-
-        stream_resp = client.post(
-            "/api/chat/stream",
-            json={"session_id": sid, "message": "Research models."},
-        )
-        intr1 = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert len(intr1["validation_errors"]) >= 1
-
-        # Approving still-invalid draft re-interrupts with validation_errors
-        res1 = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid, "expected_progress": intr1["expected_progress"],
-                "value": {"decision": "approve", "packs": [bad_pack]},
-            },
-        )
-        assert res1.status_code == 200
-        events1 = _parse_sse(res1.text)
-        intr2 = next(data for name, data in events1 if name == "interrupt")["payload"]
-        assert intr2["kind"] == "research_pack_review"
-        assert len(intr2["validation_errors"]) >= 1
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
-
-        # Fixing and re-approving succeeds and unblocks learn
-        res2 = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid, "expected_progress": intr2["expected_progress"],
-                "value": {"decision": "approve", "packs": [good_pack]},
-            },
-        )
-        assert res2.status_code == 200
-        assert [name for name, _ in _parse_sse(res2.text)][-2:] == ["final", "done"]
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
-        assert (
-            client.post(
-                "/api/sessions",
-                json={"subject_id": "cn", "mode": "learn", "targets": ["cn.foundations.models"]},
-            ).status_code
-            == 201
-        )
 
 
 def test_research_local_document_source_persists_without_url_error(
@@ -1230,30 +1429,13 @@ def test_research_local_document_source_persists_without_url_error(
             },
         )
         assert stream_resp.status_code == 200
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert any(s.get("local_path") == str(doc_path) for s in intr["sources"])
-        # Match source id dynamically from the gathered local source
-        local_src = next(s for s in intr["sources"] if s.get("local_path") == str(doc_path))
-        assert local_src.get("read") is True
-        local_read = next(r for r in intr["read_sources"] if r.get("source_id") == local_src["id"])
+        assert "Verified and saved 1" in stream_resp.text, stream_resp.text
+        detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models").json()
+        local_read = detail["evidence_summary"]["sources"][0]
         assert local_read["kind"] == "local_document"
         assert "Five layers separate concerns" in local_read["excerpt"]
-        assert intr["grounding_ready"] is True
-        pack = _sample_pack("cn.foundations.models", source_id=local_src["id"])
-
-        res = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid,
-                "expected_progress": intr["expected_progress"],
-                "value": {"decision": "approve", "packs": [pack], "sources": intr["sources"]},
-            },
-        )
-        assert res.status_code == 200
-        assert [name for name, _ in _parse_sse(res.text)][-2:] == ["final", "done"]
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
         sources = client.get("/api/subjects/cn/sources").json()
-        saved_local = next(s for s in sources if s["id"] == local_src["id"])
+        saved_local = next(s for s in sources if s["id"] == local_read["source_id"])
         assert saved_local["url"] is None
 
 
@@ -1308,42 +1490,8 @@ def test_research_local_document_grounds_and_activates_offline_without_search_ke
                 "local_paths": [str(doc_path)],
             },
         )
-        intr = next(
-            data for name, data in _parse_sse(stream_resp.text) if name == "interrupt"
-        )["payload"]
-        assert intr["grounding_ready"] is True
-        assert intr["search_errors"][0]["code"] == "missing_key"
-        local_read = next(
-            r
-            for r in intr["read_sources"]
-            if r.get("source_id") == "local-networking-notes"
-        )
-        assert local_read["kind"] == "local_document"
-        assert "Five layers separate concerns" in local_read["excerpt"]
-        local_source = next(
-            s for s in intr["sources"] if s["id"] == "local-networking-notes"
-        )
-        assert local_source["read"] is True
-
-        approved = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid,
-                "expected_progress": intr["expected_progress"],
-                "value": {
-                    "decision": "approve",
-                    "packs": [
-                        _sample_pack(
-                            "cn.foundations.models",
-                            source_id="local-networking-notes",
-                        )
-                    ],
-                    "sources": intr["sources"],
-                },
-            },
-        )
-        assert approved.status_code == 200, approved.text
-        assert [name for name, _ in _parse_sse(approved.text)][-2:] == ["final", "done"]
+        assert "Verified and saved 1" in stream_resp.text, stream_resp.text
+        assert _research_search_errors(_parse_sse(stream_resp.text))[0]["code"] == "missing_key"
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
         readiness = client.get(
             "/api/subjects/cn/readiness",
@@ -1435,37 +1583,14 @@ def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
             },
         )
         assert stream_resp.status_code == 200
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert intr["target_subtopic_ids"] == ["cn.foundations.models"]
-        assert any(err["code"] == "auth_error" for err in intr["search_errors"])
-        assert not any("secret-outside" in str(s) for s in intr["sources"])
-
-        # 5. Approve emits non-empty final.turn.content, writes review row, and sets distinct digests
-        approve_resp = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        assert approve_resp.status_code == 200
-        approve_events = _parse_sse(approve_resp.text)
-        final_ev = next(data for name, data in approve_events if name == "final")
-        assert "Approved and saved" in final_ev["turn"]["content"]
-
-        with closing(connect_db(temp_db_paths["workbench_db"])) as con:
-            rev = con.execute(
-                "SELECT digest, content_digest, author, source_checksums_json FROM knowledge_pack_revisions WHERE subtopic_id = ?",
-                ("cn.foundations.models",),
-            ).fetchone()
-            review = con.execute(
-                "SELECT reviewer_identity, content_digest, decision FROM knowledge_pack_reviews WHERE pack_id = ?",
-                ("cn.foundations.models",),
-            ).fetchone()
-            assert rev is not None
-            assert review is not None
-            assert rev["digest"] != rev["content_digest"]
-            assert review["content_digest"] == rev["content_digest"]
-            assert review["reviewer_identity"] != rev["author"]
-            assert review["decision"] == "approved"
-            assert json.loads(rev["source_checksums_json"])
+        events = _parse_sse(stream_resp.text)
+        assert any(error["code"] == "auth_error" for error in _research_search_errors(events))
+        assert not any("secret-outside" in str(m.content) for messages in fake_model.recorded_messages for m in messages)
+        assert "Verified and saved 1" in stream_resp.text, stream_resp.text
+        detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models").json()
+        assert detail["approval"] is None
+        assert len(detail["evidence_summary"]["sources"]) == 1
+        assert client.get("/api/subjects/cn/knowledge-packs/cn.foundations.switching").status_code == 404
 
         # 6. pack_id collision with another subtopic rejected cleanly
         collide_pack = _sample_pack("cn.foundations.switching", source_id="CNP3")
@@ -1476,30 +1601,6 @@ def test_spec03_regression_guards(temp_db_paths: dict[str, Path]) -> None:
         )
         assert collide_resp.status_code == 400
         assert collide_resp.json()["error"]["code"] == "PACK_VALIDATION_ERROR"
-
-        # 7. Reject resume also emits non-empty final.turn.content
-        sid_reject = client.post(
-            "/api/sessions",
-            json={
-                "subject_id": "cn",
-                "mode": "research",
-                "targets": ["cn.foundations.switching"],
-                "provider_id": "openai",
-                "model_id": "gpt-4o-mini",
-            },
-        ).json()["id"]
-        started = client.post("/api/chat/stream", json={"session_id": sid_reject, "message": "Draft switching."})
-        reject_review = next(data["payload"] for name, data in _parse_sse(started.text) if name == "interrupt")
-        reject_resp = client.post(
-            "/api/chat/resume",
-            json={
-                "session_id": sid_reject, "expected_progress": reject_review["expected_progress"],
-                "value": {"decision": "reject"},
-            },
-        )
-        assert reject_resp.status_code == 200
-        rej_final = next(data for name, data in _parse_sse(reject_resp.text) if name == "final")
-        assert "rejected" in rej_final["turn"]["content"].lower()
 
         # 8. PATCH /api/sessions/{id} enforces 409 pack_missing when switching to learn
         study_sid = client.post(
@@ -1579,21 +1680,12 @@ def test_research_model_only_draft_cannot_activate_without_read_source(
             "/api/chat/stream",
             json={"session_id": sid, "message": "Research models."},
         )
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert intr["grounding_ready"] is False
-        assert intr["read_sources"] == []
-        assert intr["search_errors"][0]["code"] == "missing_key"
-        assert all(not s.get("read") for s in intr["sources"])
-        assert any("read source" in err.lower() for err in intr["validation_errors"])
-
-        blocked = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        blocked_events = _parse_sse(blocked.text)
-        retry_intr = next(data for name, data in blocked_events if name == "interrupt")["payload"]
-        assert retry_intr["grounding_ready"] is False
-        assert any("read source" in err.lower() for err in retry_intr["validation_errors"])
+        events = _parse_sse(stream_resp.text)
+        assert not fake_model.recorded_messages
+        assert not any(name == "interrupt" for name, _ in events)
+        acquisition = next(data["details"] for name, data in events if name == "stage" and "details" in data)
+        assert acquisition["search_errors"][0]["code"] == "missing_key"
+        assert "No Read Sources were available" in stream_resp.text
         assert client.get(f"/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
         blocked_learn = client.post(
             "/api/sessions",
@@ -1650,23 +1742,14 @@ def test_research_graph_rejects_wisdom_resource_as_factual_pack_grounding(
             "/api/chat/stream",
             json={"session_id": sid, "message": "Research models."},
         )
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert intr["grounding_ready"] is True
+        events = _parse_sse(stream_resp.text)
+        assert not any(name == "interrupt" for name, _ in events)
         assert any(
-            "wisdom" in error.lower() and "CNP3" in error
-            for error in intr["validation_errors"]
+            defect["code"] == "supplementary_only"
+            for name, data in events if name == "stage" and data["stage"] == "audit_evidence" and "details" in data
+            for defect in data["details"]["defects"]
         )
-
-        blocked = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        blocked_events = _parse_sse(blocked.text)
-        retry_intr = next(data for name, data in blocked_events if name == "interrupt")["payload"]
-        assert any(
-            "wisdom" in error.lower() and "CNP3" in error
-            for error in retry_intr["validation_errors"]
-        )
+        assert len(fake_model.recorded_messages) == 2  # Draft and repair, no critic for Wisdom-only claims.
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
 
 
@@ -1726,26 +1809,19 @@ def test_research_offered_links_without_fetched_material_cannot_activate(
             "/api/chat/stream",
             json={"session_id": sid, "message": "Research models."},
         )
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert intr["grounding_ready"] is False
-        assert intr["read_sources"] == []
-        offered = next(s for s in intr["sources"] if s["url"] == "https://offered.example.test/ip")
-        assert offered.get("read") is False
-        assert any(err.get("provider") == "fetch" for err in intr["search_errors"])
-        assert any("read source" in err.lower() for err in intr["validation_errors"])
+        events = _parse_sse(stream_resp.text)
+        assert not any(name == "interrupt" for name, _ in events)
+        assert not fake_model.recorded_messages
+        acquisition = next(data["details"] for name, data in events if name == "stage" and "details" in data)
+        assert any(err.get("provider") == "fetch" for err in acquisition["search_errors"])
+        assert "No Read Sources were available" in stream_resp.text
         progress = client.get(f"/api/sessions/{sid}/turns").json()["progress"]
         assert {task["id"]: task["status"] for task in progress["tasks"]} == {
             "discover": "completed",
             "read": "blocked",
-            "draft": "completed",
+            "draft": "blocked",
             "validate": "blocked",
-            "review:cn.foundations.models": "not_started",
         }
-        blocked = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        assert any(name == "interrupt" for name, _ in _parse_sse(blocked.text))
         assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 0
 
 
@@ -1803,23 +1879,14 @@ def test_research_registered_source_can_activate_when_search_provider_fails_and_
             "/api/chat/stream",
             json={"session_id": sid, "message": "Research models."},
         )
-        intr = next(data for name, data in _parse_sse(stream_resp.text) if name == "interrupt")["payload"]
-        assert intr["grounding_ready"] is True
-        assert intr["validation_errors"] == []
-        assert any(err["code"] == "auth_error" for err in intr["search_errors"])
-        registered = next(s for s in intr["sources"] if s["id"] == "CNP3")
-        assert registered["read"] is True
-        read_source = next(r for r in intr["read_sources"] if r["source_id"] == "CNP3")
+        assert "Verified and saved 1" in stream_resp.text, stream_resp.text
+        assert any(error["code"] == "auth_error" for error in _research_search_errors(_parse_sse(stream_resp.text)))
+        detail = client.get("/api/subjects/cn/knowledge-packs/cn.foundations.models").json()
+        read_source = detail["evidence_summary"]["sources"][0]
+        assert read_source["source_id"] == "CNP3"
         assert "Five-layer reference model" in read_source["excerpt"]
 
-        approved = client.post(
-            "/api/chat/resume",
-            json={"session_id": sid, "expected_progress": intr["expected_progress"], "value": {"decision": "approve"}},
-        )
-        assert [name for name, _ in _parse_sse(approved.text)][-2:] == ["final", "done"]
-        assert client.get("/api/subjects/cn/knowledge-packs").json()["packed_count"] == 1
-
-        # Approved Knowledge Pack remains usable offline: no search provider/network calls.
+        # Verified Knowledge Pack remains usable offline: no search provider/network calls.
         assert client.delete("/api/settings/search").status_code == 200
 
         def fail_network(request: httpx.Request) -> httpx.Response:

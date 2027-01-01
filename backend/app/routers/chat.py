@@ -56,7 +56,7 @@ from app.runtime.live_verification import verify_learn_turn
 from app.runtime.chat_graph import build_chat_graph
 from app.runtime.provider_fallback import FALLBACK_ERROR, FALLBACK_INTERRUPT, load_fallback_grant
 from app.runtime.readiness_gate import normalize_target_ids
-from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
+from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_DETAILS, legacy_anchor_pending, legacy_research_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_claims import RunAdmission, RunAttempt
 from app.runtime.run_envelope import (
@@ -156,7 +156,7 @@ def _check_resume_allowed(registry: SessionRunRegistry, session_id: str, envelop
         return
     if latest.status is AttemptStatus.EXPIRED:
         raise ApiProblem(409, "RUN_EXPIRED", RECOVERY_MESSAGES["deadline_seconds"])
-    if latest.status is AttemptStatus.PAUSED and latest.detail not in RESUMABLE_ANCHOR_DETAILS:
+    if latest.status is AttemptStatus.PAUSED and latest.detail not in RESUMABLE_DETAILS:
         raise _recovery_paused(latest.detail)
 
 
@@ -408,9 +408,12 @@ async def chat_stream(
         latest = prepared.registry.claims.latest(body.session_id)
         stalled = getattr(state_snapshot, "next", None)
         legacy_anchor = legacy_anchor_pending(session_mode, state_snapshot)
+        legacy_research = legacy_research_pending(session_mode, state_snapshot)
         if body.resume_checkpoint and legacy_anchor:
             raise _recovery_paused("operation_unavailable")
-        abandoned = legacy_anchor or (
+        if body.resume_checkpoint and legacy_research:
+            raise _recovery_paused("legacy_research_review")
+        abandoned = legacy_anchor or legacy_research or (
             latest.status.abandons_checkpoint
             if latest is not None
             else bool(stalled) and pending is None
@@ -457,6 +460,10 @@ async def chat_stream(
             if latest is None:
                 raise _recovery_paused("incompatible_checkpoint")
             continued_run_id = _research_resume_run_id(prepared, state_snapshot, latest)
+            if continued_run_id is not None and (provider.id, model_id) != (
+                state_snapshot.values.get("provider_id"), state_snapshot.values.get("model_id"),
+            ):
+                raise ApiProblem(409, "INTERACTION_SELECTION_CHANGED", "Resume with the original Research model.")
         elif body.opener:
             if session_mode != "learn":
                 raise ApiProblem(
@@ -644,15 +651,14 @@ async def chat_stream(
             if session_mode == "research":
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["instructions"] = body.message
+                graph_input["activation_version"] = 1
                 graph_input["progress_run_id"] = run.run_id
                 graph_input["progress_turn_id"] = user_turn_id
                 graph_input["progress_objective"] = redact_secrets(body.message, provider_secrets(provider))
-                if body.topic_id is not None:
-                    graph_input["topic_id"] = body.topic_id
-                if body.subtopic_ids is not None:
-                    graph_input["target_subtopic_ids"] = body.subtopic_ids
-                if body.local_paths is not None:
-                    graph_input["local_paths"] = body.local_paths
+                graph_input["topic_id"] = body.topic_id
+                graph_input["topic_title"] = None
+                graph_input["target_subtopic_ids"] = body.subtopic_ids or []
+                graph_input["local_paths"] = body.local_paths or []
             elif session_mode in {"interview", "learn", "revise", "visualize"}:
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["target_subtopic_ids"] = effective_targets
@@ -678,6 +684,8 @@ async def chat_resume(
         state_snapshot = await prepared.graph.aget_state(prepared.config)
         if legacy_anchor_pending(session_mode, state_snapshot):
             raise _recovery_paused("operation_unavailable")
+        if legacy_research_pending(session_mode, state_snapshot):
+            raise _recovery_paused("legacy_research_review")
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         state = state_snapshot.values
         question = pending_question(pending)
@@ -712,12 +720,19 @@ async def chat_resume(
             latest = prepared.registry.claims.latest(body.session_id)
             progress_run_id = _research_resume_run_id(prepared, state_snapshot, latest)
         if progress_run_id is not None:
-            if not isinstance(payload, dict) or payload.get("kind") != "research_pack_review":
+            if not isinstance(payload, dict) or payload.get("kind") != "research_activation_conflict":
                 raise _recovery_paused("incompatible_checkpoint")
             require_research_progress_revision(
                 db_path, body.session_id, progress_run_id,
                 body.expected_progress, payload.get("expected_progress"),
             )
+            allowed = ("keep",) if payload["scope_changed"] else ("keep", "replace")
+            if resume_value not in allowed:
+                raise ApiProblem(400, "INVALID_RESEARCH_DECISION", "Choose an available Research conflict decision.")
+            if (body.provider_id or session["provider_id"], body.model_id or session["model_id"]) != (
+                state.get("provider_id"), state.get("model_id"),
+            ):
+                raise ApiProblem(409, "INTERACTION_SELECTION_CHANGED", "Resume with the original Research model.")
         elif session_mode == "research" and isinstance(payload, dict) and "expected_progress" in payload:
             raise _recovery_paused("incompatible_checkpoint")
         elif body.expected_progress is not None:

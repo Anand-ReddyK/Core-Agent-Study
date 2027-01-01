@@ -7,12 +7,13 @@ from typing import Any
 
 from app.db import RunFence, RunOwnershipLost, active_run_fence, connect_db, load_json, utc_now_iso
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets, validate_usable_provider
+from app.domain.research_progress import read_activation_receipt
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import transition_session_status
 from app.features.side_questions import freeze_after_successful_main_stream, resume_side_question_metadata
 from app.run_attempt import AttemptStatus
 from app.runtime.readiness_gate import evaluate_learn_gate
-from app.runtime.recovery_policy import anchor_recovery_detail, is_safe_read, legacy_anchor_pending
+from app.runtime.recovery_policy import anchor_recovery_detail, is_safe_read, legacy_anchor_pending, legacy_research_pending
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_claims import RunAttempt
 from app.runtime.run_envelope import (
@@ -108,6 +109,23 @@ async def _recover_attempt(
         pause("admission_interrupted")
         return
     pending = extract_pending_interrupt(snapshot, thread_id=thread_id)
+    if legacy_research_pending(mode, snapshot):
+        pause("legacy_research_review")
+        return
+    if (
+        mode == "research"
+        and tuple(snapshot.next) == ("activate_verified",)
+        and state.get("activation_version") == 1
+        and state.get("activation_scope") is not None
+        and state.get("progress_run_id") == attempt.run_id
+        and state.get("session_id") == session_id
+        and state.get("subject_id") == session["subject_id"]
+        and (state.get("provider_id"), state.get("model_id")) == (admission.provider_id, admission.model_id)
+    ):
+        with closing(connect_db(db_path)) as con:
+            receipt = read_activation_receipt(con, session_id, attempt.run_id)
+        pause("research_receipt_available" if receipt is not None else "research_commit_not_found")
+        return
     if mode != "learn":
         if pending is not None and (
             admission.resume_interrupt

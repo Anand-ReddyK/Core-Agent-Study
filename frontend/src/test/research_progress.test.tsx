@@ -60,6 +60,61 @@ function serverWithTurns(readFields: () => Record<string, unknown> | Promise<Rec
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('offers checkpoint recovery for a batch that saved before the connection ended', async () => {
+  const server = serverWithTurns(() => ({
+    stalled_at: ['activate_verified'],
+    run_recovery: {
+      status: 'paused',
+      detail: 'research_receipt_available',
+      message: 'The verified Knowledge Packs were saved. Resume to recover the saved result.',
+    },
+  }))
+  const restarted = createControlledSseResponse(undefined)
+  server.runtime.onChatStream = () => restarted.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+
+  await screen.findByText(/Resume to recover the saved result/)
+  await user.click(screen.getByRole('button', { name: 'Resume from Checkpoint' }))
+  expect(server.calls.find((call) => call.url.endsWith('/chat/stream'))?.body).toMatchObject({
+    session_id: SESSION.id,
+    resume_checkpoint: true,
+  })
+  restarted.close()
+})
+
+it('keeps a protected edit with the exact decision revision after reopening Research', async () => {
+  const progress = snapshot(5)
+  const server = serverWithTurns(() => ({
+    progress,
+    has_pending_interrupt: true,
+    pending_interrupt: {
+      interrupt_id: 'protected-edit', thread_id: SESSION.id,
+      payload: {
+        kind: 'research_activation_conflict', subject_id: SESSION.subject_id,
+        scope_changed: false,
+        conflicts: [{ subtopic_id: 'networking.transport.tcp', revision: 2, reason: 'protected_edit' }],
+        expected_progress: { run_id: 'research-run', revision: 5 },
+      },
+    },
+  }))
+  const resumed = createControlledSseResponse(undefined)
+  server.runtime.onChatResume = () => resumed.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+
+  await screen.findByText('Saved Knowledge Packs need a decision')
+  expect(screen.getByText(/networking.transport.tcp/)).toHaveTextContent('protected edit')
+  expect(screen.getByRole('button', { name: 'Replace with verified batch' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Keep saved Knowledge Packs' }))
+  expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).toMatchObject({
+    expected_progress: { run_id: 'research-run', revision: 5 },
+    value: 'keep',
+  })
+  resumed.close()
+})
+
 it('restores a read-only milestone list with explicit statuses, dependencies and older runs', async () => {
   serverWithTurns(() => ({
     progress: snapshot(4),
@@ -233,21 +288,20 @@ it.each(['cursor gap', 'revision gap', 'expired cursor', 'stream reset'])(
   },
 )
 
-it('uses the draft-bound revision restored by /turns even when the review Run is in history', async () => {
+it('uses the draft-bound revision restored by /turns even when the conflict Run is in history', async () => {
   let revision = 2
-  const reviewBody = (number: number) => ({
-    kind: 'research_pack_review',
+  const conflictBody = (number: number) => ({
+    kind: 'research_activation_conflict',
     subject_id: SESSION.subject_id,
-    topic_title: `Review revision ${number}`,
-    packs: [],
-    sources: [],
+    scope_changed: false,
+    conflicts: [{ subtopic_id: 'networking.transport.tcp', revision: number, reason: 'revision_changed' }],
     expected_progress: { run_id: 'research-run', revision: number },
   })
   const server = serverWithTurns(() => ({
     progress: snapshot(7, TASKS, 'latest-run', 'Another Research Run'),
     progress_history: [snapshot(revision + 1)],
     has_pending_interrupt: true,
-    pending_interrupt: { interrupt_id: `review-${revision}`, thread_id: SESSION.id, payload: reviewBody(revision) },
+    pending_interrupt: { interrupt_id: `conflict-${revision}`, thread_id: SESSION.id, payload: conflictBody(revision) },
   }))
   const resumed = createControlledSseResponse(undefined)
   server.runtime.onChatResume = () => {
@@ -259,40 +313,40 @@ it('uses the draft-bound revision restored by /turns even when the review Run is
   }
   const user = userEvent.setup()
   render(<SessionChatView session={SESSION} />)
-  await screen.findByText(/Review revision 2/)
-  await user.click(screen.getByRole('button', { name: 'Approve & Save Packs' }))
+  await screen.findByText(/revision 2/)
+  await user.click(screen.getByRole('button', { name: 'Keep saved Knowledge Packs' }))
 
-  await screen.findByText(/Review revision 3/)
-  expect(screen.getByRole('alert')).toHaveTextContent(/Review the updated draft before submitting again/i)
+  await screen.findByText(/revision 3/)
+  expect(screen.getByRole('alert')).toHaveTextContent(/Check the current decision before submitting again/i)
   const resumes = () => server.calls.filter((call) => call.url.endsWith('/chat/resume'))
   expect(resumes()).toHaveLength(1)
   expect(resumes()[0].body).toMatchObject({
-    expected_progress: { run_id: 'research-run', revision: 2 }, value: { decision: 'approve' },
+    expected_progress: { run_id: 'research-run', revision: 2 }, value: 'keep',
   })
-  await user.click(screen.getByRole('button', { name: 'Reject Draft' }))
+  await user.click(screen.getByRole('button', { name: 'Replace with verified batch' }))
   expect(resumes()).toHaveLength(2)
   expect(resumes()[1].body).toMatchObject({
-    expected_progress: { run_id: 'research-run', revision: 3 }, value: { decision: 'reject' },
+    expected_progress: { run_id: 'research-run', revision: 3 }, value: 'replace',
   })
+  resumed.close()
 })
 
-it.each(['live', 'recovered'])('submits a %s review with its draft-bound revision', async (source) => {
-  const review = {
-    interrupt_id: 'review-4',
+it.each(['live', 'recovered'])('submits a %s conflict decision with its draft-bound revision', async (source) => {
+  const conflict = {
+    interrupt_id: 'conflict-4',
     thread_id: SESSION.id,
     payload: {
-      kind: 'research_pack_review',
+      kind: 'research_activation_conflict',
       subject_id: SESSION.subject_id,
-      topic_title: 'TCP review',
-      packs: [],
-      sources: [],
+      scope_changed: false,
+      conflicts: [{ subtopic_id: 'networking.transport.tcp', revision: null, reason: 'revision_changed' }],
       expected_progress: { run_id: 'research-run', revision: 4 },
     },
   }
   let pending = false
   const server = serverWithTurns(() => ({
     has_pending_interrupt: pending,
-    pending_interrupt: pending ? review : null,
+    pending_interrupt: pending ? conflict : null,
   }))
   const wire = createControlledSseResponse(undefined)
   wire.response.headers.set('X-Stream-Cursor', 'research-run:attempt:0')
@@ -303,17 +357,17 @@ it.each(['live', 'recovered'])('submits a %s review with its draft-bound revisio
   await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Research TCP{Enter}')
   pending = true
   if (source === 'live') {
-    wire.push(`id: research-run:attempt:1\n${sseEvent('interrupt', review)}`)
+    wire.push(`id: research-run:attempt:1\n${sseEvent('interrupt', conflict)}`)
     wire.push(`id: research-run:attempt:2\n${sseEvent('done', { interrupted: true, aborted: false })}`)
     wire.close()
   } else {
     wire.push(`id: research-run:attempt:1\n${sseEvent('progress', { ...snapshot(4), revision: undefined })}`)
   }
-  await screen.findByText(/TCP review/)
+  await screen.findByText('Saved Knowledge Packs need a decision')
   expect(server.calls.some((call) => call.url.endsWith('/chat/resume'))).toBe(false)
-  await user.click(screen.getByRole('button', { name: 'Reject Draft' }))
+  await user.click(screen.getByRole('button', { name: 'Replace with verified batch' }))
   expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).toMatchObject({
-    expected_progress: { run_id: 'research-run', revision: 4 }, value: { decision: 'reject' },
+    expected_progress: { run_id: 'research-run', revision: 4 }, value: 'replace',
   })
 })
 
@@ -340,9 +394,23 @@ it('allows keyboard navigation from a long read-only list to the normal chat com
     .toMatchObject({ message: 'Prioritize the transport sources\nStart with TCP' }))
 })
 
-it('does not infer milestones from legacy stages, unrelated snapshots, or an unversioned review', async () => {
+it('does not infer milestones from legacy stages or unrelated snapshots', async () => {
   const server = serverWithTurns(() => ({
     progress: { ...snapshot(1), owner: { ...snapshot(1).owner, session_id: 'unrelated-session' } },
+  }))
+  const wire = createControlledSseResponse(undefined)
+  server.runtime.onChatStream = () => wire.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={SESSION} />)
+  await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Research TCP{Enter}')
+  wire.push(sseEvent('stage', { stage: 'read', label: 'Reading', status: 'running' }))
+  expect(await screen.findAllByText('Reading')).not.toHaveLength(0)
+  expect(screen.queryByRole('region', { name: 'Research progress' })).not.toBeInTheDocument()
+  wire.close()
+})
+
+it('keeps a retired legacy Research review paused without offering approval or resume', async () => {
+  const server = serverWithTurns(() => ({
     has_pending_interrupt: true,
     pending_interrupt: {
       interrupt_id: 'legacy-review',
@@ -350,17 +418,24 @@ it('does not infer milestones from legacy stages, unrelated snapshots, or an unv
       payload: { kind: 'research_pack_review', subject_id: SESSION.subject_id, packs: [], sources: [] },
     },
   }))
-  server.runtime.onChatResume = (_body, signal) => {
-    const wire = createControlledSseResponse(signal)
-    wire.push(sseEvent('stage', { stage: 'read', label: 'Reading', status: 'running' }))
-    const foreign = snapshot(1)
-    wire.push(sseEvent('progress', { ...foreign, owner: { ...foreign.owner, session_id: 'unrelated-session' } }))
-    return wire.response
-  }
-  const user = userEvent.setup()
   render(<SessionChatView session={SESSION} />)
-  await user.click(await screen.findByRole('button', { name: 'Reject Draft' }))
-  expect(await screen.findAllByText('Reading')).not.toHaveLength(0)
-  expect(screen.queryByRole('region', { name: 'Research progress' })).not.toBeInTheDocument()
-  expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).not.toHaveProperty('expected_progress')
+  expect(await screen.findByText(/Research review paused/i)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /approve|reject|keep|replace/i })).not.toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeDisabled()
+  expect(server.calls.some((call) => call.url.endsWith('/chat/resume'))).toBe(false)
+})
+
+it('keeps a legacy Research checkpoint paused without offering checkpoint resume', async () => {
+  serverWithTurns(() => ({
+    stalled_at: ['prepare_review'],
+    run_recovery: {
+      status: 'paused',
+      detail: 'legacy_research_review',
+      message: 'This Research checkpoint predates verified activation. Start a new Research turn.',
+    },
+  }))
+  render(<SessionChatView session={SESSION} />)
+  const banner = await screen.findByTestId('stalled-recovery-banner')
+  expect(banner).toHaveTextContent('This Research checkpoint predates verified activation.')
+  expect(within(banner).queryByRole('button', { name: /resume from checkpoint/i })).not.toBeInTheDocument()
 })

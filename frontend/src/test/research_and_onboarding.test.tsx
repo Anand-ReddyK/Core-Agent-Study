@@ -5,14 +5,12 @@ import App from '../App'
 import type {
   KnowledgePackDetailResponse,
   KnowledgePackListResponse,
-  ResearchPackReviewPayload,
 } from '../api/runtimeTypes'
 import type { SubjectResponse } from '../api/types'
 import { KnowledgePackDrawer } from '../components/KnowledgePackDrawer'
-import { ResearchPackReviewCard } from '../components/ResearchPackReviewCard'
-import { SessionChatView } from '../components/SessionChatView'
 import {
   createChunkedSseResponse,
+  createControlledSseResponse,
   installRuntimeMockFetch,
   sseEvent,
 } from './mockRuntimeApi'
@@ -79,12 +77,12 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     vi.restoreAllMocks()
   })
 
-  it('blocks unpacked learn subtopic, launches Topic-batch research, edits claim, and approves to unblock learn', async () => {
+  it('blocks Learn until Topic-batch Research saves verified packs automatically', async () => {
     const user = userEvent.setup()
     let tcpPacked = false
     let udpPacked = false
-    let capturedResumeBody: unknown = null
     let capturedStreamBody: unknown = null
+    let researchSessionId: string | undefined
 
     const controller = installRuntimeMockFetch()
     controller.baseState.subjects = [DEFAULT_SUBJECT]
@@ -169,73 +167,25 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
       },
     ]
 
-    const reviewPayload: ResearchPackReviewPayload = {
-      kind: 'research_pack_review',
-      subject_id: 'cn',
-      topic_id: 'cn.transport',
-      topic_title: 'Transport Layer',
-      target_subtopic_ids: ['cn.transport.tcp', 'cn.transport.udp'],
-      sources: [
-        {
-          id: 'rfc-9293',
-          title: 'RFC 9293: TCP Specification',
-          url: 'https://www.rfc-editor.org/rfc/rfc9293',
-          authority_type: 'primary_standard',
-          evidence_quality: 'primary',
-        },
-      ],
-      packs: [
-        {
-          subtopic_id: 'cn.transport.tcp',
-          title: 'TCP Reliability Pack',
-          version_scope: 'RFC 9293',
-          outcomes: { o1: 'Explain TCP 3-way handshake' },
-          sources: ['rfc-9293'],
-          claims: [
-            {
-              claim_id: 'c1',
-              statement: 'Initial drafted TCP claim.',
-              claim_type: 'fact',
-              source_ids: ['rfc-9293'],
-              locators: [{ source_id: 'rfc-9293', section: 'Section 3.5' }],
-            },
-          ],
-          misconceptions: [],
-        },
-      ],
-      search_errors: [],
-      validation_errors: [],
-    }
-
     controller.runtime.onChatStream = (body) => {
+      if (body.session_id !== researchSessionId) return createChunkedSseResponse([])
       capturedStreamBody = body
-      return createChunkedSseResponse([
-        sseEvent('interrupt', {
-          interrupt_id: 'int-research-1',
-          payload: reviewPayload,
-          thread_id: body.session_id,
-          turn_id: 'turn-1',
-        }),
-        sseEvent('done', {
-          session_id: body.session_id,
-          thread_id: body.session_id,
-          interrupted: true,
-          aborted: false,
-        }),
-      ])
-    }
-
-    controller.runtime.onChatResume = (body) => {
-      capturedResumeBody = body
       tcpPacked = true
       udpPacked = true
       return createChunkedSseResponse([
+        sseEvent('progress', {
+          schema_version: 1,
+          owner: { kind: 'research', run_id: 'verified-research', subject_id: 'cn', session_id: body.session_id, turn_id: 'user-turn' },
+          objective: 'Research Transport Layer',
+          revision: 1,
+          tasks: [{ id: 'activate', label: 'Save verified Knowledge Packs', order: 0, depends_on: [], required: true, status: 'completed', reason: null }],
+        }),
         sseEvent('final', {
           turn: {
             id: 'turn-final-1',
             session_id: body.session_id,
             role: 'assistant',
-            content: 'Approved and saved Knowledge Packs.',
+            content: 'Verified and saved 2 Knowledge Pack(s). Ready for Learn.',
             thinking: null,
             tool_calls: [],
             provider_id: 'fake-openai',
@@ -327,6 +277,14 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
         })
       }
 
+      if (parsed.pathname === '/api/sessions' && method === 'POST') {
+        const response = await baseFetch(input, init)
+        if (JSON.parse(String(init?.body)).mode === 'research') {
+          researchSessionId = (await response.clone().json()).id
+        }
+        return response
+      }
+
       return baseFetch(input, init)
     })
 
@@ -360,40 +318,23 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     // Click Research Topic Batch -> creates research session & auto-streams batch
     await user.click(within(prompt).getByRole('button', { name: /research topic batch/i }))
 
-    const reviewCard = await screen.findByTestId('research-pack-review-card')
+    await screen.findByText('Verified and saved 2 Knowledge Pack(s). Ready for Learn.')
     expect(capturedStreamBody).toMatchObject({
       topic_id: 'cn.transport',
       subtopic_ids: ['cn.transport.tcp', 'cn.transport.udp'],
     })
 
-    // Edit claim statement inline and approve
-    const claimInput = within(reviewCard).getByLabelText('Claim statement for c1')
-    await user.clear(claimInput)
-    await user.type(claimInput, 'TCP uses a three-way handshake (SYN, SYN-ACK, ACK).')
-    await user.click(within(reviewCard).getByRole('button', { name: /approve & save packs/i }))
+    expect(screen.getByText('Save verified Knowledge Packs')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /approve & save packs/i })).not.toBeInTheDocument()
+    expect(controller.calls.some((call) => call.url.endsWith('/chat/resume'))).toBe(false)
 
-    await waitFor(() => {
-      expect(capturedResumeBody).toBeTruthy()
-    })
-    expect(capturedResumeBody).toMatchObject({
-      value: {
-        decision: 'approve',
-        packs: [
-          expect.objectContaining({
-            subtopic_id: 'cn.transport.tcp',
-            claims: [
-              expect.objectContaining({
-                claim_id: 'c1',
-                statement: 'TCP uses a three-way handshake (SYN, SYN-ACK, ACK).',
-              }),
-            ],
-          }),
-        ],
-      },
-    })
+    window.location.hash = '#/subjects/cn/curriculum'
+    const readyRow = await screen.findByTestId('subtopic-row-cn.transport.tcp')
+    expect(within(readyRow).getByTestId('pack-action-cn.transport.tcp')).toHaveTextContent('Knowledge Pack')
+    await user.click(within(readyRow).getByRole('button', { name: /learn/i }))
+    await screen.findByText('Learn workspace')
+    expect(screen.queryByTestId('pack-missing-prompt')).not.toBeInTheDocument()
 
-    // Confirm final assistant message appears
-    await screen.findByText('Approved and saved Knowledge Packs.')
   })
 
   it('renders an affirmative Knowledge Pack action beside Learn when a pack exists and opens its drawer', async () => {
@@ -536,7 +477,7 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     expect(await screen.findByText('TCP uses a three-way handshake.')).toBeInTheDocument()
   })
 
-  it('surfaces SearchErrorBanner in research interrupt and opens SettingsModal on Web Search tab with fallback toggle', async () => {
+  it('surfaces failed Research search errors in live stage details and opens SettingsModal on Web Search tab with fallback toggle', async () => {
     const user = userEvent.setup()
     let savedFallback: boolean | undefined
 
@@ -588,29 +529,8 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
       },
     ]
 
-    controller.runtime.pendingInterruptBySession['sess-res-1'] = {
-      interrupt_id: 'int-err-1',
-      thread_id: 'sess-res-1',
-      payload: {
-        kind: 'research_pack_review',
-        subject_id: 'cn',
-        topic_id: 'cn.transport',
-        topic_title: 'Transport Layer',
-        target_subtopic_ids: ['cn.transport.tcp'],
-        packs: [],
-        sources: [],
-        validation_errors: [],
-        search_errors: [
-          {
-            code: 'auth_error',
-            provider: 'tavily',
-            status_code: 401,
-            message: 'Invalid Tavily API key provided.',
-            settings_url: '#/settings/search',
-          },
-        ],
-      } satisfies ResearchPackReviewPayload,
-    }
+    const wire = createControlledSseResponse(undefined)
+    controller.runtime.onChatStream = () => wire.response
 
     const baseFetch = controller.fetchMock
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -626,10 +546,41 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     window.location.hash = '#/subjects/cn/sessions'
     render(<App />)
 
+    const composer = await screen.findByRole('textbox', { name: 'Chat message' })
+    await user.type(composer, 'Research transport protocols{Enter}')
+
+    wire.push(
+      sseEvent('stage', {
+        stage: 'gather_sources',
+        label: 'Gathering Sources',
+        status: 'done',
+        detail: 'Loaded 0 candidate(s); captured 0 distinct passage(s) overall.',
+        timestamp: '2026-01-01T00:00:02Z',
+        turn_id: 'turn-live',
+        details: {
+          search_errors: [
+            {
+              code: 'auth_error',
+              provider: 'tavily',
+              status_code: 401,
+              message: 'Invalid Tavily API key provided.',
+              settings_url: '#/settings/search',
+            },
+          ],
+          evidence_coverage: {
+            stop_reason: 'candidate_exhausted',
+            missing_target_ids: ['cn.transport.tcp'],
+            passages_by_target: {},
+          },
+        },
+      }),
+    )
+
     const banner = await screen.findByTestId('search-error-banner')
     expect(banner).toHaveTextContent('auth_error')
     expect(banner).toHaveTextContent('tavily')
     expect(banner).toHaveTextContent('Invalid Tavily API key provided.')
+    expect(screen.getByTestId('stage-evidence-coverage')).toHaveTextContent('cn.transport.tcp')
 
     // Open Search Settings directly on Web Search tab
     await user.click(within(banner).getByRole('button', { name: /open search settings/i }))
@@ -645,15 +596,17 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     })
     await screen.findByText('Web search settings saved.')
 
-    // Close settings modal and confirm review card stayed intact
+    // Close settings modal and confirm the live stage search error stayed visible
     await user.click(screen.getByRole('button', { name: 'Done' }))
-    expect(screen.getByTestId('research-pack-review-card')).toBeInTheDocument()
+    expect(screen.getByTestId('search-error-banner')).toBeInTheDocument()
+    wire.close()
   })
 
-  it('inspects, edits, displays validation errors on 400, and triggers regenerate in KnowledgePackDrawer', async () => {
+  it('inspects evidence, edits with validation, restores a previous revision, and can regenerate', async () => {
     const user = userEvent.setup()
     const onResearchSubtopic = vi.fn()
     let failNextSave = true
+    let restoreBody: unknown = null
 
     const initialPack: KnowledgePackDetailResponse = {
       pack_id: 'pack-tcp',
@@ -666,6 +619,16 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
       revision_id: 'rev-1',
       content_digest: 'sha256:abc',
       author: 'agent:research',
+      verification: { actor: 'agent:research', verified_at: '2026-01-01T00:00:00Z' },
+      approval: null,
+      evidence_summary: {
+        claim_ids: ['c1'], repair_attempts: 1,
+        sources: [{
+          source_id: 'rfc-9293', title: 'TCP Specification',
+          url: 'https://www.rfc-editor.org/rfc/rfc9293',
+          excerpt: 'TCP establishes a connection with a three-way handshake.',
+        }],
+      },
       valid_until: '2027-01-01',
       created_at: '2026-01-01T00:00:00Z',
       updated_at: '2026-01-01T00:00:00Z',
@@ -702,6 +665,12 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
       const parsed = new URL(rawUrl, 'http://localhost')
       const method = (init?.method ?? 'GET').toUpperCase()
 
+      if (parsed.pathname.endsWith('/revisions/1/restore') && method === 'POST') {
+        restoreBody = JSON.parse(String(init?.body))
+        return makeJsonResponse({
+          ...initialPack, revision: 3, active_revision: 3, latest_revision: 3, restored_from_revision: 1,
+        })
+      }
       if (parsed.pathname === '/api/subjects/cn/knowledge-packs/cn.transport.tcp') {
         if (method === 'GET') return makeJsonResponse(initialPack)
         if (method === 'PUT') {
@@ -724,6 +693,11 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
             latest_revision: 2,
             pack: body,
             claims: body.claims,
+            verification: null,
+            evidence_summary: null,
+            revisions: [{
+              revision: 1, revision_id: 'rev-1', status: 'superseded', restorable: true,
+            }],
           })
         }
       }
@@ -744,6 +718,9 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
     )
 
     await screen.findByText('Original TCP claim.')
+    expect(screen.getByText(/machine verified by agent:research/i)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'TCP Specification' })).toHaveAttribute('href', 'https://www.rfc-editor.org/rfc/rfc9293')
+    expect(screen.getByText('TCP establishes a connection with a three-way handshake.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /edit pack/i }))
 
     const sourceInput = screen.getByLabelText('Source IDs for c1')
@@ -757,62 +734,18 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
 
     await screen.findByText('Saved Knowledge Pack revision 2.')
 
+    await user.click(screen.getByRole('button', { name: 'Restore revision 1' }))
+    expect(restoreBody).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Confirm restore' }))
+    await screen.findByText('Restored revision 1 as revision 3.')
+    expect(restoreBody).toEqual({ expected_revision: 2 })
+
     await user.click(screen.getByRole('button', { name: /regenerate with research/i }))
     expect(onResearchSubtopic).toHaveBeenCalledWith(
       'cn.transport.tcp',
       'cn.transport',
       'Transport Layer',
     )
-  })
-
-  it('blocks Research pack approval without read material and distinguishes read vs offered sources', async () => {
-    render(
-      <ResearchPackReviewCard
-        payload={{
-          kind: 'research_pack_review',
-          subject_id: 'cn',
-          target_subtopic_ids: ['cn.transport.tcp'],
-          sources: [
-            {
-              id: 'OFFERED',
-              title: 'Offered search result',
-              url: 'https://offered.example.test/tcp',
-              read: false,
-            },
-            {
-              id: 'READ-ONE',
-              title: 'Fetched RFC',
-              url: 'https://www.rfc-editor.org/rfc/rfc9293',
-              read: true,
-            },
-          ],
-          read_sources: [
-            {
-              source_id: 'READ-ONE',
-              title: 'Fetched RFC',
-              url: 'https://www.rfc-editor.org/rfc/rfc9293',
-              kind: 'web_page',
-              excerpt: 'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
-            },
-          ],
-          grounding_ready: false,
-          packs: [],
-          search_errors: [],
-          validation_errors: [],
-        }}
-        onApprove={vi.fn()}
-        onReject={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByTestId('research-grounding-blocked')).toHaveTextContent(
-      /Pack activation blocked/i,
-    )
-    expect(screen.getByTestId('research-read-sources')).toHaveTextContent(
-      'TCP uses a three-way handshake with SYN, SYN-ACK, and ACK.',
-    )
-    expect(screen.getByText('Offered link')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /approve & save packs/i })).toBeDisabled()
   })
 
   it('catches 409 pack_missing when starting a learn session in SessionsTab and offers research batch launch', async () => {
@@ -890,178 +823,6 @@ describe('Spec 3: Research Gate, Pack Review, Search Recovery & AI Onboarding', 
         targets: ['cn.transport.tcp', 'cn.transport.udp'],
       })
     })
-  })
-
-  it('preserves string locators verbatim and blocks javascript: URLs in ResearchPackReviewCard', async () => {
-    const user = userEvent.setup()
-    const onApprove = vi.fn()
-    render(
-      <ResearchPackReviewCard
-        payload={{
-          kind: 'research_pack_review',
-          subject_id: 'cn',
-          target_subtopic_ids: ['cn.transport.tcp'],
-          sources: [
-            { id: 'rfc-9293', title: 'RFC 9293', url: 'javascript:alert(1)' },
-            { id: 'mdn-http', title: 'MDN', url: 'https://developer.mozilla.org/' },
-          ],
-          packs: [
-            {
-              subtopic_id: 'cn.transport.tcp',
-              title: 'TCP Pack',
-              version_scope: 'RFC 9293',
-              outcomes: { core_understanding: 'Explain handshake' },
-              claims: [
-                {
-                  claim_id: 'c1',
-                  statement: 'Three-way handshake establishes state.',
-                  claim_type: 'technical_semantics',
-                  source_ids: ['rfc-9293'],
-                  locators: [
-                    'RFC 9293 Section 3.5' as unknown as Record<string, unknown>,
-                    { source_id: 'mdn-http', url: 'https://developer.mozilla.org/', page: 12 },
-                  ],
-                },
-              ],
-              misconceptions: [],
-            },
-          ],
-          search_errors: [],
-          validation_errors: [],
-        }}
-        onApprove={onApprove}
-        onReject={vi.fn()}
-      />,
-    )
-
-    // Unsafe javascript: URL must NOT render as an anchor href
-    const links = screen.queryAllByRole('link')
-    expect(links).toHaveLength(1)
-    expect(links[0]).toHaveAttribute('href', 'https://developer.mozilla.org/')
-    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument()
-
-    // Approve without modifying locators: string locator stays a string, object keeps page & url
-    await user.click(screen.getByRole('button', { name: /approve & save packs/i }))
-    expect(onApprove).toHaveBeenCalledTimes(1)
-    const savedPacks = onApprove.mock.calls[0][0]
-    expect(savedPacks[0].claims[0].locators[0]).toBe('RFC 9293 Section 3.5')
-    expect(savedPacks[0].claims[0].locators[1]).toEqual({
-      source_id: 'mdn-http',
-      url: 'https://developer.mozilla.org/',
-      page: 12,
-    })
-  })
-
-  it('does not fire onResearchApproved when approval resume re-interrupts with validation_errors', async () => {
-    const user = userEvent.setup()
-    const onResearchApproved = vi.fn()
-    const controller = installRuntimeMockFetch()
-    controller.runtime.providers = [
-      {
-        id: 'fake-openai',
-        name: 'Fake OpenAI',
-        kind: 'openai',
-        base_url: null,
-        api_key: 'sk-test-1234',
-        extra_headers: {},
-        default_model: 'gpt-4o-mini',
-        is_enabled: true,
-        created_at: '2026-01-01T00:00:00Z',
-        updated_at: '2026-01-01T00:00:00Z',
-      },
-    ]
-
-    const reviewPayload: ResearchPackReviewPayload = {
-      kind: 'research_pack_review',
-      subject_id: 'cn',
-      target_subtopic_ids: ['cn.transport.tcp'],
-      sources: [{ id: 'rfc-9293', title: 'RFC 9293', url: 'https://www.rfc-editor.org/rfc/rfc9293' }],
-      packs: [
-        {
-          subtopic_id: 'cn.transport.tcp',
-          title: 'TCP Pack',
-          version_scope: 'RFC 9293',
-          outcomes: { o1: 'Explain handshake' },
-          claims: [
-            {
-              claim_id: 'c1',
-              statement: 'Claim text',
-              claim_type: 'fact',
-              source_ids: ['rfc-9293'],
-              locators: [{ source_id: 'rfc-9293', section: '3.5' }],
-            },
-          ],
-        },
-      ],
-      search_errors: [],
-      validation_errors: [],
-    }
-
-    const baseFetch = controller.fetchMock
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const parsed = new URL(rawUrl, 'http://localhost')
-      if (parsed.pathname === '/api/sessions/sess-r1/turns') {
-        return makeJsonResponse({
-          session_id: 'sess-r1',
-          thread_id: 'sess-r1',
-          turns: [],
-          has_pending_interrupt: true,
-          pending_interrupt: {
-            interrupt_id: 'int-1',
-            thread_id: 'sess-r1',
-            payload: reviewPayload,
-          },
-        })
-      }
-      if (parsed.pathname === '/api/chat/resume') {
-        return createChunkedSseResponse([
-          sseEvent('interrupt', {
-            interrupt_id: 'int-2',
-            thread_id: 'sess-r1',
-            turn_id: 'turn-2',
-            payload: { ...reviewPayload, validation_errors: ['Missing valid locator'] },
-          }),
-          sseEvent('done', {
-            session_id: 'sess-r1',
-            thread_id: 'sess-r1',
-            interrupted: true,
-            aborted: false,
-          }),
-        ])
-      }
-      return baseFetch(input, init)
-    })
-
-    render(
-      <SessionChatView
-        session={{
-          id: 'sess-r1',
-          subject_id: 'cn',
-          mode: 'research',
-          targets: ['cn.transport.tcp'],
-          status: 'active',
-          provider_id: 'fake-openai',
-          model_id: 'gpt-4o-mini',
-          thread_id: 'sess-r1',
-          started_at: '2026-01-01T00:00:00Z',
-          ended_at: null,
-          closed_at: null,
-          active_seconds: 0,
-          wall_seconds: 0,
-          summary: null,
-          created_at: '2026-01-01T00:00:00Z',
-          updated_at: '2026-01-01T00:00:00Z',
-        }}
-        onResearchApproved={onResearchApproved}
-      />,
-    )
-
-    const approveBtn = await screen.findByRole('button', { name: /approve & save packs/i })
-    await user.click(approveBtn)
-
-    expect(await screen.findByText('Missing valid locator')).toBeInTheDocument()
-    expect(onResearchApproved).not.toHaveBeenCalled()
   })
 
   it('KnowledgePackDrawer edits outcomes, locators, claim_type, misconceptions, add/remove claims, and preserves string locators', async () => {

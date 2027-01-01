@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from html.parser import HTMLParser
 import ipaddress
 from pathlib import Path
@@ -15,6 +16,7 @@ import httpx
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from app.db import utc_now_iso
 from app.domain.providers import (
     SEARCH_DEFAULT_BASE_URLS,
     SEARCH_PROVIDERS,
@@ -27,8 +29,10 @@ from app.errors import ApiProblem
 from app.runtime._llm_json import slugify
 from app.runtime.model_discovery import extract_upstream_error_detail
 from app.runtime.source_identity import (
+    read_passage_id,
     read_provenance_maps,
     read_record_for_source,
+    usable_read_excerpt,
 )
 
 SEARCH_ERROR_CODES: frozenset[str] = frozenset(
@@ -287,48 +291,33 @@ def _truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
 
 
 def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return (
-        ip_obj.is_loopback
-        or ip_obj.is_private
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
+    return not ip_obj.is_global or ip_obj.is_multicast or ip_obj.is_reserved
 
 
 def validate_public_fetch_url(url: str) -> str:
     """Validate an HTTP(S) URL and reject loopback, private, link-local, multicast, and reserved IPs."""
+    return _validate_target_url(url, resolve_dns=True)
+
+
+def _validate_target_url(url: str, *, resolve_dns: bool) -> str:
     try:
         validated_url = validate_http_url(url)
+        parsed = urlparse(validated_url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if parsed.username is not None or parsed.password is not None or "\\" in parsed.netloc:
+            raise ValueError("URL authority must not contain credentials or backslashes.")
     except ValueError as exc:
-        raise AcquisitionError("network_error", f"Invalid URL '{url}': {exc}") from exc
-
-    parsed = urlparse(validated_url)
-    hostname = (parsed.hostname or "").strip().lower()
-    if not hostname:
-        raise AcquisitionError("network_error", f"Invalid URL '{url}': missing hostname.")
+        raise AcquisitionError("network_error", "Invalid HTTP fetch URL.") from exc
     if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise AcquisitionError(
-            "auth_error",
-            f"Blocked fetch to restricted host '{hostname}'.",
-        )
-
-    # Check literal IP first before DNS resolution.
-    try:
+        raise AcquisitionError("auth_error", "Blocked fetch to a restricted host.")
+    literal_ip = None
+    with suppress(ValueError):
         literal_ip = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal_ip = None
-
-    if literal_ip is not None:
-        if _is_blocked_ip(literal_ip):
-            raise AcquisitionError(
-                "auth_error",
-                f"Blocked fetch to non-public IP address '{literal_ip}'.",
-            )
+    if literal_ip is not None and _is_blocked_ip(literal_ip):
+        raise AcquisitionError("auth_error", "Blocked fetch to a non-public IP address.")
+    if literal_ip is not None or not resolve_dns:
         return validated_url
-
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -362,15 +351,6 @@ def validate_public_fetch_url(url: str) -> str:
     return validated_url
 
 
-def _validate_target_url(url: str, *, enforce_public_ip: bool) -> str:
-    if enforce_public_ip:
-        return validate_public_fetch_url(url)
-    try:
-        return validate_http_url(url)
-    except ValueError as exc:
-        raise AcquisitionError("network_error", f"Invalid URL '{url}': {exc}") from exc
-
-
 async def fetch_url_markdown(
     url: str,
     *,
@@ -381,9 +361,13 @@ async def fetch_url_markdown(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Fetch an http/https URL safely and return cleaned markdown with truncation metadata."""
-    enforce_public_ip = http_transport is None
+    def validate_target(target: str) -> str:
+        if http_transport is None:
+            return validate_public_fetch_url(target)
+        return _validate_target_url(target, resolve_dns=False)
+
     try:
-        initial_url = _validate_target_url(url, enforce_public_ip=enforce_public_ip)
+        initial_url = validate_target(url)
     except AcquisitionError as exc:
         raise AcquisitionError(
             exc.code,
@@ -393,16 +377,19 @@ async def fetch_url_markdown(
             settings_url=None,
         ) from exc
     current_url = initial_url
+    observed_urls = [initial_url]
     byte_truncated = False
     raw_ct = ""
     raw_chunks: list[bytes] = []
     charset = "utf-8"
+    version: str | None = None
 
     try:
         async with httpx.AsyncClient(
             transport=http_transport,
             timeout=timeout,
             follow_redirects=False,
+            trust_env=False,
         ) as client:
             for hop in range(max_redirects + 1):
                 async with client.stream(
@@ -428,11 +415,13 @@ async def fetch_url_markdown(
                                 status_code=response.status_code,
                                 settings_url=None,
                             )
-                        next_url = urljoin(current_url, location)
                         try:
-                            current_url = _validate_target_url(
-                                next_url, enforce_public_ip=enforce_public_ip
-                            )
+                            current_url = validate_target(urljoin(current_url, location))
+                        except ValueError as exc:
+                            raise AcquisitionError(
+                                "network_error", "Invalid redirect destination.",
+                                provider="fetch", settings_url=None,
+                            ) from exc
                         except AcquisitionError as exc:
                             raise AcquisitionError(
                                 exc.code,
@@ -441,6 +430,7 @@ async def fetch_url_markdown(
                                 status_code=exc.status_code,
                                 settings_url=None,
                             ) from exc
+                        observed_urls.append(current_url)
                         continue
 
                     if response.status_code in {401, 403}:
@@ -459,7 +449,7 @@ async def fetch_url_markdown(
                             status_code=429,
                             settings_url=None,
                         )
-                    if response.status_code >= 400:
+                    if not response.is_success or response.status_code == 206:
                         raise AcquisitionError(
                             "network_error",
                             f"Failed to fetch '{current_url}' (HTTP {response.status_code}).",
@@ -470,6 +460,7 @@ async def fetch_url_markdown(
 
                     raw_ct = response.headers.get("content-type", "")
                     charset = response.charset_encoding or "utf-8"
+                    version = response.headers.get("etag") or response.headers.get("last-modified")
                     total_bytes = 0
                     async for chunk in response.aiter_bytes():
                         if not chunk:
@@ -493,7 +484,7 @@ async def fetch_url_markdown(
             provider="fetch",
             settings_url=None,
         ) from exc
-    except httpx.RequestError as exc:
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
         raise AcquisitionError(
             "network_error",
             f"Failed to fetch '{current_url}': {exc}",
@@ -503,14 +494,19 @@ async def fetch_url_markdown(
 
     content_type = raw_ct.split(";", 1)[0].strip().lower() or "text/plain"
     raw_bytes = b"".join(raw_chunks)
+    if b"\x00" in raw_bytes or not (
+        content_type.startswith("text/") or content_type == "application/xhtml+xml"
+    ):
+        raise AcquisitionError(
+            "read_failed", "The response was not a readable text document.",
+            provider="fetch", settings_url=None,
+        )
     try:
         body = raw_bytes.decode(charset, errors="replace")
     except LookupError:
         body = raw_bytes.decode("utf-8", errors="replace")
 
-    if content_type in {"text/html", "application/xhtml+xml"} or (
-        not content_type.startswith("text/") and "<html" in body[:500].lower()
-    ):
+    if content_type in {"text/html", "application/xhtml+xml"}:
         title, markdown = html_to_markdown(body, base_url=current_url)
     else:
         markdown = body.strip()
@@ -519,6 +515,8 @@ async def fetch_url_markdown(
     markdown, char_truncated = _truncate_text(markdown, max_chars)
     return {
         "url": current_url,
+        "observed_urls": observed_urls,
+        "version": version,
         "title": title,
         "markdown": markdown,
         "content_type": content_type,
@@ -1009,45 +1007,24 @@ async def web_search(
 def apply_read_provenance(
     sources: Iterable[dict[str, Any]],
     read_sources: Iterable[dict[str, Any]],
+    *,
+    matched_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Mark source entries read and mirror read excerpts onto URL-equivalent source IDs."""
-    read_list = [dict(item) for item in read_sources if isinstance(item, dict)]
-    read_by_id, read_by_url = read_provenance_maps(read_list)
+    """Project captures onto compatible IDs, retaining unassigned reads for later matching."""
+    captures = list(read_sources)
+    read_by_id, read_by_url = read_provenance_maps(captures)
     marked_sources: list[dict[str, Any]] = []
+    matched_reads: list[dict[str, Any]] = []
     for source in sources:
         if not isinstance(source, dict):
             continue
         entry = dict(source)
-        entry["read"] = read_record_for_source(entry, read_by_id, read_by_url) is not None
+        record = read_record_for_source(entry, read_by_id, read_by_url)
+        entry["read"] = record is not None
         marked_sources.append(entry)
-
-    by_url = {
-        str(item.get("url")).strip(): item
-        for item in read_list
-        if isinstance(item.get("url"), str) and item.get("url").strip()
-    }
-    seen_ids = {
-        str(item.get("source_id") or item.get("id")).strip()
-        for item in read_list
-        if str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    for entry in marked_sources:
-        if not entry.get("read"):
-            continue
-        sid = str(entry.get("id") or "").strip()
-        url = str(entry.get("url") or "").strip()
-        if not sid or sid in seen_ids:
-            continue
-        read_entry = by_url.get(url)
-        if not read_entry:
-            continue
-        mirrored = dict(read_entry)
-        mirrored["id"] = sid
-        mirrored["source_id"] = sid
-        mirrored["title"] = entry.get("title") or read_entry.get("title") or sid
-        read_list.append(mirrored)
-        seen_ids.add(sid)
-    return marked_sources, read_list
+        if record is not None and (sid := str(entry.get("id") or "").strip()):
+            matched_reads.append({**record, "id": sid, "source_id": sid})
+    return marked_sources, matched_reads if matched_only else dedupe_read_sources([*captures, *matched_reads])
 
 
 def dedupe_read_sources(
@@ -1070,6 +1047,24 @@ def dedupe_read_sources(
     return deduped
 
 
+def source_authority_rank(source: Mapping[str, Any]) -> int:
+    """Use curated metadata; search snippets cannot confer authority."""
+    authority = source.get("authority_type")
+    quality = source.get("evidence_quality")
+    if source.get("community") or quality in {"anecdote", "aggregator"} or authority in {"anecdote", "aggregator"}:
+        return 0
+    if quality == "primary" or authority in {"primary_standard", "primary_documentation", "licence_documentation"}:
+        return 3
+    if authority in {"authoritative_textbook", "peer_reviewed", "company_guidance"}:
+        return 2
+    return 1
+
+
+def _topic_terms(text: str) -> set[str]:
+    terms = set(re.findall(r"\w[\w+#]*", text.casefold()))
+    return terms - {"and", "or", "of", "the", "for", "to", "vs", "with"}
+
+
 async def acquire_sources(
     *,
     db_path: Path,
@@ -1084,10 +1079,11 @@ async def acquire_sources(
     excerpt_chars: int = _EXCERPT_CHAR_LIMIT,
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
-    include_context_sections: bool = False,
     local_source_status: str = "draft",
     on_tool_activity: Callable[..., Awaitable[None]] | None = None,
     stop_on_search_failure: bool = False,
+    coverage_targets: Mapping[str, str] | None = None,
+    max_fetch_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Shared search, local read, URL fetch, provenance marking, and grounding gate."""
     import asyncio
@@ -1110,8 +1106,6 @@ async def acquire_sources(
     }
     known_urls = set(seed_urls)
     existing_ids = {str(src.get("id") or "").strip() for src in sources}
-    discovered_urls: list[str] = []
-    context_sections: list[str] = []
     read_sources: list[dict[str, Any]] = []
     search_errors: list[dict[str, Any]] = []
     # A keyed primary search only counts as successful when it actually ran and
@@ -1119,10 +1113,32 @@ async def acquire_sources(
     primary_ok = False
     search_provider: str | None = None
     used_fallback = False
+    search_attempted = False
 
-    cleaned_query = (query or "").strip()
-    search_attempted = bool(use_web_search and cleaned_query)
-    if search_attempted:
+    target_terms = {sid: _topic_terms(title) for sid, title in (coverage_targets or {}).items()}
+    passages_by_target: dict[str, list[str]] = {sid: [] for sid in target_terms}
+
+    def missing_targets() -> list[str]:
+        return [sid for sid, passages in passages_by_target.items() if not passages]
+
+    def add_read(read: dict[str, Any], source: Mapping[str, Any]) -> str:
+        excerpt = read["excerpt"]
+        passage_id = read_passage_id(excerpt)
+        rank = source_authority_rank(source)
+        read_sources.append({
+            **read, "passage_id": passage_id, "fetched_at": utc_now_iso(), "authority_rank": rank,
+        })
+        if rank != 0:
+            # This screens for material on the topic; it does not judge claim support.
+            terms = _topic_terms(excerpt)
+            for sid, required in target_terms.items():
+                if required and required <= terms and passage_id not in passages_by_target[sid]:
+                    passages_by_target[sid].append(passage_id)
+        return passage_id
+
+    async def discover(cleaned_query: str) -> None:
+        nonlocal search_attempted, primary_ok, search_provider, used_fallback
+        search_attempted = True
         call_id = f"search-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1138,14 +1154,13 @@ async def acquire_sources(
                 http_transport=http_transport,
             )
             primary_error = outcome.get("primary_error")
-            primary_ok = not bool(primary_error)
+            primary_ok = primary_ok or not bool(primary_error)
             search_provider = str(outcome.get("provider") or "") or None
-            used_fallback = bool(outcome.get("used_fallback"))
+            used_fallback = used_fallback or bool(outcome.get("used_fallback"))
             if primary_error:
                 if isinstance(primary_error, Mapping):
                     search_errors.append(dict(primary_error))
             raw_results = outcome.get("results") or []
-            seen_ids = set(existing_ids)
             for idx, item in enumerate(raw_results):
                 if not isinstance(item, Mapping):
                     continue
@@ -1158,12 +1173,14 @@ async def acquire_sources(
                 slug = slugify(title, str(idx + 1), max_len=32)
                 if source_id_prefix[:-1].isupper():
                     slug = slug.upper()
-                sid = f"{source_id_prefix}{slug}"
-                if sid in seen_ids:
-                    sid = f"{sid}-{idx + 1}"
-                seen_ids.add(sid)
+                base_id = f"{source_id_prefix}{slug}"
+                sid = base_id
+                suffix = 2
+                while sid in existing_ids:
+                    sid = f"{base_id}-{suffix}"
+                    suffix += 1
+                existing_ids.add(sid)
                 known_urls.add(url)
-                discovered_urls.append(url)
                 entry: dict[str, Any] = {
                     "id": sid,
                     "title": title,
@@ -1174,7 +1191,7 @@ async def acquire_sources(
                     "read": False,
                 }
                 snippet = str(item.get("snippet") or "").strip()
-                if include_context_sections and snippet:
+                if coverage_targets and snippet:
                     entry["snippet"] = snippet
                 sources.append(entry)
             await tool_event(
@@ -1190,7 +1207,6 @@ async def acquire_sources(
                 status="ok",
             )
         except AcquisitionError as exc:
-            primary_ok = False
             err_dict = exc.to_dict()
             search_errors.append(err_dict)
             await tool_event(
@@ -1201,7 +1217,11 @@ async def acquire_sources(
                 status="error",
             )
 
-    for raw_path in local_paths or []:
+    local_candidates = dict.fromkeys([
+        *(local_paths or []),
+        *(str(source["local_path"]) for source in sources if source.get("local_path") and not source.get("url")),
+    ])
+    for raw_path in local_candidates:
         call_id = f"local-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1211,42 +1231,29 @@ async def acquire_sources(
         )
         try:
             doc = read_local_document(raw_path, allowed_roots=allowed_roots)
-            local_src_id = f"local-{slugify(Path(doc['path']).stem, 'doc')}"
-            existing = next((src for src in sources if src.get("id") == local_src_id), None)
+            excerpt = usable_read_excerpt(doc["text"], excerpt_chars)
+            if not excerpt:
+                raise AcquisitionError("read_failed", "The local document contains no usable text.")
+            existing = next((src for src in sources if src.get("local_path") == doc["path"] and not src.get("url")), None)
             if existing is None:
-                sources.append(
-                    {
-                        "id": local_src_id,
-                        "title": doc["title"],
-                        "url": None,
-                        "local_path": doc["path"],
-                        "authority_type": "reference",
-                        "evidence_quality": "reference",
-                        "status": local_source_status,
-                        "read": True,
-                    }
-                )
-            else:
-                existing["title"] = doc["title"] or existing.get("title")
-                existing["local_path"] = doc["path"]
-                existing["read"] = True
-            excerpt = doc["text"][:excerpt_chars]
-            if include_context_sections:
-                context_sections.append(
-                    f"### Local Document: {doc['title']} ({local_src_id})\n{excerpt}"
-                )
-            if doc["text"].strip():
-                read_sources.append(
-                    {
-                        "id": local_src_id,
-                        "source_id": local_src_id,
-                        "title": doc["title"],
-                        "url": None,
-                        "local_path": doc["path"],
-                        "kind": "local_document",
-                        "excerpt": excerpt,
-                    }
-                )
+                base_id = f"local-{slugify(Path(doc['path']).stem, 'doc')}"
+                local_src_id = base_id
+                suffix = 2
+                while local_src_id in existing_ids:
+                    local_src_id = f"{base_id}-{suffix}"
+                    suffix += 1
+                existing_ids.add(local_src_id)
+                existing = {
+                    "id": local_src_id, "title": doc["title"], "url": None,
+                    "local_path": doc["path"], "authority_type": "reference",
+                    "evidence_quality": "reference", "status": local_source_status,
+                }
+                sources.append(existing)
+            local_src_id = existing["id"]
+            add_read({
+                "id": local_src_id, "source_id": local_src_id, "title": doc["title"],
+                "url": None, "local_path": doc["path"], "kind": "local_document", "excerpt": excerpt,
+            }, existing)
             await tool_event(
                 phase="end",
                 call_id=call_id,
@@ -1271,54 +1278,7 @@ async def acquire_sources(
                 status="error",
             )
 
-    def dedupe_urls(urls: Iterable[str]) -> list[str]:
-        chosen: list[str] = []
-        for url in urls:
-            if url and url not in chosen:
-                chosen.append(url)
-        return chosen
-
-    source_url_by_id = {
-        str(src.get("id") or "").strip(): str(src.get("url") or "").strip()
-        for src in sources
-        if str(src.get("id") or "").strip()
-        and str(src.get("url") or "").strip().startswith(("http://", "https://"))
-    }
-    priority_urls: list[str] = []
-    for source_id in priority_source_ids:
-        url = source_url_by_id.get(str(source_id).strip())
-        if url and url not in priority_urls:
-            priority_urls.append(url)
-    registered_urls = [
-        str(src.get("url") or "").strip()
-        for src in sources
-        if str(src.get("url") or "").strip() in seed_urls
-    ]
-    seed_quota = 1 if discovered_urls else max_fetch_urls
-    unique_registered = dedupe_urls(registered_urls)
-    ordered_urls = dedupe_urls(
-        [
-            *priority_urls,
-            *unique_registered[:seed_quota],
-            *discovered_urls,
-            *unique_registered,
-        ]
-    )
-    urls_to_fetch = ordered_urls[:max_fetch_urls]
-
-    source_id_by_url: dict[str, str] = {}
-    for src in sources:
-        src_url = str(src.get("url") or "").strip()
-        src_id = str(src.get("id") or "").strip()
-        if src_url and src_id and src_url not in source_id_by_url:
-            source_id_by_url[src_url] = src_id
-
-    skip_fetch_after_search_failure = bool(
-        stop_on_search_failure
-        and search_attempted
-        and not (primary_ok or used_fallback)
-    )
-    for url in ([] if skip_fetch_after_search_failure else urls_to_fetch):
+    async def fetch(source: dict[str, Any], url: str) -> tuple[list[str], str | None]:
         call_id = f"fetch-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1332,26 +1292,19 @@ async def acquire_sources(
                 http_transport=http_transport,
                 max_chars=excerpt_chars,
             )
-            heading = page.get("title") or url
-            excerpt = str(page.get("markdown") or "")[:excerpt_chars]
-            if include_context_sections:
-                context_sections.append(f"### Web Page: {heading} ({url})\n{excerpt}")
-            source_id = source_id_by_url.get(url)
-            if excerpt.strip():
-                for src in sources:
-                    if src.get("id") == source_id or str(src.get("url") or "").strip() == url:
-                        src["read"] = True
-                if source_id:
-                    read_sources.append(
-                        {
-                            "id": source_id,
-                            "source_id": source_id,
-                            "title": heading,
-                            "url": page.get("url") or url,
-                            "kind": "web_page",
-                            "excerpt": excerpt,
-                        }
-                    )
+            excerpt = usable_read_excerpt(page.get("markdown"), excerpt_chars)
+            if not excerpt:
+                raise AcquisitionError("read_failed", "The source page contains no usable text.")
+            source_id = source["id"]
+            # A cross-host redirect does not transfer the original publisher's authority.
+            same_host = urlparse(url).hostname == urlparse(page["url"]).hostname
+            authority = source if same_host or source_authority_rank(source) == 0 else {}
+            passage_id = add_read({
+                "id": source_id, "source_id": source_id, "title": page.get("title") or url,
+                "url": page["url"], "observed_urls": page["observed_urls"], "version": page["version"],
+                "local_path": source.get("local_path"),
+                "kind": "web_page", "excerpt": excerpt,
+            }, authority)
             await tool_event(
                 phase="end",
                 call_id=call_id,
@@ -1364,6 +1317,7 @@ async def acquire_sources(
                 },
                 status="ok",
             )
+            return page["observed_urls"], passage_id
         except AcquisitionError as exc:
             err_dict = exc.to_dict()
             err_dict["provider"] = err_dict.get("provider") or "fetch"
@@ -1377,8 +1331,90 @@ async def acquire_sources(
                 output_data=err_dict,
                 status="error",
             )
+            return [], None
 
-    marked_sources, mirrored_read_sources = apply_read_provenance(sources, read_sources)
+    cleaned_query = (query or "").strip()
+    if use_web_search and cleaned_query and (not coverage_targets or missing_targets()):
+        first_targets = [(coverage_targets or {})[sid] for sid in missing_targets()[:2]]
+        await discover(" ".join([cleaned_query, *first_targets]))
+
+    def candidates() -> dict[str, dict[str, Any]]:
+        by_url: dict[str, dict[str, Any]] = {}
+        for source in sources:
+            url = str(source.get("url") or "").strip()
+            if url in known_urls and (
+                not coverage_targets or source.get("status") not in {"quarantined", "deprecated", "superseded"}
+            ):
+                previous = by_url.get(url)
+                if previous is None or source_authority_rank(source) > source_authority_rank(previous):
+                    by_url[url] = source
+        return by_url
+
+    def next_candidate(
+        pending: dict[str, dict[str, Any]], missing: list[str],
+    ) -> tuple[str, dict[str, Any]]:
+        if coverage_targets:
+            def rank(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, int]:
+                _, source = item
+                terms = _topic_terms(f"{source.get('title', '')} {source.get('snippet', '')}")
+                applicable = sum(bool(target_terms[sid] and target_terms[sid] <= terms) for sid in missing)
+                authority = source_authority_rank(source)
+                return authority > 0, bool(applicable), authority
+
+            return max(pending.items(), key=rank)
+        for source_id in priority_source_ids:
+            for url, source in pending.items():
+                if source["id"] == source_id:
+                    return url, source
+        # Keep the existing one-registered-then-discovered ordering for callers
+        # that do not request target coverage.
+        if tried:
+            for url, source in pending.items():
+                if url not in seed_urls:
+                    return url, source
+        return next(iter(pending.items()))
+
+    tried: set[str] = set()
+    fetch_attempts = 0
+    searched_targets: set[str] = set()
+    non_improving_reads = 0
+    seen_passages = {record["passage_id"] for record in read_sources}
+    web_passages: set[str] = set()
+    attempt_limit = max_fetch_urls if max_fetch_attempts is None else max_fetch_attempts
+    stop_reason = "candidate_exhausted"
+    while not (stop_on_search_failure and search_attempted and not (primary_ok or used_fallback)):
+        missing = missing_targets()
+        if coverage_targets and not missing:
+            stop_reason = "sufficient"
+            break
+        if non_improving_reads >= 3:
+            stop_reason = "diminishing_returns"
+            break
+        if fetch_attempts >= attempt_limit or len(web_passages) >= max_fetch_urls:
+            stop_reason = "read_limit"
+            break
+        pending = {url: source for url, source in candidates().items() if url not in tried}
+        if not pending:
+            next_target = next((sid for sid in missing if sid not in searched_targets), None)
+            if next_target and search_attempted and (primary_ok or used_fallback) and len(searched_targets) < 2:
+                searched_targets.add(next_target)
+                await discover(f"{cleaned_query} {(coverage_targets or {})[next_target]} primary documentation")
+                continue
+            break
+        url, source = next_candidate(pending, missing)
+        fetch_attempts += 1
+        tried.add(url)
+        observed, passage_id = await fetch(source, url)
+        tried.update(observed)
+        if passage_id is not None:
+            web_passages.add(passage_id)
+            if missing and len(missing_targets()) < len(missing):
+                non_improving_reads = 0
+            elif missing and passage_id not in seen_passages:
+                non_improving_reads += 1
+            seen_passages.add(passage_id)
+
+    marked_sources, mirrored_read_sources = apply_read_provenance(sources, read_sources, matched_only=True)
     local_read = any(
         isinstance(item, Mapping) and item.get("kind") == "local_document"
         for item in mirrored_read_sources
@@ -1398,6 +1434,10 @@ async def acquire_sources(
         "provider": search_provider,
         "used_fallback": used_fallback,
     }
-    if include_context_sections:
-        result["gathered_context"] = "\n\n".join(context_sections)
+    if coverage_targets is not None:
+        result["evidence_coverage"] = {
+            "stop_reason": stop_reason,
+            "missing_target_ids": missing_targets(),
+            "passages_by_target": passages_by_target,
+        }
     return result

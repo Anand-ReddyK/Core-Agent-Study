@@ -8,6 +8,9 @@ A personal learning workbench where dedicated study agents teach, revise, interv
 A curated, source-backed teaching packet for a single subtopic containing verified facts, explanations, scope boundaries, and common misconceptions.
 _Avoid_: RAG index, vector store
 
+**Knowledge Pack Revision**:
+A saved version of a **Knowledge Pack** with its own evidence and verification or approval. One revision is active at a time; restoring a past revision produces a new one.
+
 **Topic Context**:
 The deterministic bundle of a **Knowledge Pack**, **Session Summaries**, **Teaching Anchors**, **Agent Notes**, and subject glossary terms assembled for a subtopic before an agent teaches or revises.
 _Avoid_: RAG, embeddings
@@ -70,7 +73,7 @@ The versioned, read-only record of a workflow's objective and ordered tasks for 
 _Avoid_: Teaching Plan, plan file, chat progress log
 
 **Research Milestone**:
-One ordered task in a Research **Progress Snapshot**, such as discovering sources, reading, drafting **Knowledge Packs**, validating, or reviewing a pack, with its dependencies, optional reason, and Not started, In progress, Completed, Skipped, or Blocked status. It tracks workflow progress and is neither a **Verified Milestone** nor a **Mastery Milestone**.
+One ordered task in a Research **Progress Snapshot**, such as discovering sources, reading, drafting **Knowledge Packs**, validating, or activating a verified batch, with its dependencies, optional reason, and Not started, In progress, Completed, Skipped, or Blocked status. It tracks workflow progress and is neither a **Verified Milestone** nor a **Mastery Milestone**.
 _Avoid_: Verified Milestone, Mastery Milestone, editable checklist
 
 **Completion Check**:

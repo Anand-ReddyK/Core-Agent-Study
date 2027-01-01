@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.db import connect_db
 from app.domain.knowledge_packs import (
@@ -17,12 +18,33 @@ from app.domain.knowledge_packs import (
     list_subject_pack_statuses,
     list_subject_source_ids,
     list_subject_wisdom_source_ids,
+    pack_preconditions,
+    restore_pack_revision,
     validate_pack_draft,
 )
 from app.errors import ApiProblem, api_error_response
 from app.routers.common import ensure_subject_exists, ensure_subtopic_in_subject, get_db_path
 
 router = APIRouter(prefix="/api/subjects/{subject_id}", tags=["knowledge-packs"])
+
+
+class RestoreRequest(BaseModel):
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+@router.post("/knowledge-packs/{subtopic_id}/revisions/{revision}/restore")
+def restore_knowledge_pack(
+    subject_id: str,
+    subtopic_id: str,
+    revision: int,
+    body: RestoreRequest,
+    db_path: Path = Depends(get_db_path),
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        ensure_subtopic_in_subject(con, subject_id, subtopic_id, status_code=404)
+        restore_pack_revision(con, subject_id, subtopic_id, revision, body.expected_revision)
+        return get_pack_detail(con, subject_id, subtopic_id)
 
 
 @router.get("/knowledge-packs")
@@ -85,6 +107,7 @@ def upsert_knowledge_pack(
             },
         )
     draft["subtopic_id"] = subtopic_id
+    expected_revision = draft.pop("expected_revision", None)
 
     candidate_sources = draft.pop("candidate_sources", None)
     if candidate_sources is None and isinstance(draft.get("sources"), list):
@@ -96,9 +119,15 @@ def upsert_knowledge_pack(
             ] + [s for s in draft["sources"] if isinstance(s, str)]
     sources_to_commit = candidate_sources if isinstance(candidate_sources, list) else []
 
-    with closing(connect_db(db_path)) as con:
+    with closing(connect_db(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
         ensure_subject_exists(con, subject_id)
         ensure_subtopic_in_subject(con, subject_id, subtopic_id, status_code=404)
+        current = pack_preconditions(con, subject_id, [subtopic_id])[subtopic_id]
+        if expected_revision is not None and (
+            type(expected_revision) is not int or expected_revision != current["latest_revision"]
+        ):
+            raise ApiProblem(409, "STALE_PACK_REVISION", "The Knowledge Pack changed. Reload it before saving.")
         valid_source_ids = list_subject_source_ids(con, subject_id) | {
             str(s.get("id")).strip()
             for s in sources_to_commit

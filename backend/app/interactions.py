@@ -76,6 +76,9 @@ _GRAPH_DECISIONS: dict[str, tuple[InteractionKind, str, tuple[str, ...]]] = {
     "assessment_confirmation": ("confirmation", "Review the proposed assessment.", ("approve", "adjust", "skip")),
     "teaching_anchor_confirmation": ("confirmation", "Apply the proposed Teaching Anchor edits?", ("approve", "skip")),
     "research_pack_review": ("proposal", "Review the proposed Knowledge Packs.", ("approve", "reject")),
+    "research_activation_conflict": (
+        "confirmation", "Choose what to do with the verified Research batch.", ("replace", "keep"),
+    ),
     "curriculum_onboarding_questions": ("clarification", "Complete the Subject Brief.", ("submit", "reject")),
     "curriculum_onboarding_review": ("proposal", "Review the proposed curriculum.", ("approve", "reject", "retry_research")),
     "recommendation_board_update": ("proposal", "Review the proposed Recommendation Board.", ("approve", "edit", "reject")),
@@ -95,6 +98,8 @@ def graph_decision_interaction(interrupt_id: str | None, payload: Any, state: di
     if spec is None:
         return None
     kind, prompt, answers = spec
+    if decision == "research_activation_conflict" and payload.get("scope_changed"):
+        answers = ("keep",)
     envelope = state.get("run_envelope") or {}
     progress = payload.get("expected_progress") or {}
     subject = payload.get("subject") if decision == "curriculum_onboarding_review" else None

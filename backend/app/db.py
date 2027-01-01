@@ -28,6 +28,8 @@ from app.schema import (
     SCHEMA_V13_SQL,
     SCHEMA_V14_SQL,
     SCHEMA_V15_SQL,
+    SCHEMA_V16_SQL,
+    SCHEMA_V17_SQL,
     SCHEMA_VERSION,
 )
 
@@ -47,6 +49,8 @@ MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (13, "durable_session_run_attempts", SCHEMA_V13_SQL),
     (14, "research_batch_progress", SCHEMA_V14_SQL),
     (15, "subject_draft_proposal_decision_revision", SCHEMA_V15_SQL),
+    (16, "verified_research_revisions", SCHEMA_V16_SQL),
+    (17, "legacy_pack_curriculum_baseline", SCHEMA_V17_SQL),
 )
 
 ACTIVE_SEGMENT_KEY = "active_segment_started_at"
@@ -200,6 +204,24 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
     return con
 
 
+def _backfill_pre_v17_pack_curriculum(con: sqlite3.Connection) -> None:
+    from app.domain.knowledge_packs import curriculum_scope
+
+    rows = con.execute(
+        """SELECT DISTINCT r.pack_id, p.subject_id, r.subtopic_id
+           FROM knowledge_pack_revisions r JOIN knowledge_packs p ON p.pack_id = r.pack_id
+           WHERE r.curriculum_fingerprint IS NULL AND r.verification_json IS NULL"""
+    ).fetchall()
+    # v15 approvals and v16 manual/restored approvals lacked a publication-time scope.
+    for row in rows:
+        con.execute(
+            """UPDATE knowledge_pack_revisions SET legacy_curriculum_baseline = ?
+               WHERE pack_id = ? AND subtopic_id = ?
+               AND curriculum_fingerprint IS NULL AND verification_json IS NULL""",
+            (curriculum_scope(con, row["subject_id"], row["subtopic_id"]), row["pack_id"], row["subtopic_id"]),
+        )
+
+
 def init_db(db_path: Path) -> dict[str, object]:
     with closing(connect_db(db_path)) as con:
         has_migrations_table = (
@@ -221,6 +243,8 @@ def init_db(db_path: Path) -> dict[str, object]:
             # executescript commits any prior transaction; begin inside the script
             # so an interrupted ALTER cannot outlive its migration marker.
             con.executescript("BEGIN IMMEDIATE;\n" + sql)
+            if version == 17:
+                _backfill_pre_v17_pack_curriculum(con)
             con.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
                 (version, name, utc_now_iso()),
