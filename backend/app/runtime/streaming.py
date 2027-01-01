@@ -1163,7 +1163,8 @@ async def stream_graph_event_frames(
                 verification_result = _redact_value(verification_result, secrets)
                 review = (
                     verification_review(assistant_turn_id, session_id, current_run_envelope, verification_result)
-                    if session_id is not None and current_run_envelope is not None else None
+                    if session_id is not None and current_run_envelope is not None
+                    and not base_turn_metadata.get("side_question_group_id") else None
                 )
                 if review is not None:
                     review = review.model_dump(mode="json")

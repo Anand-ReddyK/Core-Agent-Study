@@ -2140,7 +2140,6 @@ export function SessionChatView({
         typeof fallbackGrant.provider_id === 'string' && fallbackGrant.provider_id !== '' &&
         typeof fallbackGrant.model_id === 'string' &&
         fallbackGrant.data_scope === 'learn_session_context' &&
-        fallbackGrant.subject_id === session.subject_id &&
         Number.isFinite(fallbackGrant.max_estimated_cost_usd) && (
         <form
           key={`${pendingInterrupt?.interrupt_id}:${decision?.revision}`}

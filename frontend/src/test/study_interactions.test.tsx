@@ -344,12 +344,35 @@ it('holds an unconfirmed answer until the persisted question can be checked', as
   expect(server.calls.filter((call) => call.url.endsWith('/chat/resume'))).toHaveLength(1)
 })
 
+const review: Interaction = {
+  ...question, id: 'review', kind: 'review', question_type: null, instructions: null,
+  blocking: false, status: 'resolved', prompt: 'Review this worked example.', allowed_answers: [],
+  resolution: { action: 'correction_needed', revision: 1, answer: null },
+}
+
+it('shows a live review after the reply finishes without adding a wait', async () => {
+  const server = setup()
+  const stream = createControlledSseResponse(undefined)
+  server.runtime.onChatStream = () => stream.response
+  const user = userEvent.setup()
+  render(<SessionChatView session={session} />)
+  const composer = screen.getByRole('textbox', { name: 'Chat message' })
+  await user.type(composer, 'Explain TCP{Enter}')
+  const turn = assistantTurn('The worked example')
+  stream.push(sseEvent('final', { turn, provider_id: turn.provider_id, model_id: turn.model_id, thread_id: session.id }))
+  stream.push(sseEvent('done', { session_id: session.id, thread_id: session.id, interrupted: false, aborted: false }))
+  stream.push(sseEvent('interaction', { ...review, turn_id: turn.id }))
+  stream.push(sseEvent('verification', { status: 'correction_needed', note: review.prompt, turn_id: turn.id }))
+  const card = await screen.findByRole('region', { name: 'Review' })
+  expect(card).toHaveTextContent('No response required')
+  expect(within(card).getByRole('alert')).toHaveTextContent(review.prompt)
+  expect(screen.getAllByText(review.prompt)).toHaveLength(1)
+  expect(composer).toBeEnabled()
+  expect(within(card).queryByRole('button')).not.toBeInTheDocument()
+  stream.close()
+})
+
 it('restores a nonblocking review without controls and submits a confirmation through its original route', async () => {
-  const review: Interaction = {
-    ...question, id: 'review', kind: 'review', question_type: null, instructions: null,
-    blocking: false, status: 'resolved', prompt: 'Review this worked example.', allowed_answers: [],
-    resolution: { action: 'correction_needed', revision: 1, answer: null },
-  }
   const confirmation: Interaction = {
     ...question, id: 'anchor-confirmation', kind: 'confirmation', question_type: null, instructions: null,
     prompt: 'Apply the proposed Teaching Anchor edits?', allowed_answers: ['approve', 'skip'],

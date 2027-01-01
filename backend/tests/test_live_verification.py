@@ -225,6 +225,12 @@ def test_verification_emits_alert_and_injects_pointer_into_next_learn_turn(
         assert assistant_turn["metadata"]["verification"]["pointer"] == verification1["pointer"]
         assert assistant_turn["metadata"]["verification"]["note"] == verification1["note"]
         assert assistant_turn["metadata"]["verification"]["claim_id"] == "c1"
+        reply_to_review = client.post("/api/chat/resume", json={
+            "session_id": session_id, "value": {"action": "approve"},
+            "interaction": {key: review[key] for key in ("version", "id", "revision")},
+        })
+        assert reply_to_review.status_code == 409, reply_to_review.text
+        assert len(learn.recorded_messages) == 1
 
         # Turn 2: learn agent receives the persisted corrective pointer in its system prompt.
         res2 = client.post(
