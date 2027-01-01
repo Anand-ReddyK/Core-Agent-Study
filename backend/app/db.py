@@ -204,7 +204,7 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
     return con
 
 
-def _backfill_legacy_pack_curriculum(con: sqlite3.Connection) -> None:
+def _backfill_pre_v17_pack_curriculum(con: sqlite3.Connection) -> None:
     from app.domain.knowledge_packs import curriculum_scope
 
     rows = con.execute(
@@ -212,7 +212,7 @@ def _backfill_legacy_pack_curriculum(con: sqlite3.Connection) -> None:
            FROM knowledge_pack_revisions r JOIN knowledge_packs p ON p.pack_id = r.pack_id
            WHERE r.curriculum_fingerprint IS NULL AND r.verification_json IS NULL"""
     ).fetchall()
-    # Record upgrade-time scope separately from the scope at publication, which v15 never recorded.
+    # v15 approvals and v16 manual/restored approvals lacked a publication-time scope.
     for row in rows:
         con.execute(
             """UPDATE knowledge_pack_revisions SET legacy_curriculum_baseline = ?
@@ -244,7 +244,7 @@ def init_db(db_path: Path) -> dict[str, object]:
             # so an interrupted ALTER cannot outlive its migration marker.
             con.executescript("BEGIN IMMEDIATE;\n" + sql)
             if version == 17:
-                _backfill_legacy_pack_curriculum(con)
+                _backfill_pre_v17_pack_curriculum(con)
             con.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
                 (version, name, utc_now_iso()),

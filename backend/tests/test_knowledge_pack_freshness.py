@@ -239,6 +239,72 @@ def test_v15_checksum_keys_cover_pack_sources_but_not_locator_only_sources(
             assert detail["stale_reason"] == "A cited source changed or is no longer available."
 
 
+@pytest.mark.parametrize(
+    ("change_url", "change", "stale_reason"),
+    [
+        (SOURCE_URL, {"url": "https://example.org/replacement"}, "A cited source changed or is no longer available."),
+        (f"/api/curriculum/subtopics/{TARGET}", {"title": "New scope"}, "Curriculum scope has changed."),
+    ],
+    ids=["source", "curriculum"],
+)
+def test_v16_approvals_allow_learn_and_restore_until_evidence_changes(
+    temp_db_paths: dict[str, Path], change_url: str, change: dict[str, str], stale_reason: str,
+) -> None:
+    fixture = Path(__file__).with_name("fixtures") / "v16_approved_packs.sql"
+    with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
+        for version, name, sql in MIGRATIONS[:16]:
+            con.executescript(sql)
+            con.execute("INSERT INTO schema_migrations VALUES (?, ?, ?)", (version, name, "2027-01-01T00:00:00Z"))
+        con.executescript(fixture.read_text(encoding="utf-8"))
+
+    app = create_app()
+    model = FakeStudyModel()
+    app.state.model_factory = lambda *args, **kwargs: model
+    with TestClient(app) as client:
+        _assert_readiness(client, True)
+        before = client.get(PACK_URL).json()
+        assert before["active_revision"] == 3
+        assert before["restored_from_revision"] == 1
+        assert before["revisions"][1]["restorable"] is True
+        assert before["approval"]["actor"] == "user:manual-edit"
+        assert before["verification"] is None
+        _seed_provider_and_search(client)
+        session = client.post("/api/sessions", json={
+            "subject_id": "cn", "mode": "learn", "targets": [TARGET],
+            "provider_id": "openai", "model_id": "gpt-4o-mini",
+        })
+        assert session.status_code == 201, session.text
+        stream = client.post("/api/chat/stream", json={
+            "session_id": session.json()["id"], "message": "Teach me the layers.",
+        })
+        assert stream.status_code == 200, stream.text
+        assert model.reply_text in stream.text
+        assert model.recorded_messages
+
+        restored = client.post(f"{PACK_URL}/revisions/2/restore", json={"expected_revision": 3})
+        assert restored.status_code == 200, restored.text
+        restored_pack = restored.json()
+        assert restored_pack["active_revision"] == 4
+        assert restored_pack["restored_from_revision"] == 2
+        assert restored_pack["pack"]["title"] == "Updated approval"
+        assert restored_pack["content_digest"] == before["revisions"][1]["content_digest"]
+        assert restored_pack["approval"]["actor"] == "user:manual-edit"
+        assert restored_pack["verification"] is None
+        _assert_readiness(client, True)
+
+        changed = client.patch(change_url, json=change)
+        assert changed.status_code == 200, changed.text
+        _assert_readiness(client, False)
+        after = client.get(PACK_URL).json()
+        assert after["stale_reason"] == stale_reason
+        assert after["approval"] == restored_pack["approval"]
+        for revision in (2, 3):
+            refused = client.post(f"{PACK_URL}/revisions/{revision}/restore", json={"expected_revision": 4})
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["error"]["code"] == "PACK_RESTORE_UNAVAILABLE"
+        assert client.get(PACK_URL).json()["latest_revision"] == 4
+
+
 def test_restore_missing_revision_leaves_active_revision_intact(temp_db_paths: dict[str, Path]) -> None:
     with TestClient(create_app()) as client:
         _seed_subject_with_topic(client)
