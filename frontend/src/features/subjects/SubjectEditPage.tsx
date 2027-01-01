@@ -11,6 +11,7 @@ import {
 import { api, getErrorMessage } from '../../api/client'
 import type { SubjectResponse } from '../../api/types'
 import type {
+  BuilderProposalDecisionChoice,
   SubjectDraftProposal,
   SubjectDraftState,
   SubjectEditState,
@@ -20,6 +21,7 @@ import { navigate, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { BuilderCancelDialog } from './BuilderCancelDialog'
 import { BuilderChat } from './BuilderChat'
+import { ContinuationBanner } from './ContinuationBanner'
 import {
   BuilderDraftSplit,
   DraftPaneFooter,
@@ -81,6 +83,21 @@ const APPLY_CONFLICT_CODES = new Set([
 ])
 
 type ReviewNotice = { id: number; message: string }
+
+function hasReviewDrifted(
+  latest: SubjectDraftState,
+  reviewed: SubjectDraftState,
+  options: { forceRefresh?: boolean; expectedRevision?: number } = {},
+): boolean {
+  return (
+    latest.revision !== (options.expectedRevision ?? reviewed.revision) ||
+    latest.base_fingerprint !== reviewed.base_fingerprint ||
+    latest.review_fingerprint !== reviewed.review_fingerprint ||
+    latest.pending_proposals.length > 0 ||
+    Boolean(latest.continuation) ||
+    Boolean(options.forceRefresh)
+  )
+}
 
 function dedupeValidationErrors(errors: SubjectValidationError[]): SubjectValidationError[] {
   const seen = new Set<string>()
@@ -529,14 +546,11 @@ export function SubjectEditPage({
 
   const handleAcceptProposal = (proposal: SubjectDraftProposal, feedback: string) => {
     const edited = proposal.id in proposalEdits
-    void edit.acceptProposal(
-      proposal,
-      proposalValue(proposal),
-      edited || (proposal.user_value !== null && proposal.user_value !== undefined),
-      undefined,
-      false,
-      feedback,
-    )
+    const choice: BuilderProposalDecisionChoice = { decision: 'accept', feedback }
+    if (edited || (proposal.user_value !== null && proposal.user_value !== undefined)) {
+      choice.value = proposalValue(proposal)
+    }
+    void edit.decideProposal(proposal, choice)
   }
 
   const openDiscardDialog = () => {
@@ -625,14 +639,7 @@ export function SubjectEditPage({
         setReviewAcknowledged(false)
         return false
       }
-      if (
-        latest.revision !== reviewed.revision ||
-        latest.base_fingerprint !== reviewed.base_fingerprint ||
-        latest.review_fingerprint !== reviewed.review_fingerprint ||
-        latest.pending_proposals.length > 0 ||
-        Boolean(latest.continuation) ||
-        options.forceRefresh
-      ) {
+      if (hasReviewDrifted(latest, reviewed, { forceRefresh: options.forceRefresh })) {
         edit.replaceStateFromServer(latest, { persist: false })
         showReviewNotice(
           'This review was based on an older revision of the edit or Subject. The latest changes are shown below; review them and confirm again.',
@@ -749,13 +756,7 @@ export function SubjectEditPage({
         )
         return
       }
-      if (
-        latest.revision !== expectedRevision ||
-        latest.base_fingerprint !== reviewed.base_fingerprint ||
-        latest.review_fingerprint !== reviewed.review_fingerprint ||
-        latest.pending_proposals.length > 0 ||
-        Boolean(latest.continuation)
-      ) {
+      if (hasReviewDrifted(latest, reviewed, { expectedRevision })) {
         edit.replaceStateFromServer(latest, { persist: false })
         showReviewNotice(
           'This review was based on an older revision of the edit or Subject. The latest changes are shown below; review them and confirm again.',
@@ -858,7 +859,7 @@ export function SubjectEditPage({
           setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
         }}
         onAccept={(feedback) => handleAcceptProposal(proposal, feedback)}
-        onDecline={(feedback, requestChanges) => void edit.declineProposal(proposal, feedback, requestChanges)}
+        onDecline={(decision, feedback) => void edit.decideProposal(proposal, { decision, feedback })}
         onRegenerate={() => void edit.regenerateProposal()}
       />
     )
@@ -1338,18 +1339,11 @@ export function SubjectEditPage({
           action={builderSettingsAction(edit.errorCode, onOpenSettings)}
         />
       )}
-      {draft.continuation && !edit.busy && (
-        <FeedbackBanner
-          tone="info"
-          message="Your decision is saved."
-          action={
-            <button type="button" className="p2-btn p2-btn-outline p2-btn-xs"
-              onClick={() => void edit.resumeContinuation()}>
-              Resume Builder
-            </button>
-          }
-        />
-      )}
+      <ContinuationBanner
+        visible={Boolean(draft.continuation)}
+        busy={edit.busy}
+        onResume={edit.resumeContinuation}
+      />
 
       <InPlaceEditProvider>{workspace}</InPlaceEditProvider>
 

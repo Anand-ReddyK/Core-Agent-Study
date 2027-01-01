@@ -108,8 +108,7 @@ export function SubjectEditModal({
                   onEditProposalValue={edit.editProposalValue}
                   onSaveProposalValue={edit.saveProposalValue}
                   onSendMessage={edit.sendMessage}
-                  onAcceptProposal={edit.acceptProposal}
-                  onDeclineProposal={edit.declineProposal}
+                  onDecideProposal={edit.decideProposal}
                   onResumeContinuation={edit.resumeContinuation}
                   onRegenerateProposal={edit.regenerateProposal}
                   onRetryResearch={edit.retryResearch}

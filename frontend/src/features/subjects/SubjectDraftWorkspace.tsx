@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type {
+  BuilderProposalDecisionChoice,
   OnboardingSubtopicDraft,
   OnboardingTopicDraft,
   SubjectDraftDocument,
@@ -32,6 +33,12 @@ import { SearchErrorBanner } from '../../components/SearchErrorBanner'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { GrowingTextarea } from '../live_study/GrowingTextarea'
 import { BuilderChat } from './BuilderChat'
+import { ContinuationBanner } from './ContinuationBanner'
+import {
+  PROPOSAL_BADGE_CLASS,
+  PROPOSAL_DECISION_LABELS,
+  PROPOSAL_STATUS_META,
+} from './builderProposalPresentation'
 import {
   BuilderDraftSplit,
   DraftPaneFooter,
@@ -81,15 +88,10 @@ interface SubjectDraftWorkspaceProps {
   onEditProposalValue: (proposalId: string, value: unknown) => void
   onSaveProposalValue?: (proposalId: string, value: unknown) => Promise<void>
   onSendMessage: (message: string, options?: { action?: string }) => Promise<void>
-  onAcceptProposal: (
+  onDecideProposal: (
     proposal: SubjectDraftProposal,
-    value?: unknown,
-    hasValue?: boolean,
-    sourceIds?: string[],
-    hasSourceIds?: boolean,
-    feedback?: string,
+    choice: BuilderProposalDecisionChoice,
   ) => Promise<void>
-  onDeclineProposal: (proposal: SubjectDraftProposal, feedback?: string, requestChanges?: boolean) => Promise<void>
   onResumeContinuation?: () => Promise<void>
   onRegenerateProposal: () => Promise<void>
   onRetryResearch: () => Promise<void>
@@ -890,7 +892,7 @@ type ProposalCardProps = {
   onSaveValue?: (next: unknown) => Promise<void>
   onChooseReplacement?: (sourceId: string, replacementId: string) => void
   onAccept: (feedback: string) => void
-  onDecline: (feedback: string, requestChanges?: boolean) => void
+  onDecline: (decision: 'decline' | 'request_changes', feedback: string) => void
   onRegenerate: () => void
 }
 
@@ -924,8 +926,8 @@ function ProposalCardBody({
   const pending = proposal.status === 'pending'
   const stale = proposal.status === 'stale'
   const accepted = proposal.status === 'accepted'
-  const declined = proposal.status === 'declined'
-  const superseded = proposal.status === 'superseded'
+  const revisionBound = proposal.proposal_revision !== undefined
+  const statusMeta = PROPOSAL_STATUS_META[proposal.status]
   const interactive = !readOnly && (pending || stale)
   const resolved = !interactive
   const p2 = isP2Proposal(proposal)
@@ -949,20 +951,7 @@ function ProposalCardBody({
     .filter((item) => item.source || item.read)
   const readSourceCount = sourceProvenance.filter((item) => Boolean(item.read)).length
 
-  const statusLabel =
-    proposal.status === 'pending'
-      ? 'Pending approval'
-      : proposal.status === 'stale'
-        ? 'Stale — needs review'
-        : proposal.status === 'accepted'
-          ? 'Accepted'
-          : proposal.status === 'declined'
-            ? 'Declined'
-            : proposal.status === 'changes_requested'
-              ? 'Changes requested'
-              : proposal.status === 'superseded'
-              ? 'Superseded'
-              : proposal.status
+  const statusLabel = statusMeta.label
 
   const headerPillText =
     pending && busy
@@ -973,23 +962,9 @@ function ProposalCardBody({
           : '1 addition · Awaiting approval'
         : statusLabel
 
-  const badgeClass = stale
-    ? 'bg-danger-soft text-danger-text-strong ring-danger-line'
-    : pending
-      ? 'bg-warning-soft-hover text-warning-text-darker ring-warning-line'
-      : accepted
-        ? 'bg-success-soft text-success-text-strong ring-success-line'
-        : 'bg-surface-muted text-ink-muted ring-line'
+  const badgeClass = PROPOSAL_BADGE_CLASS[statusMeta.badgeTone]
 
-  const stateAttr = pending
-    ? 'pending'
-    : accepted
-      ? 'accepted'
-      : declined || superseded
-        ? 'declined'
-        : stale
-          ? 'pending'
-          : 'declined'
+  const stateAttr = statusMeta.dataState
 
   const finalValue = accepted
     ? proposal.accepted_value ?? proposal.value
@@ -1158,20 +1133,13 @@ function ProposalCardBody({
   ) : null
 
   const resolvedFooter =
-    accepted || declined || superseded ? (
+    resolved && statusMeta.footerPill ? (
       <div className="p2-actions p2-footer">
         <div className="p2-resolved-note">
-          {accepted ? (
-            <>
-              <span className="p2-pill p2-pill-success">✓ Accepted</span>
-              <span>Decision recorded · read-only in history</span>
-            </>
-          ) : (
-            <>
-              <span className="p2-pill p2-pill-soft">Declined</span>
-              <span>Decision recorded · draft unchanged</span>
-            </>
-          )}
+          <span className={`p2-pill ${accepted ? 'p2-pill-success' : 'p2-pill-soft'}`}>
+            {statusMeta.footerPill}
+          </span>
+          <span>{statusMeta.footerDetail}</span>
         </div>
       </div>
     ) : null
@@ -1356,17 +1324,18 @@ function ProposalCardBody({
         </div>
       )}
 
-      {pending && !readOnly && !editingProposal && proposal.proposal_revision !== undefined && (
+      {pending && !readOnly && !editingProposal && revisionBound && (
         <div className="space-y-1 px-3 pb-2 text-xs text-ink-muted">
           <label className="block space-y-1">
             <span>Feedback (optional)</span>
-            <textarea
+            <GrowingTextarea
               rows={2}
+              maxHeightPx={160}
               maxLength={4000}
               value={feedback}
               onChange={(event) => setFeedback(event.target.value)}
               disabled={busy}
-              className="w-full rounded-md border border-line bg-surface px-2 py-1 text-sm text-ink"
+              className="block w-full resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-subtle focus:border-primary-focus focus:ring-2 focus:ring-primary-line-subtle focus:outline-none disabled:bg-surface-subtle disabled:text-ink-muted"
             />
           </label>
           <p>Accept saves the value shown. Use Request changes to revise it first.</p>
@@ -1377,39 +1346,38 @@ function ProposalCardBody({
           <button
             type="button"
             disabled={busy}
-            onClick={() => onDecline(feedback.trim())}
+            onClick={() => onDecline('decline', feedback.trim())}
             aria-label="Decline proposal"
             className="p2-btn p2-btn-ghost p2-btn-xs"
           >
-            Decline
+            {PROPOSAL_DECISION_LABELS.decline}
           </button>
-          {proposal.proposal_revision !== undefined ? (
+          {revisionBound && (
             <button
               type="button"
               disabled={busy}
-              onClick={() => onDecline(feedback.trim(), true)}
+              onClick={() => onDecline('request_changes', feedback.trim())}
               className="p2-btn p2-btn-outline p2-btn-xs"
             >
-              Request changes
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={regenerateDisabled}
-              title={
-                pending && editMode
-                  ? 'Accept, edit the value, or decline this proposal before regenerating.'
-                  : pendingBlocksRegenerate
-                    ? 'Accept, edit the value, or decline this proposal before regenerating.'
-                    : undefined
-              }
-              onClick={onRegenerate}
-              aria-label="Regenerate proposal"
-              className="p2-btn p2-btn-outline p2-btn-xs"
-            >
-              Regenerate
+              {PROPOSAL_DECISION_LABELS.request_changes}
             </button>
           )}
+          <button
+            type="button"
+            disabled={regenerateDisabled}
+            title={
+              pending && editMode
+                ? 'Accept, edit the value, or decline this proposal before regenerating.'
+                : pendingBlocksRegenerate
+                  ? 'Accept, edit the value, or decline this proposal before regenerating.'
+                  : undefined
+            }
+            onClick={onRegenerate}
+            aria-label="Regenerate proposal"
+            className="p2-btn p2-btn-outline p2-btn-xs"
+          >
+            Regenerate
+          </button>
           <span className="p2-spacer" />
           <button
             type="button"
@@ -1902,8 +1870,7 @@ export function SubjectDraftWorkspace({
   onEditProposalValue,
   onSaveProposalValue,
   onSendMessage,
-  onAcceptProposal,
-  onDeclineProposal,
+  onDecideProposal,
   onResumeContinuation,
   onRegenerateProposal,
   onRetryResearch,
@@ -2076,14 +2043,10 @@ export function SubjectDraftWorkspace({
         hasSourceIds = true
       }
     }
-    void onAcceptProposal(
-      proposal,
-      nextValue,
-      hasValue,
-      nextSourceIds,
-      hasSourceIds,
-      feedback,
-    )
+    const choice: BuilderProposalDecisionChoice = { decision: 'accept', feedback }
+    if (hasValue) choice.value = nextValue
+    if (hasSourceIds) choice.source_ids = nextSourceIds
+    void onDecideProposal(proposal, choice)
   }
 
   const focusPendingProposal = () => {
@@ -2161,13 +2124,13 @@ export function SubjectDraftWorkspace({
             onSaveProposalValue ? (next) => saveProposalForCard(proposal.id, next) : undefined
           }
           onAccept={(feedback) => handleAcceptProposal(proposal, feedback)}
-          onDecline={(feedback, requestChanges) => {
+          onDecline={(decision, feedback) => {
             setReplacementChoices((prev) => {
               const next = { ...prev }
               delete next[proposal.id]
               return next
             })
-            void onDeclineProposal(proposal, feedback, requestChanges)
+            void onDecideProposal(proposal, { decision, feedback })
           }}
           onRegenerate={() => void onRegenerateProposal()}
         />
@@ -2378,16 +2341,11 @@ export function SubjectDraftWorkspace({
         {statusNote && (
           <FeedbackBanner tone="info" message={statusNote} onDismiss={onDismissStatus} />
         )}
-        {draft.continuation && !busy && onResumeContinuation && (
-          <FeedbackBanner
-            tone="info"
-            message="Your decision is saved."
-            action={
-              <button type="button" className="p2-btn p2-btn-outline p2-btn-xs"
-                onClick={() => void onResumeContinuation()}>
-                Resume Builder
-              </button>
-            }
+        {onResumeContinuation && (
+          <ContinuationBanner
+            visible={Boolean(draft.continuation)}
+            busy={busy}
+            onResume={onResumeContinuation}
           />
         )}
 

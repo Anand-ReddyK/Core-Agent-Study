@@ -483,6 +483,13 @@ export interface BuilderDecisionRequest {
   source_ids?: string[]
 }
 
+export interface BuilderProposalDecisionChoice {
+  decision: BuilderProposalDecision
+  feedback?: string
+  value?: unknown
+  source_ids?: string[]
+}
+
 export interface SubjectDraftCreateRequest {
   prompt?: string | null
   message?: string | null

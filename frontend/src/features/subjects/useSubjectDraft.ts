@@ -3,7 +3,7 @@ import { ApiError, api, getErrorMessage, recordBuilderDecision } from '../../api
 import { isProgressSnapshot } from '../../api/progress'
 import type {
   BuilderDebugEvent,
-  BuilderDecisionRequest,
+  BuilderProposalDecisionChoice,
   SubjectDraftDocument,
   SubjectDraftFinalEventData,
   SubjectDraftProposal,
@@ -25,6 +25,7 @@ import {
 import { parseHash, replaceRoute } from '../../lib/router'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 import { mergeBuilderDebugEvents } from './builderActionChain'
+import { buildBuilderDecisionRequest } from './builderProposalPresentation'
 import { cleanMissionProposalValue } from './subjectMission'
 
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
@@ -369,15 +370,10 @@ export interface UseSubjectDraftResult {
   ) => void
   editProposalValue: (proposalId: string, value: unknown) => void
   saveProposalValue: (proposalId: string, value: unknown) => Promise<void>
-  acceptProposal: (
+  decideProposal: (
     proposal: SubjectDraftProposal,
-    value?: unknown,
-    hasValue?: boolean,
-    sourceIds?: string[],
-    hasSourceIds?: boolean,
-    feedback?: string,
+    choice: BuilderProposalDecisionChoice,
   ) => Promise<void>
-  declineProposal: (proposal: SubjectDraftProposal, feedback?: string, requestChanges?: boolean) => Promise<void>
   resumeContinuation: () => Promise<void>
   regenerateProposal: () => Promise<void>
   retryResearch: () => Promise<void>
@@ -1538,24 +1534,23 @@ export function useSubjectDraft({
     ],
   )
 
-  const acceptProposal = useCallback(
-    async (
-      proposal: SubjectDraftProposal,
-      value?: unknown,
-      hasValue = false,
-      sourceIds?: string[],
-      hasSourceIds = false,
-      feedback = '',
-    ) => {
+  const decideProposal = useCallback(
+    async (proposal: SubjectDraftProposal, choice: BuilderProposalDecisionChoice) => {
       const active = draftRef.current
       if (!active || busyRef.current) return
+      const hasValue = 'value' in choice
+      const cleanedValue = hasValue
+        ? cleanProposalEditValue(proposal.id, choice.value)
+        : undefined
+      const cleanedGoal =
+        hasValue &&
+        proposal.section.toLowerCase() === 'goal' &&
+        canonical(cleanedValue) !== canonical(choice.value)
       if (proposal.proposal_revision !== undefined) {
-        const payload: BuilderDecisionRequest = {
-          decision: 'accept', revision: active.revision,
-          proposal_revision: proposal.proposal_revision, feedback,
-        }
-        if (hasValue) payload.value = cleanProposalEditValue(proposal.id, value)
-        if (hasSourceIds) payload.source_ids = sourceIds ?? []
+        const payload = buildBuilderDecisionRequest(proposal, active.revision, {
+          ...choice,
+          ...(hasValue ? { value: cleanedValue } : {}),
+        })
         if (proposalEditTimerRef.current) {
           clearTimeout(proposalEditTimerRef.current)
           proposalEditTimerRef.current = null
@@ -1567,6 +1562,7 @@ export function useSubjectDraft({
         )
         return
       }
+      if (choice.decision === 'request_changes') return
       if (isEdit) {
         if (proposalEditTimerRef.current) {
           clearTimeout(proposalEditTimerRef.current)
@@ -1574,45 +1570,14 @@ export function useSubjectDraft({
         }
         delete proposalEditsRef.current[proposal.id]
       }
-      await applyActionResult(
-        async () => {
-          const current = draftRef.current ?? active
-          const payload: Record<string, unknown> = { revision: current.revision }
-          const cleanedValue =
-            proposal.section.toLowerCase() === 'goal'
-              ? cleanMissionProposalValue(value)
-              : value
-          const cleanedGoal =
-            proposal.section.toLowerCase() === 'goal' &&
-            canonical(cleanedValue) !== canonical(value)
-          if (hasValue || cleanedGoal) payload.value = cleanedValue
-          if (hasSourceIds) payload.source_ids = sourceIds ?? []
-          return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
-        },
-        { flushBefore: !isEdit },
-      )
-    },
-    [activeApi, applyActionResult, cleanProposalEditValue, isEdit],
-  )
-
-  const declineProposal = useCallback(
-    async (proposal: SubjectDraftProposal, feedback = '', requestChanges = false) => {
-      const active = draftRef.current
-      if (!active || busyRef.current) return
-      if (isEdit || proposal.proposal_revision !== undefined) {
-        if (proposalEditTimerRef.current) {
-          clearTimeout(proposalEditTimerRef.current)
-          proposalEditTimerRef.current = null
-        }
-        delete proposalEditsRef.current[proposal.id]
-      }
-      if (proposal.proposal_revision !== undefined) {
-        const payload: BuilderDecisionRequest = {
-          decision: requestChanges ? 'request_changes' : 'decline', revision: active.revision,
-          proposal_revision: proposal.proposal_revision, feedback,
-        }
+      if (choice.decision === 'decline') {
         await applyActionResult(
-          () => recordBuilderDecision(isEdit, active.draft_id, proposal.id, payload),
+          async () => {
+            const current = draftRef.current ?? active
+            return activeApi.declineProposal(current.draft_id, proposal.id, {
+              revision: current.revision,
+            })
+          },
           { flushBefore: !isEdit },
         )
         return
@@ -1620,14 +1585,15 @@ export function useSubjectDraft({
       await applyActionResult(
         async () => {
           const current = draftRef.current ?? active
-          return activeApi.declineProposal(current.draft_id, proposal.id, {
-            revision: current.revision,
-          })
+          const payload: Record<string, unknown> = { revision: current.revision }
+          if (hasValue || cleanedGoal) payload.value = cleanedValue
+          if ('source_ids' in choice) payload.source_ids = choice.source_ids ?? []
+          return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
         },
         { flushBefore: !isEdit },
       )
     },
-    [activeApi, applyActionResult, isEdit],
+    [activeApi, applyActionResult, cleanProposalEditValue, isEdit],
   )
 
   const regenerateProposal = useCallback(async () => {
@@ -1982,8 +1948,7 @@ export function useSubjectDraft({
     replaceStateFromServer,
     editProposalValue,
     saveProposalValue,
-    acceptProposal,
-    declineProposal,
+    decideProposal,
     resumeContinuation,
     regenerateProposal,
     retryResearch,

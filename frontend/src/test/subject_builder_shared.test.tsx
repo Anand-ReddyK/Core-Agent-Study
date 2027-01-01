@@ -1777,6 +1777,7 @@ describe('Subject Builder shared full-page shell', () => {
   it.each([
     ['create', 'accept', false],
     ['edit', 'request_changes', false],
+    ['create', 'request_changes', false],
     ['create', 'decline', false],
     ['edit', 'accept', false],
     ['create', 'accept', true],
@@ -1833,12 +1834,70 @@ describe('Subject Builder shared full-page shell', () => {
       render(<App />)
     }
     expect(await screen.findByText('Continued the objective.')).toBeInTheDocument()
+    if (decision === 'request_changes') {
+      const resolved = await screen.findByTestId('subject-draft-proposal-card')
+      expect(resolved).toHaveAttribute('data-proposal-status', 'changes_requested')
+      expect(resolved).toHaveTextContent('Changes requested')
+      expect(resolved).toHaveTextContent('Decision recorded · revision requested')
+    }
     expect(decisions).toEqual([expect.objectContaining({
       decision, revision: 1, proposal_revision: 2, feedback: decision === 'accept' ? '' : 'Focus on graph search.',
     })])
     expect(starts).toBe(reload ? 2 : 1)
     expect(server.requests.filter((item) => item.path.endsWith('/messages'))).toEqual([])
   })
+
+  it.each(['create', 'edit'] as const)(
+    'keeps revision-bound %s pending cards on Request changes and Regenerate with growing feedback',
+    async (mode) => {
+      const editing = mode === 'edit'
+      const draftId = editing ? 'edit-1' : 'draft-1'
+      const proposal = { ...goalProposal(draftId), proposal_revision: 2 }
+      const pending = { proposals: [proposal], pending_proposals: [proposal], latest_proposal: proposal }
+      const server = createBuilderServer(
+        editing ? { edit: makeEditState(pending) } : { draft: makeDraftState(pending) },
+      )
+      vi.stubGlobal('fetch', server.fetch)
+      window.location.hash = editing ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+      const user = userEvent.setup()
+      render(<App />)
+
+      const card = await screen.findByTestId('subject-draft-proposal-card')
+      const feedback = within(card).getByLabelText('Feedback (optional)')
+      expect(feedback.tagName).toBe('TEXTAREA')
+      expect(feedback).toHaveAttribute('maxLength', '4000')
+      expect(feedback).toHaveAttribute('style', expect.stringContaining('max-height'))
+      Object.defineProperty(feedback, 'scrollHeight', { configurable: true, value: 320 })
+      await user.type(feedback, 'Focus on graph search.')
+      expect(feedback.style.height).toBe('160px')
+      expect(feedback.style.overflowY).toBe('auto')
+
+      const decline = within(card).getByRole('button', { name: 'Decline proposal' })
+      const requestChanges = within(card).getByRole('button', { name: 'Request changes' })
+      const regenerate = within(card).getByRole('button', { name: 'Regenerate proposal' })
+      const accept = within(card).getByRole('button', { name: /approve and accept/i })
+      expect(decline.compareDocumentPosition(requestChanges) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(requestChanges.compareDocumentPosition(regenerate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(regenerate.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(requestChanges).toBeEnabled()
+      if (editing) {
+        expect(regenerate).toBeDisabled()
+      } else {
+        expect(regenerate).toBeEnabled()
+        await user.click(regenerate)
+        await waitFor(() =>
+          expect(
+            server.requests.some(
+              (request) =>
+                request.method === 'POST' &&
+                request.path === '/api/subject-drafts/draft-1/messages' &&
+                /regenerate/i.test(String(request.body?.message ?? '')),
+            ),
+          ).toBe(true),
+        )
+      }
+    },
+  )
 
   it('parses and builds the addressable full-page New Subject route', () => {
     expect(parseHash('#/subjects/new')).toEqual({ view: 'builder', draftId: undefined })
@@ -4097,6 +4156,8 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const accept = within(card).getByRole('button', { name: 'Accept addition' })
     expect(decline).toHaveTextContent('Decline')
     expect(regenerate).toHaveTextContent('Regenerate')
+    expect(within(card).queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
+    expect(within(card).queryByLabelText('Feedback (optional)')).not.toBeInTheDocument()
     expect(accept).toHaveTextContent('✓ Accept addition')
     expect(decline.compareDocumentPosition(regenerate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(regenerate.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
