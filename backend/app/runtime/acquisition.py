@@ -1121,20 +1121,20 @@ async def acquire_sources(
     def missing_targets() -> list[str]:
         return [sid for sid, passages in passages_by_target.items() if not passages]
 
-    def add_read(read: dict[str, Any], source: Mapping[str, Any]) -> None:
+    def add_read(read: dict[str, Any], source: Mapping[str, Any]) -> str:
         excerpt = read["excerpt"]
         passage_id = read_passage_id(excerpt)
         rank = source_authority_rank(source)
         read_sources.append({
             **read, "passage_id": passage_id, "fetched_at": utc_now_iso(), "authority_rank": rank,
         })
-        if rank == 0:
-            return
-        # This screens for material on the topic; it does not judge claim support.
-        terms = _topic_terms(excerpt)
-        for sid, required in target_terms.items():
-            if required and required <= terms and passage_id not in passages_by_target[sid]:
-                passages_by_target[sid].append(passage_id)
+        if rank != 0:
+            # This screens for material on the topic; it does not judge claim support.
+            terms = _topic_terms(excerpt)
+            for sid, required in target_terms.items():
+                if required and required <= terms and passage_id not in passages_by_target[sid]:
+                    passages_by_target[sid].append(passage_id)
+        return passage_id
 
     async def discover(cleaned_query: str) -> None:
         nonlocal search_attempted, primary_ok, search_provider, used_fallback
@@ -1278,7 +1278,7 @@ async def acquire_sources(
                 status="error",
             )
 
-    async def fetch(source: dict[str, Any], url: str) -> list[str]:
+    async def fetch(source: dict[str, Any], url: str) -> tuple[list[str], str | None]:
         call_id = f"fetch-{uuid.uuid4().hex[:8]}"
         await tool_event(
             phase="start",
@@ -1299,7 +1299,7 @@ async def acquire_sources(
             # A cross-host redirect does not transfer the original publisher's authority.
             same_host = urlparse(url).hostname == urlparse(page["url"]).hostname
             authority = source if same_host or source_authority_rank(source) == 0 else {}
-            add_read({
+            passage_id = add_read({
                 "id": source_id, "source_id": source_id, "title": page.get("title") or url,
                 "url": page["url"], "observed_urls": page["observed_urls"], "version": page["version"],
                 "local_path": source.get("local_path"),
@@ -1317,7 +1317,7 @@ async def acquire_sources(
                 },
                 status="ok",
             )
-            return page["observed_urls"]
+            return page["observed_urls"], passage_id
         except AcquisitionError as exc:
             err_dict = exc.to_dict()
             err_dict["provider"] = err_dict.get("provider") or "fetch"
@@ -1331,7 +1331,7 @@ async def acquire_sources(
                 output_data=err_dict,
                 status="error",
             )
-            return []
+            return [], None
 
     cleaned_query = (query or "").strip()
     if use_web_search and cleaned_query and (not coverage_targets or missing_targets()):
@@ -1404,10 +1404,9 @@ async def acquire_sources(
         url, source = next_candidate(pending, missing)
         fetch_attempts += 1
         tried.add(url)
-        observed = await fetch(source, url)
+        observed, passage_id = await fetch(source, url)
         tried.update(observed)
-        if observed:
-            passage_id = read_sources[-1]["passage_id"]
+        if passage_id is not None:
             web_passages.add(passage_id)
             if missing and len(missing_targets()) < len(missing):
                 non_improving_reads = 0
