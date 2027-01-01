@@ -296,6 +296,7 @@ def test_reviewed_edit_stages_diff_only_applies_once_and_preserves_identity_and_
         assert body["subject"]["title"] == "Algorithms II"
         assert body["subject"]["goal"]["purpose"] == "Pass interviews"
         assert body["idempotent"] is False
+        assert body["edit"]["conclusion"] == "Applied 1 reviewed change to Algorithms II."
         assert body["handoff"]["subject_id"] == "algo"
         assert any(
             rec["section"] == "subject"
@@ -317,7 +318,10 @@ def test_reviewed_edit_stages_diff_only_applies_once_and_preserves_identity_and_
         )
         assert retry.status_code == 200, retry.text
         assert retry.json()["idempotent"] is True
-        assert client.get(f"/api/subject-edits/{edit_id}").json()["status"] == "applied"
+        reloaded = client.get(f"/api/subject-edits/{edit_id}").json()
+        assert reloaded["status"] == "applied"
+        assert reloaded["conclusion"] == body["edit"]["conclusion"]
+        assert reloaded["messages"] == body["edit"]["messages"]
 
 
 def test_edit_conflict_detects_concurrent_live_changes_and_writes_nothing(
@@ -381,6 +385,18 @@ def test_removing_studied_subtopic_archives_it_and_preserves_evidence_notes_pack
     with TestClient(app) as client:
         _seed_provider(client)
         _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        edit_id = edit["edit_id"]
+        url = f"/api/subject-edits/{edit_id}"
+        final = _send_edit_message(client, edit_id, "Remove the BFS subtopic from the curriculum.")
+        proposal = final["proposal"]
+        accepted = client.post(f"{url}/proposals/{proposal['id']}/accept")
+        assert accepted.status_code == 200, accepted.text
+        reviewed = client.get(f"{url}/diff").json()
+        bfs = next(change for change in reviewed["diff"]["changes"] if change["id"] == "algo.graphs.bfs")
+        assert bfs["archived_on_apply"] is False
+        authorization = {"revision": reviewed["revision"], "review_fingerprint": reviewed["review_fingerprint"]}
+
         # Real study history and source-linked material on the studied subtopic.
         note = client.put(
             "/api/subjects/algo/notes/algo.graphs.bfs",
@@ -421,15 +437,12 @@ def test_removing_studied_subtopic_archives_it_and_preserves_evidence_notes_pack
         )
         assert pack.status_code == 200, pack.text
 
-        edit = _start_edit(client)
-        edit_id = edit["edit_id"]
-        final = _send_edit_message(client, edit_id, "Remove the BFS subtopic from the curriculum.")
-        proposal = final["proposal"]
-        accepted = client.post(
-            f"/api/subject-edits/{edit_id}/proposals/{proposal['id']}/accept"
-        )
-        assert accepted.status_code == 200, accepted.text
-        state = accepted.json()
+        stale = client.post(f"{url}/apply", json=authorization)
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["error"]["code"] == "EDIT_REVIEW_CONFLICT"
+        state = client.get(url).json()
+        assert state["revision"] == reviewed["revision"]
+        assert state["review_fingerprint"] != authorization["review_fingerprint"]
         removed = [
             c for c in state["diff"]["changes"] if c["kind"] == "subtopic" and c["action"] == "removed"
         ]
@@ -446,7 +459,7 @@ def test_removing_studied_subtopic_archives_it_and_preserves_evidence_notes_pack
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         assert applied.json()["subject"]["id"] == "algo"
@@ -538,6 +551,31 @@ def test_edit_apply_validates_references_and_does_not_mutate_on_invalid_draft(
         assert "NOT-LINKED" in bad.json()["detail"]
         live = client.get("/api/subjects/algo/curriculum").json()
         assert live["topics"][0]["subtopics"][0]["source_ids"] == ["SRC-GRAPHS"]
+
+
+def test_apply_requires_current_grounding_for_new_active_citation_on_existing_subtopic(temp_db_paths):
+    with TestClient(_app_with_model(SequenceBuilderModel())) as client:
+        _seed_provider(client)
+        _seed_subject_with_curriculum(client)
+        added = client.post("/api/subjects/algo/sources", json={
+            "id": "SRC-UNREAD", "authority_type": "reference", "evidence_quality": "reference",
+            "title": "Unread graph notes", "url": "https://example.com/other-graphs",
+        })
+        assert added.status_code == 201, added.text
+        edit = _start_edit(client)
+        url = f"/api/subject-edits/{edit['edit_id']}"
+        doc = edit["draft"]
+        existing = next(sub for sub in doc["topics"][0]["subtopics"] if sub["id"] == "algo.graphs.extra")
+        existing["source_ids"] = ["SRC-GRAPHS", "SRC-UNREAD"]
+        staged = client.patch(url, json={"revision": edit["revision"], "draft": doc})
+        assert staged.status_code == 200, staged.text
+        result = client.post(f"{url}/apply", json={"revision": staged.json()["revision"]})
+        assert result.status_code == 409, result.text
+        assert result.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        live = client.get("/api/subjects/algo/curriculum").json()
+        live_extra = next(sub for sub in live["topics"][0]["subtopics"] if sub["id"] == "algo.graphs.extra")
+        assert live_extra["source_ids"] == ["SRC-GRAPHS"]
+        assert client.get(url).json()["status"] == "editing"
 
 
 def _malformed_topic_response(title: str = "Graph Theory") -> str:
@@ -1982,15 +2020,26 @@ def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subje
             assert preserved["read_excerpt_checksum"] == checksum
 
 
-def test_edit_changed_source_location_still_invalidates_verified_resource_excerpt(
+def test_edit_changed_active_source_location_requires_new_verified_read(
     temp_db_paths: dict[str, Path],
 ) -> None:
-    app = _app_with_model(
-        SequenceBuilderModel(responses=["{}"]),
-        _grounded_transport("Graphs store edges and vertices."),
-    )
+    moved_url = "https://example.com/graphs-moved"
+
+    def external(request):
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [{
+                "title": "Graph Notes", "url": moved_url, "content": "Graph algorithms and traversal.",
+            }]})
+        excerpt = (
+            "Graph traversal uses a queue in breadth-first search."
+            if str(request.url) == moved_url else "Graphs store edges and vertices."
+        )
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=f"<html><body>{excerpt}</body></html>")
+
+    app = _app_with_model(SequenceBuilderModel(responses=["{}"]), httpx.MockTransport(external))
     with TestClient(app) as client:
         _seed_provider(client)
+        _seed_search(client)
         _seed_subject_with_curriculum(client)
         resource = client.post(
             "/api/subjects/algo/resources",
@@ -2010,17 +2059,23 @@ def test_edit_changed_source_location_still_invalidates_verified_resource_excerp
         page = client.get(f"/api/subject-edits/{edit['edit_id']}").json()
         doc = json.loads(json.dumps(page["draft"]))
         source = next(src for src in doc["sources"] if src["id"] == "SRC-GRAPHS")
-        source["url"] = "https://example.com/graphs-moved"
+        source["url"] = moved_url
         patched = client.patch(
             f"/api/subject-edits/{edit['edit_id']}",
             json={"revision": page["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
         state = patched.json()
-        applied = client.post(
-            f"/api/subject-edits/{edit['edit_id']}/apply",
-            json={"revision": state["revision"]},
-        )
+        url = f"/api/subject-edits/{edit['edit_id']}"
+        blocked = client.post(f"{url}/apply", json={"revision": state["revision"]})
+        assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
+        assert client.get(f"/api/subjects/algo/resources/{resource_id}").json()["read_excerpt"] == read.json()["read_excerpt"]
+        refreshed = client.post(f"{url}/research")
+        assert refreshed.status_code == 200, refreshed.text
+        reviewed = refreshed.json()
+        applied = client.post(f"{url}/apply", json={
+            "revision": reviewed["revision"], "review_fingerprint": reviewed["review_fingerprint"],
+        })
         assert applied.status_code == 200, applied.text
 
         live_source = next(
@@ -2028,11 +2083,10 @@ def test_edit_changed_source_location_still_invalidates_verified_resource_excerp
             for src in client.get("/api/subjects/algo/sources").json()
             if src["id"] == "SRC-GRAPHS"
         )
-        assert live_source["url"] == "https://example.com/graphs-moved"
-        stale = client.get(f"/api/subjects/algo/resources/{resource_id}").json()
-        assert stale["read_excerpt"] is None
-        assert stale["read_excerpt_fetched_at"] is None
-        assert stale["read_excerpt_checksum"] is None
+        assert live_source["url"] == moved_url
+        verified = client.get(f"/api/subjects/algo/resources/{resource_id}").json()
+        assert "Graph traversal uses a queue" in verified["read_excerpt"]
+        assert verified["read_excerpt_checksum"] != read.json()["read_excerpt_checksum"]
 
 
 def test_edit_patch_rejects_invalid_and_duplicate_source_ids_without_mutation(
@@ -2327,6 +2381,10 @@ def test_edit_draft_confirmed_mission_change_links_learning_record_only_on_apply
         )
         assert patched.status_code == 200, patched.text
         state = patched.json()
+        assert client.get("/api/subjects/algo/learning-records").json() == []
+        unreviewed = client.post(f"/api/subject-edits/{edit_id}/apply")
+        assert unreviewed.status_code == 409, unreviewed.text
+        assert unreviewed.json()["error"]["code"] == "DRAFT_REVISION_REQUIRED"
         assert client.get("/api/subjects/algo/learning-records").json() == []
 
         # Applying the reviewed Mission edit creates its linked record atomically.

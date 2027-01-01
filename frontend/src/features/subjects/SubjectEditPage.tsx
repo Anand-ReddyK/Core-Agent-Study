@@ -76,6 +76,8 @@ const APPLY_CONFLICT_CODES = new Set([
   'EDIT_REVISION_CONFLICT',
   'DRAFT_REVISION_CONFLICT',
   'SUBJECT_EDIT_CONFLICT',
+  'EDIT_REVIEW_CONFLICT',
+  'EDIT_REVIEW_REQUIRED',
 ])
 
 type ReviewNotice = { id: number; message: string }
@@ -626,6 +628,9 @@ export function SubjectEditPage({
       if (
         latest.revision !== reviewed.revision ||
         latest.base_fingerprint !== reviewed.base_fingerprint ||
+        latest.review_fingerprint !== reviewed.review_fingerprint ||
+        latest.pending_proposals.length > 0 ||
+        Boolean(latest.continuation) ||
         options.forceRefresh
       ) {
         edit.replaceStateFromServer(latest, { persist: false })
@@ -746,7 +751,10 @@ export function SubjectEditPage({
       }
       if (
         latest.revision !== expectedRevision ||
-        latest.base_fingerprint !== reviewed.base_fingerprint
+        latest.base_fingerprint !== reviewed.base_fingerprint ||
+        latest.review_fingerprint !== reviewed.review_fingerprint ||
+        latest.pending_proposals.length > 0 ||
+        Boolean(latest.continuation)
       ) {
         edit.replaceStateFromServer(latest, { persist: false })
         showReviewNotice(
@@ -758,7 +766,7 @@ export function SubjectEditPage({
       setReviewRequired(false)
       setReviewAcknowledged(false)
       setApplyChecking(false)
-      const result = await edit.applyChangesResult(expectedRevision)
+      const result = await edit.applyChangesResult(expectedRevision, reviewed.review_fingerprint ?? undefined)
       if (result.ok) {
         setApplyOpen(false)
         setApplyNotice(null)
@@ -767,14 +775,14 @@ export function SubjectEditPage({
       const code = result.code ?? ''
       if (APPLY_CONFLICT_CODES.has(code)) {
         const conflictMessage =
-          code === 'SUBJECT_EDIT_CONFLICT'
+          code === 'SUBJECT_EDIT_CONFLICT' || code === 'EDIT_REVIEW_CONFLICT'
             ? result.error ||
               'The Subject changed after this edit started. Nothing was applied. Review the latest changes and confirm again.'
             : 'This edit changed before it could be applied. Nothing was applied. The latest changes are shown below; review them and confirm again.'
         await refreshLatestForReview(reviewed, conflictMessage)
         return
       }
-      if (code === 'PENDING_PROPOSAL_DECISION_REQUIRED') {
+      if (code === 'PENDING_PROPOSAL_DECISION_REQUIRED' || code === 'CONTINUATION_PENDING') {
         setApplyError(
           result.error ||
             'Resolve the pending proposal before applying changes.',
@@ -1290,7 +1298,7 @@ export function SubjectEditPage({
       {isApplied && !appliedDismissed && (
         <FeedbackBanner
           tone="success"
-          message={`Changes applied to ${String(draft?.subject?.title ?? subject.title)}. The live Subject is updated and this edit is now read-only history.`}
+          message={draft?.conclusion ?? `Changes applied to ${String(draft?.subject?.title ?? subject.title)}. The live Subject is updated and this edit is now read-only history.`}
           onDismiss={() => setAppliedDismissed(true)}
         />
       )}

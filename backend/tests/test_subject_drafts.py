@@ -686,6 +686,8 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         assert body["subject"]["id"] == "python-prep"
         assert body["subject"]["goal"]["purpose"] == "Backend interviews"
         assert body["idempotent"] is False
+        assert body["draft"]["conclusion"] == "Created Python Prep with 1 topic and 1 subtopic."
+        assert body["draft"]["messages"][-1]["content"] == body["draft"]["conclusion"]
         assert body["handoff"]["subject_id"] == "python-prep"
         accepted_recs = body["handoff"]["accepted_recommendations"]
         assert any(
@@ -750,7 +752,10 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         assert retry_body["created_subject_id"] == "python-prep"
         assert retry_body["idempotent"] is True
         assert [s["id"] for s in client.get("/api/subjects").json()] == ["python-prep"]
-        assert client.get(f"/api/subject-drafts/{draft_id}").json()["handoff"]["subject_id"] == "python-prep"
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["handoff"]["subject_id"] == "python-prep"
+        assert reloaded["conclusion"] == body["draft"]["conclusion"]
+        assert reloaded["messages"] == body["draft"]["messages"]
 
 
 def test_handoff_generation_failure_does_not_undo_successful_subject_creation(
@@ -892,7 +897,15 @@ def test_create_subject_revalidates_grounding_after_material_scope_change(
         refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/create", json={"revision": refreshed.json()["revision"]},
+        )
+        assert blocked.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["pending_proposals"][0]["id"] == final["proposal"]["id"]
+        decided = client.post(f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline")
+        assert decided.status_code == 200, decided.text
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": decided.json()["revision"]})
         assert created.status_code == 201, created.text
 
 

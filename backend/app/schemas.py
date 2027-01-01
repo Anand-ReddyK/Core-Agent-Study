@@ -1365,8 +1365,8 @@ class SubjectDraftDecisionRequest(BaseModel):
 
 
 class SubjectDraftCreateSubjectRequest(BaseModel):
-    revision: int | None = None
-    expected_revision: int | None = None
+    revision: int | None = Field(default=None, strict=True, ge=0)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
 
     @property
     def expected_rev(self) -> int | None:
@@ -1374,6 +1374,10 @@ class SubjectDraftCreateSubjectRequest(BaseModel):
 
 
 # --- Subject Edits ---
+
+class SubjectEditApplyRequest(SubjectDraftCreateSubjectRequest):
+    review_fingerprint: str | None = Field(default=None, max_length=64)
+
 
 class SubjectEditCreateRequest(BaseModel):
     subject_id: str | None = None

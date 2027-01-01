@@ -45,7 +45,7 @@ from app.routers.common import (
     resolve_provider_and_model,
 )
 from app.schemas import (
-    SubjectDraftCreateSubjectRequest,
+    SubjectEditApplyRequest,
     SubjectDraftDecisionRequest,
     SubjectDraftProposalResolveRequest,
     SubjectDraftResearchRequest,
@@ -399,16 +399,17 @@ def edit_subject_edit_proposal(
 @router.post("/api/subject-edits/{edit_id}/apply")
 def apply_subject_edit_endpoint(
     edit_id: str,
-    body: SubjectDraftCreateSubjectRequest | None = None,
+    body: SubjectEditApplyRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
     _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftCreateSubjectRequest()
+    payload = body or SubjectEditApplyRequest()
     try:
         return apply_subject_edit(
             db_path,
             edit_id,
             expected_revision=payload.expected_rev,
+            review_fingerprint=payload.review_fingerprint,
         )
     except ValidationFailure as exc:
         return JSONResponse(
@@ -436,6 +437,7 @@ def get_subject_edit_diff(
         "edit_id": edit_id,
         "subject_id": state.get("subject_id"),
         "revision": state.get("revision"),
+        "review_fingerprint": state.get("review_fingerprint"),
         "diff": state.get("diff"),
         "has_changes": bool(state.get("has_changes")),
         "can_apply": bool(state.get("can_apply")),

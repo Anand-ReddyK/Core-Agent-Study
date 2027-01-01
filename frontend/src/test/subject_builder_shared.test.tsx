@@ -2174,6 +2174,52 @@ describe('Subject Builder shared full-page shell', () => {
     expect(editLeading.className).not.toContain('min-w-[max-content]')
   })
 
+  it('restores the current proposal after a Create conflict and shows the verified result after reload', async () => {
+    const user = userEvent.setup()
+    const ready = makeDraftState({ proposals: [], pending_proposals: [], latest_proposal: null })
+    const server = createBuilderServer({ draft: ready })
+    const createRequests: unknown[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/draft-1/create')) {
+        createRequests.push(JSON.parse(String(init?.body)))
+        if (createRequests.length === 1) {
+          server.draft = makeDraftState({ revision: 2 })
+          return json({
+            detail: 'The Subject Draft changed. Review it before creating the Subject.',
+            error: { code: 'DRAFT_REVISION_CONFLICT' },
+          }, 409)
+        }
+        server.draft = {
+          ...ready, revision: 3, status: 'created', created_subject_id: 'python-prep',
+          conclusion: 'Created Python Prep with 1 topic and 1 subtopic.',
+        }
+        return json({ subject: { ...SUBJECT, id: 'python-prep' }, draft: server.draft }, 201)
+      }
+      return server.fetch(input, init)
+    })
+    window.location.hash = '#/subjects/new/draft-1'
+    const view = render(<App />)
+    const create = () => within(screen.getByTestId('subject-builder-header')).getByRole(
+      'button', { name: 'Create Subject' },
+    )
+    await screen.findByTestId('subject-builder-header')
+    await waitFor(() => expect(create()).toBeEnabled())
+    expect(createRequests).toHaveLength(0)
+    await user.click(create())
+    await screen.findByTestId('subject-draft-proposal-card')
+    expect(create()).toBeDisabled()
+    expect(createRequests).toEqual([{ revision: 1 }])
+    await user.click(screen.getByRole('button', { name: /^Decline proposal$/i }))
+    await waitFor(() => expect(create()).toBeEnabled())
+    await user.click(create())
+    expect(await screen.findByText('Created Python Prep with 1 topic and 1 subtopic.')).toBeVisible()
+    expect(createRequests).toEqual([{ revision: 1 }, { revision: 2 }])
+    view.unmount()
+    render(<App />)
+    expect(await screen.findByText('Created Python Prep with 1 topic and 1 subtopic.')).toBeVisible()
+    expect(createRequests).toHaveLength(2)
+  })
+
   it('disables Apply changes with an accessible reason when the staged edit cannot be applied', async () => {
     const server = createBuilderServer({
       edit: makeEditState({

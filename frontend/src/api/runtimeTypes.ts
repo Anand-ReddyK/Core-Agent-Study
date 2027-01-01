@@ -429,6 +429,7 @@ export interface SubjectDraftRepairState {
 
 export interface SubjectDraftState {
   progress?: ProgressSnapshot | null
+  conclusion?: string | null
   continuation?: { proposal_id: string } | null
   id: string
   draft_id: string
@@ -440,6 +441,7 @@ export interface SubjectDraftState {
   subject_id?: string | null
   base_draft?: SubjectDraftDocument | null
   base_fingerprint?: string | null
+  review_fingerprint?: string | null
   diff?: SubjectEditDiff | null
   has_changes?: boolean
   can_apply?: boolean
@@ -642,6 +644,7 @@ export interface SubjectEditCreateRequest {
 export interface SubjectEditApplyRequest {
   revision?: number
   expected_revision?: number
+  review_fingerprint?: string
 }
 
 export interface SubjectEditApplyResponse extends Partial<SubjectResponse> {

@@ -318,7 +318,7 @@ function writeStorage(key: string, value: string | null): void {
 
 export interface UseSubjectDraftOptions {
   enabled: boolean
-  onCreated?: (subject: any) => void
+  onCreated?: (subject: any, completedDraftId?: string) => void
   mode?: 'create' | 'edit'
   subjectId?: string
   draftId?: string
@@ -385,6 +385,7 @@ export interface UseSubjectDraftResult {
   applyChanges: () => Promise<boolean>
   applyChangesResult: (
     expectedRevision?: number,
+    reviewFingerprint?: string,
   ) => Promise<SubjectEditApplyActionResult>
   discardEdit: () => Promise<boolean>
   cancelAndRestart: () => Promise<CancelRestartResult>
@@ -688,6 +689,10 @@ export function useSubjectDraft({
           if (!mountedRef.current) return
           if (state.status === 'draft') {
             syncFromServer(state)
+            return
+          }
+          if (routeDraftId && state.status === 'created') {
+            syncFromServer(state, { persist: false })
             return
           }
           if (routeDraftId || stored === targetDraftId) {
@@ -1663,27 +1668,43 @@ export function useSubjectDraft({
 
   const createSubject = useCallback(async (): Promise<boolean> => {
     const active = draftRef.current
-    if (!active) return false
+    if (!active || busyRef.current) return false
     clearError()
-    try {
-      await flushEdits()
-    } catch {
-      return false
-    }
-    const current = draftRef.current
-    if (!current) return false
+    const reviewedDocument = canonical(localDocRef.current ?? active.draft)
     setBusy(true)
     try {
+      await flushEdits()
+      const current = draftRef.current
+      if (!current) return false
+      if (canonical(current.draft) !== reviewedDocument) {
+        setStatusNote('The draft changed while saving. Review the latest draft before creating the Subject.')
+        return false
+      }
       const result = await api.subjectDrafts.createSubject(current.draft_id, {
         revision: current.revision,
       })
       const subject = result.subject ?? (result as unknown as Record<string, unknown>)
       writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
-      onCreated?.(subject)
-      resetDraft()
+      if (restoreCreatesFresh && result.draft?.status === 'created') {
+        syncFromServer(result.draft, { persist: false })
+        onCreated?.(subject, result.draft.draft_id)
+      } else {
+        onCreated?.(subject)
+        resetDraft()
+      }
       return true
     } catch (err) {
       captureError(err)
+      if (err instanceof ApiError && [
+        'DRAFT_REVISION_CONFLICT', 'PENDING_PROPOSAL_DECISION_REQUIRED', 'CONTINUATION_PENDING',
+      ].includes(err.code ?? '')) {
+        try {
+          const latest = await api.subjectDrafts.get(active.draft_id)
+          syncFromServer(latest, { preserveLocal: true, persist: latest.status === 'draft' })
+        } catch {
+          // Keep the publication error visible if the latest draft cannot be loaded.
+        }
+      }
       if (
         err instanceof ApiError &&
         err.code === 'GROUNDING_REQUIRED' &&
@@ -1702,10 +1723,10 @@ export function useSubjectDraft({
     } finally {
       setBusy(false)
     }
-  }, [captureError, clearError, flushEdits, onCreated, resetDraft, setBusy, syncFromServer])
+  }, [captureError, clearError, flushEdits, onCreated, resetDraft, restoreCreatesFresh, setBusy, syncFromServer])
 
   const applyChangesResult = useCallback(
-    async (expectedRevision?: number): Promise<SubjectEditApplyActionResult> => {
+    async (expectedRevision?: number, reviewFingerprint?: string): Promise<SubjectEditApplyActionResult> => {
       const active = draftRef.current
       if (!active || !isEdit) {
         return { ok: false, error: 'No editable Subject edit is loaded.' }
@@ -1737,6 +1758,7 @@ export function useSubjectDraft({
       try {
         const result = await api.subjectEdits.apply(current.draft_id, {
           revision: expectedRevision ?? current.revision,
+          review_fingerprint: reviewFingerprint ?? current.review_fingerprint ?? undefined,
         })
         if (readStorage(storageKey) === current.draft_id) {
           writeStorage(storageKey, null)

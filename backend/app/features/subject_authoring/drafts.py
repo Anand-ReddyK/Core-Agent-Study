@@ -1669,6 +1669,16 @@ def _proposal_interaction(
     ).model_dump(mode="json")
 
 
+def _load_draft_messages(con: sqlite3.Connection, draft_id: str) -> list[dict[str, Any]]:
+    return [
+        _row_to_message(row)
+        for row in con.execute(
+            "SELECT * FROM subject_draft_messages WHERE draft_id = ? ORDER BY position ASC",
+            (draft_id,),
+        )
+    ]
+
+
 def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     """Load a complete persisted draft state, or None when absent."""
     with closing(connect_db(db_path)) as con:
@@ -1685,13 +1695,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
             (draft_id,),
         ).fetchall()
         proposals = [_row_to_proposal(proposal_row) for proposal_row in proposal_rows]
-        messages = [
-            _row_to_message(r)
-            for r in con.execute(
-                "SELECT * FROM subject_draft_messages WHERE draft_id = ? ORDER BY position ASC",
-                (draft_id,),
-            ).fetchall()
-        ]
+        messages = _load_draft_messages(con, draft_id)
         handoff = load_json(row["handoff_json"], None) if row["handoff_json"] else None
         continuation = pending_builder_continuation(con, draft_id) if row["status"] in {"draft", "editing"} else None
     pending = [p for p in proposals if p["status"] == "pending"]
@@ -1717,6 +1721,10 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "latest_proposal": pending[-1] if pending else None,
         "messages": messages,
         "conversation": messages,
+        "conclusion": next(
+            (message["content"] for message in reversed(messages) if message["metadata"].get("builder_conclusion")),
+            None,
+        ),
         "research": research,
         "grounding_ready": grounding_ready,
         "search_primary_ok": search_primary_ok,
@@ -4399,20 +4407,26 @@ def _published_subject_parts(
     return published_topics, published_sources
 
 
-def save_handoff(
-    db_path: Path,
-    draft_id: str,
-    handoff: Mapping[str, Any],
-    now_iso: str | None = None,
+def save_handoff_tx(con: sqlite3.Connection, draft_id: str, handoff: Mapping[str, Any]) -> None:
+    con.execute(
+        "UPDATE subject_drafts SET handoff_json = ? WHERE id = ?",
+        (dump_json(dict(handoff)), draft_id),
+    )
+
+
+def require_reviewed_draft_revision(
+    con: sqlite3.Connection, row: sqlite3.Row, expected_revision: int | None, *, editing: bool = False,
 ) -> None:
-    """Persist a generated handoff without affecting an already committed creation."""
-    ts = now_iso or utc_now_iso()
-    with closing(connect_db(db_path)) as con:
-        with con:
-            con.execute(
-                "UPDATE subject_drafts SET handoff_json = ?, updated_at = ? WHERE id = ?",
-                (dump_json(dict(handoff)), ts, draft_id),
-            )
+    revision = int(row["revision"])
+    if expected_revision is not None and expected_revision != revision:
+        raise ApiProblem(
+            409, "EDIT_REVISION_CONFLICT" if editing else "DRAFT_REVISION_CONFLICT",
+            f"The Subject Draft is at revision {revision}. Reload and review it before publishing.",
+        )
+    if expected_revision is None and con.execute(
+        "SELECT 1 FROM subject_builder_continuations WHERE draft_id = ? LIMIT 1", (row["id"],),
+    ).fetchone():
+        raise ApiProblem(409, "DRAFT_REVISION_REQUIRED", "Review the latest draft before publishing.")
 
 
 def create_subject_from_draft(
@@ -4423,6 +4437,7 @@ def create_subject_from_draft(
 ) -> dict[str, Any]:
     """Atomically promote a grounded draft to a Subject; retries are idempotent."""
     ts = utc_now_iso()
+    handoff_error: str | None = None
     with closing(connect_db(db_path)) as con:
         with con:
             con.execute("BEGIN IMMEDIATE")
@@ -4454,13 +4469,7 @@ def create_subject_from_draft(
                 )
             if pending_builder_continuation(con, draft_id):
                 raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision before creating the Subject.")
-            current_revision = int(row["revision"])
-            if expected_revision is not None and expected_revision != current_revision:
-                raise ApiProblem(
-                    409,
-                    "DRAFT_REVISION_CONFLICT",
-                    f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before creating the Subject.",
-                )
+            require_reviewed_draft_revision(con, row, expected_revision)
             doc = _load_draft_document(row)
             research = load_json(row["research_json"], {})
             if not isinstance(research, dict):
@@ -4503,6 +4512,11 @@ def create_subject_from_draft(
                     ),
                     extra={"unmet_requirements": unmet_requirements},
                 )
+            if any(proposal["status"] == "pending" for proposal in proposals):
+                raise ApiProblem(
+                    409, "PENDING_PROPOSAL_DECISION_REQUIRED",
+                    "Decide the pending proposal before creating the Subject.",
+                )
             published_topics, published_sources = _published_subject_parts(doc, research)
             import_req, errors = parse_subject_import_request(
                 subject_raw,
@@ -4526,6 +4540,19 @@ def create_subject_from_draft(
                 )
             except SubjectImportError as exc:
                 raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
+            from app.features.subject_authoring.edits import compact_creation_handoff
+
+            try:
+                handoff = build_creation_handoff(
+                    {"draft_id": draft_id, "draft": doc, "proposals": proposals,
+                     "read_sources": research.get("read_sources") or []},
+                    created_subject_id=created_id, now_iso=ts,
+                )
+                save_handoff_tx(con, draft_id, compact_creation_handoff(handoff))
+            except Exception as exc:  # A handoff failure must not lose a valid Subject.
+                if not con.in_transaction:
+                    raise
+                handoff_error = str(exc) or "Handoff generation failed."
             promoted = con.execute(
                 """
                 UPDATE subject_drafts
@@ -4541,30 +4568,15 @@ def create_subject_from_draft(
                     "DRAFT_NOT_EDITABLE",
                     "This Subject Draft is no longer active.",
                 )
-            con.execute(
-                """
-                UPDATE subject_draft_proposals
-                SET status = 'superseded', stale_reason = ?, resolved_at = ?
-                WHERE draft_id = ? AND status = 'pending'
-                """,
-                ("Subject was created; proposal is no longer pending.", ts, draft_id),
-            )
             subject = _subject_response_for_id(con, created_id, ts)
-    # Handoff generation is best-effort and must never undo a successful creation.
-    state = load_draft_state(db_path, draft_id)
-    assert state is not None
-    handoff: dict[str, Any] | None = None
-    handoff_error: str | None = None
-    try:
-        handoff = build_creation_handoff(state, created_subject_id=created_id, now_iso=ts)
-    except Exception as exc:  # pragma: no cover - defensive failure path
-        handoff_error = str(exc) or "Handoff generation failed."
-    else:
-        try:
-            save_handoff(db_path, draft_id, handoff, ts)
-        except Exception as exc:  # pragma: no cover - defensive failure path
-            handoff = None
-            handoff_error = str(exc) or "Handoff could not be saved."
+            topic_count = len(published_topics)
+            subtopic_count = sum(len(topic.get("subtopics") or []) for topic in published_topics)
+            _append_message_tx(
+                con, draft_id, "assistant",
+                f"Created {subject.title[:160]} with {topic_count} topic{'s' if topic_count != 1 else ''} "
+                f"and {subtopic_count} subtopic{'s' if subtopic_count != 1 else ''}.",
+                {"builder_conclusion": True}, ts,
+            )
     state = load_draft_state(db_path, draft_id)
     assert state is not None
     subject_dict = subject.model_dump()
@@ -4575,6 +4587,6 @@ def create_subject_from_draft(
         "subject_id": created_id,
         "idempotent": False,
         "draft": state,
-        "handoff": handoff,
+        "handoff": state["handoff"],
         "handoff_error": handoff_error,
     }
