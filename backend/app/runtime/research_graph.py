@@ -1,4 +1,4 @@
-"""Topic/section-batched LangGraph research agent with interrupt() approval."""
+"""Topic-batch Research with audited activation and explicit conflict decisions."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
-from typing import Annotated, Any, Literal, TypedDict, Unpack
+from typing import Annotated, Any, TypedDict, Unpack
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -17,17 +17,17 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 
-from app.db import connect_db, load_json
+from app.db import RunOwnershipLost, connect_db, load_json
 from app.domain.knowledge_packs import (
-    commit_research_batch,
+    check_learn_readiness,
     list_subject_source_ids,
-    list_subject_wisdom_source_ids,
-    validate_pack_draft,
+    pack_preconditions,
+    source_checksums,
 )
 from app.domain.mission import mission_is_defined, render_mission_markdown
 from app.domain.research_progress import (
-    add_pack_reviews,
-    mark_pack_reviews,
+    mark_activation,
+    read_activation_receipt,
     read_research_progress_revision,
     start_research_progress,
     update_research_milestones,
@@ -45,6 +45,7 @@ from app.runtime.acquisition import acquire_sources, apply_read_provenance as _a
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.evidence_audit import ClaimVerdict, EvidenceDefect
 from app.runtime.research_audit import audit_research_packs, defect_messages
+from app.runtime.research_activation import activation_conflicts, capture_scope, publish_verified_batch
 from app.runtime.source_identity import read_provenance_maps, read_record_for_source
 from app.runtime.streaming import emit_progress, emit_stage, emit_tool_activity
 
@@ -100,6 +101,13 @@ class ResearchState(TypedDict, total=False):
     verified_claim_ids: dict[str, list[str]]
     repair_attempts: int
     repair_stop_reason: str | None
+    activation_version: int
+    requested_scope: list[str]
+    activation_scope: dict[str, Any]
+    pack_baseline: dict[str, Any]
+    registered_checksums: dict[str, str]
+    activation_conflict: dict[str, Any]
+    confirmed_revisions: dict[str, Any] | None
 
 
 _MilestoneState = tuple[ProgressStatus, str | None]
@@ -135,74 +143,6 @@ def _dedupe_sources(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [by_id[sid] for sid in order]
 
 
-def _grounding_errors(
-    packs: Any,
-    read_sources: Iterable[dict[str, Any]],
-) -> list[str]:
-    reads = {
-        str(item.get("source_id") or item.get("id")).strip(): item
-        for item in read_sources
-        if isinstance(item, dict) and str(item.get("source_id") or item.get("id") or "").strip()
-    }
-    if not reads:
-        return [
-            "Knowledge Pack drafts require at least one successfully read source. "
-            "Configure a working search provider, fetch a registered source, or read an approved local document before approving."
-        ]
-    errors: list[str] = []
-    if not isinstance(packs, list):
-        return errors
-    for pack in packs:
-        if not isinstance(pack, dict):
-            continue
-        cited: set[str] = set()
-        for src in pack.get("sources") or []:
-            if isinstance(src, str) and src.strip():
-                cited.add(src.strip())
-            elif isinstance(src, dict):
-                sid = src.get("source_id") or src.get("id")
-                if isinstance(sid, str) and sid.strip():
-                    cited.add(sid.strip())
-        claims = [claim for claim in (pack.get("claims") or []) if isinstance(claim, dict)]
-        claim_unread: list[str] = []
-        community_only: list[str] = []
-        for claim in claims:
-            claim_cited = {
-                str(sid).strip()
-                for sid in (claim.get("source_ids") or [])
-                if isinstance(sid, str) and sid.strip()
-            }
-            cited.update(claim_cited)
-            cited_reads = claim_cited & reads.keys()
-            if not cited_reads:
-                claim_unread.append(str(claim.get("claim_id") or "<unknown>"))
-            elif all(reads[sid].get("authority_rank") == 0 for sid in cited_reads):
-                community_only.append(str(claim.get("claim_id") or "<unknown>"))
-        subtopic_id = str(pack.get("subtopic_id") or "<unknown>")
-        unread = sorted(cited - reads.keys())
-        if unread:
-            available = ", ".join(sorted(reads))
-            errors.append(
-                f"[{subtopic_id}] Pack cites offered source(s) that were not actually read: "
-                f"{', '.join(unread)}. Successfully read sources: {available}."
-            )
-        if claim_unread:
-            errors.append(
-                f"[{subtopic_id}] Claims must cite at least one successfully read source; "
-                f"unread claims: {', '.join(claim_unread)}."
-            )
-        if community_only:
-            errors.append(
-                f"[{subtopic_id}] Community sources are supplementary only; claims need other "
-                f"read evidence: {', '.join(community_only)}."
-            )
-        if not cited:
-            errors.append(
-                f"[{subtopic_id}] Pack must cite at least one successfully read source."
-            )
-    return errors
-
-
 def _select_topic_subtopics(
     con: Any,
     subject_id: str,
@@ -217,24 +157,16 @@ def _select_topic_subtopics(
     rows = con.execute(
         """
         SELECT
-            s.id, s.title, s.description, s.topic_id, s.outcomes_json,
-            kp.status AS kp_status, kp.active_revision AS active_revision
+            s.id, s.title, s.description, s.topic_id, s.outcomes_json
         FROM subtopics s
-        LEFT JOIN knowledge_packs kp ON kp.subtopic_id = s.id AND kp.subject_id = s.subject_id
         WHERE s.subject_id = ? AND s.topic_id = ?
         ORDER BY s.order_index ASC, s.id ASC
         """,
         (subject_id, topic_id),
     ).fetchall()
-    unpacked = [
-        r
-        for r in rows
-        if not (
-            r["kp_status"] == "active"
-            and r["active_revision"] is not None
-            and int(r["active_revision"]) >= 1
-        )
-    ]
+    readiness = check_learn_readiness(con, subject_id, [row["id"] for row in rows])
+    missing = {item["id"] for item in readiness["missing_subtopics"]}
+    unpacked = [row for row in rows if row["id"] in missing]
     chosen = unpacked if unpacked else rows
     return (
         str(topic_row["title"]),
@@ -251,11 +183,12 @@ def _select_topic_subtopics(
     )
 
 
-def _resolve_targets_from_db(
+def _resolve_targets(
     db_path: Path,
     state: ResearchState,
 ) -> dict[str, Any]:
     with closing(connect_db(db_path)) as con:
+        con.execute("BEGIN")
         subject_id = (state.get("subject_id") or "").strip()
         session_targets: list[str] = []
         session_id = state.get("session_id") or ""
@@ -347,6 +280,8 @@ def _resolve_targets_from_db(
                     instructions = _extract_text_content(msg).strip()
                     break
 
+        target_ids = [s["id"] for s in resolved]
+        requested_scope = explicit_subtopics or ([state["topic_id"]] if state.get("topic_id") else session_targets)
         return {
             "subject_id": subject_id,
             "subject_title": subject_title,
@@ -354,9 +289,13 @@ def _resolve_targets_from_db(
             "subject_milestones": subject_milestones if isinstance(subject_milestones, list) else [],
             "topic_id": topic_id,
             "topic_title": topic_title,
-            "target_subtopic_ids": [s["id"] for s in resolved],
+            "target_subtopic_ids": target_ids,
             "target_subtopics": resolved,
             "instructions": instructions,
+            "requested_scope": requested_scope,
+            "activation_scope": capture_scope(con, subject_id, session_id, target_ids, requested_scope),
+            "pack_baseline": pack_preconditions(con, subject_id, target_ids),
+            "registered_checksums": source_checksums(con, sorted(list_subject_source_ids(con, subject_id))),
         }
 
 
@@ -429,41 +368,6 @@ def _normalize_draft_packs(
         packs.append(pack)
 
     return packs, extra_sources, parse_errors
-
-
-def _validate_batch_drafts(
-    db_path: Path,
-    subject_id: str,
-    packs: Any,
-    sources: list[dict[str, Any]],
-) -> list[str]:
-    if not isinstance(packs, list) or len(packs) == 0:
-        return ["At least one Knowledge Pack draft is required before approval."]
-    with closing(connect_db(db_path)) as con:
-        registered_ids = list_subject_source_ids(con, subject_id)
-        wisdom_ids = list_subject_wisdom_source_ids(con, subject_id)
-    candidate_ids = {
-        str(s.get("id")).strip()
-        for s in sources
-        if isinstance(s, dict) and str(s.get("id") or "").strip()
-    }
-    valid_source_ids = registered_ids | candidate_ids
-    read_source_ids = {
-        str(s.get("id")).strip()
-        for s in sources
-        if isinstance(s, dict) and str(s.get("id") or "").strip() and s.get("read") is True
-    }
-    errors: list[str] = []
-    for pack in packs:
-        errors.extend(
-            validate_pack_draft(
-                pack,
-                valid_source_ids=valid_source_ids,
-                read_source_ids=read_source_ids,
-                wisdom_source_ids=wisdom_ids,
-            )
-        )
-    return errors
 
 
 def _derive_outcome_keys(state: ResearchState) -> list[str]:
@@ -579,45 +483,34 @@ def build_research_graph(
     http_transport: httpx.AsyncBaseTransport | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> CompiledStateGraph:
-    """Build the Topic-batch research LangGraph workflow with human review interrupt()."""
+    """Build the Topic-batch Research workflow with conflict-only decisions."""
 
     async def publish_milestones(
         state: ResearchState, change: Callable[[list[ProgressTask]], list[ProgressTask]],
-        *, refresh_at_revision: int | None = None,
     ) -> None:
         if run_id := state.get("progress_run_id"):
             with closing(connect_db(db_path)) as con, con:
                 con.execute("BEGIN IMMEDIATE")
                 snapshot = update_research_milestones(
-                    con, state["session_id"], run_id, change, refresh_at_revision=refresh_at_revision,
+                    con, state["session_id"], run_id, change,
                 )
             await emit_progress(snapshot)
 
     async def mark_progress(
         state: ResearchState,
-        *,
-        review_targets: Sequence[tuple[str, str]] = (),
         **statuses: Unpack[_StageTransitions],
     ) -> None:
         transitions = dict(statuses)
 
         def update(tasks: list[ProgressTask]) -> list[ProgressTask]:
-            revised = [
+            return [
                 task.model_copy(update={"status": transitions[task.id][0], "reason": transitions[task.id][1]})
                 if task.id in transitions and task.status != "completed"
                 else task
                 for task in tasks
             ]
-            return add_pack_reviews(revised, review_targets)
 
         await publish_milestones(state, update)
-
-    async def update_pack_review(
-        state: ResearchState,
-        outcome: Literal["in_progress", "blocked", "rejected"],
-        targets: Sequence[str] = (),
-    ) -> None:
-        await publish_milestones(state, lambda tasks: mark_pack_reviews(tasks, outcome, targets))
 
     def research_model(state: ResearchState) -> Any:
         if model_resolver is None:
@@ -629,18 +522,15 @@ def build_research_graph(
         state: ResearchState,
         packs: list[dict[str, Any]],
         reads: list[dict[str, Any]],
-        *,
-        review_parse_errors: list[str] | None = None,
     ) -> tuple[list[EvidenceDefect], dict[str, list[str]], dict[str, ClaimVerdict]]:
         async def critique(messages: list[BaseMessage]) -> BaseMessage:
             return await research_model(state).ainvoke(messages)
 
         return await audit_research_packs(
             packs, state.get("target_subtopics") or [], reads,
-            parse_errors=review_parse_errors if review_parse_errors is not None else state.get("draft_parse_errors") or [],
+            parse_errors=state.get("draft_parse_errors") or [],
             critic=critique,
             previous=state.get("audit_cache"),
-            competing_reads=state.get("read_sources") if review_parse_errors is not None else None,
         )
 
     async def resolve_targets_node(state: ResearchState) -> dict[str, Any]:
@@ -650,7 +540,7 @@ def build_research_graph(
             "running",
             "Loading subject, topic, and subtopic definitions...",
         )
-        result = _resolve_targets_from_db(db_path, state)
+        result = _resolve_targets(db_path, state)
         subtopic_count = len(result.get("target_subtopics") or [])
         await emit_stage(
             "resolve_targets",
@@ -661,6 +551,7 @@ def build_research_graph(
         return {
             **result, "repair_attempts": 0, "repair_stop_reason": None,
             "audit_cache": {}, "audit_defects": [], "verified_claim_ids": {},
+            "activation_conflict": {}, "confirmed_revisions": None, "decision": None,
         }
 
     async def gather_sources_node(state: ResearchState) -> dict[str, Any]:
@@ -813,6 +704,8 @@ def build_research_graph(
             f"{len(defects)} evidence or coverage issue(s).",
             details={"defects": defects, "repair_attempts": attempts, "stop_reason": stop_reason},
         )
+        if not defects:
+            await mark_progress(state, validate=("completed", None))
         return {
             "evidence_audited": True, "audit_cache": cache, "verified_claim_ids": verified_ids,
             "audit_defects": defects, "validation_errors": defect_messages(defects),
@@ -884,263 +777,84 @@ def build_research_graph(
             summary += "\n\n" + "\n".join(f"- {issue}" for issue in issues)
         return {"decision": "blocked", "messages": [AIMessage(content=summary)]}
 
-    async def prepare_review_node(state: ResearchState) -> dict[str, Any]:
-        await mark_progress(
-            state, validate=("completed", None),
-            review_targets=[(target["id"], target["title"]) for target in state["target_subtopics"]],
-        )
-        return {}
-
-    async def review_and_commit_node(state: ResearchState) -> Command:
-        if not state.get("evidence_audited"):
-            await mark_progress(
-                state,
-                review_targets=[
-                    (target["id"], target["title"]) for target in state.get("target_subtopics", [])
-                ],
-                validate=("blocked", "The initial drafts need corrections before approval.")
-                if state.get("validation_errors") or not _has_scoped_drafts(state) else ("completed", None),
-            )
-        payload: dict[str, Any] = {
-            "kind": "research_pack_review",
-            "subject_id": state.get("subject_id"),
-            "topic_id": state.get("topic_id"),
-            "topic_title": state.get("topic_title"),
-            "target_subtopic_ids": state.get("target_subtopic_ids") or [],
-            "packs": state.get("packs") or [],
-            "sources": state.get("sources") or [],
-            "read_sources": state.get("read_sources") or [],
-            "grounding_ready": bool(state.get("grounding_ready")),
-            "evidence_coverage": state.get("evidence_coverage"),
-            "search_errors": state.get("search_errors") or [],
-            "validation_errors": state.get("validation_errors") or [],
-            "audit_defects": state.get("audit_defects") or [],
-        }
-        revision = None
-        if run_id := state.get("progress_run_id"):
-            revision = read_research_progress_revision(db_path, state["session_id"], run_id)
-            if revision is not None:
-                payload["expected_progress"] = ProgressRevision(run_id=run_id, revision=revision).model_dump()
-        await emit_stage(
-            "review_and_commit",
-            "Review & Commit",
-            "running",
-            "Waiting for review…",
-        )
-        resume_val = interrupt(payload)
-
-        async def retry_review(update: dict[str, Any]) -> Command:
-            if revision is not None:
-                # An edited draft can change the review even when the milestone states stay the same.
-                await publish_milestones(state, lambda tasks: tasks, refresh_at_revision=revision)
-            return Command(goto="review_and_commit", update=update)
-
-        await emit_stage(
-            "review_and_commit",
-            "Review & Commit",
-            "validating",
-            "Validating review decision and packs...",
-        )
-
-        if not isinstance(resume_val, dict):
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "running",
-                "Invalid review payload; waiting for review…",
-            )
-            return await retry_review({
-                "validation_errors": ["Resume payload must be an object with decision 'approve' or 'reject'."],
-            })
-
-        decision = str(resume_val.get("decision") or "").strip().lower()
-        if decision == "reject":
-            await update_pack_review(state, "rejected")
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "done",
-                "Research batch rejected. No Knowledge Packs were saved.",
-            )
-            return Command(
-                goto=END,
-                update={
-                    "decision": "reject",
-                    "validation_errors": [],
-                    "messages": [
-                        AIMessage(content="Research batch rejected. No Knowledge Packs were saved.")
-                    ],
-                },
-            )
-
-        if decision != "approve":
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "running",
-                f"Unsupported decision '{decision}'; waiting for review…",
-            )
-            return await retry_review({
-                "validation_errors": [f"Unsupported decision '{decision}'. Expected 'approve' or 'reject'."],
-            })
-
-        submitted_packs = resume_val.get("packs")
-        if submitted_packs is None:
-            submitted_packs = state.get("packs") or []
-        submitted_ids = [
-            pack["subtopic_id"].strip()
-            for pack in submitted_packs
-            if isinstance(pack, dict) and isinstance(pack.get("subtopic_id"), str)
-        ] if isinstance(submitted_packs, list) else []
-        await update_pack_review(state, "in_progress", submitted_ids)
-        submitted_sources = resume_val.get("sources")
-        if submitted_sources is None:
-            submitted_sources = state.get("sources") or []
-        elif not isinstance(submitted_sources, list):
-            await update_pack_review(state, "blocked")
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "running",
-                "Validation issues found; waiting for review…",
-            )
-            return await retry_review({
-                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                "validation_errors": ["'sources' must be a list of source objects."],
-            })
-        audited = bool(state.get("evidence_audited"))
-        merged_sources = _dedupe_sources(submitted_sources)
-        if audited:
-            original_sources = {source["id"]: source for source in state["sources"]}
-            # Review can drop citations, but only issued IDs and captured locations can carry evidence.
-            merged_sources = [
-                {**original_sources[source["id"]], "url": source.get("url"), "local_path": source.get("local_path")}
-                for source in merged_sources if source["id"] in original_sources
-            ]
-        merged_sources, read_sources = _apply_read_provenance(
-            merged_sources,
-            state.get("read_sources") or [],
-            matched_only=True,
-        )
-
-        cache = state.get("audit_cache", {})
-        errors = []
-        if audited:
-            submitted_packs, _, parse_errors = _normalize_draft_packs({"packs": submitted_packs})
-            audit_defects, _, cache = await audit(state, submitted_packs, read_sources, review_parse_errors=parse_errors)
-            errors = defect_messages(audit_defects)
-        if not errors:
-            errors = _validate_batch_drafts(db_path, state.get("subject_id") or "", submitted_packs, merged_sources)
-            errors.extend(_grounding_errors(submitted_packs, read_sources))
-        if errors:
-            await update_pack_review(state, "blocked")
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "running",
-                f"{len(errors)} validation issue(s) found; waiting for review…",
-            )
-            update = {
-                "packs": submitted_packs if isinstance(submitted_packs, list) else state.get("packs") or [],
-                "validation_errors": errors,
-            }
-            if audited:
-                # A rejected edit must never trim the evidence set for the next review.
-                update["audit_cache"] = cache
-                update["audit_defects"] = audit_defects
-            else:
-                update.update(sources=merged_sources, read_sources=read_sources, grounding_ready=bool(read_sources))
-            return await retry_review(update)
-
-        await emit_stage(
-            "review_and_commit",
-            "Review & Commit",
-            "committing",
-            f"Saving {len(submitted_packs)} Knowledge Pack(s)...",
-        )
+    async def activate_verified_node(state: ResearchState) -> Command:
+        subject_id, session_id, run_id = state["subject_id"], state["session_id"], state["progress_run_id"]
+        await emit_stage("activate_verified", "Save Verified Knowledge Packs", "committing")
+        settled_progress = None
+        conflict: dict[str, Any] = {}
+        decision = "replace" if state.get("confirmed_revisions") is not None else "automatic"
         try:
-            settled_progress = None
-            sources_to_commit = [source for source in merged_sources if source["read"]] if audited else merged_sources
             with closing(connect_db(db_path)) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                by_id, by_url = read_provenance_maps(read_sources)
-                current_sources = con.execute(
-                    """SELECT s.id, s.url, s.data_json, s.status FROM sources s
-                       JOIN source_subjects ss ON ss.source_id = s.id
-                       WHERE ss.subject_id = ?""",
-                    (state.get("subject_id") or "",),
-                )
-                changed = {
-                    row["id"] for row in current_sources
-                    if row["id"] in by_id and (
-                        row["status"] in {"quarantined", "deprecated", "superseded"}
-                        or read_record_for_source(
-                            {"id": row["id"], **source_location_from_row(row)}, by_id, by_url
-                        ) is None
+                committed = read_activation_receipt(con, session_id, run_id)
+                if committed is None:
+                    changed_scope, conflict = activation_conflicts(
+                        con, subject_id=subject_id, session_id=session_id,
+                        targets=state["target_subtopic_ids"], requested=state["requested_scope"],
+                        expected_scope=state["activation_scope"], baseline=state["pack_baseline"],
+                        confirmed=state.get("confirmed_revisions"),
                     )
-                }
-                if changed:
-                    errors = _grounding_errors(
-                        submitted_packs, [record for record in read_sources if record["source_id"] not in changed],
-                    )
-                    if errors:
-                        raise ValueError("A registered source changed since acquisition. " + " ".join(errors))
-                committed = commit_research_batch(
-                    con,
-                    state.get("subject_id") or "",
-                    packs=submitted_packs,
-                    sources=sources_to_commit,
-                    author="agent:research",
-                    reviewer_identity="user:workbench",
-                )
-                if run_id := state.get("progress_run_id"):
-                    saved_ids = [pack["subtopic_id"] for pack in committed["packs"]]
-                    settled_progress = update_research_milestones(
-                        con, state["session_id"], run_id,
-                        lambda tasks: mark_pack_reviews(tasks, "saved", saved_ids),
-                    )
-        except (ApiProblem, ValueError, sqlite3.IntegrityError) as exc:
-            err_msg = exc.message if isinstance(exc, ApiProblem) else str(exc)
-            await update_pack_review(state, "blocked")
-            await emit_stage(
-                "review_and_commit",
-                "Review & Commit",
-                "running",
-                f"Commit failed: {err_msg}",
-            )
-            return await retry_review({
-                "packs": submitted_packs,
-                "sources": merged_sources,
-                "validation_errors": [err_msg],
+                    if changed_scope or conflict:
+                        conflict["scope_changed"] = changed_scope
+                        reason = "Research scope changed." if changed_scope else "Saved Knowledge Packs changed or have protected edits."
+                        settled_progress = update_research_milestones(
+                            con, session_id, run_id, lambda tasks: mark_activation(tasks, "blocked", reason),
+                            refresh=True,
+                        )
+                    else:
+                        committed, settled_progress = publish_verified_batch(
+                            con, subject_id=subject_id, session_id=session_id, run_id=run_id,
+                            packs=state["packs"], sources=state["sources"], reads=state["read_sources"],
+                            registered_checksums=state["registered_checksums"],
+                            verified_claim_ids=state["verified_claim_ids"], repair_attempts=state["repair_attempts"],
+                            decision=decision,
+                        )
+        except RunOwnershipLost:
+            raise
+        except (ApiProblem, sqlite3.IntegrityError, ValueError) as exc:
+            reason = exc.message if isinstance(exc, ApiProblem) else "The batch could not be saved as a whole."
+            await publish_milestones(state, lambda tasks: mark_activation(tasks, "blocked", reason))
+            await emit_stage("activate_verified", "Save Verified Knowledge Packs", "error", reason)
+            return Command(goto=END, update={
+                "decision": "blocked", "messages": [AIMessage(content=f"{reason} No Knowledge Packs were saved.")],
             })
-
         await emit_progress(settled_progress)
-        await emit_stage(
-            "review_and_commit",
-            "Review & Commit",
-            "done",
-            f"Saved {len(committed['packs'])} Knowledge Pack(s).",
-        )
+        if conflict:
+            return Command(goto="resolve_activation_conflict", update={"activation_conflict": conflict})
+
         pack_lines = [
-            f"- {p['subtopic_id']} (rev {p['revision']}, {p['claim_count']} claims)"
-            for p in committed["packs"]
+            f"- {pack['title']} (rev {pack['revision']}, {pack['claim_count']} verified claims)"
+            for pack in committed["packs"]
         ]
-        summary = (
-            f"Approved and saved {len(committed['packs'])} Knowledge Pack(s):\n"
-            + "\n".join(pack_lines)
+        heading = f"Verified and saved {len(pack_lines)} Knowledge Pack(s). Ready for Learn."
+        await emit_stage("activate_verified", "Save Verified Knowledge Packs", "done", heading)
+        return Command(goto=END, update={
+            "decision": committed["decision"],
+            "messages": [AIMessage(content=heading + "\n\n" + "\n".join(pack_lines))],
+        })
+
+    async def resolve_activation_conflict_node(state: ResearchState) -> Command:
+        conflict = state["activation_conflict"]
+        run_id, session_id = state["progress_run_id"], state["session_id"]
+        revision = read_research_progress_revision(db_path, session_id, run_id)
+        answer = interrupt({
+            "kind": "research_activation_conflict", "subject_id": state["subject_id"],
+            "scope_changed": conflict["scope_changed"],
+            "conflicts": conflict.get("targets", []),
+            "expected_progress": ProgressRevision(run_id=run_id, revision=revision).model_dump(),
+        })
+        if not conflict["scope_changed"] and answer == "replace":
+            return Command(goto="activate_verified", update={"confirmed_revisions": conflict["preconditions"]})
+        reason = "Scope changed. Start Research again with the current scope." if conflict["scope_changed"] else (
+            "Kept the saved Knowledge Packs."
         )
-        return Command(
-            goto=END,
-            update={
-                "decision": "approve",
-                "packs": submitted_packs,
-                "sources": merged_sources,
-                "read_sources": read_sources,
-                "grounding_ready": bool(read_sources),
-                "validation_errors": [],
-                "messages": [AIMessage(content=summary)],
-            },
-        )
+        await publish_milestones(state, lambda tasks: mark_activation(tasks, "blocked", reason))
+        return Command(goto=END, update={
+            "decision": "keep", "messages": [AIMessage(content=f"{reason} No Knowledge Packs were saved.")],
+        })
+
+    async def retire_legacy_review_node(state: ResearchState) -> dict[str, Any]:
+        return {"messages": [AIMessage(content="This Research checkpoint predates verified activation. Start a new turn.")]}
 
     builder = StateGraph(ResearchState)
     builder.add_node("resolve_targets", resolve_targets_node)
@@ -1149,8 +863,11 @@ def build_research_graph(
     builder.add_node("validate_drafts", validate_drafts_node)
     builder.add_node("repair_drafts", repair_drafts_node)
     builder.add_node("stop_research", stop_research_node)
-    builder.add_node("prepare_review", prepare_review_node)
-    builder.add_node("review_and_commit", review_and_commit_node)
+    # Retain checkpoint node names without dispatching pre-activation approvals.
+    builder.add_node("prepare_review", retire_legacy_review_node)
+    builder.add_node("review_and_commit", retire_legacy_review_node)
+    builder.add_node("activate_verified", activate_verified_node)
+    builder.add_node("resolve_activation_conflict", resolve_activation_conflict_node)
 
     builder.add_edge(START, "resolve_targets")
     builder.add_edge("resolve_targets", "gather_sources")
@@ -1160,13 +877,14 @@ def build_research_graph(
         "validate_drafts",
         lambda state: "stop_research" if state.get("repair_stop_reason") else (
             "repair_drafts" if state.get("audit_defects") else (
-                "prepare_review" if state.get("evidence_audited") else "review_and_commit"
+                "activate_verified" if state.get("activation_scope") is not None else "prepare_review"
             )
         ),
-        ["stop_research", "repair_drafts", "prepare_review", "review_and_commit"],
+        ["stop_research", "repair_drafts", "prepare_review", "activate_verified"],
     )
     builder.add_edge("repair_drafts", "validate_drafts")
     builder.add_edge("stop_research", END)
-    builder.add_edge("prepare_review", "review_and_commit")
+    builder.add_edge("prepare_review", END)
+    builder.add_edge("review_and_commit", END)
 
     return builder.compile(checkpointer=checkpointer)

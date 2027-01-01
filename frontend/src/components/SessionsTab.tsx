@@ -548,6 +548,7 @@ export function SessionsTab({
                   onSessionUpdated={onSessionUpdated}
                   onRefreshSessions={onRefreshSessions ?? onRefresh}
                   onResearchApproved={onRefresh}
+                  onResearchSaved={onRefresh}
                 />
               </div>
             </>

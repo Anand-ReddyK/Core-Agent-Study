@@ -8,5 +8,5 @@ Instead of indexing notes, transcripts, or external docs into a vector database 
 
 ## Consequences
 
-- `learn` strictly requires an approved **Knowledge Pack** for the target subtopic before starting; missing packs prompt a Topic-batch `research` run rather than falling back to ungrounded generation.
+- `learn` strictly requires a current **Knowledge Pack** for the target subtopic before starting; missing packs prompt a Topic-batch `research` run rather than falling back to ungrounded generation. [ADR 0008](0008-activate-verified-knowledge-pack-revisions.md) amends what qualifies a revision for Learn.
 - Full **Session Turns** and compact **Session Summaries** are stored alongside **Teaching Anchors** in SQLite so `revise` deterministically reuses prior examples.

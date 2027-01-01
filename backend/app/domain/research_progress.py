@@ -1,16 +1,15 @@
 """Durable Research milestone state; packs and acquisition results live in their existing stores."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-from typing import Literal
 
 from pydantic import TypeAdapter
 
-from app.db import connect_db
+from app.db import connect_db, dump_json, load_json
 from app.errors import ApiProblem
-from app.progress import OrderedProgressTask, ProgressOwner, ProgressRevision, ProgressSnapshot, ProgressTask
+from app.progress import OrderedProgressTask, ProgressOwner, ProgressRevision, ProgressSnapshot, ProgressStatus, ProgressTask
 
 _TASKS = TypeAdapter(list[ProgressTask])
 
@@ -49,6 +48,38 @@ def _load_batch(con: sqlite3.Connection, session_id: str, run_id: str) -> sqlite
     ).fetchone()
 
 
+def read_activation_receipt(
+    con: sqlite3.Connection, session_id: str, run_id: str,
+) -> dict | None:
+    row = _load_batch(con, session_id, run_id)
+    return load_json(row["activation_json"], None) if row is not None else None
+
+
+def record_activation(
+    con: sqlite3.Connection, session_id: str, run_id: str, result: dict,
+) -> None:
+    written = con.execute(
+        """UPDATE research_batch_progress SET activation_json = ?
+           WHERE session_id = ? AND run_id = ? AND activation_json IS NULL""",
+        (dump_json(result), session_id, run_id),
+    )
+    if written.rowcount != 1:
+        raise ValueError("The Research batch receipt could not be saved.")
+
+
+def mark_activation(
+    tasks: list[ProgressTask], status: ProgressStatus, reason: str | None = None,
+) -> list[ProgressTask]:
+    activation = ProgressTask(
+        id="activate", label="Save verified Knowledge Packs", required=True,
+        depends_on=["validate"], status=status, reason=reason,
+    )
+    return [
+        *(task for task in tasks if task.id != activation.id),
+        next((task for task in tasks if task.id == activation.id and task.status == "completed"), activation),
+    ]
+
+
 def start_research_progress(
     db_path: Path, *, owner: ProgressOwner, objective: str,
 ) -> ProgressSnapshot | None:
@@ -80,7 +111,7 @@ def update_research_milestones(
     run_id: str,
     change: Callable[[list[ProgressTask]], list[ProgressTask]],
     *,
-    refresh_at_revision: int | None = None,
+    refresh: bool = False,
 ) -> ProgressSnapshot | None:
     """Apply one Research transition under the caller's workbench write transaction."""
     row = _load_batch(con, session_id, run_id)
@@ -88,7 +119,7 @@ def update_research_milestones(
         return None
     previous = _TASKS.validate_json(row["milestones_json"])
     tasks = change(previous)
-    if tasks == previous and row["revision"] != refresh_at_revision:
+    if tasks == previous and not refresh:
         return None
     by_id = {task.id: task for task in tasks}
     for position, old in enumerate(previous):
@@ -105,61 +136,6 @@ def update_research_milestones(
         (_TASKS.dump_json(tasks).decode(), row["sequence"]),
     ).fetchone()
     return _snapshot(updated)
-
-
-def add_pack_reviews(
-    milestones: list[ProgressTask], targets: Sequence[tuple[str, str]],
-) -> list[ProgressTask]:
-    known = {task.id for task in milestones}
-    return [
-        *milestones,
-        *(
-            ProgressTask(
-                id=f"review:{target_id}", label=f"Review and save: {title}",
-                status="not_started", required=True, depends_on=["read"],
-            )
-            for target_id, title in targets
-            if f"review:{target_id}" not in known
-        ),
-    ]
-
-
-def mark_pack_reviews(
-    milestones: list[ProgressTask],
-    outcome: Literal["in_progress", "blocked", "saved", "rejected"],
-    target_ids: Sequence[str],
-) -> list[ProgressTask]:
-    """Use submitted pack order for unfinished checks; settle only from the review result."""
-    reviews = {
-        task.id: task for task in milestones if task.id.startswith("review:") and task.status != "completed"
-    }
-    selected = list(dict.fromkeys(f"review:{target_id}" for target_id in target_ids))
-    if outcome == "in_progress":
-        order = [key for key in selected if key in reviews]
-        order.extend(key for key in reviews if key not in selected)
-    else:
-        order = list(reviews)
-
-    updated = []
-    for key in order:
-        task = reviews[key]
-        if outcome == "saved":
-            status, reason = ("completed", None) if key in selected else (
-                "skipped", "The approved batch omitted this target."
-            )
-        elif outcome == "rejected":
-            status, reason = "skipped", "The learner rejected this batch."
-        elif outcome == "blocked" and task.status == "in_progress":
-            status, reason = "blocked", "The submitted batch could not be approved. See the review errors."
-        elif outcome == "in_progress" and key in selected:
-            status, reason = "in_progress", None
-        else:
-            updated.append(task)
-            continue
-        updated.append(task.model_copy(update={"status": status, "reason": reason}))
-
-    remaining = iter(updated)
-    return [next(remaining) if task.id in reviews else task for task in milestones]
 
 
 def read_research_progress_revision(db_path: Path, session_id: str, run_id: str) -> int | None:

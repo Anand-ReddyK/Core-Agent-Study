@@ -1,0 +1,7 @@
+# Activate verified Knowledge Pack revisions
+
+This amends the Learn readiness decision in [ADR 0002](0002-deterministic-topic-context-over-vector-rag.md). Learn requires a current, active Knowledge Pack revision with machine verification or a valid legacy approval bound to its content. Routine learner approval added friction without adding evidence, so Research activates a batch when every required target clears the [evidence policy](../research-evidence-policy.md). The machine actor and captured evidence are recorded separately from learner approval.
+
+Activation checks the resolved curriculum scope and the expected pack revisions and content in the same SQLite write transaction that saves cited sources, activates every revision, and records the Research milestone and receipt. A replay returns the receipt without advancing the revisions again. Protected edits and concurrent pack changes require a decision bound to the observed revisions; a changed curriculum scope requires a fresh run. Pending pre-activation reviews stay paused and their checkpoints are retained.
+
+Verified revisions retain the captured passages and their provenance. Expiry, invalidation, curriculum change, and changes to registered grounding sources affect current readiness without rewriting history. Restoring eligible content creates a new revision that cites its original verification or approval and is protected from automatic replacement.

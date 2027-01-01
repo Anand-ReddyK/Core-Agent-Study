@@ -1,4 +1,4 @@
-"""Checkpoint dispatch and Teaching Anchor receipt decisions for recovery."""
+"""Checkpoint dispatch and receipt decisions for recovery."""
 
 from pathlib import Path
 import sqlite3
@@ -9,14 +9,20 @@ from app.runtime.anchor_operations import ANCHOR_TOOL, check_anchor_payload
 from app.runtime.tool_outcomes import RECOVERABLE_READ_TOOLS, authorize_tool_dispatch
 
 
-RESUMABLE_ANCHOR_DETAILS = frozenset({"anchor_receipt_available", "anchor_commit_not_found"})
+RESUMABLE_DETAILS = frozenset({
+    "anchor_receipt_available", "anchor_commit_not_found",
+    "research_receipt_available", "research_commit_not_found",
+})
 RECOVERY_MESSAGES = {
     "admission_interrupted": "The accepted turn did not reach a matching checkpoint. Check the transcript before sending again.",
     "incompatible_checkpoint": "The saved workflow or scope no longer matches the session. Start a new turn.",
     "unknown_commit": "The last operation may have changed saved work. Review saved work before starting a new turn.",
     "anchor_receipt_available": "The Teaching Anchor change was saved. Resume to recover its original result.",
     "anchor_commit_not_found": "No Teaching Anchor change committed. Resume to continue the original operation.",
+    "research_receipt_available": "The verified Knowledge Packs were saved. Resume to recover the saved result.",
+    "research_commit_not_found": "The verified Knowledge Packs have not been saved. Resume to finish activation.",
     "operation_unavailable": "This checkpoint has no matching anchor operation. Check saved anchors before retrying.",
+    "legacy_research_review": "This Research checkpoint predates verified activation. Start a new Research turn.",
     "deadline_seconds": "The recovered run exhausted its original active-time allowance.",
     "terminal_checkpoint": "The previous run ended before its checkpoint settled. Start a new turn.",
     "recovery_unavailable": "The checkpoint could not be recovered safely. Check the transcript and saved work.",
@@ -35,6 +41,13 @@ def legacy_anchor_pending(mode: str, snapshot: Any) -> bool:
         and "tools" in (getattr(snapshot, "next", None) or ())
         and any(call["name"] == ANCHOR_TOOL for call in _pending_tool_calls(snapshot.values))
     )
+
+
+def legacy_research_pending(mode: str, snapshot: Any) -> bool:
+    if mode != "research" or not getattr(snapshot, "next", None):
+        return False
+    state = getattr(snapshot, "values", None) or {}
+    return state.get("activation_version") is None and state.get("activation_scope") is None
 
 
 def is_safe_read(db_path: Path, state: dict[str, Any], nodes: tuple[str, ...]) -> bool:
