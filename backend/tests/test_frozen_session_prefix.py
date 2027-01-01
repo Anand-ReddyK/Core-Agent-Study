@@ -421,6 +421,13 @@ def test_learn_prefix_is_constant_across_turns_tool_loops_reload_and_mutation(
 
         # Pause then resume keeps stored prefix.
         assert client.post(f"/api/sessions/{session_id}/pause").status_code == 200
+        blocked = client.post(f"/api/sessions/{session_id}/resume")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "pack_missing"
+        pack_url = "/api/subjects/db/knowledge-packs/db.mvcc"
+        stale_pack = client.get(pack_url).json()
+        refreshed = client.put(pack_url, json={**stale_pack["pack"], "expected_revision": stale_pack["latest_revision"]})
+        assert refreshed.status_code == 200, refreshed.text
         assert client.post(f"/api/sessions/{session_id}/resume").status_code == 200
     # Reload app + checkpointer + same temporary SQLite state.
     app2 = create_app()
