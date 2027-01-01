@@ -3,9 +3,31 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
 from typing import Any
 
 ReadMaps = tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]
+
+
+def usable_read_excerpt(value: Any, limit: int) -> str:
+    return value[:limit].strip() if isinstance(value, str) and limit > 0 else ""
+
+
+def read_passage_id(excerpt: str) -> str:
+    """Identify captured text, independently of its URL or citation ID."""
+    return hashlib.sha256(excerpt.encode("utf-8")).hexdigest()
+
+
+def _read_urls(record: Mapping[str, Any]) -> list[str]:
+    url = str(record.get("url") or "").strip()
+    observed = record.get("observed_urls")
+    if (
+        url and isinstance(observed, list) and observed and observed[-1] == url
+        and all(isinstance(alias, str) and alias for alias in observed)
+        and record.get("passage_id") == read_passage_id(str(record.get("excerpt") or ""))
+    ):
+        return observed
+    return [url] if url else []
 
 
 def read_provenance_maps(
@@ -13,16 +35,27 @@ def read_provenance_maps(
 ) -> ReadMaps:
     by_id: dict[str, dict[str, Any]] = {}
     by_url: dict[str, dict[str, Any]] = {}
+    conflicting_urls: set[str] = set()
     for item in read_sources or []:
         if not isinstance(item, Mapping):
             continue
+        excerpt = item.get("excerpt")
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            continue
+        if item.get("passage_id") and item["passage_id"] != read_passage_id(excerpt):
+            continue
         entry = dict(item)
         sid = str(item.get("source_id") or item.get("id") or "").strip()
-        url = str(item.get("url") or "").strip()
         if sid:
             by_id[sid] = entry
-        if url:
+        for url in _read_urls(item):
+            if url in by_url and any(
+                by_url[url].get(key) != entry.get(key) for key in ("url", "excerpt", "version")
+            ):
+                conflicting_urls.add(url)
             by_url[url] = entry
+    for url in conflicting_urls:
+        del by_url[url]
     return by_id, by_url
 
 
@@ -59,11 +92,22 @@ def read_record_for_source(
     """Resolve read provenance only when source identity (id + location) matches."""
     sid = str(source.get("id") or "").strip()
     url = str(source.get("url") or "").strip()
+
+    def matches(record: Mapping[str, Any]) -> bool:
+        if record.get("passage_id"):
+            if record.get("url") and not url:
+                return False
+            if record.get("local_path") and record["local_path"] != source.get("local_path"):
+                return False
+        if url and url in _read_urls(record):
+            return locations_are_compatible(source, {**record, "url": url})
+        return locations_are_compatible(source, record)
+
     if sid and sid in by_id:
         record = by_id[sid]
-        return record if locations_are_compatible(source, record) else None
+        return record if matches(record) else None
     if url and url in by_url:
         record = by_url[url]
-        if locations_are_compatible(source, record):
+        if matches(record):
             return record
     return None
