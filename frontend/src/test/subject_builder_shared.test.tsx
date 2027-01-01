@@ -1774,6 +1774,72 @@ describe('Subject Builder shared full-page shell', () => {
     })
   })
 
+  it.each([
+    ['create', 'accept', false],
+    ['edit', 'request_changes', false],
+    ['create', 'decline', false],
+    ['edit', 'accept', false],
+    ['create', 'accept', true],
+    ['edit', 'accept', true],
+  ] as const)('continues a %s %s decision without sending a chat message (reload: %s)', async (mode, decision, reload) => {
+    const edit = mode === 'edit'
+    const id = edit ? 'edit-1' : 'draft-1'
+    const root = `/api/${edit ? 'subject-edits' : 'subject-drafts'}/${id}`
+    const proposal = { ...goalProposal(id), proposal_revision: 2 }
+    const pending = { proposals: [proposal], pending_proposals: [proposal], latest_proposal: proposal }
+    const server = createBuilderServer(edit ? { edit: makeEditState(pending) } : { draft: makeDraftState(pending) })
+    const originalFetch = server.fetch
+    const decisions: unknown[] = []
+    let starts = 0
+    const status = decision === 'accept' ? 'accepted' : decision === 'decline' ? 'declined' : 'changes_requested'
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith(`${root}/proposals/prop-1/decision`)) {
+        decisions.push(JSON.parse(String(init?.body)))
+        const current = (edit ? server.edit : server.draft)!
+        const committed = {
+          ...current, proposals: [{ ...proposal, status }], pending_proposals: [],
+          latest_proposal: null, continuation: { proposal_id: 'prop-1' },
+        } as typeof current
+        if (edit) server.edit = committed as SubjectEditState
+        else server.draft = committed
+        return json(committed)
+      }
+      if (url.endsWith(`${root}/continuations/prop-1`)) {
+        starts += 1
+        if (reload && starts === 1) return createChunkedSseResponse([])
+        const current = (edit ? server.edit : server.draft)!
+        const messages = [...current.messages, message(id, 'continued', 'assistant', 'Continued the objective.', 2)]
+        const finished = { ...current, messages, conversation: messages, continuation: null }
+        if (edit) server.edit = finished as SubjectEditState
+        else server.draft = finished
+        return createChunkedSseResponse([sseEvent('final', finished), sseEvent('done', {})])
+      }
+      return originalFetch(input, init)
+    })
+    window.location.hash = edit ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+    const user = userEvent.setup()
+    const app = render(<App />)
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    if (decision !== 'accept') {
+      await user.type(within(card).getByLabelText('Feedback (optional)'), 'Focus on graph search.')
+    }
+    const action = decision === 'accept' ? /approve and accept/i
+      : decision === 'decline' ? /decline proposal/i : /^request changes$/i
+    await user.dblClick(within(card).getByRole('button', { name: action }))
+    if (reload) {
+      expect(await screen.findByRole('button', { name: 'Resume Builder' })).toBeInTheDocument()
+      app.unmount()
+      render(<App />)
+    }
+    expect(await screen.findByText('Continued the objective.')).toBeInTheDocument()
+    expect(decisions).toEqual([expect.objectContaining({
+      decision, revision: 1, proposal_revision: 2, feedback: decision === 'accept' ? '' : 'Focus on graph search.',
+    })])
+    expect(starts).toBe(reload ? 2 : 1)
+    expect(server.requests.filter((item) => item.path.endsWith('/messages'))).toEqual([])
+  })
+
   it('parses and builds the addressable full-page New Subject route', () => {
     expect(parseHash('#/subjects/new')).toEqual({ view: 'builder', draftId: undefined })
     expect(parseHash('#/subjects/new/draft-1')).toEqual({

@@ -116,6 +116,8 @@ async function readSse<TEvent>(
     throw await parseApiError(response)
   }
 
+  if (response.status === 204 && !chat) return { aborted: false }
+
   if (!response.body) {
     if (chat?.cursor) throw new StreamDisconnected()
     throw new Error('Streaming response body is unavailable.')
@@ -335,6 +337,17 @@ export function streamSubjectDraft(
   signal?: AbortSignal,
 ): Promise<SseStreamResult> {
   return postSse<SubjectDraftStreamEvent>('/api/subject-drafts/stream', req, handlers, signal)
+}
+
+export function streamBuilderContinuation(
+  isEdit: boolean, draftId: string, proposalId: string,
+  handlers: SseStreamHandlers<SubjectDraftStreamEvent>, signal?: AbortSignal,
+): Promise<SseStreamResult> {
+  const collection = isEdit ? 'subject-edits' : 'subject-drafts'
+  return postSse(
+    `/api/${collection}/${encodeURIComponent(draftId)}/continuations/${encodeURIComponent(proposalId)}`,
+    {}, handlers, signal,
+  )
 }
 
 export function streamSubjectDraftMessage(

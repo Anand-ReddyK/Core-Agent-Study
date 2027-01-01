@@ -1355,6 +1355,15 @@ class SubjectDraftProposalResolveRequest(BaseModel):
         return None, False
 
 
+class SubjectDraftDecisionRequest(BaseModel):
+    decision: Literal["accept", "decline", "request_changes"]
+    revision: int = Field(strict=True, ge=1)
+    proposal_revision: int = Field(strict=True, ge=1)
+    feedback: str = Field(default="", max_length=4000)
+    value: Any = None
+    source_ids: list[str] | None = None
+
+
 class SubjectDraftCreateSubjectRequest(BaseModel):
     revision: int | None = None
     expected_revision: int | None = None

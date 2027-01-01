@@ -118,6 +118,7 @@ Rules:
 - Use the existing `outcomes` map for Intended Outcomes. Every NEW subtopic must include at least one nonempty, descriptive and verifiable Intended Outcome stating what the learner should be able to do or understand. Do not add a separate "Done When" or completion-criteria field; Mastery Milestones remain the measurable thresholds.
 - When a proposal materially changes Subject-wide scope (for example Subject Goal, description, or target depth), explicitly review the Intended Outcomes of only the affected subtopics and explain that review in the proposal summary/rationale if outcomes should change. Do not add outcomes as blanket backfill for a rename, reorder, move, repair, or unchanged legacy subtopic; existing legacy subtopics with empty outcomes remain usable until materially affected.
 - If a pending proposal is already present, answer the learner's discussion question with proposal: null; never replace, supersede, or apply the pending proposal.
+- On `proposal_decision`, continue the original objective using the remaining tasks and feedback. Accept already applied the displayed value; feedback guides the next step only. Request changes left the draft unchanged and calls for a revised proposal. Decline left the draft unchanged; do not repeat it. If a discussion message would modify the pending proposal, ask the learner to use Request changes. If there is no remaining work, explain the current draft result and stop without proposing another change. Never claim that a draft decision changed the live Subject.
 - If you receive a tool-style `validation_feedback` result, fix every structured error against the current draft and return the complete JSON object again. Validation errors are objective requirements; do not repeat malformed arrays such as string Subtopic IDs.
 """.replace(
     "__TARGET_SESSION_MINUTES__",
@@ -818,6 +819,7 @@ async def run_builder_turn(
     on_stage: Callable[..., Awaitable[None]] | None = None,
     run_trace: Any | None = None,
     run_id: str | None = None,
+    decision: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one conversational Builder turn using the latest persisted draft."""
     resolved_run_id = run_id or getattr(run_trace, "run_id", None)
@@ -921,6 +923,8 @@ async def run_builder_turn(
         raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
     if state["status"] not in {"draft", "editing"}:
         raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+    if state.get("continuation") and decision is None:
+        raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision first.")
 
     is_edit = state.get("mode") == "edit" or state["status"] == "editing"
     if is_edit:
@@ -941,7 +945,9 @@ async def run_builder_turn(
             "Resolve the pending proposal (accept, edit, or decline) before generating new changes or research.",
         )
     clean_message = (message or "").strip() or None
-    if clean_message:
+    if decision is not None:
+        clean_message = str(decision.get("feedback") or "").strip() or None
+    elif clean_message:
         append_draft_message(
             db_path, draft_id, "user", clean_message, {
                 "action": action_clean or "message",
@@ -1176,6 +1182,10 @@ async def run_builder_turn(
         state = load_draft_state(db_path, draft_id) or state
 
     system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
+    previous_proposal = next(
+        (item for item in state["proposals"] if decision and item["id"] == decision["proposal_id"]),
+        None,
+    )
     max_attempts = 3
     context_reads: list[Any] = []
 
@@ -1195,6 +1205,14 @@ async def run_builder_turn(
             handoff=handoff,
             user_message=clean_message,
         )
+        if decision is not None:
+            base_payload["proposal_decision"] = {
+                key: value for key, value in decision.items() if key not in {"objective", "remaining_tasks"}
+            }
+            base_payload.pop("learner_message", None)
+            if decision.get("objective"):
+                base_payload["objective"] = str(decision["objective"])[:1000]
+            base_payload.setdefault("remaining_tasks", decision.get("remaining_tasks", []))
         context_text = json.dumps(base_payload, ensure_ascii=False, separators=(",", ":"))
         messages_payload = [
             SystemMessage(content=system_prompt),
@@ -1496,7 +1514,7 @@ async def run_builder_turn(
         elif proposal is not None:
             state = load_draft_state(db_path, draft_id) or state
             pending_now = list(state.get("pending_proposals") or [])
-            if is_edit and pending_now:
+            if pending_now:
                 validation_errors = [
                     field_error(
                         "PENDING_PROPOSAL_DECISION_REQUIRED",
@@ -1506,6 +1524,16 @@ async def run_builder_turn(
                         "decline, or discard the pending proposal first.",
                     )
                 ]
+            elif (
+                decision is not None and decision["decision"] != "accept" and previous_proposal
+                and proposal.get("section") == previous_proposal.get("section")
+                and proposal.get("topic_id") == previous_proposal.get("topic_id")
+                and proposal.get("value") == previous_proposal.get("value")
+            ):
+                validation_errors = [field_error(
+                    "PROPOSAL_DECISION_REPEATED", "proposal.value",
+                    "The learner did not accept this value. Use the feedback to propose a different value or reply without a proposal.",
+                )]
             else:
                 subject_id = str(state.get("subject_id") or "") or None
                 lock_subject_id = subject_id if is_edit and subject_id else None
@@ -1761,6 +1789,7 @@ async def run_builder_turn(
         provider_id=provider_id,
         model_id=model_id,
         model_metadata=model_metadata,
+        continuation_id=str(decision["proposal_id"]) if decision is not None else None,
     )
     saved = proposal is not None
     if run_trace is not None:

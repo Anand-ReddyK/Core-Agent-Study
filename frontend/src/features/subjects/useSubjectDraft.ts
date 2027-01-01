@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, api, getErrorMessage } from '../../api/client'
+import { ApiError, api, getErrorMessage, recordBuilderDecision } from '../../api/client'
 import { isProgressSnapshot } from '../../api/progress'
 import type {
   BuilderDebugEvent,
+  BuilderDecisionRequest,
   SubjectDraftDocument,
   SubjectDraftFinalEventData,
   SubjectDraftProposal,
@@ -16,6 +17,7 @@ import type {
   ToolCallSummary,
 } from '../../api/runtimeTypes'
 import {
+  streamBuilderContinuation,
   streamSubjectDraft,
   streamSubjectDraftMessage,
   streamSubjectEditMessage,
@@ -373,8 +375,10 @@ export interface UseSubjectDraftResult {
     hasValue?: boolean,
     sourceIds?: string[],
     hasSourceIds?: boolean,
+    feedback?: string,
   ) => Promise<void>
-  declineProposal: (proposal: SubjectDraftProposal) => Promise<void>
+  declineProposal: (proposal: SubjectDraftProposal, feedback?: string, requestChanges?: boolean) => Promise<void>
+  resumeContinuation: () => Promise<void>
   regenerateProposal: () => Promise<void>
   retryResearch: () => Promise<void>
   createSubject: () => Promise<boolean>
@@ -428,6 +432,7 @@ export function useSubjectDraft({
   const baselineDocRef = useRef<SubjectDraftDocument | null>(null)
   const dirtyRef = useRef(false)
   const busyRef = useRef(false)
+  const attemptedContinuation = useRef<string | null>(null)
   const streamingRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1305,14 +1310,18 @@ export function useSubjectDraft({
   )
 
   const sendMessage = useCallback(
-    async (message: string, options: { action?: string } = {}) => {
+    async (message: string, options: { action?: string; continuationId?: string } = {}) => {
       const active = draftRef.current
-      if (!active) return
-      try {
-        await flushEdits()
-        await flushProposalEdits()
-      } catch {
-        return
+      if (!active || busyRef.current) return
+      const continuationId = options.continuationId
+      if (!continuationId && active.continuation) return
+      if (!continuationId) {
+        try {
+          await flushEdits()
+          await flushProposalEdits()
+        } catch {
+          return
+        }
       }
       const latest = draftRef.current
       if (!latest) return
@@ -1340,7 +1349,26 @@ export function useSubjectDraft({
         streamCode: { value: null as string | null },
       }
       try {
-        if (isEdit) {
+        if (continuationId) {
+          await streamBuilderContinuation(
+            isEdit, latest.draft_id, continuationId,
+            {
+              onEvent: (event) => {
+                if (generationRef.current === runGeneration) handleEvent(event, context)
+              },
+            },
+            controller.signal,
+          )
+          if (generationRef.current !== runGeneration) return
+          if (!context.finalState.value) {
+            const snapshot = await activeApi.get(latest.draft_id, controller.signal)
+            if (generationRef.current !== runGeneration) return
+            syncFromServer(snapshot, { preserveLocal: true })
+            if (snapshot.continuation && !context.streamError.value) {
+              throw new Error('The decision is saved. Resume the Builder to continue.')
+            }
+          }
+        } else if (isEdit) {
           await streamSubjectEditMessage(
             latest.draft_id,
             { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
@@ -1407,27 +1435,39 @@ export function useSubjectDraft({
         }
       }
     },
-    [captureError, flushEdits, flushProposalEdits, handleEvent, isEdit, setBusy],
+    [activeApi, captureError, flushEdits, flushProposalEdits, handleEvent, isEdit, setBusy, syncFromServer],
   )
+
+  const resumeContinuation = useCallback(async () => {
+    const id = draftRef.current?.continuation?.proposal_id
+    if (id) await sendMessage('', { continuationId: id })
+  }, [sendMessage])
+
+  useEffect(() => {
+    const id = draft?.continuation?.proposal_id ?? null
+    if (!id) attemptedContinuation.current = null
+    if (!id || busy || attemptedContinuation.current === id) return
+    attemptedContinuation.current = id
+    void resumeContinuation()
+  }, [busy, draft?.continuation?.proposal_id, resumeContinuation])
 
   const applyActionResult = useCallback(
     async (
       action: () => Promise<SubjectDraftState>,
       options: { flushBefore?: boolean } = {},
     ) => {
+      const actionGeneration = generationRef.current
       clearError()
       setStatusNote(null)
-      if (options.flushBefore !== false) {
-        try {
-          await flushEdits()
-          await flushProposalEdits()
-        } catch {
-          return
-        }
-      }
       setBusy(true)
       try {
+        if (options.flushBefore !== false) {
+          await flushEdits()
+          await flushProposalEdits()
+        }
+        if (generationRef.current !== actionGeneration) return
         const updated = await action()
+        if (generationRef.current !== actionGeneration) return
         if (isEdit && dirtyRef.current && localDocRef.current && baselineDocRef.current) {
           const merged = mergeLocalChangesIntoLatest(
             localDocRef.current,
@@ -1444,10 +1484,15 @@ export function useSubjectDraft({
           syncFromServer(updated)
         }
       } catch (err) {
+        if (generationRef.current !== actionGeneration) return
         captureError(err)
         if (err instanceof ApiError) {
           if (
             err.code === 'PROPOSAL_STALE' ||
+            err.code === 'PROPOSAL_REVISION_CONFLICT' ||
+            err.code === 'PROPOSAL_NOT_PENDING' ||
+            err.code === 'DECISION_ALREADY_RECORDED' ||
+            err.code === 'CONTINUATION_PENDING' ||
             err.code === 'DRAFT_REVISION_CONFLICT' ||
             err.code === 'EDIT_REVISION_CONFLICT' ||
             err.code === 'PENDING_PROPOSAL_DECISION_REQUIRED'
@@ -1456,6 +1501,7 @@ export function useSubjectDraft({
             if (active) {
               try {
                 const latest = await activeApi.get(active.draft_id)
+                if (generationRef.current !== actionGeneration) return
                 syncFromServer(latest, { preserveLocal: true })
                 if (
                   dirtyRef.current &&
@@ -1471,7 +1517,7 @@ export function useSubjectDraft({
           }
         }
       } finally {
-        setBusy(false)
+        if (generationRef.current === actionGeneration) setBusy(false)
       }
     },
     [
@@ -1494,9 +1540,28 @@ export function useSubjectDraft({
       hasValue = false,
       sourceIds?: string[],
       hasSourceIds = false,
+      feedback = '',
     ) => {
       const active = draftRef.current
-      if (!active) return
+      if (!active || busyRef.current) return
+      if (proposal.proposal_revision !== undefined) {
+        const payload: BuilderDecisionRequest = {
+          decision: 'accept', revision: active.revision,
+          proposal_revision: proposal.proposal_revision, feedback,
+        }
+        if (hasValue) payload.value = cleanProposalEditValue(proposal.id, value)
+        if (hasSourceIds) payload.source_ids = sourceIds ?? []
+        if (proposalEditTimerRef.current) {
+          clearTimeout(proposalEditTimerRef.current)
+          proposalEditTimerRef.current = null
+        }
+        delete proposalEditsRef.current[proposal.id]
+        await applyActionResult(
+          () => recordBuilderDecision(isEdit, active.draft_id, proposal.id, payload),
+          { flushBefore: !isEdit },
+        )
+        return
+      }
       if (isEdit) {
         if (proposalEditTimerRef.current) {
           clearTimeout(proposalEditTimerRef.current)
@@ -1522,19 +1587,30 @@ export function useSubjectDraft({
         { flushBefore: !isEdit },
       )
     },
-    [activeApi, applyActionResult, isEdit],
+    [activeApi, applyActionResult, cleanProposalEditValue, isEdit],
   )
 
   const declineProposal = useCallback(
-    async (proposal: SubjectDraftProposal) => {
+    async (proposal: SubjectDraftProposal, feedback = '', requestChanges = false) => {
       const active = draftRef.current
-      if (!active) return
-      if (isEdit) {
+      if (!active || busyRef.current) return
+      if (isEdit || proposal.proposal_revision !== undefined) {
         if (proposalEditTimerRef.current) {
           clearTimeout(proposalEditTimerRef.current)
           proposalEditTimerRef.current = null
         }
         delete proposalEditsRef.current[proposal.id]
+      }
+      if (proposal.proposal_revision !== undefined) {
+        const payload: BuilderDecisionRequest = {
+          decision: requestChanges ? 'request_changes' : 'decline', revision: active.revision,
+          proposal_revision: proposal.proposal_revision, feedback,
+        }
+        await applyActionResult(
+          () => recordBuilderDecision(isEdit, active.draft_id, proposal.id, payload),
+          { flushBefore: !isEdit },
+        )
+        return
       }
       await applyActionResult(
         async () => {
@@ -1886,6 +1962,7 @@ export function useSubjectDraft({
     saveProposalValue,
     acceptProposal,
     declineProposal,
+    resumeContinuation,
     regenerateProposal,
     retryResearch,
     createSubject,

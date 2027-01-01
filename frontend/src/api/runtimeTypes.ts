@@ -317,6 +317,7 @@ export type SubjectDraftProposalStatus =
   | 'pending'
   | 'accepted'
   | 'declined'
+  | 'changes_requested'
   | 'stale'
   | 'superseded'
 
@@ -324,6 +325,7 @@ export interface SubjectDraftProposal {
   id: string
   draft_id: string
   base_revision: number
+  proposal_revision?: number
   section: string
   field_key: string
   topic_id?: string | null
@@ -427,6 +429,7 @@ export interface SubjectDraftRepairState {
 
 export interface SubjectDraftState {
   progress?: ProgressSnapshot | null
+  continuation?: { proposal_id: string } | null
   id: string
   draft_id: string
   thread_id: string
@@ -465,6 +468,17 @@ export interface SubjectDraftState {
   handoff?: Record<string, unknown> | null
   created_at?: string
   updated_at?: string
+}
+
+export type BuilderProposalDecision = 'accept' | 'decline' | 'request_changes'
+
+export interface BuilderDecisionRequest {
+  decision: BuilderProposalDecision
+  revision: number
+  proposal_revision: number
+  feedback: string
+  value?: unknown
+  source_ids?: string[]
 }
 
 export interface SubjectDraftCreateRequest {

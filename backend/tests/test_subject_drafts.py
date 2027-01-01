@@ -591,6 +591,9 @@ def test_source_prerequisites_block_creation_until_grounded_and_retry_preserves_
             json={"revision": page["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline"
+        ).status_code == 200
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
             json={"message": "Now propose the first topic."},
@@ -1431,6 +1434,9 @@ def test_topic_proposal_conflicts_with_learner_subtopic_edit(
         _seed_search(client)
         draft_id, final, _ = _start_grounded_draft(client, model)
         assert final["grounding_ready"] is True
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline"
+        ).status_code == 200
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
             json={"message": "Propose the first topic."},
@@ -2468,6 +2474,9 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
         after_patch_block = client.get(f"/api/subject-drafts/{draft_id}").json()
         assert after_patch_block["revision"] == after_block["revision"]
         assert after_patch_block["draft"] == after_block["draft"]
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first_proposal['id']}/decline"
+        ).status_code == 200
 
         second_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
@@ -2487,7 +2496,7 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
         assert subtopic["description"] == "New reviewed explanation without the old citation"
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is True
-        assert state["proposals"][0]["status"] == "superseded"
+        assert state["proposals"][0]["status"] == "declined"
 
 
 def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_creation(

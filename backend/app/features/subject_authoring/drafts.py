@@ -1578,6 +1578,7 @@ def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["id"],
         "draft_id": row["draft_id"],
         "base_revision": row["base_revision"],
+        "proposal_revision": row["proposal_revision"],
         "section": row["section"],
         "field_key": row["field_key"],
         "topic_id": row["topic_id"],
@@ -1622,6 +1623,16 @@ def _fetch_draft_row(con: sqlite3.Connection, draft_id: str) -> sqlite3.Row | No
     return con.execute("SELECT * FROM subject_drafts WHERE id = ?", (draft_id,)).fetchone()
 
 
+def pending_builder_continuation(con: sqlite3.Connection, draft_id: str) -> sqlite3.Row | None:
+    return con.execute(
+        """
+        SELECT proposal_id FROM subject_builder_continuations
+        WHERE draft_id = ? AND completed_at IS NULL
+        """,
+        (draft_id,),
+    ).fetchone()
+
+
 def _load_draft_document(row: sqlite3.Row) -> dict[str, Any]:
     doc = load_json(row["draft_json"], None)
     if not isinstance(doc, dict):
@@ -1638,7 +1649,9 @@ def _load_draft_document(row: sqlite3.Row) -> dict[str, Any]:
 def _proposal_interaction(
     state: dict[str, Any], proposal: dict[str, Any], decision_revision: int | None,
 ) -> dict[str, Any]:
-    action = {"accepted": "accept", "declined": "decline"}.get(proposal["status"])
+    action = {
+        "accepted": "accept", "declined": "decline", "changes_requested": "request_changes",
+    }.get(proposal["status"])
     status = "pending" if proposal["status"] == "pending" else (
         "resolved" if action is not None else "cancelled"
     )
@@ -1650,7 +1663,7 @@ def _proposal_interaction(
         subject_id=state["subject_id"] or state["created_subject_id"],
         objective=f"Review the proposed change to {proposal['section']}.",
         prompt=proposal["summary"] or "Review the proposed change.",
-        allowed_answers=["accept", "edit", "decline"] if status == "pending" else [],
+        allowed_answers=["accept", "edit", "decline", "request_changes"] if status == "pending" else [],
         feedback=proposal["stale_reason"],
         resolution=InteractionResolution(action=action, revision=revision) if action is not None else None,
     ).model_dump(mode="json")
@@ -1680,6 +1693,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
             ).fetchall()
         ]
         handoff = load_json(row["handoff_json"], None) if row["handoff_json"] else None
+        continuation = pending_builder_continuation(con, draft_id) if row["status"] in {"draft", "editing"} else None
     pending = [p for p in proposals if p["status"] == "pending"]
     read_sources = list(research.get("read_sources") or [])
     search_errors = list(research.get("search_errors") or [])
@@ -1699,6 +1713,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         "sources": doc["sources"],
         "proposals": proposals,
         "pending_proposals": pending,
+        "continuation": dict(continuation) if continuation else None,
         "latest_proposal": pending[-1] if pending else None,
         "messages": messages,
         "conversation": messages,
@@ -2802,6 +2817,7 @@ def save_assistant_proposal(
     provider_id: str | None,
     model_id: str | None,
     model_metadata: Mapping[str, Any] | None = None,
+    continuation_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Persist one assistant turn and its single structured proposal atomically."""
     ts = utc_now_iso()
@@ -2814,15 +2830,16 @@ def save_assistant_proposal(
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
             if row["status"] not in {"draft", "editing"}:
                 raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+            if not continuation_id and pending_builder_continuation(con, draft_id):
+                raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision first.")
             current_doc = _load_draft_document(row)
             current_revision = int(row["revision"])
             proposal_entry: dict[str, Any] | None = None
-            if proposal_raw and row["status"] == "editing" and con.execute(
+            if proposal_raw and con.execute(
                 "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
                 (draft_id,),
             ).fetchone() is not None:
-                # Defense in depth: an edit session may have only one pending
-                # decision; never replace or supersede it with new model output.
+                # A new turn cannot displace a decision being reviewed.
                 proposal_raw = None
             if proposal_raw:
                 section = str(proposal_raw.get("section") or "subject").lower()
@@ -2957,6 +2974,16 @@ def save_assistant_proposal(
                 **(dict(model_metadata or {})),
             }
             _append_message_tx(con, draft_id, "assistant", message, metadata, ts)
+            if continuation_id:
+                completed = con.execute(
+                    """
+                    UPDATE subject_builder_continuations SET completed_at = ?
+                    WHERE draft_id = ? AND proposal_id = ? AND completed_at IS NULL
+                    """,
+                    (ts, draft_id, continuation_id),
+                )
+                if not completed.rowcount:
+                    raise ApiProblem(409, "CONTINUATION_NOT_PENDING", "This Builder continuation has already finished.")
             provider = provider_id or row["provider_id"]
             model = model_id or row["model_id"]
             con.execute(
@@ -3716,6 +3743,7 @@ def resolve_proposal(
     source_ids: Sequence[str] | None = None,
     has_source_ids: bool = False,
     read_result: Mapping[str, Any] | None = None,
+    continuation_request: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Accept, edit, or decline one proposal against the latest draft revision."""
     decision_clean = decision.strip().lower()
@@ -3723,7 +3751,7 @@ def resolve_proposal(
         decision_clean = "accept"
     elif decision_clean in {"reject", "rejected"}:
         decision_clean = "decline"
-    if decision_clean not in {"accept", "decline", "edit"}:
+    if decision_clean not in {"accept", "decline", "edit", "request_changes"}:
         raise ApiProblem(400, "INVALID_DECISION", f"Unsupported proposal decision '{decision}'.")
     ts = utc_now_iso()
     stale_accept = False
@@ -3754,6 +3782,26 @@ def resolve_proposal(
             proposal = _row_to_proposal(proposal_row)
             old_doc = _load_draft_document(draft_row)
             current_revision = int(draft_row["revision"])
+            if continuation_request is not None:
+                request_json = _canonical_json(continuation_request)
+                existing = con.execute(
+                    "SELECT request_json FROM subject_builder_continuations WHERE proposal_id = ?",
+                    (proposal_id,),
+                ).fetchone()
+                if existing is not None:
+                    if existing["request_json"] != request_json:
+                        raise ApiProblem(409, "DECISION_ALREADY_RECORDED", "A different decision was already recorded.")
+                    state = load_draft_state(db_path, draft_id)
+                    assert state is not None
+                    return state
+                if proposal["proposal_revision"] != continuation_request["proposal_revision"]:
+                    raise ApiProblem(409, "PROPOSAL_REVISION_CONFLICT", "The proposal was edited; review the latest value.")
+                if proposal["status"] not in {"pending", "stale"}:
+                    raise ApiProblem(409, "PROPOSAL_NOT_PENDING", "This proposal has already been resolved.")
+                if pending_builder_continuation(con, draft_id):
+                    raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the previous Builder decision first.")
+                before = load_draft_state(db_path, draft_id)
+                assert before is not None
             if expected_revision is not None and expected_revision != current_revision:
                 raise ApiProblem(
                     409,
@@ -3792,6 +3840,13 @@ def resolve_proposal(
                         """,
                         (dump_json(reviewed), proposal_id),
                     )
+                con.execute(
+                    """
+                    UPDATE subject_draft_proposals SET proposal_revision = proposal_revision + 1
+                    WHERE id = ?
+                    """,
+                    (proposal_id,),
+                )
                 produced_state = True
             else:
                 produced_state = False
@@ -3811,14 +3866,15 @@ def resolve_proposal(
                         "PROPOSAL_NOT_PENDING",
                         f"Proposal '{proposal_id}' is {proposal['status']} and cannot be {decision_clean}ed.",
                     )
-                elif decision_clean == "decline":
+                elif decision_clean in {"decline", "request_changes"}:
                     con.execute(
                         """
                         UPDATE subject_draft_proposals
-                        SET status = 'declined', resolved_at = ?, decision_revision = ?
+                        SET status = ?, resolved_at = ?, decision_revision = ?
                         WHERE id = ?
                         """,
-                        (ts, current_revision, proposal_id),
+                        ("declined" if decision_clean == "decline" else "changes_requested",
+                         ts, current_revision, proposal_id),
                     )
                     produced_state = True
                 else:
@@ -3859,9 +3915,12 @@ def resolve_proposal(
                         new_revision = current_revision + 1
                         if is_edit:
                             candidate_proposal = {**proposal, "accepted_value": accepted_value}
+                            if has_source_ids:
+                                candidate_proposal["reviewed_source_ids"] = _clean_source_ids(source_ids or [])
                             evidence_errors = recommendation_evidence_errors(
                                 candidate_proposal, old_doc, old_research, require_reads=True,
                                 require_citations=(
+                                    continuation_request is not None or
                                     _without_source_ids(accepted_value) == _without_source_ids(proposal["value"])
                                 ),
                             )
@@ -3903,7 +3962,7 @@ def resolve_proposal(
                                 UPDATE subject_draft_proposals
                                 SET status = 'accepted', accepted_value_json = ?, needs_review = 0,
                                     review_reason = NULL, resolved_at = ?, stale_reason = NULL,
-                                    user_value_json = ?, decision_revision = ?
+                                    user_value_json = ?, decision_revision = ?, reviewed_source_ids_json = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -3911,6 +3970,8 @@ def resolve_proposal(
                                     ts,
                                     dump_json(accepted_value) if user_edited else None,
                                     current_revision,
+                                    dump_json(candidate_proposal["reviewed_source_ids"])
+                                    if candidate_proposal["reviewed_source_ids"] is not None else None,
                                     proposal_id,
                                 ),
                             )
@@ -3992,10 +4053,12 @@ def resolve_proposal(
                             citation_errors.extend(recommendation_evidence_errors(
                                 candidate["synthetic_proposal"], working_doc, working_research,
                                 require_reads=(
+                                    continuation_request is not None or
                                     isinstance(working_research.get("scope_signature"), str)
                                     and working_research["scope_signature"] != scope_signature(working_doc)
                                 ),
                                 require_citations=(
+                                    continuation_request is not None or
                                     _without_source_ids(accepted_value) == _without_source_ids(proposal["value"])
                                 ),
                             ))
@@ -4068,6 +4131,29 @@ def resolve_proposal(
                             )
                             _mark_dependents_for_review(con, draft_id, changed_keys, ts)
                             produced_state = True
+            if continuation_request is not None and produced_state:
+                progress = before["progress"] or {}
+                outcome = {
+                    "decision": decision_clean,
+                    "proposal_id": proposal_id,
+                    "proposal_revision": proposal["proposal_revision"],
+                    "section": proposal["section"],
+                    "summary": proposal["summary"][:500],
+                    "feedback": continuation_request.get("feedback") or "",
+                    "objective": progress.get("objective"),
+                    "remaining_tasks": [
+                        task["id"] for task in progress.get("tasks", [])
+                        if task["required"] and task["status"] != "completed"
+                        and (decision_clean != "accept" or task["id"] != "review")
+                    ],
+                }
+                con.execute(
+                    """
+                    INSERT INTO subject_builder_continuations (proposal_id, draft_id, request_json, outcome_json)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (proposal_id, draft_id, request_json, dump_json(outcome)),
+                )
     if stale_accept:
         raise ApiProblem(
             409,
@@ -4366,6 +4452,8 @@ def create_subject_from_draft(
                     "DRAFT_NOT_EDITABLE",
                     "Only an active Subject Draft can be created as a Subject.",
                 )
+            if pending_builder_continuation(con, draft_id):
+                raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision before creating the Subject.")
             current_revision = int(row["revision"])
             if expected_revision is not None and expected_revision != current_revision:
                 raise ApiProblem(

@@ -50,6 +50,7 @@ from app.runtime.streaming import stream_builder_graph_turn
 from app.schemas import (
     SubjectDraftCreateRequest,
     SubjectDraftCreateSubjectRequest,
+    SubjectDraftDecisionRequest,
     SubjectDraftMessageRequest,
     SubjectDraftProposalResolveRequest,
     SubjectDraftResearchRequest,
@@ -178,6 +179,8 @@ def _interrupt_payload(
             "topics": draft.get("topics") or [],
             "sources": draft.get("sources") or [],
             "revision": state.get("revision"),
+            "continuation": state.get("continuation"),
+            "progress": state.get("progress"),
             "messages": state.get("messages") or [],
             "conversation": state.get("conversation") or [],
             "grounding_ready": bool(state.get("grounding_ready")),
@@ -206,6 +209,7 @@ async def _stream_draft_turn(
     model_id: str,
     secrets: tuple[str, ...],
     action: str | None = None,
+    continuation_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream one Draft/Edit Builder turn through the shared SSE/LangGraph runtime."""
     state = load_draft_state(db_path, draft_id)
@@ -232,6 +236,7 @@ async def _stream_draft_turn(
         "local_paths": body.local_paths,
         "provider_id": provider_id,
         "model_id": model_id,
+        "continuation_id": continuation_id,
     }
 
     def _result_from_snapshot(state_snapshot: Any) -> dict[str, Any]:
@@ -340,6 +345,58 @@ async def _stream_draft_turn(
         stream_kwargs=stream_kwargs,
     ):
         yield frame
+
+
+async def record_builder_decision(
+    request: Request, db_path: Path, state: dict[str, Any],
+    proposal_id: str, body: SubjectDraftDecisionRequest,
+) -> Any:
+    draft_id = state["draft_id"]
+    has_value = "value" in body.model_fields_set
+    has_source_ids = "source_ids" in body.model_fields_set
+    if body.decision != "accept" and (has_value or has_source_ids):
+        raise ApiProblem(400, "INVALID_DECISION", "Use feedback to describe changes to an unaccepted proposal.")
+    try:
+        read_result = None
+        if body.decision == "accept" and state["mode"] == "create":
+            proposal = next((item for item in state["pending_proposals"] if item["id"] == proposal_id), None)
+            if proposal and proposal["proposal_revision"] == body.proposal_revision:
+                read_result = await attempt_proposal_citation_reads(
+                    db_path, draft_id, proposal_id, expected_revision=body.revision,
+                    value=body.value, has_value=has_value, source_ids=body.source_ids,
+                    has_source_ids=has_source_ids,
+                    http_transport=getattr(request.app.state, "http_transport", None),
+                    allowed_roots=get_allowed_doc_roots(request) or None,
+                )
+        return resolve_proposal(
+            db_path, draft_id, proposal_id, decision=body.decision,
+            expected_revision=body.revision, value=body.value, has_value=has_value,
+            source_ids=body.source_ids, has_source_ids=has_source_ids, read_result=read_result,
+            continuation_request=body.model_dump(exclude_unset=True),
+        )
+    except ValidationFailure as exc:
+        return JSONResponse(status_code=exc.status_code, content=validation_error_payload(exc))
+
+
+def resume_builder_decision(
+    request: Request, db_path: Path, state: dict[str, Any], proposal_id: str,
+) -> Response:
+    continuation = state["continuation"]
+    if not continuation or continuation["proposal_id"] != proposal_id:
+        if any(item["id"] == proposal_id and item["resolved_at"] for item in state["proposals"]):
+            return Response(status_code=204)
+        raise ApiProblem(404, "CONTINUATION_NOT_FOUND", "This Builder continuation was not found.")
+    provider, model_id = _resolve_model(
+        request, db_path, body_provider_id=None, body_model_id=None, state=state,
+    )
+    return StreamingResponse(
+        _stream_draft_turn(
+            request, db_path, state["draft_id"], SubjectDraftMessageRequest(),
+            provider_id=provider.id, model_id=model_id, secrets=provider_secrets(provider),
+            action="continue_decision", continuation_id=proposal_id,
+        ),
+        media_type="text/event-stream", headers=SSE_HEADERS,
+    )
 
 
 def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRouter:
@@ -569,6 +626,25 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
             allowed_roots=(get_allowed_doc_roots(request) or None) if request else None,
         )
         return apply_research_result(db_path, draft_id, result)
+
+    def require_creation_draft(db_path: Path, draft_id: str) -> dict[str, Any]:
+        state = load_draft_state(db_path, draft_id)
+        if state is None or state["mode"] != "create":
+            raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
+        return state
+
+    @router.post("/{draft_id}/proposals/{proposal_id}/decision")
+    async def decide_creation_proposal(
+        draft_id: str, proposal_id: str, body: SubjectDraftDecisionRequest, request: Request,
+        db_path: Path = Depends(get_db_path),
+    ) -> Any:
+        return await record_builder_decision(request, db_path, require_creation_draft(db_path, draft_id), proposal_id, body)
+
+    @router.post("/{draft_id}/continuations/{proposal_id}")
+    async def resume_creation_proposal(
+        draft_id: str, proposal_id: str, request: Request, db_path: Path = Depends(get_db_path),
+    ) -> Response:
+        return resume_builder_decision(request, db_path, require_creation_draft(db_path, draft_id), proposal_id)
 
     @router.post("/{draft_id}/proposals/{proposal_id}/accept")
     async def accept_subject_draft_proposal(

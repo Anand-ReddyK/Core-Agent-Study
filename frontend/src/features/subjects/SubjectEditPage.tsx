@@ -404,7 +404,7 @@ export function SubjectEditPage({
           : 'This edit is read-only.'
       : edit.loading
         ? 'Loading the edit session…'
-        : edit.busy
+        : edit.busy || draft.continuation
           ? 'Wait for the Builder to finish before applying.'
           : pendingCount > 0
             ? 'Resolve the pending proposal before applying.'
@@ -525,12 +525,15 @@ export function SubjectEditPage({
     edit.editProposalValue(proposal.id, next)
   }
 
-  const handleAcceptProposal = (proposal: SubjectDraftProposal) => {
+  const handleAcceptProposal = (proposal: SubjectDraftProposal, feedback: string) => {
     const edited = proposal.id in proposalEdits
     void edit.acceptProposal(
       proposal,
       proposalValue(proposal),
       edited || (proposal.user_value !== null && proposal.user_value !== undefined),
+      undefined,
+      false,
+      feedback,
     )
   }
 
@@ -846,8 +849,8 @@ export function SubjectEditPage({
           await edit.saveProposalValue(proposal.id, next)
           setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
         }}
-        onAccept={() => handleAcceptProposal(proposal)}
-        onDecline={() => void edit.declineProposal(proposal)}
+        onAccept={(feedback) => handleAcceptProposal(proposal, feedback)}
+        onDecline={(feedback, requestChanges) => void edit.declineProposal(proposal, feedback, requestChanges)}
         onRegenerate={() => void edit.regenerateProposal()}
       />
     )
@@ -1325,6 +1328,18 @@ export function SubjectEditPage({
           message={edit.error}
           onDismiss={edit.clearError}
           action={builderSettingsAction(edit.errorCode, onOpenSettings)}
+        />
+      )}
+      {draft.continuation && !edit.busy && (
+        <FeedbackBanner
+          tone="info"
+          message="Your decision is saved."
+          action={
+            <button type="button" className="p2-btn p2-btn-outline p2-btn-xs"
+              onClick={() => void edit.resumeContinuation()}>
+              Resume Builder
+            </button>
+          }
         />
       )}
 

@@ -68,7 +68,7 @@ def build_builder_model_payload(
     reviewed = [
         p for p in reversed(history)
         if p["status"] != "pending"
-        and (p.get("needs_review") or p["status"] in {"stale", "declined"})
+        and (p.get("needs_review") or p["status"] in {"stale", "declined", "changes_requested"})
     ]
     # Keep unresolved reviews and the latest decision that explains what failed.
     decisions = [

@@ -56,12 +56,13 @@ def builder_progress(
             id="review", label="Review the draft recommendation", order=3, required=True,
             depends_on=["proposal"],
             status=(
-                "blocked" if proposal_status in {"pending", "declined"} or (proposal and proposal.get("needs_review")) else
+                "blocked" if proposal_status in {"pending", "declined", "changes_requested"} or (proposal and proposal.get("needs_review")) else
                 "completed" if proposal_status == "accepted" else "not_started"
             ),
             reason=(
                 "Awaiting your decision." if proposal_status == "pending" else
                 "Recommendation declined." if proposal_status == "declined" else
+                "Revision requested." if proposal_status == "changes_requested" else
                 proposal.get("review_reason") if proposal else None
             ),
         ),

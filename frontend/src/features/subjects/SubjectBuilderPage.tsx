@@ -114,7 +114,7 @@ export function SubjectBuilderPage({
     ? 'Preparing the Subject Draft…'
     : edit.loading
       ? 'Loading the Subject Draft…'
-      : edit.busy
+      : edit.busy || draft.continuation
         ? 'Wait for the Builder to finish before creating the Subject.'
         : draft.status !== 'draft'
           ? 'This draft has already been created.'
@@ -362,6 +362,7 @@ export function SubjectBuilderPage({
           onSendMessage={edit.sendMessage}
           onAcceptProposal={edit.acceptProposal}
           onDeclineProposal={edit.declineProposal}
+          onResumeContinuation={edit.resumeContinuation}
           onRegenerateProposal={edit.regenerateProposal}
           onRetryResearch={edit.retryResearch}
           onCreateSubject={edit.createSubject}

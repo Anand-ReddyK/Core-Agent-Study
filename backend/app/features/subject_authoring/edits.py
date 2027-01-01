@@ -35,6 +35,7 @@ from app.features.subject_authoring.drafts import (
     build_creation_handoff,
     load_draft_state,
     normalize_draft_document,
+    pending_builder_continuation,
     recommendation_evidence_errors,
     save_handoff,
     scope_signature,
@@ -2153,6 +2154,8 @@ def apply_subject_edit(
                         "EDIT_NOT_EDITABLE",
                         "This Subject edit is no longer editable.",
                     )
+                if pending_builder_continuation(con, edit_id):
+                    raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision before applying changes.")
                 if con.execute(
                     "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
                     (edit_id,),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
@@ -15,6 +15,8 @@ from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
     _stream_draft_turn,
+    record_builder_decision,
+    resume_builder_decision,
 )
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
@@ -44,6 +46,7 @@ from app.routers.common import (
 )
 from app.schemas import (
     SubjectDraftCreateSubjectRequest,
+    SubjectDraftDecisionRequest,
     SubjectDraftProposalResolveRequest,
     SubjectDraftResearchRequest,
     SubjectDraftUpdateRequest,
@@ -305,6 +308,21 @@ async def research_subject_edit(
         allowed_roots=get_allowed_doc_roots(request) or None,
     )
     return apply_research_result(db_path, edit_id, result)
+
+
+@router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/decision")
+async def decide_edit_proposal(
+    edit_id: str, proposal_id: str, body: SubjectDraftDecisionRequest, request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> Any:
+    return await record_builder_decision(request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body)
+
+
+@router.post("/api/subject-edits/{edit_id}/continuations/{proposal_id}")
+async def resume_edit_proposal(
+    edit_id: str, proposal_id: str, request: Request, db_path: Path = Depends(get_db_path),
+) -> Response:
+    return resume_builder_decision(request, db_path, _require_edit_state(db_path, edit_id), proposal_id)
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept")

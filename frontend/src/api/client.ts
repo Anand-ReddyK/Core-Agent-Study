@@ -311,6 +311,17 @@ function enc(segment: string | number): string {
   return encodeURIComponent(String(segment))
 }
 
+export function recordBuilderDecision(
+  isEdit: boolean, draftId: string, proposalId: string,
+  payload: import('./runtimeTypes').BuilderDecisionRequest,
+): Promise<SubjectDraftState> {
+  const collection = isEdit ? 'subject-edits' : 'subject-drafts'
+  return request<SubjectDraftState>(
+    `/api/${collection}/${enc(draftId)}/proposals/${enc(proposalId)}/decision`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
 export const api = {
   health(signal?: AbortSignal): Promise<HealthResponse> {
     return request<HealthResponse>('/api/health', { signal })
