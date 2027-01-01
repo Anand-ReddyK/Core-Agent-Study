@@ -95,12 +95,14 @@ def _stale_reason(con: sqlite3.Connection, subject_id: str, revision: sqlite3.Ro
     if is_pack_expired(revision["valid_until"]):
         return "Revision has expired."
     fingerprint = revision["curriculum_fingerprint"]
-    if fingerprint is not None or revision["verification_json"] is not None:
-        if fingerprint != curriculum_scope(con, subject_id, revision["subtopic_id"]):
+    legacy = fingerprint is None and revision["verification_json"] is None
+    baseline = revision["legacy_curriculum_baseline"] if legacy else fingerprint
+    if baseline is not None or not legacy:
+        if baseline != curriculum_scope(con, subject_id, revision["subtopic_id"]):
             return "Curriculum scope has changed."
     checksums = load_json(revision["source_checksums_json"], {})
-    cited = _cited_draft_source_ids(load_json(revision["data_json"], {}))
-    if not _sources_are_current(con, subject_id, cited, checksums, legacy=fingerprint is None):
+    pack = load_json(revision["data_json"], {})
+    if not _sources_are_current(con, subject_id, pack, checksums, legacy=legacy):
         return "A cited source changed or is no longer available."
     return None
 
@@ -873,22 +875,22 @@ def source_checksums(
 def _sources_are_current(
     con: sqlite3.Connection,
     subject_id: str,
-    cited: set[str],
+    pack: dict[str, Any],
     checksums: dict[str, str],
     *,
     legacy: bool,
 ) -> bool:
-    if not isinstance(checksums, dict) or (not legacy and checksums.keys() != cited):
+    if not isinstance(pack, dict) or not isinstance(checksums, dict):
         return False
-    current = source_checksums(con, sorted(cited | checksums.keys()), subject_id=subject_id, current_only=True)
-    if not cited <= current.keys() or not checksums.keys() <= current.keys():
+    cited = _cited_draft_source_ids(pack)
+    # v15 saved checksums for pack.sources, including claim sources but not locator-only citations.
+    expected_keys = _cited_draft_source_ids({"sources": pack.get("sources")}) if legacy else cited
+    if checksums.keys() != expected_keys:
         return False
-    if checksums == {sid: current[sid] for sid in checksums}:
-        return True
-    # Pre-verification revisions used a different digest and never recorded scope.
-    return legacy and checksums == source_checksums(
-        con, list(checksums), subject_id=subject_id, current_only=True, legacy=True,
+    current = source_checksums(
+        con, sorted(cited), subject_id=subject_id, current_only=True, legacy=legacy,
     )
+    return cited <= current.keys() and checksums == {sid: current[sid] for sid in checksums}
 
 
 def commit_research_batch(
