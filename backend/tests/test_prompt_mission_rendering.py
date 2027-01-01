@@ -131,8 +131,9 @@ def _capture_prompt(
     with TestClient(app) as client:
         seed_provider(client)
         seed_subject_curriculum(client)
-        seed_active_pack(temp_db_paths["workbench_db"])
+        # The pack fingerprints the subject curriculum, so record Mission first.
         _apply_mission(client, mission)
+        seed_active_pack(temp_db_paths["workbench_db"])
         _seed_glossary(client)
 
         session_resp = client.post(
