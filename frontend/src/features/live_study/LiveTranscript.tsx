@@ -15,6 +15,7 @@ import { AgentWorkTrace } from '../../components/AgentWorkTrace'
 import { StudyToolCard, parseStudyToolResult } from '../../components/StudyToolCard'
 import { VisualArtifactFrame } from '../../components/VisualArtifactFrame'
 import { VerificationNotice } from '../../components/VerificationNotice'
+import { readStageDetails } from '../../lib/stageDetails'
 import { normalizeChatMarkdown } from './chatMarkdown'
 
 export function formatValue(val: unknown): string {
@@ -112,6 +113,7 @@ export function readStages(metadata: Record<string, unknown>): StageEvent[] {
           ? item.status
           : 'done',
       detail: typeof item.detail === 'string' ? item.detail : undefined,
+      details: readStageDetails(item.details),
       timestamp: typeof item.timestamp === 'string' ? item.timestamp : '',
       turn_id: typeof item.turn_id === 'string' ? item.turn_id : undefined,
       thread_id: typeof item.thread_id === 'string' ? item.thread_id : undefined,
@@ -387,6 +389,7 @@ export function AssistantMessageBody({
   errorCode,
   stoppedAtStage,
   runEnvelope = null,
+  onOpenSearchSettings,
 }: {
   subjectId?: string
   sessionId?: string
@@ -407,6 +410,7 @@ export function AssistantMessageBody({
   errorCode?: string | null
   stoppedAtStage?: string | null
   runEnvelope?: ChatRunEnvelope | null
+  onOpenSearchSettings?: () => void
 }) {
   const modelBadge =
     providerId && modelId
@@ -464,6 +468,7 @@ export function AssistantMessageBody({
           currentStage={currentStage}
           startedAt={startedAt}
           durationMs={durationMs}
+          onOpenSearchSettings={onOpenSearchSettings}
         />
 
         {studyToolCalls.length > 0 && (

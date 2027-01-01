@@ -10,21 +10,20 @@ import {
 } from 'lucide-react'
 import { ApiError, api, getErrorMessage } from '../api/client'
 import {
+  RESEARCH_ACTIVATION_DECISIONS,
+  RESUMABLE_RECOVERY_DETAILS,
   SEARCH_ERROR_CODES,
   type ArtifactItem,
-  type CandidateSource,
   type ChatRunEnvelope,
   type ChatStreamEvent,
   type DiagnosticsSettings,
   type DiagnosticsSettingsUpdate,
-  type KnowledgePackDraft,
   type LearnProviderFallback,
   type LearnProviderFallbackInterrupt,
   type PendingInterrupt,
   type ProviderOut,
   type ResearchBatchContext,
   type ResearchActivationConflict,
-  type ResearchPackReviewPayload,
   type RunRecovery,
   type SessionTurnOut,
   type SessionTurnsResponse,
@@ -55,7 +54,6 @@ import { UsageFooter, latestAssistantUsage } from './UsageFooter'
 import { AssessmentConfirmCard, isAssessmentConfirmation } from './AssessmentConfirmCard'
 import { upsertStageEvent } from './LiveProgressCard'
 import { ModelPickerPopover } from './ModelPickerPopover'
-import { ResearchPackReviewCard } from './ResearchPackReviewCard'
 import { ProgressList } from './ProgressList'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 import { VisualArtifactSelect } from './VisualArtifactSelect'
@@ -95,7 +93,6 @@ interface SessionChatViewProps {
   onOpenSettings?: (tab?: 'providers' | 'search') => void
   onSessionUpdated?: (session: SessionResponse) => void
   onRefreshSessions?: () => Promise<void> | void
-  onResearchApproved?: () => Promise<void> | void
   onResearchSaved?: () => Promise<void> | void
 }
 
@@ -145,7 +142,7 @@ function isLearnProviderFallback(payload: unknown): payload is LearnProviderFall
   )
 }
 
-function isResearchPackReview(payload: unknown): payload is ResearchPackReviewPayload {
+function isRetiredResearchReview(payload: unknown): boolean {
   return Boolean(
     payload &&
       typeof payload === 'object' &&
@@ -204,7 +201,6 @@ export function SessionChatView({
   onOpenSettings,
   onSessionUpdated,
   onRefreshSessions,
-  onResearchApproved,
   onResearchSaved,
 }: SessionChatViewProps) {
   const [inspectorOpen, setInspectorOpen] = useState(false)
@@ -1522,10 +1518,7 @@ export function SessionChatView({
   )
 
   const canResumeCheckpoint = stalledAt.length > 0 && (
-    !runRecovery || (runRecovery.status === 'paused' && (
-      runRecovery.detail === 'anchor_receipt_available' || runRecovery.detail === 'anchor_commit_not_found' ||
-      runRecovery.detail === 'research_receipt_available' || runRecovery.detail === 'research_commit_not_found'
-    ))
+    !runRecovery || (runRecovery.status === 'paused' && RESUMABLE_RECOVERY_DETAILS.has(runRecovery.detail))
   )
 
   const submitQuestion = async (value: InteractionAnswer) => {
@@ -1612,15 +1605,13 @@ export function SessionChatView({
     value: unknown,
     options: {
       fallbackReply?: string
-      isResearchApprove?: boolean
       fallbackGrant?: Omit<LearnProviderFallback, 'provider_updated_at'>
     } = {},
   ) => {
     if (!pendingInterrupt || streaming || answering || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
     if (decision && !belongsToSession(decision)) return
-    const expectedProgress = session.mode === 'research' &&
-      (isResearchPackReview(prevInterrupt.payload) || isResearchActivationConflict(prevInterrupt.payload))
+    const expectedProgress = session.mode === 'research' && isResearchActivationConflict(prevInterrupt.payload)
       ? prevInterrupt.payload.expected_progress
       : undefined
     if (expectedProgress !== undefined && !isProgressRevision(expectedProgress)) {
@@ -1673,11 +1664,6 @@ export function SessionChatView({
             }
           }
         },
-        onCompleted: (_selection, sawNewInterrupt) => {
-          if (options.isResearchApprove && !sawNewInterrupt) {
-            void onResearchApproved?.()
-          }
-        },
       },
     )
   }
@@ -1688,20 +1674,6 @@ export function SessionChatView({
     const value = interruptReply.trim()
     if (!value) return
     await resumeWithValue(value, { fallbackReply: value })
-  }
-
-  const handleApproveResearchPacks = (
-    packs: KnowledgePackDraft[],
-    sources: CandidateSource[],
-  ) => {
-    void resumeWithValue(
-      { decision: 'approve', packs, sources },
-      { isResearchApprove: true },
-    )
-  }
-
-  const handleRejectResearchPacks = () => {
-    void resumeWithValue({ decision: 'reject' })
   }
 
   useEffect(() => {
@@ -2104,6 +2076,7 @@ export function SessionChatView({
       providerId={live?.providerId ?? selectedProviderId}
       modelId={live?.modelId ?? selectedModelId}
       aborted={Boolean(live?.aborted)}
+      onOpenSearchSettings={onOpenSettings ? () => onOpenSettings('search') : undefined}
     />
   ) : null
   const mainLiveVisible =
@@ -2371,6 +2344,7 @@ export function SessionChatView({
                           ? turn.metadata.error_code
                           : null
                       }
+                      onOpenSearchSettings={onOpenSettings ? () => onOpenSettings('search') : undefined}
                     />
                   </QuoteableMessage>
                 )}
@@ -2403,6 +2377,7 @@ export function SessionChatView({
             providerId={live?.providerId ?? selectedProviderId}
             modelId={live?.modelId ?? selectedModelId}
             aborted={Boolean(live?.aborted)}
+            onOpenSearchSettings={onOpenSettings ? () => onOpenSettings('search') : undefined}
           />
         )}
 
@@ -2507,27 +2482,26 @@ export function SessionChatView({
               )}
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={interactionSecondaryButton} disabled={streaming || answering}
-                  onClick={() => void resumeWithValue('keep')}>
+                  onClick={() => void resumeWithValue(RESEARCH_ACTIVATION_DECISIONS.keep)}>
                   Keep saved Knowledge Packs
                 </button>
                 {!pendingInterrupt.payload.scope_changed && (
                   <button type="button" className={interactionSecondaryButton} disabled={streaming || answering}
-                    onClick={() => void resumeWithValue('replace')}>
+                    onClick={() => void resumeWithValue(RESEARCH_ACTIVATION_DECISIONS.replace)}>
                     Replace with verified batch
                   </button>
                 )}
               </div>
             </section>
-          ) : isResearchPackReview(pendingInterrupt.payload) ? (
-            <ResearchPackReviewCard
-              payload={pendingInterrupt.payload}
-              busy={streaming || answering}
-              onApprove={handleApproveResearchPacks}
-              onReject={handleRejectResearchPacks}
-              onOpenSearchSettings={
-                onOpenSettings ? () => onOpenSettings('search') : undefined
-              }
-            />
+          ) : isRetiredResearchReview(pendingInterrupt.payload) ? (
+            <section
+              aria-label="Paused legacy Research review"
+              data-testid="retired-research-review"
+              className="space-y-1 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-sm text-warning-text-darker"
+            >
+              <h4 className="font-semibold text-ink">Research review paused</h4>
+              <p role="status">This Research checkpoint predates verified activation. Start a new Research turn.</p>
+            </section>
           ) : isAssessmentConfirmation(pendingInterrupt.payload) ? (
             <AssessmentConfirmCard
               payload={pendingInterrupt.payload}
