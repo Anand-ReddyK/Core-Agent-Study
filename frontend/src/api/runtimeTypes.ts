@@ -1,5 +1,6 @@
 import type { SubjectResponse } from './types'
 import type { ProgressRevision, ProgressSnapshot } from './progress'
+import type { Interaction, InteractionRef } from './interactions'
 
 export interface ApiErrorDetail {
   code: string
@@ -762,6 +763,7 @@ export interface PendingInterrupt {
   payload: unknown
   thread_id: string
   turn_id?: string
+  interaction?: Interaction | null
 }
 
 export interface SessionTurnOut {
@@ -831,6 +833,7 @@ export interface SessionTurnsResponse {
   side_question_groups?: SideQuestionGroupOut[]
   progress?: ProgressSnapshot | null
   progress_history?: ProgressSnapshot[]
+  interactions?: Interaction[]
 }
 
 export interface LearnProviderFallback {
@@ -868,6 +871,7 @@ export interface ChatResumeRequest {
   /** A fresh grant for an explicit authorize_provider_fallback resume. */
   provider_fallback?: LearnProviderFallback | null
   expected_progress?: ProgressRevision
+  interaction?: InteractionRef
 }
 
 export type LearnProviderFallbackAction = 'authorize_provider_fallback' | 'retry_selected_model'
@@ -940,6 +944,7 @@ export interface ChatInterruptEventData {
   payload: unknown
   thread_id: string
   turn_id: string
+  interaction?: Interaction | null
 }
 
 export interface TurnUsageCallOut {
@@ -1291,6 +1296,7 @@ export type ChatStreamEvent =
   | { type: 'artifact'; data: ChatArtifactEventData }
   | { type: 'verification'; data: ChatVerificationEventData }
   | { type: 'interrupt'; data: ChatInterruptEventData }
+  | { type: 'interaction'; data: unknown }
   | { type: 'final'; data: ChatFinalEventData }
   | { type: 'done'; data: ChatDoneEventData }
   | { type: 'error'; data: ChatErrorEventData }

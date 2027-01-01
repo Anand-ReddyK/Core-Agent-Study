@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Bug,
@@ -33,6 +33,7 @@ import {
 } from '../api/runtimeTypes'
 import { resumeChat, streamChat, StreamSnapshotRequired, tailSessionRun, type SseStreamResult } from '../api/sse'
 import { isProgressRevision, isProgressSnapshot, ownsResearchProgress, type ProgressSnapshot } from '../api/progress'
+import { interactionRef, isInteraction, type Interaction, type InteractionAnswer } from '../api/interactions'
 import type { SessionResponse, VisualArtifactResponse } from '../api/types'
 import { statusBadgeClass } from '../lib/format'
 import { SessionActiveTime } from './SessionActiveTime'
@@ -72,6 +73,7 @@ import { SessionInspector } from '../features/live_study/SessionInspector'
 import { ContinuePrompt } from '../features/live_study/ContinuePrompt'
 import { GrowingTextarea } from '../features/live_study/GrowingTextarea'
 import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
+import { InteractionCard, interactionSecondaryButton, QuestionAnswerForm, type QuestionIssue } from '../features/live_study/InteractionCard'
 
 interface SessionChatViewProps {
   session: SessionResponse
@@ -203,7 +205,19 @@ export function SessionChatView({
   const researchProgressRef = useRef(researchProgress)
   const [loadingTurns, setLoadingTurns] = useState(false)
   const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
-  const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
+  const [interrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
+  const decision = isInteraction(interrupt?.interaction) ? interrupt.interaction : null
+  const decisionRequiresReply = !decision ||
+    (decision.blocking && decision.status === 'pending' && decision.kind !== 'review')
+  const pendingInterrupt = decisionRequiresReply ? interrupt : null
+  const [interactions, setInteractions] = useState<Interaction[]>([])
+  const [answering, setAnswering] = useState(false)
+  const [questionIssue, setQuestionIssue] = useState<QuestionIssue | null>(null)
+  const [answerFocus, setAnswerFocus] = useState(0)
+  const composerFormRef = useRef<HTMLFormElement>(null)
+  const detourDescriptionId = useId()
+  const questionDescriptionId = useId()
+  const restoreChatFocus = useRef(false)
   const fallbackPause = session.mode === 'learn' && isLearnProviderFallback(pendingInterrupt?.payload)
     ? pendingInterrupt.payload
     : null
@@ -247,6 +261,28 @@ export function SessionChatView({
 
   const effectiveStatus = sessionStatus ?? session.status
   const effectiveReadOnly = readOnly || effectiveStatus === 'closed'
+  const belongsToSession = useCallback((item: Interaction) =>
+    (!item.session_id || item.session_id === session.id) &&
+    (!item.subject_id || item.subject_id === session.subject_id) &&
+    (item.kind !== 'question' || (
+      item.session_id === session.id && item.subject_id === session.subject_id && Boolean(item.run_id)
+    )),
+  [session.id, session.subject_id])
+  const sessionInteractions = interactions.filter(belongsToSession)
+  const pendingQuestion = effectiveReadOnly ? undefined : sessionInteractions.find(
+    (item) => item.kind === 'question' && item.status === 'pending',
+  )
+  useEffect(() => {
+    if (answering || streaming || !restoreChatFocus.current) return
+    restoreChatFocus.current = false
+    if (!pendingQuestion && !pendingInterrupt) composerFormRef.current?.querySelector('textarea')?.focus()
+  }, [answering, streaming, pendingQuestion, pendingInterrupt])
+
+  const restoreInteractions = useCallback((response: SessionTurnsResponse) => {
+    if (Array.isArray(response.interactions)) {
+      setInteractions(response.interactions.filter(isInteraction).filter(belongsToSession))
+    }
+  }, [belongsToSession])
   const debugMode = diagnostics?.debug_mode ?? false
   const updateResearchProgress = useCallback((snapshots: ProgressSnapshot[]) => {
     researchProgressRef.current = snapshots
@@ -406,7 +442,7 @@ export function SessionChatView({
   )
 
   const handleModelSelect = async (providerId: string, modelId: string) => {
-    if (fallbackPause) return
+    if (fallbackPause || pendingQuestion) return
     const prevProviderId = selectedProviderId
     const prevModelId = selectedModelId
     setSelectedProviderId(providerId)
@@ -681,6 +717,18 @@ export function SessionChatView({
           payload: event.data.payload,
           thread_id: event.data.thread_id,
           turn_id: event.data.turn_id,
+          interaction: event.data.interaction,
+        })
+        return
+      }
+      if (event.type === 'interaction') {
+        const next = event.data
+        if (!isInteraction(next) || !belongsToSession(next)) return
+        setInteractions((previous) => {
+          const current = previous.find((item) => item.id === next.id)
+          if (current && (current.revision > next.revision ||
+            (current.revision === next.revision && current.status !== 'pending'))) return previous
+          return [...previous.filter((item) => item.id !== next.id), next]
         })
         return
       }
@@ -795,7 +843,7 @@ export function SessionChatView({
         })
       }
     },
-    [session.mode, session.subject_id, updateLive],
+    [belongsToSession, session.mode, session.subject_id, updateLive],
   )
 
   const commitLiveTurnIfNeeded = useCallback(
@@ -872,6 +920,7 @@ export function SessionChatView({
         if (options.signal.aborted || stopRequestedRef.current) return null
         snapshot = refreshed
         restoreResearchProgress(refreshed)
+        restoreInteractions(refreshed)
         running = options.authoritative
           ? Boolean(refreshed.active_run)
           : refreshed.active_run?.status === 'running'
@@ -918,8 +967,37 @@ export function SessionChatView({
       if (!options.authoritative || !running) await onRefreshSessions?.()
       return snapshot
     },
-    [onRefreshSessions, onSessionUpdated, restoreResearchProgress, session],
+    [onRefreshSessions, onSessionUpdated, restoreInteractions, restoreResearchProgress, session],
   )
+
+  const reconcileQuestion = useCallback(async (
+    question: Interaction,
+    signal: AbortSignal,
+    snapshot?: SessionTurnsResponse | null,
+  ) => {
+    let refreshed: SessionTurnsResponse | null | undefined = snapshot
+    if (refreshed === undefined) {
+      try {
+        refreshed = await syncSessionAfterRun({ signal, authoritative: true })
+      } catch {
+        // Keep the displayed question locked until we can read its status.
+      }
+    }
+    if (signal.aborted || stopRequestedRef.current) return
+    if (!Array.isArray(refreshed?.interactions) || refreshed.active_run) {
+      setQuestionIssue({ message: 'Could not confirm the answer. Refresh the question before trying again.', refresh: true })
+      return
+    }
+    const current = refreshed.interactions.find(({ id }) => id === question.id)
+    if (current?.status === 'pending') {
+      setError(null)
+      setQuestionIssue({
+        message: current.revision === question.revision
+          ? 'Your answer was not recorded. You can try again.'
+          : 'The question changed. Review the updated question before answering.',
+      })
+    }
+  }, [syncSessionAfterRun])
 
   const runStream = useCallback(
     async (
@@ -936,6 +1014,7 @@ export function SessionChatView({
         sideMeta?: { group_id: string; quote?: SideQuestionQuote | null } | null
         submittedMessage?: string
         submittedInterrupt?: PendingInterrupt
+        submittedQuestion?: Interaction
         onPreStreamError?: () => void
         onIncomplete?: (sawNewInterrupt: boolean) => void
         onCompleted?: (
@@ -952,6 +1031,7 @@ export function SessionChatView({
       activeSideMetaRef.current = options.sideMeta ?? null
       setSideStreamGroupId(options.sideMeta?.group_id ?? null)
       setStreaming(true)
+      if (options.submittedQuestion) setAnswering(true)
       setStalledAt([])
       setRunStartedAt(options.startedAt ?? new Date().toISOString())
       if (!options.preserveInitialLive) {
@@ -965,6 +1045,7 @@ export function SessionChatView({
       })
 
       let sawAnyEvent = false
+      let sawDone = false
       let sawAbortedDone = false
       let streamErrorCode: string | undefined
       let recoverableFallbackNotice = false
@@ -997,6 +1078,7 @@ export function SessionChatView({
                 sawFallbackInterrupt = session.mode === 'learn' && isLearnProviderFallback(ev.data.payload)
               }
               if (ev.type === 'done') {
+                sawDone = true
                 if (ev.data.aborted) sawAbortedDone = true
                 settledFallbackResume = resumingFallback && !ev.data.interrupted
                 // The legacy error frame is guidance once the server confirms the pause.
@@ -1040,6 +1122,10 @@ export function SessionChatView({
             try {
               snapshot = await syncSessionAfterRun({ signal: controller.signal, authoritative: true })
             } catch (err) {
+              if (options.submittedQuestion) {
+                await reconcileQuestion(options.submittedQuestion, controller.signal, null)
+                break
+              }
               if (!(err instanceof TypeError)) throw err
               if (checkSubmission && !sawActiveRun) {
                 restoreUnconfirmedSubmission()
@@ -1048,6 +1134,9 @@ export function SessionChatView({
             }
             if (controller.signal.aborted || stopRequestedRef.current) break
             if (snapshot && !snapshot.active_run) {
+              if (options.submittedQuestion) {
+                await reconcileQuestion(options.submittedQuestion, controller.signal, snapshot)
+              }
               if (checkSubmission) {
                 const previousTurnIds = new Set(turns.map((turn) => turn.id))
                 const missingMessage = options.submittedMessage !== undefined && !snapshot.turns.some(
@@ -1068,8 +1157,13 @@ export function SessionChatView({
           }
           return
         }
-        const isIncomplete = result.aborted || sawAbortedDone || Boolean(streamErrorCode)
+        const isIncomplete = result.aborted || sawAbortedDone || Boolean(streamErrorCode) ||
+          Boolean(options.submittedQuestion && !sawDone)
         commitLiveTurnIfNeeded(isIncomplete, streamErrorCode)
+        if (options.submittedQuestion && isIncomplete && !result.aborted) {
+          await reconcileQuestion(options.submittedQuestion, controller.signal)
+          return
+        }
         if (isIncomplete) {
           if (!settledFallbackResume) options.onIncomplete?.(sawNewInterrupt)
           if (!result.aborted) {
@@ -1095,9 +1189,24 @@ export function SessionChatView({
         if (stopRequestedRef.current || abortRef.current !== controller) {
           return
         }
-        if (options.submittedInterrupt && err instanceof ApiError && err.code === 'STALE_PROGRESS') {
+        if (options.submittedQuestion) {
+          if (err instanceof ApiError && err.status === 422) {
+            setQuestionIssue({ message: err.detail, invalid: err.field === 'value.kind' ? 'format' : 'answer' })
+          } else {
+            await reconcileQuestion(options.submittedQuestion, controller.signal)
+          }
+          return
+        }
+        if (options.submittedInterrupt && err instanceof ApiError &&
+          (err.code === 'STALE_PROGRESS' || err.code === 'STALE_INTERACTION')) {
           const refreshed = await syncSessionAfterRun({ signal: controller.signal })
           if (!controller.signal.aborted) {
+            if (err.code === 'STALE_INTERACTION') {
+              setError({ message: refreshed?.has_pending_interrupt
+                ? 'The decision changed. Review it again before submitting.'
+                : 'This decision is no longer pending. Reload the conversation if needed.' })
+              return
+            }
             let message = 'Research progress changed. Reload the conversation to see the current review.'
             if (refreshed) {
               message = refreshed.has_pending_interrupt
@@ -1142,6 +1251,10 @@ export function SessionChatView({
           if (!stopRequestedRef.current) {
             setStreaming(false)
             setRunStartedAt(null)
+            if (options.submittedQuestion) {
+              setAnswering(false)
+              setAnswerFocus((previous) => previous + 1)
+            }
           }
         }
       }
@@ -1151,6 +1264,7 @@ export function SessionChatView({
       commitLiveTurnIfNeeded,
       handleStreamEvent,
       onSessionUpdated,
+      reconcileQuestion,
       session,
       sessionStatus,
       syncSessionAfterRun,
@@ -1180,6 +1294,10 @@ export function SessionChatView({
     updateResearchProgress([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
+    setInteractions([])
+    setAnswering(false)
+    setQuestionIssue(null)
+    restoreChatFocus.current = false
     setServerSideGroups([])
     setLocallyFrozenGroupIds(new Set())
     setSidePanelOpen(false)
@@ -1198,6 +1316,7 @@ export function SessionChatView({
         if (controller.signal.aborted) return
         setTurns(res.turns)
         restoreResearchProgress(res)
+        restoreInteractions(res)
         if (Array.isArray(res.side_question_groups)) {
           setServerSideGroups(res.side_question_groups)
         }
@@ -1272,7 +1391,8 @@ export function SessionChatView({
   const runSend = useCallback(
     async (text: string, options: { preserveDraft?: boolean } = {}) => {
       const trimmed = text.trim()
-      if (!trimmed || streaming || effectiveReadOnly || pendingInterrupt) return
+      if (!trimmed || streaming || answering || effectiveReadOnly || pendingInterrupt ||
+        (pendingQuestion && hasActiveRunRef.current)) return
 
       const quote = options.preserveDraft ? null : mainPendingQuote
       const quotePayload = quote
@@ -1325,6 +1445,7 @@ export function SessionChatView({
             }
           },
           onCompleted: ({ providerId, modelId }) => {
+            if (pendingQuestion) return
             if (providerId !== session.provider_id || modelId !== session.model_id) {
               onSessionUpdated?.({
                 ...session,
@@ -1357,9 +1478,11 @@ export function SessionChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       effectiveReadOnly,
+      answering,
       streaming,
       session,
       pendingInterrupt,
+      pendingQuestion,
       mainPendingQuote,
       appendTempUserTurn,
       runStream,
@@ -1377,8 +1500,47 @@ export function SessionChatView({
     ))
   )
 
+  const submitQuestion = async (value: InteractionAnswer) => {
+    if (!pendingQuestion || pendingInterrupt || streaming || answering || hasActiveRunRef.current ||
+      effectiveReadOnly || questionIssue?.refresh) return
+    setError(null)
+    setQuestionIssue(null)
+    restoreChatFocus.current = true
+    await runStream(
+      (handlers, signal) => resumeChat({
+        session_id: session.id,
+        interaction: interactionRef(pendingQuestion),
+        value,
+      }, handlers, signal),
+      {
+        turnProvider: session.provider_id,
+        turnModel: session.model_id,
+        submittedQuestion: pendingQuestion,
+      },
+    )
+  }
+
+  const refreshQuestion = async () => {
+    if (!pendingQuestion || pendingInterrupt || streaming || answering || hasActiveRunRef.current || effectiveReadOnly) return
+    const controller = new AbortController()
+    abortRef.current?.abort()
+    abortRef.current = controller
+    setAnswering(true)
+    setQuestionIssue(null)
+    restoreChatFocus.current = true
+    try {
+      await reconcileQuestion(pendingQuestion, controller.signal)
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setAnswering(false)
+        setAnswerFocus((previous) => previous + 1)
+      }
+    }
+  }
+
   const handleResumeCheckpoint = useCallback(async () => {
-    if (streaming || effectiveReadOnly || pendingInterrupt || !canResumeCheckpoint) {
+    if (streaming || effectiveReadOnly || pendingInterrupt || pendingQuestion || !canResumeCheckpoint) {
       return
     }
     const prevStalled = stalledAt
@@ -1411,6 +1573,7 @@ export function SessionChatView({
     effectiveProviderId,
     effectiveReadOnly,
     pendingInterrupt,
+    pendingQuestion,
     runStream,
     session.id,
     stalledAt,
@@ -1421,8 +1584,9 @@ export function SessionChatView({
     value: unknown,
     options: { fallbackReply?: string; isResearchApprove?: boolean } = {},
   ) => {
-    if (!pendingInterrupt || streaming || effectiveReadOnly) return
+    if (!pendingInterrupt || streaming || answering || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
+    if (decision && !belongsToSession(decision)) return
     const expectedProgress = session.mode === 'research' && isResearchPackReview(prevInterrupt.payload)
       ? prevInterrupt.payload.expected_progress
       : undefined
@@ -1447,6 +1611,7 @@ export function SessionChatView({
           {
             session_id: session.id,
             value,
+            ...(decision && { interaction: interactionRef(decision) }),
             ...(expectedProgress && { expected_progress: expectedProgress }),
             ...(!fallbackPause && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
           },
@@ -1506,6 +1671,7 @@ export function SessionChatView({
       turnsLoadedForSessionId !== session.id ||
       turns.length > 0 ||
       pendingInterrupt ||
+      pendingQuestion ||
       streaming ||
       hasActiveRunRef.current ||
       stalledAt.length > 0 ||
@@ -1532,6 +1698,7 @@ export function SessionChatView({
     turnsLoadedForSessionId,
     turns.length,
     pendingInterrupt,
+    pendingQuestion,
     streaming,
     stalledAt.length,
     runRecovery,
@@ -1550,6 +1717,7 @@ export function SessionChatView({
       turnsLoadedForSessionId !== session.id ||
       turns.length > 0 ||
       pendingInterrupt ||
+      pendingQuestion ||
       streaming ||
       hasActiveRunRef.current ||
       stalledAt.length > 0 ||
@@ -1589,6 +1757,7 @@ export function SessionChatView({
     turnsLoadedForSessionId,
     turns.length,
     pendingInterrupt,
+    pendingQuestion,
     streaming,
     stalledAt.length,
     runRecovery,
@@ -1620,6 +1789,7 @@ export function SessionChatView({
     try {
       const refreshed = await api.sessions.turns(session.id)
       restoreResearchProgress(refreshed)
+      restoreInteractions(refreshed)
       if (refreshed.session_status) {
         setSessionStatus(refreshed.session_status)
         stopStatus = refreshed.session_status
@@ -1646,6 +1816,7 @@ export function SessionChatView({
     setStreaming(false)
     setRunStartedAt(null)
     setStopping(false)
+    setAnswering(false)
     stopRequestedRef.current = false
     onSessionUpdated?.({
       ...session,
@@ -1697,6 +1868,7 @@ export function SessionChatView({
       !trimmed ||
       !groupId ||
       streaming ||
+      answering ||
       effectiveReadOnly ||
       pendingInterrupt
     ) {
@@ -1762,6 +1934,7 @@ export function SessionChatView({
     )
   }, [
     activeSideGroupId,
+    answering,
     appendTempUserTurn,
     effectiveModelId,
     effectiveProviderId,
@@ -1794,6 +1967,7 @@ export function SessionChatView({
     !streaming &&
     !stopping &&
     !pendingInterrupt &&
+    !pendingQuestion &&
     effectiveStatus !== 'closed' &&
     Boolean(
       lastTurn &&
@@ -1804,6 +1978,21 @@ export function SessionChatView({
     )
 
   const mainTurns = turns.filter((turn) => !sideGroupIdForTurn(turn))
+  const interactionTurnIds = new Map<string, string>()
+  for (const turn of mainTurns) {
+    const snapshots = turn.metadata?.interactions
+    if (turn.role !== 'assistant' || !Array.isArray(snapshots)) continue
+    for (const snapshot of snapshots) {
+      if (isInteraction(snapshot) && !interactionTurnIds.has(snapshot.id)) {
+        interactionTurnIds.set(snapshot.id, turn.id)
+      }
+    }
+  }
+  const inactiveInteractions = sessionInteractions.filter((item) => item.id !== pendingQuestion?.id)
+  if (decision && belongsToSession(decision) && (!decisionRequiresReply || effectiveReadOnly) &&
+    !inactiveInteractions.some(({ id }) => id === decision.id)) {
+    inactiveInteractions.push(decision)
+  }
   const markersByTurnId = new Map<string, SideQuestionGroup[]>()
   const leadingMarkers: SideQuestionGroup[] = []
   for (const group of sideGroups) {
@@ -1889,7 +2078,31 @@ export function SessionChatView({
   useEffect(() => {
     const el = transcriptRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, streaming])
+  }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, pendingQuestion?.id, streaming])
+
+  const decisionActions = fallbackPause && (
+    <div className="flex flex-wrap gap-2">
+      {onOpenSettings && (
+        <button
+          type="button"
+          onClick={() => onOpenSettings('providers')}
+          className={interactionSecondaryButton}
+        >
+          Open Provider Settings
+        </button>
+      )}
+      {fallbackPause.actions.includes('retry_selected_model') && (
+        <button
+          type="button"
+          disabled={streaming || effectiveReadOnly}
+          onClick={() => void resumeWithValue({ action: 'retry_selected_model' })}
+          className="rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover focus-visible:outline-2 focus-visible:outline-primary-focus disabled:opacity-50"
+        >
+          Retry selected model
+        </button>
+      )}
+    </div>
+  )
 
   return (
     <div
@@ -2062,6 +2275,9 @@ export function SessionChatView({
                     />
                   </QuoteableMessage>
                 )}
+                {inactiveInteractions.filter(({ id }) => interactionTurnIds.get(id) === turn.id).map((item) => (
+                  <InteractionCard key={item.id} interaction={item} />
+                ))}
                 {(markersByTurnId.get(turn.id) ?? []).map((group) =>
                   renderSideMarker(group),
                 )}
@@ -2069,6 +2285,9 @@ export function SessionChatView({
             ))}
           </>
         )}
+        {inactiveInteractions.filter(({ id }) => !interactionTurnIds.has(id)).map((item) => (
+          <InteractionCard key={item.id} interaction={item} />
+        ))}
 
         {mainLiveVisible && (
           <AssistantMessageBody
@@ -2111,6 +2330,7 @@ export function SessionChatView({
 
         {!streaming &&
           !pendingInterrupt &&
+          !pendingQuestion &&
           !readOnly &&
           (runRecovery || stalledAt.length > 0) &&
           effectiveStatus !== 'closed' && (
@@ -2148,42 +2368,30 @@ export function SessionChatView({
           )}
 
         {pendingInterrupt &&
-          !readOnly &&
+          !effectiveReadOnly &&
+          (!decision || belongsToSession(decision)) &&
           (fallbackPause ? (
-            <div className="space-y-2.5 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-xs text-warning-text-darker">
-              <div className="flex items-start gap-2" role="status">
-                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
-                <div className="min-w-0 space-y-1">
-                  <p className="font-semibold">Run paused: fallback unavailable</p>
-                  <p className="wrap-break-word text-warning-text-deep">{fallbackPause.message}</p>
+            decision ? (
+              <InteractionCard interaction={decision}>
+                <p role="status" className="wrap-anywhere text-warning-text-deep">{fallbackPause.message}</p>
+                {decisionActions}
+              </InteractionCard>
+            ) : (
+              <div className="space-y-2.5 rounded-xl border border-warning-line-strong bg-warning-soft p-4 text-xs text-warning-text-darker">
+                <div className="flex items-start gap-2" role="status">
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warning-text" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-semibold">Run paused: fallback unavailable</p>
+                    <p className="wrap-break-word text-warning-text-deep">{fallbackPause.message}</p>
+                  </div>
                 </div>
+                {decisionActions}
               </div>
-              <div className="flex flex-wrap gap-2">
-                {onOpenSettings && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSettings('providers')}
-                    className="rounded-lg border border-warning-line-strong bg-surface px-3 py-1.5 font-medium hover:bg-warning-soft-hover"
-                  >
-                    Open Provider Settings
-                  </button>
-                )}
-                {fallbackPause.actions.includes('retry_selected_model') && (
-                  <button
-                    type="button"
-                    disabled={streaming || effectiveReadOnly}
-                    onClick={() => void resumeWithValue({ action: 'retry_selected_model' })}
-                    className="rounded-lg bg-warning-strong px-3 py-1.5 font-medium text-on-accent hover:bg-warning-hover disabled:opacity-50"
-                  >
-                    Retry selected model
-                  </button>
-                )}
-              </div>
-            </div>
+            )
           ) : isResearchPackReview(pendingInterrupt.payload) ? (
             <ResearchPackReviewCard
               payload={pendingInterrupt.payload}
-              busy={streaming}
+              busy={streaming || answering}
               onApprove={handleApproveResearchPacks}
               onReject={handleRejectResearchPacks}
               onOpenSearchSettings={
@@ -2193,9 +2401,30 @@ export function SessionChatView({
           ) : isAssessmentConfirmation(pendingInterrupt.payload) ? (
             <AssessmentConfirmCard
               payload={pendingInterrupt.payload}
-              busy={streaming}
+              busy={streaming || answering}
               onResume={(val) => void resumeWithValue(val)}
             />
+          ) : decision?.kind === 'confirmation' &&
+            typeof pendingInterrupt.payload === 'object' &&
+            pendingInterrupt.payload !== null &&
+            'type' in pendingInterrupt.payload &&
+            pendingInterrupt.payload.type === 'teaching_anchor_confirmation' ? (
+            <InteractionCard interaction={decision}>
+              <p className="whitespace-pre-wrap wrap-anywhere text-ink-secondary">{interruptPromptText}</p>
+              <div className="flex flex-wrap gap-2">
+                {decision.allowed_answers.filter((action) => action === 'approve' || action === 'skip').map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    disabled={streaming || answering}
+                    onClick={() => void resumeWithValue(action)}
+                    className={interactionSecondaryButton}
+                  >
+                    {action === 'approve' ? 'Approve edits' : 'Keep saved anchors'}
+                  </button>
+                ))}
+              </div>
+            </InteractionCard>
           ) : (
             <form
               onSubmit={(e) => void handleResumeInterrupt(e)}
@@ -2227,6 +2456,20 @@ export function SessionChatView({
               </div>
             </form>
           ))}
+
+        {pendingQuestion && (
+          <InteractionCard key={pendingQuestion.id} interaction={pendingQuestion} descriptionId={questionDescriptionId}>
+            <QuestionAnswerForm
+              question={pendingQuestion}
+              descriptionId={questionDescriptionId}
+              busy={streaming || answering || Boolean(pendingInterrupt)}
+              issue={questionIssue}
+              focusRequested={answerFocus}
+              onAnswer={(value) => void submitQuestion(value)}
+              onRefresh={() => void refreshQuestion()}
+            />
+          </InteractionCard>
+        )}
       </div>
 
       {pendingContinuation && !readOnly && (
@@ -2269,12 +2512,28 @@ export function SessionChatView({
         </div>
       ) : (
       <form
+        ref={composerFormRef}
         onSubmit={(e) => {
           e.preventDefault()
           void runSend(draft)
         }}
         className="shrink-0 space-y-2 border-t border-line bg-surface p-3"
       >
+        {pendingQuestion && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p id={detourDescriptionId} className="text-xs text-ink-secondary">
+              Messages here are detours. The study question stays open.
+            </p>
+            <button
+              type="button"
+              className={interactionSecondaryButton}
+              disabled={streaming || answering || Boolean(pendingInterrupt)}
+              onClick={() => setAnswerFocus((previous) => previous + 1)}
+            >
+              Return to question
+            </button>
+          </div>
+        )}
         {mainPendingQuote && (
           <div
             data-testid="main-chat-pending-quote"
@@ -2296,8 +2555,9 @@ export function SessionChatView({
         )}
         <GrowingTextarea
           aria-label="Chat message"
+          aria-describedby={pendingQuestion ? detourDescriptionId : undefined}
           rows={2}
-          disabled={effectiveStatus === 'closed' || streaming || Boolean(pendingInterrupt)}
+          disabled={effectiveStatus === 'closed' || streaming || answering || Boolean(pendingInterrupt)}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -2311,7 +2571,9 @@ export function SessionChatView({
               ? 'This session is closed.'
               : pendingInterrupt
                 ? 'Resolve the pending interrupt above before sending a new message.'
-                : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
+                : pendingQuestion
+                  ? 'Ask a detour question…'
+                  : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
           }
           className="w-full resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle"
         />
@@ -2322,7 +2584,7 @@ export function SessionChatView({
             providersVersion={providersVersion}
             selectedProviderId={effectiveProviderId}
             selectedModelId={effectiveModelId}
-            disabled={effectiveStatus === 'closed' || streaming || Boolean(fallbackPause)}
+            disabled={effectiveStatus === 'closed' || streaming || Boolean(fallbackPause || pendingQuestion)}
             onSelect={(providerId, modelId) => void handleModelSelect(providerId, modelId)}
             onOpenSettings={onOpenSettings ? () => onOpenSettings('providers') : undefined}
           />
@@ -2340,11 +2602,11 @@ export function SessionChatView({
           ) : (
             <button
               type="submit"
-              disabled={effectiveStatus === 'closed' || Boolean(pendingInterrupt) || !draft.trim()}
+              disabled={effectiveStatus === 'closed' || answering || Boolean(pendingInterrupt) || !draft.trim()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              Send
+              {pendingQuestion ? 'Send detour' : 'Send'}
             </button>
           )}
         </div>
