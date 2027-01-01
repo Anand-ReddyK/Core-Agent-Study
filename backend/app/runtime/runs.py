@@ -39,6 +39,46 @@ from app.runtime.streaming import format_sse
 
 logger = logging.getLogger(__name__)
 REPLAY_EVENT_LIMIT = 1024
+_STAGE_DETAIL_KEYS = ("search_errors", "evidence_coverage", "defects", "repair_attempts", "stop_reason")
+_MAX_STAGE_DETAIL_DEPTH = 6
+_MAX_STAGE_DETAIL_ITEMS = 200
+_MAX_STAGE_DETAIL_TEXT_CHARS = 2000
+
+
+def _bounded_stage_detail_value(value: Any, *, depth: int) -> Any:
+    if depth > _MAX_STAGE_DETAIL_DEPTH:
+        return None
+    if isinstance(value, str):
+        if len(value) <= _MAX_STAGE_DETAIL_TEXT_CHARS:
+            return value
+        return value[: _MAX_STAGE_DETAIL_TEXT_CHARS - 1].rstrip() + "…"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, list):
+        return [
+            _bounded_stage_detail_value(item, depth=depth + 1)
+            for item in value[:_MAX_STAGE_DETAIL_ITEMS]
+        ]
+    if isinstance(value, dict):
+        return {
+            str(key): _bounded_stage_detail_value(item, depth=depth + 1)
+            for key, item in list(value.items())[:_MAX_STAGE_DETAIL_ITEMS]
+        }
+    return None
+
+
+def _bounded_stage_details(payload: dict[str, Any]) -> dict[str, Any] | None:
+    raw = payload.get("details")
+    if not isinstance(raw, dict):
+        return None
+    details: dict[str, Any] = {}
+    for key in _STAGE_DETAIL_KEYS:
+        if key not in raw:
+            continue
+        value = _bounded_stage_detail_value(raw[key], depth=0)
+        if value is not None or raw[key] is None:
+            details[key] = value
+    return details or None
 
 
 def _parse_sse_frame(frame: str) -> tuple[str, dict[str, Any] | None]:
@@ -149,6 +189,9 @@ class SessionRun:
         }
         if payload.get("detail") is not None:
             record["detail"] = str(payload["detail"])
+        details = _bounded_stage_details(payload)
+        if details is not None:
+            record["details"] = details
         if stage_key in self._stage_index_by_key:
             self.stages[self._stage_index_by_key[stage_key]] = record
         else:
