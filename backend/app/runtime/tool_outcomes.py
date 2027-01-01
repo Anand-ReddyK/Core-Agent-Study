@@ -46,6 +46,7 @@ from app.runtime.run_budget import (
     get_active_run_budget,
 )
 from app.runtime.streaming import emit_tool_activity
+from app.runtime.study_questions import QUESTION_TOOL
 
 
 logger = logging.getLogger(__name__)
@@ -628,7 +629,7 @@ def build_learn_tool_wrapper(
 
         safe_read = name in RECOVERABLE_READ_TOOLS
         # Resource Agent lookup and artifact references may persist workbench changes.
-        unreceipted_write = not safe_read and name != ANCHOR_TOOL
+        unreceipted_write = not safe_read and name not in {ANCHOR_TOOL, QUESTION_TOOL}
         dispatch_slot = state.get("tool_dispatch_slot")
         waiting_for_assessment = name == ASSESSMENT_TOOL and state.get("await_assessment_approval")
         if (

@@ -23,6 +23,7 @@ import uuid
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
+from app.interactions import Interaction, InteractionResolution
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
     _normalize_cadence,
@@ -1555,9 +1556,31 @@ def _load_draft_document(row: sqlite3.Row) -> dict[str, Any]:
     return doc
 
 
+def _proposal_interaction(
+    state: dict[str, Any], proposal: dict[str, Any], decision_revision: int | None,
+) -> dict[str, Any]:
+    action = {"accepted": "accept", "declined": "decline"}.get(proposal["status"])
+    status = "pending" if proposal["status"] == "pending" else (
+        "resolved" if action is not None else "cancelled"
+    )
+    revision = state["revision"] if status == "pending" else (
+        decision_revision or max(1, proposal["base_revision"])
+    )
+    return Interaction(
+        version=1, id=proposal["id"], revision=revision, kind="proposal", status=status,
+        subject_id=state["subject_id"] or state["created_subject_id"],
+        objective=f"Review the proposed change to {proposal['section']}.",
+        prompt=proposal["summary"] or "Review the proposed change.",
+        allowed_answers=["accept", "edit", "decline"] if status == "pending" else [],
+        feedback=proposal["stale_reason"],
+        resolution=InteractionResolution(action=action, revision=revision) if action is not None else None,
+    ).model_dump(mode="json")
+
+
 def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     """Load a complete persisted draft state, or None when absent."""
     with closing(connect_db(db_path)) as con:
+        con.execute("BEGIN")
         row = _fetch_draft_row(con, draft_id)
         if row is None:
             return None
@@ -1565,13 +1588,11 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         research = load_json(row["research_json"], {})
         if not isinstance(research, dict):
             research = {}
-        proposals = [
-            _row_to_proposal(r)
-            for r in con.execute(
-                "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
-                (draft_id,),
-            ).fetchall()
-        ]
+        proposal_rows = con.execute(
+            "SELECT * FROM subject_draft_proposals WHERE draft_id = ? ORDER BY rowid ASC",
+            (draft_id,),
+        ).fetchall()
+        proposals = [_row_to_proposal(proposal_row) for proposal_row in proposal_rows]
         messages = [
             _row_to_message(r)
             for r in con.execute(
@@ -1659,6 +1680,10 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         state["unmet_requirements"] = _creation_unmet_requirements(
             doc, proposals, research
         )
+    state["interactions"] = [
+        _proposal_interaction(state, proposal, proposal_row["decision_revision"])
+        for proposal, proposal_row in zip(proposals, proposal_rows, strict=True)
+    ]
     return state
 
 
@@ -3600,6 +3625,7 @@ def resolve_proposal(
     stale_accept = False
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             draft_row = _fetch_draft_row(con, draft_id)
             if draft_row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -3623,6 +3649,13 @@ def resolve_proposal(
             proposal_row = _get_proposal_row(con, draft_id, proposal_id)
             proposal = _row_to_proposal(proposal_row)
             old_doc = _load_draft_document(draft_row)
+            current_revision = int(draft_row["revision"])
+            if expected_revision is not None and expected_revision != current_revision:
+                raise ApiProblem(
+                    409,
+                    "DRAFT_REVISION_CONFLICT",
+                    f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before resolving proposals.",
+                )
             if decision_clean == "edit":
                 if proposal["status"] != "pending":
                     raise ApiProblem(409, "PROPOSAL_NOT_PENDING", "Only pending proposals can be edited.")
@@ -3658,13 +3691,6 @@ def resolve_proposal(
                 produced_state = True
             else:
                 produced_state = False
-                current_revision = int(draft_row["revision"])
-                if expected_revision is not None and expected_revision != current_revision:
-                    raise ApiProblem(
-                        409,
-                        "DRAFT_REVISION_CONFLICT",
-                        f"Subject Draft '{draft_id}' is at revision {current_revision}; reload before resolving proposals.",
-                    )
                 if proposal["status"] == "stale" and decision_clean == "accept":
                     raise ApiProblem(
                         409,
@@ -3685,10 +3711,10 @@ def resolve_proposal(
                     con.execute(
                         """
                         UPDATE subject_draft_proposals
-                        SET status = 'declined', resolved_at = ?
+                        SET status = 'declined', resolved_at = ?, decision_revision = ?
                         WHERE id = ?
                         """,
-                        (ts, proposal_id),
+                        (ts, current_revision, proposal_id),
                     )
                     produced_state = True
                 else:
@@ -3762,13 +3788,14 @@ def resolve_proposal(
                                 UPDATE subject_draft_proposals
                                 SET status = 'accepted', accepted_value_json = ?, needs_review = 0,
                                     review_reason = NULL, resolved_at = ?, stale_reason = NULL,
-                                    user_value_json = ?
+                                    user_value_json = ?, decision_revision = ?
                                 WHERE id = ?
                                 """,
                                 (
                                     dump_json(accepted_value),
                                     ts,
                                     dump_json(accepted_value) if user_edited else None,
+                                    current_revision,
                                     proposal_id,
                                 ),
                             )
@@ -3879,7 +3906,7 @@ def resolve_proposal(
                                 UPDATE subject_draft_proposals
                                 SET status = 'accepted', accepted_value_json = ?, needs_review = 0,
                                     review_reason = NULL, resolved_at = ?, stale_reason = NULL,
-                                    user_value_json = ?, reviewed_source_ids_json = ?
+                                    user_value_json = ?, reviewed_source_ids_json = ?, decision_revision = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -3889,6 +3916,7 @@ def resolve_proposal(
                                     dump_json(reviewed_stored)
                                     if reviewed_stored is not None
                                     else None,
+                                    current_revision,
                                     proposal_id,
                                 ),
                             )

@@ -5,6 +5,7 @@ import type {
   DiagnosticsSettings,
   DiscoveryStatus,
   OpeningPromptResponse,
+  PendingInterrupt,
   ProviderKind,
   ProviderModelOut,
   ProviderModelsResponse,
@@ -57,10 +58,7 @@ export interface RuntimeMockState {
   turnsBySession: Record<string, SessionTurnOut[]>
   usageBySession?: Record<string, SessionUsageResponse>
   openingPromptBySession?: Record<string, OpeningPromptResponse>
-  pendingInterruptBySession: Record<
-    string,
-    { interrupt_id: string | null; payload: unknown; thread_id: string } | null
-  >
+  pendingInterruptBySession: Record<string, PendingInterrupt | null>
   activeRunBySession?: Record<string, ActiveRunInfo | null>
   stalledAtBySession?: Record<string, string[]>
   sideQuestionGroupsBySession?: Record<string, SideQuestionGroupOut[]>

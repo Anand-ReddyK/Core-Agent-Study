@@ -23,6 +23,7 @@ from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, conn
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
+from app.interactions import graph_decision_interaction, verification_review
 from app.progress import ProgressSnapshot
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _to_json_safe
@@ -49,6 +50,7 @@ from app.runtime.run_envelope import (
     mark_run_envelope_status,
     persist_run_envelope,
 )
+from app.runtime.study_questions import QUESTION_TOOL, pending_question, resolved_questions
 
 
 OPEN_THINK_TAG = "<think>"
@@ -376,11 +378,30 @@ def extract_pending_interrupt(state_snapshot: Any, thread_id: str | None = None)
         interrupt_id = getattr(intr, "id", None)
         payload = getattr(intr, "value", intr)
 
-    return {
+    result = {
         "interrupt_id": str(interrupt_id) if interrupt_id is not None else None,
         "payload": _to_json_safe(payload),
         "thread_id": thread_id or "",
     }
+    values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        values = {}
+    safe_payload = result["payload"]
+    if isinstance(safe_payload, dict) and safe_payload.get("type") == FALLBACK_INTERRUPT:
+        try:
+            grant = load_fallback_grant(values.get("run_envelope"))
+        except FallbackDenied:
+            grant = None
+        if grant is not None:
+            safe_payload["fallback_grant"] = grant.model_dump(mode="json")
+        else:
+            safe_payload["actions"] = ["retry_selected_model"]
+    decision = graph_decision_interaction(
+        result["interrupt_id"], safe_payload, values,
+    )
+    if decision is not None:
+        result["interaction"] = decision.model_dump(mode="json")
+    return result
 
 
 def _redact_value(value: Any, secrets: Iterable[str | None]) -> Any:
@@ -948,6 +969,8 @@ async def stream_graph_event_frames(
                 raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
                 call_id = redact_secrets(str(raw_call_id), secrets)
                 name = redact_secrets(str(event.get("name") or "tool"), secrets)
+                if name == QUESTION_TOOL:
+                    continue  # Its structured interaction is the public record; tool inputs contain unrevealed hints.
                 safe_input = _redact_value(_to_json_safe(data.get("input")), secrets)
                 tool_calls_by_id[call_id] = {
                     "call_id": call_id,
@@ -970,6 +993,8 @@ async def stream_graph_event_frames(
                 raw_call_id = run_id or f"call-{uuid.uuid4().hex[:10]}"
                 call_id = redact_secrets(str(raw_call_id), secrets)
                 name = redact_secrets(str(event.get("name") or "tool"), secrets)
+                if name == QUESTION_TOOL:
+                    continue
                 raw_output = data.get("output")
                 if kind == "on_tool_error":
                     error = data.get("error")
@@ -1066,6 +1091,8 @@ async def stream_graph_event_frames(
                     raw_call_id = str(data.get("call_id") or f"call-{uuid.uuid4().hex[:10]}")
                     call_id = redact_secrets(raw_call_id, secrets)
                     tool_name = redact_secrets(str(data.get("name") or "tool"), secrets)
+                    if tool_name == QUESTION_TOOL:
+                        continue
                     if phase == "start":
                         safe_input = _redact_value(_to_json_safe(data.get("input")), secrets)
                         tool_calls_by_id[call_id] = {
@@ -1133,6 +1160,16 @@ async def stream_graph_event_frames(
                     "error_code": "VERIFIER_ERROR",
                 }
             if isinstance(verification_result, dict):
+                verification_result = _redact_value(verification_result, secrets)
+                projected_review = (
+                    verification_review(assistant_turn_id, session_id, current_run_envelope, verification_result)
+                    if session_id is not None and current_run_envelope is not None
+                    and not base_turn_metadata.get("side_question_group_id") else None
+                )
+                review = (
+                    _redact_value(projected_review.model_dump(mode="json"), secrets)
+                    if projected_review is not None else None
+                )
                 stage_status = (
                     "error"
                     if verification_result.get("status") == "unavailable"
@@ -1156,6 +1193,7 @@ async def stream_graph_event_frames(
                             {
                                 "verification": dict(verification_result),
                                 "stages": [dict(stage) for stage in stages],
+                                **({"interactions": [*turn_interactions, review]} if review else {}),
                             },
                         )
                     except Exception:
@@ -1164,7 +1202,7 @@ async def stream_graph_event_frames(
                             session_id,
                             exc_info=True,
                         )
-                return verification_result
+                return {**verification_result, **({"review": review} if review else {})}
             stages[:] = [stage for stage in stages if stage.get("stage") != "verification"]
             if persist_turns and db_path is not None and session_id is not None:
                 try:
@@ -1258,11 +1296,19 @@ async def stream_graph_event_frames(
                 return
             if isinstance(verification_result, dict):
                 nonlocal verification
-                verification = _redact_value(verification_result, secrets)
+                review = verification_result.pop("review", None)
+                verification = verification_result
+                if review is not None:
+                    yield StreamEvent("interaction", {**review, **frame_scope})
                 yield StreamEvent("verification", {**verification, **frame_scope})
 
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        question = pending_question(pending)
+        messages = (state_snapshot.values or {}).get("messages") or []
+        answered = [item.model_dump(mode="json") for item in resolved_questions(messages[pre_msg_count:])]
+        turn_interactions = [*answered, question.model_dump(mode="json")] if question is not None else answered
+        interaction_metadata = {"interactions": answered} if answered else {}
         final_content = "".join(content_parts)
         final_thinking = "".join(thinking_parts) or None
         final_tools = _collect_tool_calls(tool_order, tool_calls_by_id)
@@ -1281,7 +1327,11 @@ async def stream_graph_event_frames(
                 else None
             )
             if persist_turns and db_path is not None and session_id is not None:
-                if final_content or final_thinking or final_tools or artifacts or stages:
+                if final_content or final_thinking or final_tools or artifacts or stages or question is not None:
+                    interruption_metadata = (
+                        {"interactions": turn_interactions}
+                        if question is not None else {"interrupt": pending, **interaction_metadata}
+                    )
                     await asyncio.to_thread(
                         append_session_turn,
                         db_path,
@@ -1292,7 +1342,7 @@ async def stream_graph_event_frames(
                         tool_calls=final_tools,
                         provider_id=provider_id,
                         model_id=model_id,
-                        metadata=_build_metadata(interrupted=True, interrupt=pending),
+                        metadata=_build_metadata(interrupted=True, **interruption_metadata),
                         turn_id=assistant_turn_id,
                     )
             if verification_stage is not None:
@@ -1304,10 +1354,12 @@ async def stream_graph_event_frames(
                     "message": pending_payload["message"],
                     "recoverable": True,
                 }, secrets))
-            yield StreamEvent(
-                "interrupt",
-                {**_redact_value(pending, secrets), **frame_scope},
-            )
+            for interaction in answered:
+                yield StreamEvent("interaction", _redact_value(interaction, secrets))
+            if question is not None:
+                yield StreamEvent("interaction", _redact_value(question.model_dump(mode="json"), secrets))
+            else:
+                yield StreamEvent("interrupt", {**_redact_value(pending, secrets), **frame_scope})
             yield _done_frame(state_snapshot, interrupted=True)
             completed = True
             # Start the sidecar only after done reaches the run registry so the
@@ -1376,7 +1428,7 @@ async def stream_graph_event_frames(
                 tool_calls=final_tools,
                 provider_id=provider_id,
                 model_id=model_id,
-                metadata=_build_metadata(),
+                metadata=_build_metadata(**interaction_metadata),
                 turn_id=assistant_turn_id,
             )
             if verification_stage is not None:
@@ -1390,6 +1442,8 @@ async def stream_graph_event_frames(
             turn_usage = (turn_out.get("metadata") or {}).get("usage")
             if turn_usage is not None:
                 final_payload["usage"] = turn_usage
+            for interaction in answered:
+                yield StreamEvent("interaction", _redact_value(interaction, secrets))
             yield StreamEvent("final", _redact_value(final_payload, secrets))
 
         yield _done_frame(state_snapshot, interrupted=False)
@@ -1413,6 +1467,16 @@ async def stream_graph_event_frames(
         await _set_run_envelope("failed", detail=code)
         stopped_stage = _active_stage_info()
         extra_meta: dict[str, Any] = {"error_code": code}
+        if persist_turns:
+            # The answer may already be committed even if its follow-up model reply failed.
+            try:
+                failed_snapshot = await graph.aget_state(config)
+                failed_messages = (failed_snapshot.values or {}).get("messages") or []
+                accepted = resolved_questions(failed_messages[pre_msg_count:])
+                if accepted:
+                    extra_meta["interactions"] = [item.model_dump(mode="json") for item in accepted]
+            except Exception:
+                logger.warning("Could not read accepted interaction history for session %s", session_id)
         if stopped_stage is not None:
             extra_meta["stopped_at_stage"] = stopped_stage["stage"]
             fallback_msg = f"Failed during {stopped_stage['label']}: {message}"

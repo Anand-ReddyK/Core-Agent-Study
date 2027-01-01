@@ -13,7 +13,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.types import Command, StateSnapshot
 
 from app.db import active_run_fence, connect_db, load_json, utc_now_iso
@@ -43,6 +43,7 @@ from app.features.side_questions import (
     side_turn_metadata,
     update_side_question_group_title,
 )
+from app.interactions import Interaction
 from app.routers.common import (
     build_request_graph,
     get_db_path,
@@ -52,6 +53,7 @@ from app.routers.common import (
 from app.routers.sessions import apply_session_target_override
 from app.run_attempt import AttemptStatus
 from app.runtime.live_verification import verify_learn_turn
+from app.runtime.chat_graph import build_chat_graph
 from app.runtime.provider_fallback import FALLBACK_ERROR, FALLBACK_INTERRUPT, load_fallback_grant
 from app.runtime.readiness_gate import normalize_target_ids
 from app.runtime.recovery_policy import RECOVERY_MESSAGES, RESUMABLE_ANCHOR_DETAILS, legacy_anchor_pending
@@ -70,6 +72,12 @@ from app.runtime.streaming import (
     append_session_turn,
     extract_pending_interrupt,
     stream_graph_events,
+)
+from app.runtime.study_questions import (
+    build_detour_context,
+    pending_question,
+    resolved_questions,
+    validate_question_answer,
 )
 from app.schemas import ChatResumeRequest, ChatStreamRequest
 
@@ -207,6 +215,12 @@ class _PreparedChatRun:
             fallback_model_id=self.session["model_id"],
         )
 
+    def require_question_scope(self, question: Interaction, state: dict, targets: list[str]) -> None:
+        if (question.session_id, question.subject_id, question.run_id) != (
+            self.run.session_id, self.session["subject_id"], (self.existing_learn_envelope or {}).get("run_id"),
+        ) or targets != state.get("target_subtopic_ids"):
+            raise ApiProblem(409, "STALE_INTERACTION", "This question's study scope has changed.")
+
 
 @contextmanager
 def _prepare_chat_run(
@@ -301,6 +315,7 @@ def _admit_chat_run(
         targets=targets,
         input_checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
         message_count=len((snapshot.values or {}).get("messages") or []),
+        detour=run.detour,
         **({"resume_interrupt": True} if resume_interrupt else {"user_turn_id": user_turn_id}),
     )
     prepared.registry.admit_run(run, admission)
@@ -388,6 +403,8 @@ async def chat_stream(
 
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        question = pending_question(pending)
+        side_question = requested_side_question(body)
         latest = prepared.registry.claims.latest(body.session_id)
         stalled = getattr(state_snapshot, "next", None)
         legacy_anchor = legacy_anchor_pending(session_mode, state_snapshot)
@@ -398,9 +415,29 @@ async def chat_stream(
             if latest is not None
             else bool(stalled) and pending is None
         )
+        detour_messages: list[BaseMessage] = []
         if not body.resume_checkpoint and abandoned:
             # A new message must not enter an abandoned checkpoint's pending node.
             thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
+            config["configurable"]["thread_id"] = thread_id
+            state_snapshot = await graph.aget_state(config)
+        elif question is not None and not (body.resume_checkpoint or body.opener):
+            if side_question is not None:
+                raise ApiProblem(
+                    409, "PENDING_INTERACTION", "Answer or stop the study question before sending a Side Question.",
+                )
+            if body.provider_fallback is not None or effective_targets != raw_targets:
+                raise ApiProblem(409, "PENDING_INTERACTION", "Answer or stop the question before changing Learn scope.")
+            prepared.require_question_scope(question, state_snapshot.values, raw_targets)
+            detour_messages = build_detour_context(
+                db_path, question, frozen_prefix=state_snapshot.values.get("frozen_prefix") or "",
+            )
+            # A detour is a separate read-only conversation attempt, leaving the Learn checkpoint and budget intact.
+            thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
+            run.mode, run.detour = "study", True
+            prepared.graph = graph = build_chat_graph(
+                request.app.state.checkpointer, model_resolver=make_model_resolver(request, db_path),
+            )
             config["configurable"]["thread_id"] = thread_id
             state_snapshot = await graph.aget_state(config)
         elif pending is not None:
@@ -437,7 +474,6 @@ async def chat_stream(
         if override_targets is not None and override_targets != normalize_target_ids(raw_targets):
             apply_session_target_override(db_path, body.session_id, targets=override_targets)
 
-        side_question = requested_side_question(body)
         turn_metadata: dict[str, Any] = {}
         is_main_send = False
         main_user_turn_id: str | None = None
@@ -476,7 +512,7 @@ async def chat_stream(
                 )
 
         learn_envelope: dict[str, Any] | None = None
-        if session_mode == "learn":
+        if session_mode == "learn" and not run.detour:
             objective = (
                 "Start a guided Learn session."
                 if body.opener
@@ -549,13 +585,14 @@ async def chat_stream(
                 body.session_id,
                 now_iso=utc_now_iso(),
             )
-            _persist_session_selection(
-                db_path,
-                body.session_id,
-                provider_id=provider.id,
-                model_id=model_id,
-                thread_id=thread_id,
-            )
+            if not run.detour:
+                _persist_session_selection(
+                    db_path,
+                    body.session_id,
+                    provider_id=provider.id,
+                    model_id=model_id,
+                    thread_id=thread_id,
+                )
             if side_group is not None:
                 group = side_group
                 group_id = str(group["id"])
@@ -597,7 +634,7 @@ async def chat_stream(
             )
             main_user_turn_id = str(user_turn["id"])
             graph_input = {
-                "messages": [HumanMessage(content=model_message_content, id=user_turn_id)],
+                "messages": [*detour_messages, HumanMessage(content=model_message_content, id=user_turn_id)],
                 "provider_id": provider.id,
                 "model_id": model_id,
                 "session_id": body.session_id,
@@ -642,6 +679,26 @@ async def chat_resume(
         if legacy_anchor_pending(session_mode, state_snapshot):
             raise _recovery_paused("operation_unavailable")
         pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+        state = state_snapshot.values
+        question = pending_question(pending)
+        resume_value = body.value
+        if body.interaction is not None:
+            ref = body.interaction
+            current_ref = question.model_dump() if question is not None else (pending or {}).get("interaction") or {}
+            if (current_ref.get("id"), current_ref.get("revision")) != (ref.id, ref.revision):
+                if any(item.id == ref.id and item.revision == ref.revision
+                       for item in resolved_questions(state.get("messages") or [])):
+                    raise ApiProblem(409, "INTERACTION_ALREADY_RESOLVED", "This answer was already recorded.")
+                raise ApiProblem(409, "STALE_INTERACTION", "Reload to see the current interaction.")
+        elif question is not None:
+            raise ApiProblem(409, "INTERACTION_REQUIRED", "Answer the current question using its ID and revision.")
+        if question is not None:
+            prepared.require_question_scope(question, state, targets)
+            resume_value = validate_question_answer(question, resume_value).model_dump(mode="json")
+            if (body.provider_id or session["provider_id"], body.model_id or session["model_id"]) != (
+                state.get("provider_id"), state.get("model_id"),
+            ):
+                raise ApiProblem(409, "INTERACTION_SELECTION_CHANGED", "Resume with the question's original model.")
         if pending is None:
             raise ApiProblem(
                 409,
@@ -650,7 +707,6 @@ async def chat_resume(
             )
         payload = pending.get("payload")
         fallback_pause = isinstance(payload, dict) and payload.get("type") == FALLBACK_INTERRUPT
-        state = state_snapshot.values
         progress_run_id = None
         if session_mode == "research":
             latest = prepared.registry.claims.latest(body.session_id)
@@ -667,7 +723,6 @@ async def chat_resume(
         elif body.expected_progress is not None:
             raise ApiProblem(409, "STALE_PROGRESS", "No matching Research review is pending.")
         checkpoint_envelope = state.get("run_envelope") or {}
-        resume_value = body.value
         if fallback_pause:
             resume_value = body.value.get("action") if isinstance(body.value, dict) else None
             if resume_value not in ("authorize_provider_fallback", "retry_selected_model"):
@@ -726,7 +781,7 @@ async def chat_resume(
             raise ApiProblem(409, "RUN_RECOVERY_PAUSED", RECOVERY_MESSAGES["incompatible_checkpoint"])
 
         update_fields: dict[str, Any] = {}
-        if body.provider_id is not None or body.model_id is not None:
+        if question is None and (body.provider_id is not None or body.model_id is not None):
             _persist_session_selection(
                 db_path,
                 body.session_id,
@@ -751,12 +806,16 @@ async def chat_resume(
                     learn_envelope["provider_fallback"] = body.provider_fallback.model_dump()
                 else:
                     learn_envelope.pop("provider_fallback", None)
-            update_fields["run_envelope"] = learn_envelope
+            if question is None:
+                update_fields["run_envelope"] = learn_envelope
         _admit_chat_run(
             prepared, db_path, state_snapshot, targets, learn_envelope,
             provider_id=provider_id, model_id=model_id, resume_interrupt=True,
             continued_run_id=progress_run_id,
         )
+        if body.interaction is not None:
+            # The Study Question's public ID is distinct from its native interrupt ID.
+            resume_value = {pending["interrupt_id"]: resume_value}
         command: Command = (
             Command(resume=resume_value, update=update_fields)
             if update_fields

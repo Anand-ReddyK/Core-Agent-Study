@@ -50,6 +50,7 @@ from app.runtime.run_budget import (
 )
 from app.runtime.session_prefix import ensure_frozen_prefix, prefix_identity
 from app.runtime.streaming import emit_stage, emit_tool_activity
+from app.runtime.study_questions import build_question_tool
 from app.runtime.study_tools import (
     build_study_tools,
     resolve_session_subject_and_targets,
@@ -107,6 +108,7 @@ def build_learn_graph(
         http_transport=http_transport,
         allowed_roots=allowed_roots,
     )
+    tools.append(build_question_tool(db_path))
     allowed_tool_names = frozenset(tool.name for tool in tools)
     learn_tool_wrapper = build_learn_tool_wrapper(
         db_path,

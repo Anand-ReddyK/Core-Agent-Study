@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from app.domain.providers import SLUG_PATTERN, validate_http_url
+from app.interactions import Interaction, InteractionRef
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.progress import ProgressRevision, ProgressSnapshot
 
@@ -1170,6 +1171,7 @@ class SessionTurnsResponse(BaseModel):
     turns: list[SessionTurnOut]
     has_pending_interrupt: bool = False
     pending_interrupt: dict[str, Any] | None = None
+    interactions: list[Interaction] = Field(default_factory=list)
     active_run: ActiveRunOut | None = None
     stalled_at: list[str] = Field(default_factory=list)
     run_recovery: dict[str, str] | None = None
@@ -1228,6 +1230,7 @@ class ChatResumeRequest(BaseModel):
     model_id: str | None = None
     provider_fallback: LearnProviderFallback | None = None
     expected_progress: ProgressRevision | None = None
+    interaction: InteractionRef | None = None
 
 
 # --- Onboarding ---
@@ -1247,6 +1250,7 @@ class OnboardingStreamRequest(BaseModel):
 class OnboardingResumeRequest(BaseModel):
     thread_id: str = Field(min_length=1)
     interrupt_id: str | None = None
+    interaction: InteractionRef | None = None
     value: Any
     provider_id: str | None = None
     model_id: str | None = None

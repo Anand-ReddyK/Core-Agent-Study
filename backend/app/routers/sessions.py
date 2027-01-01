@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.config import DEFAULT_LESSON_PAGE_THRESHOLD
 from app.db import (
@@ -31,6 +31,7 @@ from app.features.side_questions import list_side_question_groups
 from app.domain.lesson_pages import auto_generate_low_score_lessons
 from app.domain.research_progress import list_research_progress
 from app.errors import ApiProblem, api_error_response
+from app.interactions import Interaction
 from app.run_attempt import AttemptStatus
 from app.features.study_history.timeline import record_lesson_page_event
 from app.routers.common import (
@@ -60,6 +61,7 @@ from app.runtime.session_prefix import (
 )
 from app.runtime.session_summary import generate_and_save_session_summary
 from app.runtime.streaming import extract_pending_interrupt
+from app.runtime.study_questions import pending_question, resolved_questions
 from app.schemas import (
     ActiveRunOut,
     SessionCreate,
@@ -638,6 +640,18 @@ async def list_session_turns(
         extract_pending_interrupt(state_snapshot, thread_id=thread_id)
         if state_snapshot is not None else None
     )
+    interactions: dict[str, Interaction] = {}
+    for turn in turns:
+        items = turn.metadata.get("interactions")
+        for item in items if isinstance(items, list) else []:
+            try:
+                interaction = Interaction.model_validate(item)
+            except ValidationError:
+                continue
+            interactions[interaction.id] = interaction
+    if state_snapshot is not None:
+        for interaction in resolved_questions((state_snapshot.values or {}).get("messages", [])):
+            interactions[interaction.id] = interaction
 
     registry = _get_run_registry(request)
     active_info = await asyncio.to_thread(registry.get_active_run_info, session_id) if registry is not None else None
@@ -661,6 +675,18 @@ async def list_session_turns(
         detail = "incompatible_checkpoint"
         recovery = {"status": "paused", "detail": detail, "message": RECOVERY_MESSAGES[detail]}
 
+    question = pending_question(pending_interrupt)
+    if question is not None:
+        saved = interactions.get(question.id)
+        if saved is None or (saved.status == "pending" and saved.revision <= question.revision):
+            interactions[question.id] = question
+        else:
+            question = saved if saved.status == "pending" else None
+        pending_interrupt = None
+    for interaction in interactions.values():
+        if interaction.status == "pending" and (question is None or interaction.id != question.id or session["status"] == "closed"):
+            interaction.status = "cancelled"
+
     return SessionTurnsResponse(
         session_id=session_id,
         thread_id=thread_id,
@@ -668,6 +694,7 @@ async def list_session_turns(
         turns=turns,
         has_pending_interrupt=pending_interrupt is not None,
         pending_interrupt=pending_interrupt,
+        interactions=list(interactions.values()),
         active_run=active_run,
         stalled_at=stalled_at,
         run_recovery=recovery,

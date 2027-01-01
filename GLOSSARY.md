@@ -85,9 +85,21 @@ _Avoid_: retry loop, generic error handling
 A compact, end-of-session recap of what was covered, understood, and struggled with, used to brief later revision or relearning sessions.
 _Avoid_: compressed chat, memory dump
 
+**Interaction**:
+A versioned, learner-facing question or decision rendered distinctly from ordinary chat, carrying a stable ID and revision, a kind, allowed answers, optional feedback, and one idempotent resolution. Kinds are clarification, question, proposal, confirmation, review, and escalation.
+_Avoid_: prompt, plain message
+
+**Study Question**:
+A typed teaching question a Learn agent issues—an understanding check, diagnostic probe, or formal assessment—that waits on a durable interrupt for an explicit text, code, choice, hint, or "I don't know" before its **Run** continues. It is one kind of **Interaction**.
+_Avoid_: rhetorical question, prose question
+
 **Side Question**:
-A focused detour anchored in a study conversation, kept within the same study session; it becomes read-only when the main conversation moves on.
+A focused aside anchored in a study conversation, kept within the same study session; it becomes read-only when the main conversation moves on.
 _Avoid_: tangent thread, mini-session
+
+**Detour**:
+An ordinary chat message sent while a **Study Question** is open, answered read-only on its own checkpoint so the open question, its thread, and the **Run Budget** stay intact. It is distinct from a **Side Question**, which is anchored to a quoted fragment and becomes read-only when the main conversation moves on.
+_Avoid_: side question
 
 **Teaching Anchor**:
 A concrete example, analogy, or mental-model scenario used to explain a subtopic, preserved so future sessions reuse the same intuitive framing.

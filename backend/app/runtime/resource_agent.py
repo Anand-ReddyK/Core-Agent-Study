@@ -681,9 +681,10 @@ def _score_candidate(
     fields: Sequence[str],
     keys: Sequence[str] = (),
 ) -> int:
-    corpus = _normalize_search_text(" ".join(part for part in [*fields, *keys] if part))
-    if not corpus or not query_text:
+    if not query_text:
         return 0
+    # Match whole keys separately so an opaque ID fragment cannot become a lexical hit.
+    corpus = _normalize_search_text(" ".join(part for part in fields if part))
     score = 0
     if len(query_text) >= 3 and query_text in corpus:
         score += 100

@@ -121,6 +121,7 @@ class SessionRun:
     started_at: str
     fence: RunFence
     turn_id: str | None = None
+    detour: bool = False
     status: str = "running"
     finished_at: str | None = None
     current_stage: dict[str, Any] | None = None
@@ -298,7 +299,7 @@ class SessionRunRegistry:
         await asyncio.to_thread(check_run_ownership)
 
         def settle_foreground(status: AttemptStatus) -> None:
-            if status is not AttemptStatus.COMPLETED:
+            if status is not AttemptStatus.COMPLETED or run.detour:
                 transition_session_status(
                     db_path, session_id, target_status="paused",
                     allowed_from={"active", "paused"},

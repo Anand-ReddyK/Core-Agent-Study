@@ -17,6 +17,7 @@ from langgraph.types import Command
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
+from app.interactions import matches_interaction
 from app.routers.common import (
     get_allowed_doc_roots,
     get_db_path,
@@ -173,6 +174,8 @@ async def onboarding_resume(
 
     state_snapshot = await graph.aget_state(config)
     pending = extract_pending_interrupt(state_snapshot, thread_id=thread_id)
+    if body.interaction is not None and not matches_interaction(body.interaction, pending):
+        raise ApiProblem(409, "STALE_INTERACTION", "Reload to see the current onboarding decision.")
     if pending is None:
         raise ApiProblem(
             409,
@@ -199,13 +202,14 @@ async def onboarding_resume(
         fallback_model_id=values.get("model_id"),
         allow_first_enabled=True,
     )
+    value = {body.interaction.id: body.value} if body.interaction is not None else body.value
     if body.provider_id is not None or body.model_id is not None:
         command: Command = Command(
-            resume=body.value,
+            resume=value,
             update={"provider_id": provider.id, "model_id": model_id},
         )
     else:
-        command = Command(resume=body.value)
+        command = Command(resume=value)
 
     return StreamingResponse(
         _stream_onboarding(

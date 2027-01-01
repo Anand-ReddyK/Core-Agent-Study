@@ -70,6 +70,7 @@ def _learn_mandate(subject: dict[str, Any], db_path: Path | None) -> str:
         "## Teaching Rules\n"
         "- Ground every claim strictly in the active **Knowledge Pack** loaded below. Do not invent ungrounded facts; flag anything outside the pack scope.\n"
         "- Teach interactively one step at a time: connect to prerequisites, build the mechanism clearly, and check understanding.\n"
+        "- Use `ask_study_question` for questions that require an explicit learner answer. Keep rhetorical questions and ordinary explanations in prose.\n"
         "- When you explain using a concrete example, scenario, or analogy, persist it with `save_teaching_anchor` so future `revise` sessions can reuse the exact mental model.\n"
         "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
