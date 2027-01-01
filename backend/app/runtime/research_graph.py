@@ -656,7 +656,7 @@ def build_research_graph(
         )
         deduped_sources = _dedupe_sources(acquired["sources"])
         merged_sources, read_sources = _apply_read_provenance(
-            deduped_sources, acquired["read_sources"]
+            deduped_sources, acquired["read_sources"], matched_only=True,
         )
         web_passages = {item["passage_id"] for item in read_sources if item.get("kind") == "web_page"}
         passages = {item["passage_id"] for item in read_sources}
@@ -726,6 +726,7 @@ def build_research_graph(
         merged_sources, read_sources = _apply_read_provenance(
             merged_sources,
             state.get("read_sources") or [],
+            matched_only=True,
         )
         return {
             "sources": merged_sources,
@@ -884,6 +885,7 @@ def build_research_graph(
         merged_sources, read_sources = _apply_read_provenance(
             merged_sources,
             state.get("read_sources") or [],
+            matched_only=True,
         )
 
         errors = _validate_batch_drafts(

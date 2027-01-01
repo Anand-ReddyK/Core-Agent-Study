@@ -1007,9 +1007,12 @@ async def web_search(
 def apply_read_provenance(
     sources: Iterable[dict[str, Any]],
     read_sources: Iterable[dict[str, Any]],
+    *,
+    matched_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Project captured reads onto compatible source IDs without changing the capture."""
-    read_by_id, read_by_url = read_provenance_maps(list(read_sources))
+    """Project captures onto compatible IDs, retaining unassigned reads for later matching."""
+    captures = list(read_sources)
+    read_by_id, read_by_url = read_provenance_maps(captures)
     marked_sources: list[dict[str, Any]] = []
     matched_reads: list[dict[str, Any]] = []
     for source in sources:
@@ -1021,7 +1024,7 @@ def apply_read_provenance(
         marked_sources.append(entry)
         if record is not None and (sid := str(entry.get("id") or "").strip()):
             matched_reads.append({**record, "id": sid, "source_id": sid})
-    return marked_sources, matched_reads
+    return marked_sources, matched_reads if matched_only else dedupe_read_sources([*captures, *matched_reads])
 
 
 def dedupe_read_sources(
@@ -1412,7 +1415,7 @@ async def acquire_sources(
                 non_improving_reads += 1
             seen_passages.add(passage_id)
 
-    marked_sources, mirrored_read_sources = apply_read_provenance(sources, read_sources)
+    marked_sources, mirrored_read_sources = apply_read_provenance(sources, read_sources, matched_only=True)
     local_read = any(
         isinstance(item, Mapping) and item.get("kind") == "local_document"
         for item in mirrored_read_sources
