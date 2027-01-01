@@ -95,14 +95,13 @@ def _stale_reason(con: sqlite3.Connection, subject_id: str, revision: sqlite3.Ro
     if is_pack_expired(revision["valid_until"]):
         return "Revision has expired."
     fingerprint = revision["curriculum_fingerprint"]
-    legacy = fingerprint is None and revision["verification_json"] is None
-    baseline = revision["legacy_curriculum_baseline"] if legacy else fingerprint
-    if baseline is not None or not legacy:
-        if baseline != curriculum_scope(con, subject_id, revision["subtopic_id"]):
-            return "Curriculum scope has changed."
+    pre_v17_approval = fingerprint is None and revision["verification_json"] is None
+    baseline = revision["legacy_curriculum_baseline"] if pre_v17_approval else fingerprint
+    if baseline is None or baseline != curriculum_scope(con, subject_id, revision["subtopic_id"]):
+        return "Curriculum scope has changed."
     checksums = load_json(revision["source_checksums_json"], {})
     pack = load_json(revision["data_json"], {})
-    if not _sources_are_current(con, subject_id, pack, checksums, legacy=legacy):
+    if not _sources_are_current(con, subject_id, pack, checksums, allow_v15_checksums=pre_v17_approval):
         return "A cited source changed or is no longer available."
     return None
 
@@ -878,17 +877,22 @@ def _sources_are_current(
     pack: dict[str, Any],
     checksums: dict[str, str],
     *,
-    legacy: bool,
+    allow_v15_checksums: bool,
 ) -> bool:
     if not isinstance(pack, dict) or not isinstance(checksums, dict):
         return False
     cited = _cited_draft_source_ids(pack)
+    cited_ids = sorted(cited)
+    # v16 already wrote canonical checksums even when it recorded no curriculum fingerprint.
+    if checksums.keys() == cited and checksums == source_checksums(
+        con, cited_ids, subject_id=subject_id, current_only=True,
+    ):
+        return True
     # v15 saved checksums for pack.sources, including claim sources but not locator-only citations.
-    expected_keys = _cited_draft_source_ids({"sources": pack.get("sources")}) if legacy else cited
-    if checksums.keys() != expected_keys:
+    if not allow_v15_checksums or checksums.keys() != _cited_draft_source_ids({"sources": pack.get("sources")}):
         return False
     current = source_checksums(
-        con, sorted(cited), subject_id=subject_id, current_only=True, legacy=legacy,
+        con, cited_ids, subject_id=subject_id, current_only=True, legacy=True,
     )
     return cited <= current.keys() and checksums == {sid: current[sid] for sid in checksums}
 
