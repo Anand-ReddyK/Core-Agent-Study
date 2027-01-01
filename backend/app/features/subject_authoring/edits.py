@@ -29,11 +29,13 @@ from app.features.subject_authoring.drafts import (
     _fetch_draft_row,
     _load_draft_document,
     _proposal_keys,
+    _row_to_proposal,
     _subject_response_for_id,
     apply_section_value,
     build_creation_handoff,
     load_draft_state,
     normalize_draft_document,
+    recommendation_evidence_errors,
     save_handoff,
     scope_signature,
 )
@@ -2087,7 +2089,8 @@ def _validate_edit_grounding(
     if not has_additions:
         return
     read_sources = research.get("read_sources")
-    if not bool(research.get("grounding_ready")) or not isinstance(read_sources, list) or not read_sources:
+    if (research.get("scope_signature") != scope_signature(work_doc)
+            or not research.get("grounding_ready") or not read_sources):
         raise ApiProblem(
             409,
             "GROUNDING_REQUIRED",
@@ -2192,6 +2195,18 @@ def apply_subject_edit(
                         status_code=400,
                     )
                 _validate_edit_grounding(base_doc, work_doc, research)
+                for accepted in con.execute(
+                    "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted'",
+                    (edit_id,),
+                ):
+                    evidence_errors = recommendation_evidence_errors(
+                        _row_to_proposal(accepted), work_doc, research, require_reads=True,
+                    )
+                    if evidence_errors:
+                        raise ValidationFailure(
+                            "PROPOSAL_CITATIONS_UNREVIEWED", evidence_errors[0]["message"],
+                            evidence_errors, status_code=409,
+                        )
                 live_goal = _goal_from_doc(live_doc)
                 work_goal = _goal_from_doc(work_doc)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)

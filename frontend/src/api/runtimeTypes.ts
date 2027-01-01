@@ -426,6 +426,7 @@ export interface SubjectDraftRepairState {
 }
 
 export interface SubjectDraftState {
+  progress?: ProgressSnapshot | null
   id: string
   draft_id: string
   thread_id: string
@@ -545,6 +546,7 @@ export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
 }
 
 export type SubjectDraftStreamEvent =
+  | { type: 'progress'; data: ProgressSnapshot }
   | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: { text: string; thread_id?: string; draft_id?: string } }
   | { type: 'thinking'; data: { text: string; thread_id?: string; draft_id?: string } }

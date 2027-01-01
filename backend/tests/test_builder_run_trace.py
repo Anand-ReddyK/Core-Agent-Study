@@ -141,6 +141,7 @@ def _trace_transport() -> httpx.MockTransport:
             text=(
                 "<html><head><title>Builder Guide</title></head><body>"
                 "<p>Iterators expose __iter__ and __next__ in Python.</p>"
+                "<p>Graph algorithms: DFS uses depth-first traversal.</p>"
                 "</body></html>"
             ),
         )

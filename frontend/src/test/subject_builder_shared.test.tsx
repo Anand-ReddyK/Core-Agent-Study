@@ -1942,6 +1942,69 @@ describe('Subject Builder shared full-page shell', () => {
     expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
   })
 
+  it.each(['create', 'edit'] as const)('shows current %s milestones through streaming and navigation', async (mode) => {
+    const editing = mode === 'edit'
+    const draftId = editing ? 'edit-1' : 'draft-1'
+    const route = editing ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+    const objective = 'Plan the next learning goal'
+    const empty = { messages: [], conversation: [], proposals: [], pending_proposals: [], latest_proposal: null }
+    const baseline = makeDraftState(empty)
+    const baseEdit = makeEditState(empty)
+    const server = createBuilderServer({ draft: baseline, edit: baseEdit })
+    let stream: ReturnType<typeof createControlledSseResponse> | undefined
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const path = new URL(input, 'http://localhost').pathname
+      if (init?.method === 'POST' && path.endsWith(`/${draftId}/messages`)) {
+        stream = createControlledSseResponse(init.signal ?? undefined)
+        return stream.response
+      }
+      return server.fetch(input, init)
+    })
+    const progress = {
+      schema_version: 1 as const,
+      owner: { kind: 'builder' as const, run_id: 'run-1', draft_id: draftId, subject_id: editing ? 'algo' : null, session_id: null, turn_id: 'msg-1' },
+      objective,
+      revision: 2,
+      tasks: [{
+        id: 'proposal', order: 0, label: 'Prepare a draft recommendation',
+        status: 'in_progress' as const, reason: null, required: true, depends_on: [],
+      }],
+    }
+    window.location.hash = route
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(await screen.findByLabelText('Message Subject Builder'), objective)
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(stream).toBeDefined())
+    stream!.push(sseEvent('progress', {
+      ...progress, owner: { ...progress.owner, draft_id: 'another-draft' }, revision: 99, objective: 'Foreign objective',
+    }))
+    stream!.push(sseEvent('progress', progress))
+    const region = await screen.findByRole('region', { name: 'Builder progress' })
+    expect(within(region).getByText(objective)).toBeVisible()
+    expect(within(region).getByText('In progress')).toBeVisible()
+
+    const completed = {
+      ...progress, revision: 3, tasks: [{ ...progress.tasks[0], status: 'completed' as const }],
+    }
+    server.draft = { ...baseline, progress: completed }
+    server.edit = { ...baseEdit, progress: completed }
+    stream!.push(sseEvent('progress', completed))
+    stream!.push(sseEvent('progress', progress))
+    stream!.push(sseEvent('final', editing ? server.edit : server.draft))
+    stream!.push(sseEvent('done', {}))
+    stream!.close()
+    expect(await within(region).findByText('1 of 1 required milestones completed')).toBeVisible()
+    expect(screen.queryByText('Foreign objective')).not.toBeInTheDocument()
+
+    await act(async () => { window.location.hash = '#/' })
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Builder progress' })).not.toBeInTheDocument())
+    await act(async () => { window.location.hash = route })
+    const restored = await screen.findByRole('region', { name: 'Builder progress' })
+    expect(within(restored).getByText(objective)).toBeVisible()
+    expect(within(restored).getByText('Completed')).toBeVisible()
+  })
+
   it('centers the blocked-create grounding warning inside the shared chat column', async () => {
     const server = createBuilderServer({
       draft: makeDraftState({

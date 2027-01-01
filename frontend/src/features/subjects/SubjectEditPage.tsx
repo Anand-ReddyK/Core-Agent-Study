@@ -1229,6 +1229,7 @@ export function SubjectEditPage({
 
   const chatPane = (
     <BuilderChat
+      progress={draft.progress}
       messages={draft.messages ?? []}
       proposals={proposals}
       renderProposal={renderProposal}

@@ -2097,6 +2097,7 @@ export function SubjectDraftWorkspace({
 
   const chatPane = (
     <BuilderChat
+      progress={draft.progress}
       messages={messages}
       proposals={draft.proposals ?? []}
       renderProposal={(proposal) => (

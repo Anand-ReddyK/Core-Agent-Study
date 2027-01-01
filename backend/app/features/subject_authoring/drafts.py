@@ -24,6 +24,7 @@ from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.interactions import Interaction, InteractionResolution
+from app.features.subject_authoring.builder_progress import builder_progress
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
     _normalize_cadence,
@@ -307,6 +308,84 @@ def _content_text(value: Any) -> str:
 
     collect(value)
     return " ".join(part for part in parts if part.strip())
+
+
+def recommendation_evidence_errors(
+    proposal: Mapping[str, Any],
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+    *,
+    require_reads: bool,
+    require_citations: bool = False,
+) -> list[dict[str, str]]:
+    """Check the recommendation's actual content against current Read Sources."""
+    section = proposal.get("section")
+    value = proposal.get("accepted_value")
+    if value is None:
+        value = proposal.get("value")
+    cited = proposal_effective_citation_ids(proposal)
+    if section == "sources":
+        doc, _ = apply_section_value(dict(doc), "sources", value)
+    reads = research.get("read_sources") or []
+    sources = {src["id"]: src for src in doc.get("sources") or [] if src.get("id")}
+    usable = {
+        sid: record for sid in cited
+        if sid in sources and (record := usable_read_for_source(sources[sid], reads, doc)) is not None
+    }
+    if require_reads and cited:
+        if not research.get("grounding_ready") or research.get("scope_signature") != scope_signature(doc):
+            return [field_error(
+                "STALE_BUILDER_RESEARCH", "proposal.source_ids",
+                f"Refresh research for the current draft before using {', '.join(cited)}.",
+            )]
+        missing = [sid for sid in cited if sid not in usable]
+        if missing:
+            return [field_error(
+                "UNREAD_CITATION", "proposal.source_ids",
+                f"Use current Read Sources; no matching read for {', '.join(missing)}.",
+            )]
+    if section not in {"topic", "subtopic"}:
+        return []
+
+    items = value if isinstance(value, list) else [value]
+    if section == "topic":
+        items = [sub for topic in items if isinstance(topic, Mapping)
+                 for sub in (topic.get("subtopics") or [topic])]
+    existing = {topic["id"]: topic for topic in doc.get("topics") or []}
+    existing.update(_active_subtopic_map(doc))
+    reviewed = proposal.get("reviewed_source_ids")
+    proposal_citations = _clean_source_ids(reviewed if isinstance(reviewed, list) else proposal.get("source_ids"))
+    errors = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        prior = existing.get(item.get("id"), {})
+        fields = ("description", "outcomes") if prior else ("title", "description", "outcomes")
+        content = _content_text({
+            key: item[key] for key in fields
+            if key in item and item[key] != prior.get(key)
+        })
+        if not content:
+            continue
+        item_cited = item.get("source_ids") or [sid for sid in proposal_citations if sid in cited]
+        if require_citations and not prior and not item_cited:
+            errors.append(field_error(
+                "BUILDER_EVIDENCE_REQUIRED", "proposal.source_ids",
+                f"'{item.get('title') or item.get('id')}' needs a citation to a supporting Read Source.",
+            ))
+            continue
+        checked = [sid for sid in item_cited if sid in usable]
+        if not checked:
+            continue
+        unsupported = [sid for sid in checked
+                       if not material_supports_text(None, {"excerpt": usable[sid].get("excerpt")}, content)]
+        if unsupported:
+            errors.append(field_error(
+                "UNSUPPORTED_BUILDER_CONTENT", "proposal.value",
+                f"Read Sources {', '.join(unsupported)} do not support '{item.get('title') or item.get('id')}'. "
+                "Revise the content or cite a Read Source that supports it.",
+            ))
+    return errors
 
 
 def _find_subtopic(draft: Mapping[str, Any], subtopic_id: str) -> Mapping[str, Any] | None:
@@ -1684,6 +1763,20 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         _proposal_interaction(state, proposal, proposal_row["decision_revision"])
         for proposal, proposal_row in zip(proposals, proposal_rows, strict=True)
     ]
+    inherited_origins = active_citation_origins((edit_meta or {}).get("base_document") or {})
+    sources_by_id = {source["id"]: source for source in doc["sources"]}
+    current_origins = active_citation_origins(doc, proposals)
+    progress = builder_progress(
+        state,
+        research_current=grounding_ready and research.get("scope_signature") == scope_signature(doc)
+        and (is_edit or search_primary_ok),
+        citations_current=all(
+            sid in sources_by_id and usable_read_for_source(sources_by_id[sid], read_sources, doc) is not None
+            for sid, origins in current_origins.items()
+            if set(origins) - set(inherited_origins.get(sid, []))
+        ),
+    )
+    state["progress"] = progress.model_dump(mode="json") if progress else None
     return state
 
 
@@ -1890,6 +1983,7 @@ def append_draft_message(
     ts = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -2113,6 +2207,7 @@ def apply_draft_patch(
     ts = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -2315,14 +2410,13 @@ def apply_draft_patch(
                 ts,
                 reason="Draft was edited while this proposal was pending; review the latest draft or regenerate.",
             )
-            if not is_edit_draft:
-                _mark_overlapping_accepted(
-                    con,
-                    draft_id,
-                    semantic_changed_keys,
-                    ts,
-                    reason="Draft was edited directly; accepted recommendation is superseded by the current draft.",
-                )
+            _mark_overlapping_accepted(
+                con,
+                draft_id,
+                semantic_changed_keys,
+                ts,
+                reason="Draft was edited directly; accepted recommendation is superseded by the current draft.",
+            )
             _mark_dependents_for_review(con, draft_id, semantic_changed_keys, ts)
     state = load_draft_state(db_path, draft_id)
     assert state is not None
@@ -2338,6 +2432,7 @@ def apply_research_result(
     ts = utc_now_iso()
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -2363,14 +2458,15 @@ def apply_research_result(
                     "Resolve the pending proposal (accept, edit, or decline) before refreshing research for this edit draft.",
                 )
             if is_edit:
-                # Existing-Subject AI editing is out of scope for the source
-                # grounding changes; retain its baseline research behavior.
+                current_sig = scope_signature(old_doc)
+                result_sig = result.get("scope_signature")
+                if result_sig != current_sig:
+                    raise ApiProblem(409, "STALE_BUILDER_RESEARCH", "The Subject Draft scope changed during research.")
                 new_doc = json.loads(json.dumps(old_doc))
                 discovered = list(result.get("search_sources") or [])
                 new_read_sources = list(result.get("read_sources") or [])
                 old_read_sources = list(old_research.get("read_sources") or [])
                 old_sig = old_research.get("scope_signature")
-                result_sig = result.get("scope_signature")
                 same_scope_as_old = old_sig is not None and old_sig == result_sig
                 result_search_ok = bool(result.get("search_primary_ok"))
                 old_search_ok = bool(old_research.get("search_primary_ok"))
@@ -2383,14 +2479,9 @@ def apply_research_result(
                     and old_search_ok
                     and (old_grounding_ready or bool(old_read_sources))
                 )
-                if result_grounding_ready and not preserve_old_keyed:
-                    merged_read_sources = dedupe_read_sources(new_read_sources)
-                elif new_read_sources:
-                    merged_read_sources = dedupe_read_sources(
-                        [*old_read_sources, *new_read_sources]
-                    )
-                else:
-                    merged_read_sources = dedupe_read_sources(old_read_sources)
+                merged_read_sources = dedupe_read_sources([
+                    *(old_read_sources if same_scope_as_old else []), *new_read_sources,
+                ])
 
                 effective_search_ok = result_search_ok or (
                     preserve_old_keyed and bool(merged_read_sources)
@@ -2432,6 +2523,7 @@ def apply_research_result(
                     "search_primary_ok": bool(effective_search_ok),
                     "grounding_ready": bool(effective_grounded),
                     "fetched_at": ts,
+                    "progress_refreshes": old_research.get("progress_refreshes", 0) + 1,
                 }
                 new_revision = int(row["revision"]) + (1 if changed_keys else 0)
                 con.execute(
@@ -2528,6 +2620,7 @@ def apply_research_result(
                     "search_primary_ok": bool(effective_search_ok),
                     "grounding_ready": bool(merged_read_sources),
                     "fetched_at": ts,
+                    "progress_refreshes": old_research.get("progress_refreshes", 0) + 1,
                 }
                 if old_matches_current and isinstance(old_sig, str):
                     research_payload["scope_signature"] = old_sig
@@ -2715,6 +2808,7 @@ def save_assistant_proposal(
     created_proposal_id: str | None = None
     with closing(connect_db(db_path)) as con:
         with con:
+            con.execute("BEGIN IMMEDIATE")
             row = _fetch_draft_row(con, draft_id)
             if row is None:
                 raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
@@ -2764,6 +2858,16 @@ def save_assistant_proposal(
                     else:
                         stored_base_revision = current_revision
                         base_snapshot = current_snapshot
+                if status == "pending" and (row["status"] == "editing" or base_doc != current_doc):
+                    research = load_json(row["research_json"], {})
+                    evidence_errors = recommendation_evidence_errors(
+                        proposal_raw, current_doc, research,
+                        require_reads=(row["status"] == "editing" or
+                                       scope_signature(base_doc) != scope_signature(current_doc)),
+                    )
+                    if evidence_errors:
+                        status = "stale"
+                        stale_reason = evidence_errors[0]["message"]
                 proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
                 if status == "pending":
                     previous = con.execute(
@@ -3754,7 +3858,18 @@ def resolve_proposal(
                         old_research = dict(research)
                         new_revision = current_revision + 1
                         if is_edit:
-                            # Baseline existing-Subject AI edit acceptance.
+                            candidate_proposal = {**proposal, "accepted_value": accepted_value}
+                            evidence_errors = recommendation_evidence_errors(
+                                candidate_proposal, old_doc, old_research, require_reads=True,
+                                require_citations=(
+                                    _without_source_ids(accepted_value) == _without_source_ids(proposal["value"])
+                                ),
+                            )
+                            if evidence_errors:
+                                raise ValidationFailure(
+                                    "PROPOSAL_CITATIONS_UNREVIEWED",
+                                    evidence_errors[0]["message"], evidence_errors, status_code=409,
+                                )
                             target_id = _proposal_target_id(proposal)
                             new_doc, changed_keys = apply_section_value(
                                 old_doc,
@@ -3805,6 +3920,11 @@ def resolve_proposal(
                                 check_keys,
                                 ts,
                                 reason="A related proposal was accepted; review the latest draft or regenerate.",
+                                exclude_id=proposal_id,
+                            )
+                            _mark_overlapping_accepted(
+                                con, draft_id, check_keys, ts,
+                                reason="Superseded by a newer accepted recommendation.",
                                 exclude_id=proposal_id,
                             )
                             _mark_dependents_for_review(con, draft_id, changed_keys, ts)
@@ -3869,6 +3989,16 @@ def resolve_proposal(
                                 candidate,
                                 updated_read_sources,
                             )
+                            citation_errors.extend(recommendation_evidence_errors(
+                                candidate["synthetic_proposal"], working_doc, working_research,
+                                require_reads=(
+                                    isinstance(working_research.get("scope_signature"), str)
+                                    and working_research["scope_signature"] != scope_signature(working_doc)
+                                ),
+                                require_citations=(
+                                    _without_source_ids(accepted_value) == _without_source_ids(proposal["value"])
+                                ),
+                            ))
                             if citation_errors:
                                 message = (
                                     "Proposal acceptance requires successfully read citations for the "

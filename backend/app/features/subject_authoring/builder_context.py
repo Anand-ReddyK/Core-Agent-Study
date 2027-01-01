@@ -4,7 +4,8 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
-from app.features.subject_authoring.drafts import active_citation_source_ids
+from app.features.subject_authoring.drafts import active_citation_source_ids, scope_signature
+from app.features.subject_authoring.grounding import usable_read_for_source
 
 
 def _fields(item: Mapping[str, Any], *keys: str) -> dict[str, Any]:
@@ -104,7 +105,12 @@ def build_builder_model_payload(
         topics.append(entry)
 
     active_ids = active_citation_source_ids(draft, history)
-    reads = state.get("read_sources") or []
+    research_current = bool(state.get("grounding_ready")) and research.get("scope_signature") == scope_signature(draft)
+    read_records = state.get("read_sources") or []
+    reads = [
+        record for source in draft.get("sources") or []
+        if research_current and (record := usable_read_for_source(source, read_records, draft)) is not None
+    ]
     # Keep every Read Source identity. Only the most relevant reads get excerpts.
     excerpt_indices = set(sorted(
         range(len(reads)),
@@ -133,7 +139,7 @@ def build_builder_model_payload(
         "mode": mode,
         "draft_id": state.get("draft_id") or state.get("id"),
         "revision": state.get("revision"),
-        **_fields(state, "objective", "active_evidence", "unresolved_decision"),
+        **_fields(state, "active_evidence", "unresolved_decision"),
         "draft": {
             "subject": _subject_summary(draft),
             "topics": topics,
@@ -144,8 +150,8 @@ def build_builder_model_payload(
         },
         "proposals": [_proposal_summary(p) for p in decisions],
         "grounding": {
-            "ready": bool(state.get("grounding_ready")),
-            "keyed_search_ok": bool(state.get("search_primary_ok")),
+            "ready": bool(reads),
+            "keyed_search_ok": research.get("scope_signature") == scope_signature(draft) and bool(state.get("search_primary_ok")),
             "query": research.get("query"),
             "active_citation_ids": active_ids,
             "read_sources": read_summaries,
@@ -154,6 +160,12 @@ def build_builder_model_payload(
         "conversation": conversation,
         "learner_message": user_message,
     }
+    if progress := state.get("progress"):
+        payload["objective"] = str(progress["objective"])[:1000]
+        payload["remaining_tasks"] = [
+            _fields(task, "id", "status", "reason") for task in progress["tasks"]
+            if task["required"] and task["status"] != "completed"
+        ]
     if state.get("validation_errors"):
         payload["recent_repair_errors"] = state["validation_errors"]
     if existing_subject is not None:

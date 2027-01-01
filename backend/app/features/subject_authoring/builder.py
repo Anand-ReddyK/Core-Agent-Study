@@ -33,6 +33,7 @@ from app.features.subject_authoring.drafts import (
     apply_section_value,
     load_draft_state,
     proposal_effective_citation_ids,
+    recommendation_evidence_errors,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
@@ -53,6 +54,7 @@ from app.features.subject_authoring.subject_import import (
     normalize_onboarding_draft,
 )
 from app.policy import DEFAULT_STUDY_CADENCE
+from app.progress import BuilderProgressSnapshot
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
 from app.features.subject_authoring.grounding import (
     read_provenance_maps,
@@ -67,7 +69,7 @@ from app.runtime.model_usage import (
     cache_read_percent,
     extract_usage_from_message,
 )
-from app.runtime.streaming import emit_thinking, emit_tool_activity, extract_chunk_deltas
+from app.runtime.streaming import emit_progress, emit_thinking, emit_tool_activity, extract_chunk_deltas
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,7 @@ When the learner already has a value (including learner edits or earlier confirm
 Use the latest draft values supplied in the payload. The curriculum is an index with previews; missing details are not empty fields. If the learner edited the draft while you were responding, treat their edit as authoritative and reflect it.
 Use default Mastery Milestones Base, Comfortable, and Expert when useful; the learner may rename, remove, or add to them.
 Prefer sources actually read and supplied in grounding.read_sources. Cite only supplied source ids in source_ids. Never invent source provenance or reasons the learner did not give.
+Give each new curriculum recommendation a citation to a Read Source whose excerpt supports it. Declined, stale, and superseded recommendations are history.
 
 If you need exact values missing from the summary, return ONLY {"read_context":{"section":"...","id":"..."}} instead of a reply or proposal. Read a topic, subtopic, source, or displayed proposal by exact id; omit id for draft, research, existing_subject, or handoff. Prefer the smallest matching section. You can make up to two reads per turn. Use context_read_result and the current revision in your next reply; historical proposals and research candidates are not active evidence.
 
@@ -902,6 +905,10 @@ async def run_builder_turn(
         except Exception:
             logger.warning("Builder thinking frame emission failed", exc_info=True)
 
+    async def publish_progress(state: Mapping[str, Any]) -> None:
+        if progress := state.get("progress"):
+            await emit_progress(BuilderProgressSnapshot.model_validate(progress))
+
     await stage(
         "builder",
         "Subject Builder",
@@ -935,15 +942,18 @@ async def run_builder_turn(
         )
     clean_message = (message or "").strip() or None
     if clean_message:
-        state = {
-            **state,
-            "messages": [
-                *state["messages"],
-                append_draft_message(db_path, draft_id, "user", clean_message, {"action": action_clean or "message"}),
-            ],
-        }
+        append_draft_message(
+            db_path, draft_id, "user", clean_message, {
+                "action": action_clean or "message",
+                "builder_run_id": resolved_run_id,
+                "builder_discussion": has_pending,
+                "builder_research": is_edit and message_requests_material_research(clean_message, action_clean),
+            },
+        )
+        state = load_draft_state(db_path, draft_id) or state
     elif not force_research and not force_model:
         raise ApiProblem(400, "MESSAGE_REQUIRED", "Enter a message or choose a draft action.")
+    await publish_progress(state)
 
     research = state.get("research") or {}
     draft_for_research = state.get("draft") or {}
@@ -1143,6 +1153,7 @@ async def run_builder_turn(
             )
         )
         await stage("research_sources", "Researching Grounded Sources", "done", detail)
+        await publish_progress(state)
         return state
 
     if need_research:
@@ -1312,6 +1323,7 @@ async def run_builder_turn(
     base_doc = json.loads(json.dumps(state.get("draft") or {}))
     research_redrafted = bool(pre_research)
     dropped_ungrounded = False
+    evidence_error: str | None = None
     latest_llm_event_id: str | None = None
 
     async def record_attempt(
@@ -1506,6 +1518,20 @@ async def run_builder_turn(
                         con=con,
                     )
                 validation_errors = [dict(err) for err in validation_errors]
+                material = proposal_requires_material_research(proposal, state["draft"])
+                if not validation_errors and (not is_edit or research_redrafted or force_research or not material):
+                    evidence_errors = recommendation_evidence_errors(
+                        proposal, state["draft"], state["research"], require_reads=is_edit,
+                        require_citations=True,
+                    )
+                    if is_edit and material and not evidence_errors and not _proposal_is_grounded(proposal, state):
+                        evidence_errors = [field_error(
+                            "BUILDER_EVIDENCE_REQUIRED", "proposal.source_ids",
+                            "Use current, successfully read sources to support the factual addition.",
+                        )]
+                    validation_errors.extend(evidence_errors)
+                    if evidence_errors:
+                        evidence_error = evidence_errors[0]["message"]
         if validation_errors:
             terminal_errors = validation_errors
             new_history.append(
@@ -1553,6 +1579,8 @@ async def run_builder_turn(
                     "I couldn't produce a valid proposal after a few attempts, so the draft is "
                     "unchanged. Please rephrase your request or ask me to try again."
                 )
+                if evidence_error:
+                    assistant_message += f" {evidence_error}"
             await record_attempt(
                 attempt_number=call_number,
                 base_revision_value=base_revision,
@@ -1690,6 +1718,10 @@ async def run_builder_turn(
             **(model_metadata or {}),
             "validation_exhausted": True,
             "attempts": attempts,
+        }
+    if evidence_error and proposal_for_save is None:
+        model_metadata = {
+            **(model_metadata or {}), "builder_evidence_error": prepare_normal_trace(evidence_error),
         }
     if resolved_run_id:
         usage_report = build_builder_usage_report(db_path, run_id=resolved_run_id)
@@ -1843,6 +1875,7 @@ async def run_builder_turn(
             else "Replied without changing the draft."
         ),
     )
+    await publish_progress(state)
     return {
         "state": state,
         "assistant_message": assistant_message,

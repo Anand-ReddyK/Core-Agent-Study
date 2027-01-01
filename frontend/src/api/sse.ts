@@ -22,6 +22,7 @@ const KNOWN_EVENTS = new Set<string>([
   'verification',
   'interrupt',
   'interaction',
+  'progress',
   'final',
   'done',
   'error',

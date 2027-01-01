@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, getErrorMessage } from '../../api/client'
+import { isProgressSnapshot } from '../../api/progress'
 import type {
   BuilderDebugEvent,
   SubjectDraftDocument,
@@ -27,6 +28,11 @@ import { cleanMissionProposalValue } from './subjectMission'
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
 export const SUBJECT_EDIT_STORAGE_KEY = 'workbench.subject-edit-id'
 
+function builderProgress(value: unknown, draftId: string) {
+  return isProgressSnapshot(value) && value.owner.kind === 'builder' &&
+    value.owner.draft_id === draftId ? value : null
+}
+
 function cloneDoc(doc: SubjectDraftDocument): SubjectDraftDocument {
   return JSON.parse(JSON.stringify(doc)) as SubjectDraftDocument
 }
@@ -48,6 +54,8 @@ function normalizeDraftState(
     (incoming.id as string | undefined) ||
     previous?.draft_id
   if (!draftId) return null
+  const incomingProgress = builderProgress(incoming.progress, draftId)
+  const previousProgress = builderProgress(previous?.progress, draftId)
   const incomingDraft = incoming.draft as SubjectDraftDocument | undefined
   const fallbackDraft = previous?.draft
   const draftDoc: SubjectDraftDocument = incomingDraft
@@ -98,6 +106,8 @@ function normalizeDraftState(
       (incoming.thread_id as string | undefined) ?? previous?.thread_id ?? draftId,
     status: (incoming.status as string | undefined) ?? previous?.status ?? 'draft',
     revision: Number(incoming.revision ?? previous?.revision ?? 1),
+    progress: incomingProgress && incomingProgress.revision > (previousProgress?.revision ?? 0)
+      ? incomingProgress : previousProgress,
     draft: draftDoc,
     subject: draftDoc.subject,
     topics: draftDoc.topics,
@@ -1103,6 +1113,16 @@ export function useSubjectDraft({
         streamCode: { value: string | null }
       },
     ) => {
+      if (event.type === 'progress') {
+        const current = draftRef.current
+        if (!current) return
+        const progress = builderProgress(event.data, current.draft_id)
+        if (!progress || progress.revision <= (current.progress?.revision ?? 0)) return
+        const next = { ...current, progress }
+        draftRef.current = next
+        setDraftState(next)
+        return
+      }
       if (event.type === 'stage') {
         setStages((prev) => upsertStageEvent(prev, event.data))
         setCurrentStage(event.data)
