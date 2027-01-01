@@ -1440,18 +1440,21 @@ def test_resource_agent_web_selects_relevant_read_over_unrelated_registered_sour
     with TestClient(app) as client:
         seed_provider(client)
         _seed_subject(client, temp_db_paths["workbench_db"])
-        source_resp = client.patch(
-            "/api/subjects/db/sources/src-pg-docs",
+        source_resp = client.post(
+            "/api/subjects/db/sources",
             json={
+                "id": "src-pg-installation",
+                "authority_type": "primary_documentation",
+                "evidence_quality": "primary",
                 "title": "PostgreSQL Installation Guide",
                 "url": unrelated_url,
             },
         )
-        assert source_resp.status_code == 200, source_resp.text
+        assert source_resp.status_code == 201, source_resp.text
         _configure_search(client)
         session_id = _create_session(client)
 
-        payload, _ = _run_consult_tool(
+        payload, events = _run_consult_tool(
             client,
             tutor_model,
             session_id,
@@ -1463,6 +1466,12 @@ def test_resource_agent_web_selects_relevant_read_over_unrelated_registered_sour
             },
             call_id="call-resource-relevant-read",
         )
+        fetched_urls = {
+            data["output"]["url"]
+            for event, data in events
+            if event == "tool:end" and data["name"] == "fetch_url" and data["status"] == "ok"
+        }
+        assert {unrelated_url, relevant_url} <= fetched_urls, events
         assert payload["match_type"] == "web", payload
         assert payload["changed"] is True, payload
         assert payload["new_active_revision"]["subtopic_id"] == "db.mvcc"
@@ -1470,16 +1479,17 @@ def test_resource_agent_web_selects_relevant_read_over_unrelated_registered_sour
         assert payload["citations"]
         citation = payload["citations"][0]
         assert citation["url"] == relevant_url, citation
-        assert citation["source_id"] != "src-pg-docs", citation
+        assert citation["source_id"] != "src-pg-installation", citation
         assert payload["excerpts"]
         assert "predicate locks" in payload["excerpts"][0]["excerpt"].lower()
         assert "install packages" not in payload["excerpts"][0]["excerpt"].lower()
         detail = client.get("/api/subjects/db/knowledge-packs/db.mvcc").json()
         assert detail["active_revision"] == 2
         assert len(detail["claims"]) == 2
+        assert detail["claims"][0]["source_ids"] == ["src-pg-docs"]
         new_claim = detail["claims"][1]
         new_source_id = new_claim["source_ids"][0]
-        assert new_source_id != "src-pg-docs"
+        assert new_source_id == citation["source_id"]
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             full_source = con.execute(
                 "SELECT * FROM sources WHERE id = ?", (new_source_id,)
