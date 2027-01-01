@@ -40,6 +40,27 @@ export interface SearchErrorPayload {
   settings_url?: string | null
 }
 
+export interface EvidenceCoverage {
+  stop_reason?: string
+  missing_target_ids?: string[]
+  passages_by_target?: Record<string, string[]>
+}
+
+export interface EvidenceDefect {
+  subtopic_id?: string
+  claim_id?: string | null
+  code: string
+  message: string
+}
+
+export interface StageDetails {
+  search_errors?: SearchErrorPayload[]
+  evidence_coverage?: EvidenceCoverage
+  defects?: EvidenceDefect[]
+  repair_attempts?: number
+  stop_reason?: string | null
+}
+
 export type StageStatus = 'running' | 'done' | 'validating' | 'committing' | 'error'
 
 export interface StageEvent {
@@ -47,6 +68,7 @@ export interface StageEvent {
   label: string
   status: StageStatus
   detail?: string
+  details?: StageDetails
   timestamp: string
   turn_id?: string
   thread_id?: string
@@ -220,21 +242,6 @@ export interface ReadSourcePayload {
   [key: string]: unknown
 }
 
-export interface ResearchPackReviewPayload {
-  kind: 'research_pack_review'
-  subject_id: string
-  topic_id?: string | null
-  topic_title?: string | null
-  target_subtopic_ids: string[]
-  packs: KnowledgePackDraft[]
-  sources: CandidateSource[]
-  read_sources?: ReadSourcePayload[]
-  grounding_ready?: boolean
-  search_errors: SearchErrorPayload[]
-  validation_errors: string[]
-  expected_progress?: ProgressRevision
-}
-
 export interface ResearchActivationConflict {
   kind: 'research_activation_conflict'
   subject_id: string
@@ -246,6 +253,13 @@ export interface ResearchActivationConflict {
   }>
   expected_progress: ProgressRevision
 }
+
+export type ResearchActivationDecision = 'keep' | 'replace'
+
+export const RESEARCH_ACTIVATION_DECISIONS = {
+  keep: 'keep',
+  replace: 'replace',
+} as const satisfies Record<string, ResearchActivationDecision>
 
 export interface OnboardingSubtopicDraft {
   id: string
@@ -842,6 +856,13 @@ export interface RunRecovery {
   detail: string
   message: string
 }
+
+export const RESUMABLE_RECOVERY_DETAILS: ReadonlySet<string> = new Set([
+  'anchor_receipt_available',
+  'anchor_commit_not_found',
+  'research_receipt_available',
+  'research_commit_not_found',
+])
 
 export interface SessionTurnsResponse {
   session_id: string
