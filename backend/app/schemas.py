@@ -1250,6 +1250,7 @@ class OnboardingStreamRequest(BaseModel):
 class OnboardingResumeRequest(BaseModel):
     thread_id: str = Field(min_length=1)
     interrupt_id: str | None = None
+    interaction: InteractionRef | None = None
     value: Any
     provider_id: str | None = None
     model_id: str | None = None

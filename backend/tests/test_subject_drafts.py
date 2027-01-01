@@ -410,7 +410,9 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         assert patched_json["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
         stale_goal = next(p for p in patched_json["proposals"] if p["id"] == proposal["id"])
         assert stale_goal["status"] == "stale"
-        assert next(i for i in patched_json["interactions"] if i["id"] == proposal["id"])["status"] == "cancelled"
+        cancelled = next(i for i in patched_json["interactions"] if i["id"] == proposal["id"])
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["resolution"] is None
         assert "review" in stale_goal["stale_reason"].lower() or "regenerate" in stale_goal["stale_reason"].lower()
 
         # Stale model output cannot be applied over the concurrent learner edit.
@@ -472,6 +474,11 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
         )
         proposal = next(data["proposal"] for name, data in _parse_sse(reply.text) if name == "final")
         assert proposal["section"] == "milestones"
+        renamed = _patch_doc(
+            client, draft_id, lambda doc: doc["subject"].update(title="Changed title"),
+        )
+        pending = next(i for i in renamed["interactions"] if i["id"] == proposal["id"])
+        assert pending["status"] == "pending" and pending["revision"] > proposal["base_revision"]
 
         # Learner edits the proposed value, then declines without changing the draft.
         edited_value = [
@@ -484,11 +491,14 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
         assert edit_resp.status_code == 200, edit_resp.text
         assert edit_resp.json()["pending_proposals"][0]["user_value"] == edited_value
         declined = client.post(
-            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/decline"
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/decline",
+            json={"expected_revision": pending["revision"]},
         )
         assert declined.status_code == 200, declined.text
         assert declined.json()["draft"]["subject"]["milestones"][0]["label"] == "Base"
         assert declined.json()["proposals"][0]["status"] == "declined"
+        resolved = next(i for i in declined.json()["interactions"] if i["id"] == proposal["id"])
+        assert (resolved["revision"], resolved["resolution"]["revision"]) == (pending["revision"], pending["revision"])
 
         # Regenerating after a decline keeps discussing and creates a fresh proposal.
         reply2 = client.post(
@@ -2105,6 +2115,11 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert declined.status_code == 200, declined.text
         declined_state = declined.json()
         assert declined_state["proposals"][0]["status"] == "declined"
+        declined_interaction = next(i for i in declined_state["interactions"] if i["id"] == proposal["id"])
+        assert declined_interaction["status"] == "resolved"
+        assert declined_interaction["resolution"] == {
+            "action": "decline", "revision": before_block["revision"], "answer": None,
+        }
         assert declined_state["revision"] == before_block["revision"]
         assert declined_state["draft"] == before_block["draft"]
         assert declined_state["search_primary_ok"] is True
@@ -2121,6 +2136,12 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert second_proposal["status"] == "pending"
         edited_value = json.loads(json.dumps(second_proposal["value"]))
         edited_value["subtopics"][0]["source_ids"] = ["WEB-PYTHON-DOCS"]
+        stale_edit = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/edit",
+            json={"value": edited_value, "expected_revision": second_final["revision"] + 1},
+        )
+        assert stale_edit.status_code == 409, stale_edit.text
+        assert stale_edit.json()["error"]["code"] == "DRAFT_REVISION_CONFLICT"
         edited = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/edit",
             json={"value": edited_value},
@@ -2143,6 +2164,11 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert accepted_proposal["source_ids"] == ["WEB-UNREAD-GUIDE"]
         assert accepted_proposal["user_value"] == edited_value
         assert accepted_proposal["accepted_value"] == edited_value
+        accepted_interaction = next(i for i in accepted_state["interactions"] if i["id"] == second_proposal["id"])
+        assert accepted_interaction["status"] == "resolved"
+        assert accepted_interaction["resolution"] == {
+            "action": "accept", "revision": second_final["revision"], "answer": None,
+        }
         assert {
             str(item.get("source_id") or item.get("id"))
             for item in accepted_state["read_sources"]
@@ -2151,6 +2177,7 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert accepted_state["grounding_ready"] is True
 
         reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["interactions"] == accepted_state["interactions"]
         assert [p["status"] for p in reloaded["proposals"]] == ["declined", "accepted"]
         assert reloaded["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
             "WEB-PYTHON-DOCS"

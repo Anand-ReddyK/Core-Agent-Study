@@ -179,6 +179,19 @@ def test_verification_emits_alert_and_injects_pointer_into_next_learn_turn(
         verifications1 = [data for name, data in events1 if name == "verification"]
         assert len(verifications1) == 1
         verification1 = verifications1[0]
+        review = next(data for name, data in events1 if name == "interaction")
+        assert review.pop("turn_id") == verification1["turn_id"]
+        done = next(data for name, data in events1 if name == "done")
+        assert event_names1.index("done") < event_names1.index("interaction")
+        assert done["interrupted"] is False
+        assert review["kind"] == "review"
+        assert review["blocking"] is False
+        assert review["allowed_answers"] == []
+        assert review["session_id"] == session_id
+        assert review["subject_id"] == "db"
+        assert review["run_id"] == done["run_envelope"]["run_id"]
+        assert review["objective"] == "How does MVCC handle reads and writes?"
+        assert review["prompt"] == verification1["note"]
         assert verification1["status"] == "correction_needed"
         assert verification1["note"] == (
             "MVCC readers never see uncommitted writes; visibility is limited to the transaction snapshot."
@@ -200,9 +213,14 @@ def test_verification_emits_alert_and_injects_pointer_into_next_learn_turn(
         assert "MVCC lets readers see uncommitted writes" in verifier_prompt
 
         # Verification persists on the assistant turn metadata for reload.
-        turns = client.get(f"/api/sessions/{session_id}/turns").json()["turns"]
+        with TestClient(create_app()) as reopened:
+            snapshot = reopened.get(f"/api/sessions/{session_id}/turns").json()
+        assert snapshot["pending_interrupt"] is None
+        assert snapshot["interactions"] == [review]
+        turns = snapshot["turns"]
         assistant_turn = turns[-1]
         assert assistant_turn["role"] == "assistant"
+        assert assistant_turn["metadata"]["interactions"] == [review]
         assert assistant_turn["metadata"]["verification"]["status"] == "correction_needed"
         assert assistant_turn["metadata"]["verification"]["pointer"] == verification1["pointer"]
         assert assistant_turn["metadata"]["verification"]["note"] == verification1["note"]

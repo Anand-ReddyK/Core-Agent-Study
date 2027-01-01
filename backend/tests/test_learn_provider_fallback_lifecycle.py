@@ -100,6 +100,20 @@ def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, 
     assert paused["provider_fallback_outcomes"][-1]["status"] == "denied"
     assert "provider_fallback_used" not in paused
     assert calls == ["Bearer sk-test-spec5"] * 2
+    alert = _event(events, "interrupt")
+    assert [name for name, _ in events][-3:] == ["error", "interrupt", "done"]
+    escalation = alert["interaction"]
+    assert escalation["kind"] == "escalation"
+    assert escalation["blocking"] is True
+    assert escalation["session_id"] == session_id
+    assert escalation["subject_id"] == "db"
+    assert escalation["run_id"] == paused["run_id"]
+    assert escalation["objective"] == paused["objective"]
+    assert escalation["allowed_answers"] == alert["payload"]["actions"] == [
+        "authorize_provider_fallback", "retry_selected_model",
+    ]
+    assert alert["payload"]["fallback_grant"] == grant
+    ref = {key: escalation[key] for key in ("version", "id", "revision")}
 
     if original_provider == "deleted":
         removed = client.delete("/api/providers/openai")
@@ -113,18 +127,28 @@ def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, 
 
     value = {"action": "authorize_provider_fallback"}
     corrected_grant = {**grant, "provider_updated_at": updated.json()["updated_at"]}
-    authorization = {"session_id": session_id, "value": value, "provider_fallback": corrected_grant}
+    authorization = {
+        "session_id": session_id, "interaction": ref, "value": value, "provider_fallback": corrected_grant,
+    }
     with TestClient(create_app()) as reopened:
         pending = reopened.get(f"/api/sessions/{session_id}/turns").json()["pending_interrupt"]
         assert pending["payload"]["type"] == "provider_fallback"
         assert "Settings" in pending["payload"]["message"]
+        assert pending["interaction"] == escalation
+        stale = reopened.post("/api/chat/resume", json={
+            **authorization, "interaction": {**ref, "revision": ref["revision"] + 1},
+        })
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["error"]["code"] == "STALE_INTERACTION"
         for fields in (
             {},
             {"provider_fallback": {**corrected_grant, "provider_id": "openai"}},
             {"provider_fallback": {**corrected_grant, "subject_id": "another-subject"}},
             {"provider_fallback": corrected_grant, "model_id": "gpt-4.1-mini"},
         ):
-            rejected = reopened.post("/api/chat/resume", json={"session_id": session_id, "value": value, **fields})
+            rejected = reopened.post("/api/chat/resume", json={
+                "session_id": session_id, "interaction": ref, "value": value, **fields,
+            })
             assert rejected.status_code == 400, rejected.text
             assert rejected.json()["error"]["code"] == "PROVIDER_FALLBACK_UNAVAILABLE"
         if original_provider == "disabled":
@@ -137,6 +161,8 @@ def test_changed_recipient_pauses_until_fresh_grant_resumes_the_same_run(learn, 
             assert restored.status_code == 200, restored.text
         assert calls == ["Bearer sk-test-spec5"] * 2
         response = reopened.post("/api/chat/resume", json=authorization)
+        duplicate = reopened.post("/api/chat/resume", json=authorization)
+        assert duplicate.status_code == 409, duplicate.text
     assert response.status_code == 200, response.text
     resumed = parse_sse(response.text)
     result = _event(resumed, "done")

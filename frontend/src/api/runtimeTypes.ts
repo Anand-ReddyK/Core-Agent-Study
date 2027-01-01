@@ -883,6 +883,7 @@ export interface LearnProviderFallbackInterrupt {
   constraint: string
   primary_error_code: string | null
   actions: LearnProviderFallbackAction[]
+  fallback_grant?: LearnProviderFallback | null
 }
 
 export interface ChatTokenEventData {

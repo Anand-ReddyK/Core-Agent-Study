@@ -415,6 +415,12 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
         assert intr["payload"]["kind"] == "curriculum_onboarding_questions"
         assert intr["payload"]["missing_fields"] == ["goal", "milestones", "cadence"]
         assert len(intr["payload"]["questions"]) == 3
+        clarification = intr["interaction"]
+        assert clarification["kind"] == "clarification"
+        assert clarification["blocking"] is True
+        assert clarification["allowed_answers"] == ["submit", "reject"]
+        assert clarification["objective"] == "I want to learn Python for backend engineering."
+        ref = {key: clarification[key] for key in ("version", "id", "revision")}
 
         # Inspect GET /api/onboarding/{thread_id} while paused on questions
         state_resp = client.get(f"/api/onboarding/{thread_id}")
@@ -422,12 +428,14 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
         state_json = state_resp.json()
         assert state_json["has_pending_interrupt"] is True
         assert state_json["pending_interrupt"]["payload"]["kind"] == "curriculum_onboarding_questions"
+        assert state_json["pending_interrupt"]["interaction"] == clarification
 
         # Partial answer (only goal) re-interrupts for milestones and cadence
         partial_resp = client.post(
             "/api/onboarding/resume",
             json={
                 "thread_id": thread_id,
+                "interaction": ref,
                 "value": {"goal": "Backend interviews"},
             },
         )
@@ -435,6 +443,11 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
         partial_intr = next(data for name, data in _parse_sse(partial_resp.text) if name == "interrupt")
         assert partial_intr["payload"]["kind"] == "curriculum_onboarding_questions"
         assert partial_intr["payload"]["missing_fields"] == ["milestones", "cadence"]
+        stale = client.post("/api/onboarding/resume", json={
+            "thread_id": thread_id, "interaction": ref, "value": {"decision": "reject"},
+        })
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["error"]["code"] == "STALE_INTERACTION"
 
         # Complete remaining fields -> drafts curriculum -> review interrupt
         complete_resp = client.post(
@@ -451,6 +464,8 @@ def test_onboarding_missing_brief_fields_asks_questions_then_drafts(
         review_intr = next(data for name, data in _parse_sse(complete_resp.text) if name == "interrupt")
         assert review_intr["payload"]["kind"] == "curriculum_onboarding_review"
         assert review_intr["payload"]["subject"]["id"] == "python-prep"
+        assert review_intr["interaction"]["subject_id"] == "python-prep"
+        assert review_intr["interaction"]["allowed_answers"] == ["approve", "reject", "retry_research"]
 
         # Approve without edits commits drafted subject
         approve_resp = client.post(

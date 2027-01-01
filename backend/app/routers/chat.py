@@ -687,7 +687,7 @@ async def chat_resume(
                 if any(item.id == ref.id and item.revision == ref.revision
                        for item in resolved_questions(state.get("messages") or [])):
                     raise ApiProblem(409, "INTERACTION_ALREADY_RESOLVED", "This answer was already recorded.")
-                raise ApiProblem(409, "STALE_INTERACTION", "Reload to see the current question.")
+                raise ApiProblem(409, "STALE_INTERACTION", "Reload to see the current interaction.")
         elif question is not None:
             raise ApiProblem(409, "INTERACTION_REQUIRED", "Answer the current question using its ID and revision.")
         if question is not None:
@@ -814,8 +814,8 @@ async def chat_resume(
             provider_id=provider_id, model_id=model_id, resume_interrupt=True,
             continued_run_id=progress_run_id,
         )
-        if question is not None:
-            resume_value = {pending["interrupt_id"]: resume_value}
+        if body.interaction is not None:
+            resume_value = {body.interaction.id: resume_value}
         command: Command = (
             Command(resume=resume_value, update=update_fields)
             if update_fields

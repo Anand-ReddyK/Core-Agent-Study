@@ -18,6 +18,7 @@ import {
   type DiagnosticsSettings,
   type DiagnosticsSettingsUpdate,
   type KnowledgePackDraft,
+  type LearnProviderFallback,
   type LearnProviderFallbackInterrupt,
   type PendingInterrupt,
   type ProviderOut,
@@ -207,9 +208,7 @@ export function SessionChatView({
   const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
   const [interrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
   const decision = isInteraction(interrupt?.interaction) ? interrupt.interaction : null
-  const decisionRequiresReply = !decision ||
-    (decision.blocking && decision.status === 'pending' && decision.kind !== 'review')
-  const pendingInterrupt = decisionRequiresReply ? interrupt : null
+  const pendingInterrupt = interrupt
   const [interactions, setInteractions] = useState<Interaction[]>([])
   const [answering, setAnswering] = useState(false)
   const [questionIssue, setQuestionIssue] = useState<QuestionIssue | null>(null)
@@ -730,6 +729,19 @@ export function SessionChatView({
             (current.revision === next.revision && current.status !== 'pending'))) return previous
           return [...previous.filter((item) => item.id !== next.id), next]
         })
+        if (next.kind === 'review' && 'turn_id' in next && typeof next.turn_id === 'string') {
+          setTurns((previous) => previous.map((turn) => turn.id !== next.turn_id ? turn : {
+            ...turn,
+            metadata: {
+              ...turn.metadata,
+              interactions: [
+                ...(Array.isArray(turn.metadata?.interactions) ? turn.metadata.interactions : [])
+                  .filter((item) => !isInteraction(item) || item.id !== next.id),
+                next,
+              ],
+            },
+          }))
+        }
         return
       }
       if (event.type === 'final') {
@@ -1582,7 +1594,11 @@ export function SessionChatView({
 
   const resumeWithValue = async (
     value: unknown,
-    options: { fallbackReply?: string; isResearchApprove?: boolean } = {},
+    options: {
+      fallbackReply?: string
+      isResearchApprove?: boolean
+      fallbackGrant?: Omit<LearnProviderFallback, 'provider_updated_at'>
+    } = {},
   ) => {
     if (!pendingInterrupt || streaming || answering || effectiveReadOnly) return
     const prevInterrupt = pendingInterrupt
@@ -1606,18 +1622,27 @@ export function SessionChatView({
       : null
 
     await runStream(
-      (handlers, signal) =>
-        resumeChat(
+      async (handlers, signal) => {
+        const grant = options.fallbackGrant
+        const provider = grant && await api.providers.get(grant.provider_id, signal)
+        if (grant && provider && (!provider.is_enabled || !!provider.base_url)) {
+          throw new Error('Enable the native fallback provider in Settings before authorizing it.')
+        }
+        return resumeChat(
           {
             session_id: session.id,
             value,
             ...(decision && { interaction: interactionRef(decision) }),
             ...(expectedProgress && { expected_progress: expectedProgress }),
+            ...(grant && provider && {
+              provider_fallback: { ...grant, provider_updated_at: provider.updated_at },
+            }),
             ...(!fallbackPause && { provider_id: effectiveProviderId, model_id: effectiveModelId }),
           },
           handlers,
           signal,
-        ),
+        )
+      },
       {
         turnProvider: effectiveProviderId,
         turnModel: effectiveModelId,
@@ -1989,10 +2014,13 @@ export function SessionChatView({
     }
   }
   const inactiveInteractions = sessionInteractions.filter((item) => item.id !== pendingQuestion?.id)
-  if (decision && belongsToSession(decision) && (!decisionRequiresReply || effectiveReadOnly) &&
+  if (decision && belongsToSession(decision) && effectiveReadOnly &&
     !inactiveInteractions.some(({ id }) => id === decision.id)) {
     inactiveInteractions.push(decision)
   }
+  const reviewedTurns = new Set(inactiveInteractions.flatMap((item) =>
+    item.kind === 'review' ? [interactionTurnIds.get(item.id)] : [],
+  ))
   const markersByTurnId = new Map<string, SideQuestionGroup[]>()
   const leadingMarkers: SideQuestionGroup[] = []
   for (const group of sideGroups) {
@@ -2080,26 +2108,79 @@ export function SessionChatView({
     if (el) el.scrollTop = el.scrollHeight
   }, [turns.length, live?.content, live?.thinking, live?.stages.length, pendingInterrupt, pendingQuestion?.id, streaming])
 
+  const fallbackGrant = fallbackPause?.fallback_grant
+  const canChooseFallbackAction = (action: 'authorize_provider_fallback' | 'retry_selected_model') =>
+    fallbackPause?.actions.includes(action) && (!decision || decision.allowed_answers.includes(action))
   const decisionActions = fallbackPause && (
-    <div className="flex flex-wrap gap-2">
-      {onOpenSettings && (
-        <button
-          type="button"
-          onClick={() => onOpenSettings('providers')}
-          className={interactionSecondaryButton}
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={() => onOpenSettings('providers')}
+            className={interactionSecondaryButton}
+          >
+            Open Provider Settings
+          </button>
+        )}
+        {canChooseFallbackAction('retry_selected_model') && (
+          <button
+            type="button"
+            disabled={streaming || answering || effectiveReadOnly}
+            onClick={() => void resumeWithValue({ action: 'retry_selected_model' })}
+            className="rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover focus-visible:outline-2 focus-visible:outline-primary-focus disabled:opacity-50"
+          >
+            Retry selected model
+          </button>
+        )}
+      </div>
+      {canChooseFallbackAction('authorize_provider_fallback') && fallbackGrant &&
+        typeof fallbackGrant.provider_id === 'string' && fallbackGrant.provider_id !== '' &&
+        typeof fallbackGrant.model_id === 'string' &&
+        fallbackGrant.data_scope === 'learn_session_context' &&
+        fallbackGrant.subject_id === session.subject_id &&
+        Number.isFinite(fallbackGrant.max_estimated_cost_usd) && (
+        <form
+          key={`${pendingInterrupt?.interrupt_id}:${decision?.revision}`}
+          onSubmit={(event) => {
+            event.preventDefault()
+            const form = new FormData(event.currentTarget)
+            const model = String(form.get('model_id') ?? '').trim()
+            const cost = Number(form.get('cost'))
+            if (!model || !(cost > 0) || !Number.isFinite(cost)) {
+              setError({ message: 'Enter a fallback model ID and a positive cost limit.' })
+              return
+            }
+            void resumeWithValue({ action: 'authorize_provider_fallback' }, {
+              fallbackGrant: {
+                provider_id: fallbackGrant.provider_id, model_id: model,
+                subject_id: session.subject_id, data_scope: 'learn_session_context',
+                capabilities: ['tool_calling', 'structured_output'], max_estimated_cost_usd: cost,
+              },
+            })
+          }}
         >
-          Open Provider Settings
-        </button>
-      )}
-      {fallbackPause.actions.includes('retry_selected_model') && (
-        <button
-          type="button"
-          disabled={streaming || effectiveReadOnly}
-          onClick={() => void resumeWithValue({ action: 'retry_selected_model' })}
-          className="rounded-lg bg-warning-strong px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-warning-hover focus-visible:outline-2 focus-visible:outline-primary-focus disabled:opacity-50"
-        >
-          Retry selected model
-        </button>
+          <fieldset disabled={streaming || answering || effectiveReadOnly} className="space-y-2">
+            <legend className="text-xs text-ink-secondary">
+              Allow {fallbackGrant.provider_id} to receive this Learn session’s context and transcript
+              for one attempt with tool calling and structured output.
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              <label className="grid gap-1 text-xs">
+                Fallback model ID
+                <input name="model_id" required maxLength={256} defaultValue={fallbackGrant.model_id}
+                  className="rounded-md border border-line-strong bg-surface px-2 py-1" />
+              </label>
+              <label className="grid gap-1 text-xs">
+                Maximum estimated cost (USD)
+                <input name="cost" type="number" required step="any" min="0"
+                  defaultValue={fallbackGrant.max_estimated_cost_usd}
+                  className="rounded-md border border-line-strong bg-surface px-2 py-1" />
+              </label>
+            </div>
+            <button type="submit" className={interactionSecondaryButton}>Authorize one fallback attempt</button>
+          </fieldset>
+        </form>
       )}
     </div>
   )
@@ -2255,7 +2336,7 @@ export function SessionChatView({
                       thinking={turn.thinking}
                       toolCalls={readToolCalls(turn.tool_calls)}
                       artifacts={readArtifacts(turn.metadata)}
-                      verification={readVerification(turn.metadata)}
+                      verification={reviewedTurns.has(turn.id) ? null : readVerification(turn.metadata)}
                       stages={readStages(turn.metadata)}
                       runEnvelope={readRunEnvelope(turn.metadata)}
                       durationMs={readDurationMs(turn.metadata)}

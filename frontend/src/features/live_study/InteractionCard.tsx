@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Interaction, InteractionAnswer } from '../../api/interactions'
+import { VerificationNotice } from '../../components/VerificationNotice'
 
 const kindLabels: Record<Interaction['kind'], string> = {
   clarification: 'Clarification',
@@ -32,8 +33,11 @@ export function InteractionCard({ interaction, descriptionId, children }: {
   const answer = resolution?.answer
   const usedHint = history.some(({ action }) => action === 'hint')
   const hasFeedback = usedHint || Boolean(interaction.feedback)
-  const statusLabel = {
-    pending: kind === 'review' ? 'No response required' : children ? 'Awaiting response' : 'Pending',
+  const reviewFinding = kind === 'review' &&
+    (resolution?.action === 'caution' || resolution?.action === 'correction_needed')
+    ? resolution.action : null
+  const statusLabel = kind === 'review' && !interaction.blocking ? 'No response required' : {
+    pending: children ? 'Awaiting response' : 'Pending',
     resolved: kind === 'question' ? 'Answered' : 'Resolved',
     cancelled: 'Cancelled',
   }[status]
@@ -50,7 +54,8 @@ export function InteractionCard({ interaction, descriptionId, children }: {
         <span className="text-xs font-medium text-ink-secondary">{statusLabel}</span>
       </header>
       <div id={descriptionId} className="max-w-[70ch] space-y-1.5">
-        <p className="whitespace-pre-wrap wrap-anywhere text-ink">{interaction.prompt}</p>
+        {reviewFinding ? <VerificationNotice verification={{ status: reviewFinding, note: interaction.prompt }} /> :
+          <p className="whitespace-pre-wrap wrap-anywhere text-ink">{interaction.prompt}</p>}
         {interaction.instructions && (
           <p className="whitespace-pre-wrap wrap-anywhere text-ink-secondary">{interaction.instructions}</p>
         )}

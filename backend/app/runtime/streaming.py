@@ -23,7 +23,7 @@ from app.db import RunOwnershipLost, active_run_fence, check_run_ownership, conn
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
 from app.features.live_study.session_policy import record_tutor_reply_visible
-from app.interactions import graph_decision_interaction
+from app.interactions import graph_decision_interaction, verification_review
 from app.progress import ProgressSnapshot
 from app.runtime._llm_json import extract_text_content
 from app.runtime.json_safe import json_safe as _to_json_safe
@@ -384,8 +384,20 @@ def extract_pending_interrupt(state_snapshot: Any, thread_id: str | None = None)
         "thread_id": thread_id or "",
     }
     values = getattr(state_snapshot, "values", None)
+    if not isinstance(values, dict):
+        values = {}
+    safe_payload = result["payload"]
+    if isinstance(safe_payload, dict) and safe_payload.get("type") == FALLBACK_INTERRUPT:
+        try:
+            grant = load_fallback_grant(values.get("run_envelope"))
+        except FallbackDenied:
+            grant = None
+        if grant is not None:
+            safe_payload["fallback_grant"] = grant.model_dump(mode="json")
+        else:
+            safe_payload["actions"] = ["retry_selected_model"]
     decision = graph_decision_interaction(
-        result["interrupt_id"], result["payload"], values if isinstance(values, dict) else {},
+        result["interrupt_id"], safe_payload, values,
     )
     if decision is not None:
         result["interaction"] = decision.model_dump(mode="json")
@@ -1148,6 +1160,13 @@ async def stream_graph_event_frames(
                     "error_code": "VERIFIER_ERROR",
                 }
             if isinstance(verification_result, dict):
+                verification_result = _redact_value(verification_result, secrets)
+                review = (
+                    verification_review(assistant_turn_id, session_id, current_run_envelope, verification_result)
+                    if session_id is not None and current_run_envelope is not None else None
+                )
+                if review is not None:
+                    review = review.model_dump(mode="json")
                 stage_status = (
                     "error"
                     if verification_result.get("status") == "unavailable"
@@ -1171,6 +1190,7 @@ async def stream_graph_event_frames(
                             {
                                 "verification": dict(verification_result),
                                 "stages": [dict(stage) for stage in stages],
+                                **({"interactions": [*turn_interactions, review]} if review else {}),
                             },
                         )
                     except Exception:
@@ -1179,7 +1199,7 @@ async def stream_graph_event_frames(
                             session_id,
                             exc_info=True,
                         )
-                return verification_result
+                return {**verification_result, **({"review": review} if review else {})}
             stages[:] = [stage for stage in stages if stage.get("stage") != "verification"]
             if persist_turns and db_path is not None and session_id is not None:
                 try:
@@ -1273,7 +1293,10 @@ async def stream_graph_event_frames(
                 return
             if isinstance(verification_result, dict):
                 nonlocal verification
-                verification = _redact_value(verification_result, secrets)
+                review = verification_result.pop("review", None)
+                verification = verification_result
+                if review is not None:
+                    yield StreamEvent("interaction", {**review, **frame_scope})
                 yield StreamEvent("verification", {**verification, **frame_scope})
 
         state_snapshot = await graph.aget_state(config)
@@ -1281,6 +1304,7 @@ async def stream_graph_event_frames(
         question = pending_question(pending)
         messages = (state_snapshot.values or {}).get("messages") or []
         answered = [item.model_dump(mode="json") for item in resolved_questions(messages[pre_msg_count:])]
+        turn_interactions = [*answered, question.model_dump(mode="json")] if question is not None else answered
         interaction_metadata = {"interactions": answered} if answered else {}
         final_content = "".join(content_parts)
         final_thinking = "".join(thinking_parts) or None
@@ -1302,7 +1326,7 @@ async def stream_graph_event_frames(
             if persist_turns and db_path is not None and session_id is not None:
                 if final_content or final_thinking or final_tools or artifacts or stages or question is not None:
                     interruption_metadata = (
-                        {"interactions": [*answered, question.model_dump(mode="json")]}
+                        {"interactions": turn_interactions}
                         if question is not None else {"interrupt": pending, **interaction_metadata}
                     )
                     await asyncio.to_thread(

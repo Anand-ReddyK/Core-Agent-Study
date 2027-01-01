@@ -522,11 +522,15 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
             "session_id": sid, "message": "Research model layers.",
         })
         assert started.status_code == 200, started.text
-        intr = next(
-            data["payload"] for name, data in _parse_sse(started.text) if name == "interrupt"
-        )
+        event = next(data for name, data in _parse_sse(started.text) if name == "interrupt")
+        intr = event["payload"]
+        proposal = event["interaction"]
         assert intr["kind"] == "research_pack_review"
         expected = intr["expected_progress"]
+        assert proposal["kind"] == "proposal" and proposal["blocking"] is True
+        assert proposal["subject_id"] == "cn" and proposal["session_id"] == sid
+        assert (proposal["run_id"], proposal["revision"]) == (expected["run_id"], expected["revision"])
+        assert proposal["objective"] == "Research model layers."
         committed = client.get(path).json()["progress"]
         assert expected == {
             "run_id": committed["owner"]["run_id"], "revision": committed["revision"],
@@ -544,6 +548,7 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
         assert before["progress"] == committed
         assert before["has_pending_interrupt"] is True
         assert before["pending_interrupt"]["payload"]["expected_progress"] == expected
+        assert before["pending_interrupt"]["interaction"] == proposal
         assert before["active_run"] is None
         expired = client.get(replay_path, headers={"Last-Event-ID": original_cursor})
         assert expired.status_code == 409
@@ -551,6 +556,7 @@ def test_research_pending_versioned_review_restart_checks_claim_and_precondition
 
         decision = {
             "session_id": sid, "value": {"decision": "approve", "packs": [pack]},
+            "interaction": {key: proposal[key] for key in ("id", "version", "revision")},
         }
         for precondition in (
             {},

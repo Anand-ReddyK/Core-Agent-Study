@@ -344,27 +344,29 @@ it('holds an unconfirmed answer until the persisted question can be checked', as
   expect(server.calls.filter((call) => call.url.endsWith('/chat/resume'))).toHaveLength(1)
 })
 
-it('renders a passive review without controls and submits a confirmation through its original route', async () => {
+it('restores a nonblocking review without controls and submits a confirmation through its original route', async () => {
   const review: Interaction = {
     ...question, id: 'review', kind: 'review', question_type: null, instructions: null,
-    blocking: false, prompt: 'Review this worked example.', allowed_answers: [],
+    blocking: false, status: 'resolved', prompt: 'Review this worked example.', allowed_answers: [],
+    resolution: { action: 'correction_needed', revision: 1, answer: null },
   }
   const confirmation: Interaction = {
     ...question, id: 'anchor-confirmation', kind: 'confirmation', question_type: null, instructions: null,
     prompt: 'Apply the proposed Teaching Anchor edits?', allowed_answers: ['approve', 'skip'],
   }
-  let interrupt = {
-    interrupt_id: review.id,
-    thread_id: session.thread_id,
-    payload: { type: 'review' },
-    interaction: review,
-  }
-  const server = setup(() => [], () => ({ has_pending_interrupt: true, pending_interrupt: interrupt }))
+  let interrupt: Record<string, unknown> | null = null
+  const server = setup(() => [
+    review,
+    { ...review, id: 'missing-objective', objective: undefined, prompt: 'Malformed review' },
+    { ...review, id: 'wrong-owner', subject_id: 'elsewhere', prompt: 'Another Subject review' },
+    { ...review, id: 'invalid-resolution', resolution: { action: 'approve', revision: 0, answer: null }, prompt: 'Invalid resolution' },
+  ], () => ({ has_pending_interrupt: Boolean(interrupt), pending_interrupt: interrupt }))
+  server.runtime.turnsBySession[session.id] = [assistantTurn('The worked example', [review])]
   server.runtime.onChatStream = (_request, signal) => {
     interrupt = {
-      ...interrupt,
       interrupt_id: confirmation.id,
-      payload: { type: 'teaching_anchor_confirmation', question: 'Title: TCP byte offsets' } as typeof interrupt.payload,
+      thread_id: session.thread_id,
+      payload: { type: 'teaching_anchor_confirmation', question: 'Title: TCP byte offsets' },
       interaction: confirmation,
     }
     const stream = createControlledSseResponse(signal)
@@ -379,6 +381,9 @@ it('renders a passive review without controls and submits a confirmation through
   const passive = await screen.findByRole('region', { name: 'Review' })
   expect(passive).toHaveTextContent('No response required')
   expect(within(passive).queryByRole('button')).not.toBeInTheDocument()
+  expect(screen.queryByText('Malformed review')).not.toBeInTheDocument()
+  expect(screen.queryByText('Another Subject review')).not.toBeInTheDocument()
+  expect(screen.queryByText('Invalid resolution')).not.toBeInTheDocument()
   await user.type(screen.getByRole('textbox', { name: 'Chat message' }), 'Continue studying{Enter}')
   const decision = await screen.findByRole('region', { name: 'Confirmation' })
   expect(decision).toHaveTextContent('Title: TCP byte offsets')
@@ -390,4 +395,51 @@ it('renders a passive review without controls and submits a confirmation through
     value: 'approve',
   })
   finish(resumed, false)
+})
+
+it('explicitly authorizes a corrected fallback for the same recipient and Learn Run', async () => {
+  const grant = {
+    provider_id: 'anthropic', provider_updated_at: 'old-revision', model_id: 'old-model',
+    subject_id: session.subject_id, data_scope: 'learn_session_context',
+    capabilities: ['tool_calling'], max_estimated_cost_usd: 1,
+  }
+  const escalation: Interaction = {
+    ...question, id: 'fallback', kind: 'escalation', question_type: null, instructions: null,
+    allowed_answers: ['authorize_provider_fallback', 'retry_selected_model'],
+  }
+  const server = setup()
+  server.runtime.pendingInterruptBySession[session.id] = {
+    interrupt_id: escalation.id, thread_id: session.id, interaction: escalation,
+    payload: {
+      type: 'provider_fallback', code: 'PROVIDER_FALLBACK_UNAVAILABLE',
+      message: 'Check the fallback provider settings.', actions: escalation.allowed_answers,
+      fallback_grant: grant,
+    },
+  }
+  server.runtime.onChatResume = (_request, signal) => {
+    server.runtime.pendingInterruptBySession[session.id] = null
+    const stream = createControlledSseResponse(signal)
+    finish(stream, false)
+    return stream.response
+  }
+  const user = userEvent.setup()
+  render(<SessionChatView session={session} />)
+  const card = await screen.findByRole('region', { name: 'Escalation' })
+  const model = within(card).getByRole('textbox', { name: 'Fallback model ID' })
+  await user.clear(model)
+  await user.type(model, 'claude-sonnet-4-20250514')
+  const cost = within(card).getByRole('spinbutton', { name: 'Maximum estimated cost (USD)' })
+  await user.clear(cost)
+  await user.type(cost, '2')
+  expect(server.calls.filter((call) => call.url.endsWith('/chat/resume'))).toHaveLength(0)
+  await user.click(within(card).getByRole('button', { name: 'Authorize one fallback attempt' }))
+  await waitFor(() => expect(server.calls.find((call) => call.url.endsWith('/chat/resume'))?.body).toEqual({
+    session_id: session.id,
+    value: { action: 'authorize_provider_fallback' },
+    interaction: { version: 1, id: escalation.id, revision: 1 },
+    provider_fallback: {
+      ...grant, provider_updated_at: server.runtime.providers.find(({ id }) => id === 'anthropic')?.updated_at,
+      model_id: 'claude-sonnet-4-20250514', capabilities: ['tool_calling', 'structured_output'], max_estimated_cost_usd: 2,
+    },
+  }))
 })
