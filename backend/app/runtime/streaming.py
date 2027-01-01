@@ -93,6 +93,8 @@ async def emit_stage(
     label: str,
     status: str,
     detail: str | None = None,
+    *,
+    details: dict[str, Any] | None = None,
 ) -> None:
     """Emit a normalized custom stage event (no-op outside runnable context)."""
     payload: dict[str, Any] = {
@@ -103,6 +105,8 @@ async def emit_stage(
     }
     if detail is not None:
         payload["detail"] = detail
+    if details is not None:
+        payload["details"] = details
     try:
         await adispatch_custom_event("stage", payload)
     except RuntimeError:
@@ -1073,6 +1077,8 @@ async def stream_graph_event_frames(
                         }
                         if data.get("detail") is not None:
                             stage_record["detail"] = redact_secrets(str(data["detail"]), secrets)
+                        if isinstance(data.get("details"), dict):
+                            stage_record["details"] = _redact_value(data["details"], secrets)
                         if stage_key in stage_index_by_key:
                             stages[stage_index_by_key[stage_key]] = stage_record
                         else:
