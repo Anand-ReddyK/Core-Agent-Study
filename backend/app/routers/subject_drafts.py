@@ -164,6 +164,7 @@ def _interrupt_payload(
     assistant_metadata = _latest_assistant_metadata(state)
     return {
         "interrupt_id": proposal.get("id") if proposal else None,
+        "interaction": next((item for item in state.get("interactions", []) if item["id"] == (proposal or {}).get("id")), None),
         "thread_id": thread_id,
         "draft_id": state.get("draft_id"),
         "payload": {

@@ -33,6 +33,7 @@ class RunAdmission(BaseModel):
     message_count: int
     user_turn_id: str | None = None
     resume_interrupt: bool = False
+    detour: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class RunClaims:
         with closing(connect_db(self.db_path)) as con:
             row = con.execute(
                 """SELECT * FROM session_run_attempts WHERE session_id = ? AND status <> 'reserved'
+                   AND COALESCE(json_extract(admission_json, '$.detour'), 0) = 0
                    ORDER BY sequence DESC LIMIT 1""",
                 (session_id,),
             ).fetchone()
@@ -186,7 +188,10 @@ class RunClaims:
         """Persist the stop and freeze its envelope in the same writer transaction."""
         def mutate(data, session, con):
             row = con.execute(
-                "SELECT * FROM session_run_attempts WHERE session_id = ? ORDER BY sequence DESC LIMIT 1",
+                """SELECT * FROM session_run_attempts WHERE session_id = ?
+                   AND (status IN ('reserved', 'active', 'stopping')
+                        OR COALESCE(json_extract(admission_json, '$.detour'), 0) = 0)
+                   ORDER BY sequence DESC LIMIT 1""",
                 (session_id,),
             ).fetchone()
             if row is None:

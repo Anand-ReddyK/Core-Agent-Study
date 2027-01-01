@@ -418,6 +418,16 @@ def test_interview_record_assessment_interrupt_override_skip_and_diagnostic(
         assert payload["subtopic_title"] == "Write-Ahead Logging"
         assert payload["proposed"]["score"] == 2
         assert payload["proposed"]["context"] == "interview"
+        interaction = interrupt_events[0]["interaction"]
+        assert interaction["kind"] == "confirmation"
+        assert interaction["subject_id"] == "db-wal"
+        turn_snapshot = client.get(f"/api/sessions/{session_id}/turns").json()
+        assert turn_snapshot["pending_interrupt"]["interaction"] == interaction
+        ref = {key: interaction[key] for key in ("version", "id", "revision")}
+        stale = client.post("/api/chat/resume", json={
+            "session_id": session_id, "interaction": {**ref, "revision": 99}, "value": {"action": "skip"},
+        })
+        assert stale.status_code == 409
 
         # Nothing committed yet while paused
         assert client.get("/api/subjects/db-wal/evidence").json() == []
@@ -426,7 +436,7 @@ def test_interview_record_assessment_interrupt_override_skip_and_diagnostic(
         with client.stream(
             "POST",
             "/api/chat/resume",
-            json={"session_id": session_id, "value": {"action": "skip"}},
+            json={"session_id": session_id, "interaction": ref, "value": {"action": "skip"}},
         ) as resp:
             assert resp.status_code == 200
             resume_events = _parse_sse(resp.read().decode("utf-8"))

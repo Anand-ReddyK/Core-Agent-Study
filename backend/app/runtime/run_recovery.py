@@ -89,6 +89,10 @@ async def _recover_attempt(
             )
             return
 
+    if admission is not None and admission.detour:
+        pause("admission_interrupted")
+        return
+
     mode = session["mode"]
     if admission is None or mode != admission.mode or session["subject_id"] != admission.subject_id:
         pause("incompatible_checkpoint")

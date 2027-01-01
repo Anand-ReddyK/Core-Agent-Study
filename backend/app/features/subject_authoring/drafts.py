@@ -23,6 +23,7 @@ import uuid
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
+from app.interactions import Interaction, InteractionResolution
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
     _normalize_cadence,
@@ -1555,6 +1556,23 @@ def _load_draft_document(row: sqlite3.Row) -> dict[str, Any]:
     return doc
 
 
+def _proposal_interaction(state: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
+    action = proposal["status"]
+    status = "pending" if action == "pending" else (
+        "resolved" if action in {"accepted", "declined"} else "cancelled"
+    )
+    revision = state["revision"] if status == "pending" else max(1, proposal["base_revision"])
+    return Interaction(
+        version=1, id=proposal["id"], revision=revision, kind="proposal", status=status,
+        subject_id=state["subject_id"] or state["created_subject_id"],
+        objective=f"Review the proposed change to {proposal['section']}.",
+        prompt=proposal["summary"] or "Review the proposed change.",
+        allowed_answers=["accept", "edit", "decline"] if status == "pending" else [],
+        feedback=proposal["stale_reason"],
+        resolution=None if status == "pending" else InteractionResolution(action=action, revision=revision),
+    ).model_dump(mode="json")
+
+
 def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
     """Load a complete persisted draft state, or None when absent."""
     with closing(connect_db(db_path)) as con:
@@ -1659,6 +1677,7 @@ def load_draft_state(db_path: Path, draft_id: str) -> dict[str, Any] | None:
         state["unmet_requirements"] = _creation_unmet_requirements(
             doc, proposals, research
         )
+    state["interactions"] = [_proposal_interaction(state, proposal) for proposal in proposals]
     return state
 
 

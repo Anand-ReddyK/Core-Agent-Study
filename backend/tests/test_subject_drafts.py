@@ -377,6 +377,11 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         proposal = final["proposal"]
         assert proposal["section"] == "goal"
         assert proposal["status"] == "pending"
+        interaction = next(data["interaction"] for name, data in events if name == "interrupt")
+        assert interaction == final["interactions"][-1]
+        assert (interaction["id"], interaction["revision"], interaction["kind"], interaction["status"]) == (
+            proposal["id"], final["revision"], "proposal", "pending",
+        )
         # Proposal value is not applied without explicit approval.
         assert final["draft"]["subject"]["goal"]["purpose"] == ""
         assert len(final["messages"]) == 2
@@ -388,6 +393,7 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         assert reloaded_json["revision"] == final["revision"]
         assert reloaded_json["messages"] == final["messages"]
         assert reloaded_json["pending_proposals"][0]["id"] == proposal["id"]
+        assert reloaded_json["interactions"][-1] == interaction
 
         # Learner edits the full draft directly while the proposal is pending.
         edited_doc = json.loads(json.dumps(reloaded_json["draft"]))
@@ -404,6 +410,7 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         assert patched_json["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
         stale_goal = next(p for p in patched_json["proposals"] if p["id"] == proposal["id"])
         assert stale_goal["status"] == "stale"
+        assert next(i for i in patched_json["interactions"] if i["id"] == proposal["id"])["status"] == "cancelled"
         assert "review" in stale_goal["stale_reason"].lower() or "regenerate" in stale_goal["stale_reason"].lower()
 
         # Stale model output cannot be applied over the concurrent learner edit.
