@@ -94,20 +94,36 @@ def _stale_reason(con: sqlite3.Connection, subject_id: str, revision: sqlite3.Ro
         return "Revision was marked stale."
     if is_pack_expired(revision["valid_until"]):
         return "Revision has expired."
-    if revision["verification_json"] is not None:
-        if revision["curriculum_fingerprint"] != curriculum_scope(con, subject_id, revision["subtopic_id"]):
+    fingerprint = revision["curriculum_fingerprint"]
+    if fingerprint is not None or revision["verification_json"] is not None:
+        if fingerprint != curriculum_scope(con, subject_id, revision["subtopic_id"]):
             return "Curriculum scope has changed."
-        checksums = load_json(revision["source_checksums_json"], {})
-        if checksums != source_checksums(con, list(checksums), subject_id=subject_id, current_only=True):
-            return "A cited source changed or is no longer available."
+    checksums = load_json(revision["source_checksums_json"], {})
+    cited = _cited_draft_source_ids(load_json(revision["data_json"], {}))
+    if not _sources_are_current(con, subject_id, cited, checksums, legacy=fingerprint is None):
+        return "A cited source changed or is no longer available."
     return None
 
 
-def _is_current_revision(con: sqlite3.Connection, subject_id: str, revision: sqlite3.Row) -> bool:
-    return (
-        _stale_reason(con, subject_id, revision) is None
-        and (revision["verification_json"] is not None or _legacy_approval(con, revision) is not None)
-    )
+def _has_verification_or_approval(con: sqlite3.Connection, revision: sqlite3.Row) -> bool:
+    return revision["verification_json"] is not None or _legacy_approval(con, revision) is not None
+
+
+def _active_pack_status(
+    con: sqlite3.Connection,
+    subject_id: str,
+    pack_status: str | None,
+    active_revision: int | None,
+    revision: sqlite3.Row,
+) -> tuple[str, str | None]:
+    if pack_status != "active":
+        return pack_status or "missing", None
+    if not active_revision or revision["revision"] != active_revision:
+        return "missing", None
+    reason = _stale_reason(con, subject_id, revision)
+    if reason:
+        return "stale", reason
+    return revision["status"], None
 
 
 def _load_claims(con: sqlite3.Connection, pack_id: str, revision: int) -> list[dict[str, Any]]:
@@ -215,9 +231,11 @@ def _build_pack_payload(
     pack_json = load_json(rev_row["data_json"], {})
     if not isinstance(pack_json, dict):
         pack_json = {}
-    raw_status = str(pack_row["status"])
-    stale_reason = _stale_reason(con, str(pack_row["subject_id"]), rev_row)
-    effective_status = "stale" if raw_status == "active" and stale_reason else raw_status
+    effective_status, stale_reason = _active_pack_status(
+        con, pack_row["subject_id"], pack_row["status"], pack_row["active_revision"], rev_row,
+    )
+    if pack_row["status"] != "active":
+        stale_reason = _stale_reason(con, pack_row["subject_id"], rev_row)
     verification = load_json(rev_row["verification_json"], None)
     result: dict[str, Any] = {
         "pack_id": pack_id,
@@ -307,18 +325,9 @@ def list_subject_pack_statuses(con: sqlite3.Connection, subject_id: str) -> list
         pack_id = row["pack_id"]
         active_rev = int(row["active_revision"]) if row["active_revision"] is not None else None
         latest_rev = int(row["latest_revision"]) if row["latest_revision"] is not None else 0
-        kp_status = str(row["kp_status"]) if row["kp_status"] is not None else "missing"
         valid_until = str(row["valid_until"]) if row["valid_until"] is not None else None
-        stale = kp_status == "active" and active_rev is not None and bool(_stale_reason(con, subject_id, row))
-        has_active = bool(
-            pack_id
-            and kp_status == "active"
-            and row["status"] == "active"
-            and active_rev is not None
-            and active_rev >= 1
-            and _is_current_revision(con, subject_id, row)
-        )
-        effective_status = "stale" if stale else kp_status
+        effective_status, _ = _active_pack_status(con, subject_id, row["kp_status"], active_rev, row)
+        has_active = effective_status == "active" and _has_verification_or_approval(con, row)
         items.append(
             {
                 "subtopic_id": str(row["subtopic_id"]),
@@ -377,13 +386,8 @@ def check_learn_readiness(
     by_id = {str(r["subtopic_id"]): r for r in rows}
 
     def _row_is_ready(r: sqlite3.Row) -> bool:
-        return (
-            r["kp_status"] == "active"
-            and r["status"] == "active"
-            and r["active_revision"] is not None
-            and int(r["active_revision"]) >= 1
-            and _is_current_revision(con, subject_id, r)
-        )
+        status, _ = _active_pack_status(con, subject_id, r["kp_status"], r["active_revision"], r)
+        return status == "active" and _has_verification_or_approval(con, r)
 
     missing_subtopics: list[dict[str, str]] = []
     for target_id in unique_targets:
@@ -828,6 +832,7 @@ def source_checksums(
     *,
     subject_id: str | None = None,
     current_only: bool = False,
+    legacy: bool = False,
 ) -> dict[str, str]:
     if not source_ids:
         return {}
@@ -852,6 +857,10 @@ def source_checksums(
             continue
         data = load_json(r["data_json"], {})
         local_path = data.get("local_path") if isinstance(data, dict) else ""
+        if legacy:
+            material = f"{r['id']}|{r['url'] or ''}|{local_path or ''}|{r['status'] or ''}|{r['updated_at'] or ''}"
+            checksums[str(r["id"])] = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            continue
         checksums[str(r["id"])] = _canonical_digest({
             "url": r["url"], "local_path": local_path, "status": r["status"],
             "authority_type": r["authority_type"], "evidence_quality": r["evidence_quality"],
@@ -859,6 +868,27 @@ def source_checksums(
             "version": data.get("version") if isinstance(data, dict) else None,
         })
     return checksums
+
+
+def _sources_are_current(
+    con: sqlite3.Connection,
+    subject_id: str,
+    cited: set[str],
+    checksums: dict[str, str],
+    *,
+    legacy: bool,
+) -> bool:
+    if not isinstance(checksums, dict) or (not legacy and checksums.keys() != cited):
+        return False
+    current = source_checksums(con, sorted(cited | checksums.keys()), subject_id=subject_id, current_only=True)
+    if not cited <= current.keys() or not checksums.keys() <= current.keys():
+        return False
+    if checksums == {sid: current[sid] for sid in checksums}:
+        return True
+    # Pre-verification revisions used a different digest and never recorded scope.
+    return legacy and checksums == source_checksums(
+        con, list(checksums), subject_id=subject_id, current_only=True, legacy=True,
+    )
 
 
 def commit_research_batch(
@@ -996,7 +1026,8 @@ def commit_research_batch(
                         "content_digest": content_digest,
                     }
                 )
-                checksums = source_checksums(con, pack_sources)
+                cited = sorted(_cited_draft_source_ids(pack_payload))
+                checksums = source_checksums(con, cited)
                 revision_id = f"{pack_id}@r{next_rev}"
                 valid_until = (
                     str(pack_payload["valid_until"]).strip()
@@ -1006,26 +1037,24 @@ def commit_research_batch(
                 pack_author = str(pack_payload.get("author") or author)
                 effective_reviewer = (reviewer_identity or "user:workbench").strip()
                 verification = None
-                curriculum_fingerprint = None
+                curriculum_fingerprint = curriculum_scope(con, subject_id, subtopic_id)
                 approval_revision = None
                 restored_from = None
                 create_approval = evidence_by_target is None and restore_revision is None
                 if evidence_by_target is not None:
                     if is_pack_expired(valid_until):
                         raise ApiProblem(409, "PACK_EXPIRED", "A drafted Knowledge Pack has already expired.")
-                    if len(checksums) != len(pack_sources) or checksums != source_checksums(
-                        con, pack_sources, subject_id=subject_id, current_only=True,
+                    if len(checksums) != len(cited) or checksums != source_checksums(
+                        con, cited, subject_id=subject_id, current_only=True,
                     ):
                         raise ApiProblem(409, "RESEARCH_SOURCE_CHANGED", "A cited source is no longer available.")
                     verification = dump_json({
                         "actor": author, "verified_at": now_iso, "evidence": evidence_by_target[subtopic_id],
                     })
-                    curriculum_fingerprint = curriculum_scope(con, subject_id, subtopic_id)
                 elif restore_revision is not None:
                     if content_digest != restore_revision["content_digest"]:
                         raise ApiProblem(409, "PACK_RESTORE_UNAVAILABLE", "The historical pack content no longer matches.")
                     verification = restore_revision["verification_json"]
-                    curriculum_fingerprint = restore_revision["curriculum_fingerprint"]
                     restored_from = restore_revision["revision"]
                     approval_revision = (
                         restore_revision["approval_revision"] or restored_from
@@ -1219,10 +1248,12 @@ def commit_research_batch(
 
 
 def _can_restore_revision(con: sqlite3.Connection, subject_id: str, revision: sqlite3.Row) -> bool:
-    if revision["status"] != "superseded" or not _is_current_revision(con, subject_id, revision):
+    if revision["status"] != "superseded" or _stale_reason(con, subject_id, revision):
+        return False
+    if not _has_verification_or_approval(con, revision):
         return False
     cites = _cited_draft_source_ids(load_json(revision["data_json"], {}))
-    return cites == source_checksums(con, sorted(cites), subject_id=subject_id, current_only=True).keys()
+    return cites == load_json(revision["source_checksums_json"], {}).keys()
 
 
 def restore_pack_revision(
