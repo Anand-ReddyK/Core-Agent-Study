@@ -5,17 +5,19 @@ from __future__ import annotations
 from contextlib import closing
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
 from app.config import Settings
-from app.db import connect_db, dump_json, init_db
+from app.db import MIGRATIONS, connect_db, dump_json, init_db
 from app.domain.coach_signals import (
     build_fallback_board,
     compute_coach_signals,
@@ -333,6 +335,11 @@ class _FakeCoachModel(BaseChatModel):
     reply_text: str = "Done! Your Recommendation Board is updated."
     bound_tools: list[Any] = Field(default_factory=list)
     recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
+    before_update: Callable[[], Awaitable[None]] | None = None
+    repeat_update: bool = False
+    stop_before_reply: bool = False
+    compare: bool = False
+    malformed_update: bool = False
 
     @property
     def _llm_type(self) -> str:
@@ -343,21 +350,23 @@ class _FakeCoachModel(BaseChatModel):
 
     def _next_message(self, messages: list[BaseMessage]) -> AIMessage:
         self.recorded_messages.append(list(messages))
+        turn_start = max(index for index, message in enumerate(messages) if isinstance(message, HumanMessage))
         tool_names = [
-            getattr(m, "name", None) for m in messages if isinstance(m, ToolMessage)
+            getattr(m, "name", None) for m in messages[turn_start:] if isinstance(m, ToolMessage)
         ]
-        if "get_study_signals" not in tool_names:
+        signal_tool = "compare_study_options" if self.compare else "get_study_signals"
+        if signal_tool not in tool_names:
             return AIMessage(
                 content="",
                 tool_calls=[
                     {
                         "id": "call-signals-1",
-                        "name": "get_study_signals",
+                        "name": signal_tool,
                         "args": {},
                     }
                 ],
             )
-        if "update_recommendation_board" not in tool_names:
+        if tool_names.count("update_recommendation_board") < (2 if self.repeat_update else 1):
             return AIMessage(
                 content="",
                 tool_calls=[
@@ -367,12 +376,14 @@ class _FakeCoachModel(BaseChatModel):
                         "args": {
                             "priority_items": self.proposed_priority,
                             "nudge_items": self.proposed_nudge,
-                            "coach_note": self.proposed_note,
+                            "coach_note": [] if self.malformed_update else self.proposed_note,
                             "reason": self.reason,
                         },
                     }
                 ],
             )
+        if self.stop_before_reply:
+            raise RuntimeError("Scripted provider failure after board save")
         return AIMessage(content=self.reply_text)
 
     def _generate(
@@ -392,6 +403,8 @@ class _FakeCoachModel(BaseChatModel):
         **kwargs: Any,
     ):
         msg = self._next_message(messages)
+        if self.before_update and any(call["name"] == "update_recommendation_board" for call in msg.tool_calls):
+            await self.before_update()
         chunk = AIMessageChunk(content=msg.content, tool_calls=msg.tool_calls)
         if run_manager and isinstance(msg.content, str) and msg.content:
             await run_manager.on_llm_new_token(
@@ -424,6 +437,113 @@ def _make_settings(temp_db_paths: dict[str, Path]) -> Settings:
         frontend_dist_dir=temp_db_paths["tmp_path"] / "no-dist",
         seed_from_env=False,
     )
+
+
+def _seed_legacy_checkpoint(client: TestClient, app, db_path: Path, model: _FakeCoachModel, message: str):
+    from app.runtime.coach_graph import COACH_THREAD_ID, build_coach_graph
+
+    graph = build_coach_graph(app.state.checkpointer, db_path=db_path, model_resolver=lambda *args: model)
+    config = {"configurable": {"thread_id": COACH_THREAD_ID}}
+    client.portal.call(
+        graph.ainvoke,
+        {"messages": [HumanMessage(content=message)], "thread_id": COACH_THREAD_ID,
+         "provider_id": "fake-prov", "model_id": "fake-model"},
+        config,
+    )
+
+
+def test_coach_saves_replacement_before_final_without_review_or_plan(temp_db_paths):
+    _seed_urgent_and_hobby_subjects(temp_db_paths["workbench_db"])
+    model = _FakeCoachModel(proposed_note="Fresh Coach recommendation")
+    app = create_app(_make_settings(temp_db_paths))
+    app.state.model_factory = lambda *args, **kwargs: model
+    with TestClient(app) as client:
+        _seed_provider(client)
+        original = client.post("/api/coach/refresh", json={"constraint_note": "Old board"}).json()["board"]
+        response = client.post("/api/coach/stream", json={"message": "Clear today's recommendations"})
+        events = _parse_sse(response.text)
+        names = [name for name, _ in events]
+        assert "final" in names, response.text
+        assert "interrupt" not in names
+        assert "progress" not in names
+        result = dict(events)["final"]["board"]
+        assert result["id"] == original["id"]
+        assert result["revision"] == original["revision"] + 1
+        assert result["priority_items"] == result["nudge_items"] == []
+        assert result["coach_note"] == "Fresh Coach recommendation"
+        assert client.get("/api/coach/board").json()["board"] == result
+
+
+@pytest.mark.parametrize("malformed_update", [False, True])
+def test_coach_multistep_progress_tracks_comparison_and_saved_board(temp_db_paths, malformed_update):
+    _seed_urgent_and_hobby_subjects(temp_db_paths["workbench_db"])
+    app = create_app(_make_settings(temp_db_paths))
+    app.state.model_factory = lambda *args, **kwargs: _FakeCoachModel(compare=True, malformed_update=malformed_update)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        events = _parse_sse(client.post("/api/coach/stream", json={
+            "message": "Compare my study options and then replace the board.",
+        }).text)
+        snapshots = [data for name, data in events if name == "progress"]
+        assert [snapshot["revision"] for snapshot in snapshots] == [1, 2, 3]
+        assert [task["status"] for task in snapshots[-1]["tasks"]] == [
+            "completed", "blocked" if malformed_update else "completed",
+        ]
+        assert snapshots[-1]["owner"]["kind"] == "coach"
+        board = client.get("/api/coach/board").json()["board"]
+        assert board == dict(events)["final"]["board"]
+        assert board["revision"] == (0 if malformed_update else 1)
+
+
+def test_manual_edit_fences_inflight_coach_write(temp_db_paths):
+    _seed_urgent_and_hobby_subjects(temp_db_paths["workbench_db"])
+    app = create_app(_make_settings(temp_db_paths))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        original = client.get("/api/coach/board").json()["board"]
+
+        async def edit():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as other:
+                result = await other.put("/api/coach/board", json={
+                    "coach_note": "My newer manual edit", "expected_revision": original["revision"],
+                })
+            assert result.status_code == 200
+
+        app.state.model_factory = lambda *args, **kwargs: _FakeCoachModel(before_update=edit)
+        events = _parse_sse(client.post("/api/coach/stream", json={"message": "Update my board"}).text)
+        assert any(name == "tool:end" and data["name"] == "update_recommendation_board"
+                   and data["output"]["code"] == "STALE_BOARD" for name, data in events)
+        board = client.get("/api/coach/board").json()["board"]
+        assert board["coach_note"] == "My newer manual edit"
+        assert board["revision"] == original["revision"] + 1
+        assert dict(events)["final"]["board"] == board
+        assert client.put("/api/coach/board", json={
+            "coach_note": "Stale manual edit", "expected_revision": original["revision"],
+        }).status_code == 409
+
+
+def test_coach_resumes_after_save_and_repeated_operation_keeps_one_revision(temp_db_paths):
+    _seed_urgent_and_hobby_subjects(temp_db_paths["workbench_db"])
+    app = create_app(_make_settings(temp_db_paths))
+    scripted = _FakeCoachModel(stop_before_reply=True, repeat_update=True)
+    app.state.model_factory = lambda *args, **kwargs: scripted
+    with TestClient(app) as client:
+        _seed_provider(client)
+        before = client.get("/api/coach/board").json()["board"]
+        events = _parse_sse(client.post("/api/coach/stream", json={"message": "Update once"}).text)
+        assert "error" in dict(events)
+        receipts = [data["output"] for name, data in events
+                    if name == "tool:end" and data["name"] == "update_recommendation_board"]
+        assert len(receipts) == 2 and receipts[0] == receipts[1] and receipts[0]["committed"]
+        saved = client.get("/api/coach/board").json()["board"]
+        assert saved["revision"] == before["revision"] + 1
+        assert client.get("/api/coach/history").json()["can_resume_checkpoint"]
+        scripted.stop_before_reply = False
+        resumed = _parse_sse(client.post("/api/coach/resume", json={"resume_checkpoint": True}).text)
+        assert dict(resumed)["final"]["board"] == saved
+        assert client.get("/api/coach/board").json()["board"] == saved
+        history = client.get("/api/coach/history").json()
+        assert len([msg for msg in history["messages"] if msg["role"] == "event"]) == 1
 
 
 def test_coach_board_rest_get_refresh_and_put_in_place(temp_db_paths) -> None:
@@ -515,19 +635,11 @@ def test_coach_stream_interrupt_and_resume_commits_in_place(temp_db_paths) -> No
 
     with TestClient(app) as client:
         _seed_provider(client)
-        # First turn triggers get_study_signals + update_recommendation_board -> interrupt()
-        resp = client.post(
-            "/api/coach/stream",
-            json={"message": "I have a DB interview soon, keep today light."},
-        )
-        assert resp.status_code == 200
-        events = _parse_sse(resp.text)
-        event_names = [name for name, _ in events]
-        assert "tool:start" in event_names
-        assert "interrupt" in event_names
-        assert event_names[-1] == "done"
-
-        intr_payload = dict(events)["interrupt"]["payload"]
+        _seed_legacy_checkpoint(client, app, db_path, fake_model, "I have a DB interview soon, keep today light.")
+        hist = client.get("/api/coach/history")
+        assert hist.status_code == 200
+        pending = hist.json()["pending_interrupt"]
+        intr_payload = pending["payload"]
         assert intr_payload["kind"] == "recommendation_board_update"
         assert "type" not in intr_payload
         assert intr_payload["proposed_board"]["priority_items"][0]["id"] == "coach-p1"
@@ -552,6 +664,7 @@ def test_coach_stream_interrupt_and_resume_commits_in_place(temp_db_paths) -> No
         resume_resp = client.post(
             "/api/coach/resume",
             json={
+                "interrupt_id": pending["interrupt_id"],
                 "value": {
                     "decision": "edit",
                     "priority_items": intr_payload["proposed_board"]["priority_items"],
@@ -571,6 +684,9 @@ def test_coach_stream_interrupt_and_resume_commits_in_place(temp_db_paths) -> No
         assert [i["id"] for i in after["priority_items"]] == ["coach-p1"]
         assert after["nudge_items"] == []
         assert after["coach_note"] == "Approved with nudges cleared for today."
+        assert client.post("/api/coach/resume", json={"value": "approve"}).status_code == 409
+        fresh = client.post("/api/coach/stream", json={"message": "Update again"})
+        assert dict(_parse_sse(fresh.text))["final"]["board"]["revision"] == after["revision"] + 1
 
 
 def test_coach_stream_reject_preserves_previous_board(temp_db_paths) -> None:
@@ -601,9 +717,8 @@ def test_coach_stream_reject_preserves_previous_board(temp_db_paths) -> None:
         client.post("/api/coach/refresh", json={"constraint_note": "Keep me"})
         original = client.get("/api/coach/board").json()["board"]
 
-        resp = client.post("/api/coach/stream", json={"message": "Replan everything"})
-        assert resp.status_code == 200
-        assert "interrupt" in [n for n, _ in _parse_sse(resp.text)]
+        _seed_legacy_checkpoint(client, app, db_path, fake_model, "Replan everything")
+        assert client.post("/api/coach/resume", json={}).status_code == 422
 
         resume_resp = client.post("/api/coach/resume", json={"value": {"decision": "reject"}})
         assert resume_resp.status_code == 200
@@ -613,6 +728,44 @@ def test_coach_stream_reject_preserves_previous_board(temp_db_paths) -> None:
         assert after["priority_items"] == original["priority_items"]
         assert after["nudge_items"] == original["nudge_items"]
         assert after["coach_note"] == "Keep me"
+
+
+def test_legacy_approval_cannot_overwrite_an_edit_made_while_waiting(temp_db_paths):
+    db_path = temp_db_paths["workbench_db"]
+    with closing(connect_db(db_path)) as con, con:
+        for version, name, sql in MIGRATIONS:
+            if version > 18:
+                break
+            con.executescript(sql)
+            con.execute("INSERT INTO schema_migrations VALUES (?, ?, ?)", (version, name, "2026-01-01T00:00:00Z"))
+        con.execute(
+            "INSERT INTO recommendation_board (id, coach_note, updated_at) VALUES (1, ?, ?)",
+            ("Pre-upgrade board", "2026-01-01T00:00:00Z"),
+        )
+    app = create_app(_make_settings(temp_db_paths))
+    model = _FakeCoachModel()
+    app.state.model_factory = lambda *args, **kwargs: model
+    with TestClient(app) as client:
+        _seed_provider(client)
+        migrated = client.get("/api/coach/board").json()["board"]
+        assert migrated["revision"] == 1 and migrated["coach_note"] == "Pre-upgrade board"
+        _seed_legacy_checkpoint(client, app, db_path, model, "Update my board")
+        pending = client.get("/api/coach/history").json()["pending_interrupt"]
+        assert client.post("/api/coach/resume", json={
+            "interrupt_id": "older-interrupt", "value": "approve",
+        }).status_code == 409
+        assert client.post("/api/coach/resume", json={
+            "interrupt_id": pending["interrupt_id"], "value": {"decision": "edit", "priority_items": None},
+        }).status_code == 422
+        newer = client.put("/api/coach/board", json={
+            "coach_note": "Newer", "expected_revision": migrated["revision"],
+        }).json()["board"]
+        events = _parse_sse(client.post("/api/coach/resume", json={
+            "interrupt_id": pending["interrupt_id"], "value": "approve",
+        }).text)
+        assert dict(events)["final"]["board"] == newer
+        assert not client.get("/api/coach/history").json()["has_pending_interrupt"]
+        assert client.get("/api/coach/board").json()["board"] == newer
 
 
 def test_coach_signals_pack_date_only_expiry_and_mixed_tz_tiebreak(temp_db_paths) -> None:
@@ -696,19 +849,8 @@ def test_coach_reset_clears_chat_history_without_clearing_board(temp_db_paths) -
         _seed_provider(client)
         app.state.model_factory = lambda provider, model_id, session_id=None: fake_model
 
-        # Start turn -> hits interrupt
-        with client.stream("POST", "/api/coach/stream", json={"message": "Quick check-in"}) as resp:
-            assert resp.status_code == 200
-            _ = resp.read().decode("utf-8")
-
-        # Approve update -> emits accepted event + assistant reply
-        with client.stream(
-            "POST",
-            "/api/coach/resume",
-            json={"value": {"decision": "approve"}},
-        ) as resp:
-            assert resp.status_code == 200
-            _ = resp.read().decode("utf-8")
+        resp = client.post("/api/coach/stream", json={"message": "Quick check-in"})
+        assert "final" in dict(_parse_sse(resp.text))
 
         hist_before = client.get("/api/coach/history").json()
         roles = [m["role"] for m in hist_before["messages"]]
@@ -717,7 +859,7 @@ def test_coach_reset_clears_chat_history_without_clearing_board(temp_db_paths) -
         assert "assistant" in roles
         event_msg = next(m for m in hist_before["messages"] if m["role"] == "event")
         assert event_msg["event_kind"] == "accepted"
-        assert "Accepted board update" in event_msg["content"]
+        assert "Recommendation Board saved" in event_msg["content"]
         ai_msg = next(m for m in hist_before["messages"] if m["role"] == "assistant")
         assert ai_msg["tool_calls"]
 

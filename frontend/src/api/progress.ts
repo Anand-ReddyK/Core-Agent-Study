@@ -1,5 +1,5 @@
 const progressStatuses = ['not_started', 'in_progress', 'completed', 'skipped', 'blocked'] as const
-const ownerKinds = ['research', 'builder', 'learn', 'revise'] as const
+const ownerKinds = ['research', 'builder', 'learn', 'revise', 'coach', 'interview'] as const
 
 export type ProgressStatus = (typeof progressStatuses)[number]
 

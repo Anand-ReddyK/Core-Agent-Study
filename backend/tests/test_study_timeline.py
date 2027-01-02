@@ -668,7 +668,7 @@ def test_timeline_endpoint_validates_session_and_upgrades_schema(
         )
         con.commit()
     health = init_db(db_path)
-    assert health["schema_version"] == 18
+    assert health["schema_version"] == 19
     with TestClient(create_app()) as client:
         assert client.get("/api/sessions/unknown/timeline").status_code == 404
 

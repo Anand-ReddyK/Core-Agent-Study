@@ -672,6 +672,7 @@ async def stream_graph_event_frames(
     builder_trace: Any | None = None,
     run_envelope: dict[str, Any] | None = None,
     classify_tool_errors: bool = False,
+    sync_checkpoints: bool = False,
 ) -> AsyncIterator[StreamEvent]:
     """Run a LangGraph graph via astream_events(v2) and yield typed SSE events.
 
@@ -901,7 +902,7 @@ async def stream_graph_event_frames(
         return StreamEvent("done", _redact_value(payload, secrets))
 
     try:
-        durability = {"durability": "sync"} if budget is not None or fence is not None else {}
+        durability = {"durability": "sync"} if sync_checkpoints or budget is not None or fence is not None else {}
         async for event in graph.astream_events(graph_input, config=config, version="v2", **durability):
             kind = event.get("event")
             run_id = str(event.get("run_id") or "")
@@ -1017,6 +1018,11 @@ async def stream_graph_event_frames(
                     else:
                         raw_output = str(error or "Tool execution failed")
                 safe_output = _redact_value(_serialize_tool_output(raw_output), secrets)
+                if name == "update_recommendation_board" and isinstance(safe_output, str):
+                    try:
+                        safe_output = json.loads(safe_output)
+                    except json.JSONDecodeError:
+                        pass
                 status = (
                     "error"
                     if kind == "on_tool_error"
@@ -1557,6 +1563,7 @@ async def stream_graph_events(
     builder_trace: Any | None = None,
     run_envelope: dict[str, Any] | None = None,
     classify_tool_errors: bool = False,
+    sync_checkpoints: bool = False,
 ) -> AsyncIterator[str]:
     """Run a LangGraph graph via astream_events(v2) and yield normalized SSE frames."""
     async with aclosing(
@@ -1580,6 +1587,7 @@ async def stream_graph_events(
             builder_trace=builder_trace,
             run_envelope=run_envelope,
             classify_tool_errors=classify_tool_errors,
+            sync_checkpoints=sync_checkpoints,
         )
     ) as events:
         async for event in events:

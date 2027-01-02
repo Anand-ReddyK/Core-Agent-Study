@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
+import json
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode, ToolRuntime, tools_condition
 from langgraph.types import interrupt
 
 from app.db import connect_db
@@ -23,6 +25,10 @@ from app.domain.coach_signals import (
     save_recommendation_board,
 )
 from app.runtime.chat_graph import ModelResolver
+from app.errors import ApiProblem
+from app.progress import ProgressOwner, two_step_progress
+from app.runtime._llm_json import extract_json_payload, extract_text_content
+from app.runtime.streaming import emit_progress
 
 COACH_THREAD_ID = "coach-board"
 
@@ -34,56 +40,71 @@ Your job is to help the learner prioritize their active two-lane **Recommendatio
 
 Rules:
 - Call `get_study_signals` before proposing changes if you have not inspected current signals.
-- When proposing edits to the board (for example after the learner shares an upcoming interview, deadline, or wanting a lighter day), call `update_recommendation_board` with the full proposed `priority_items`, `nudge_items`, `coach_note`, and a short `reason`. The learner will approve, edit, or dismiss your proposal before it is saved.
+- For an explicitly multi-step request that compares options and then replaces the board, use `compare_study_options` instead of `get_study_signals`. Do not use it for routine recommendations or simple edits.
+- When updating recommendations, call `update_recommendation_board` once with the full replacement `priority_items`, `nudge_items`, `coach_note`, and a short `reason`. It saves immediately. If it reports a stale board, explain that a newer edit was kept.
 - Keep responses concise, practical, and encouraging. Never mention internal tool names or implementation details.
 - Each item must have: `id`, `subject_id`, `subject_title`, `action` (`learn`|`revise`|`interview`|`flashcards`|`research`), `title`, `reason`, `urgency`, and optional `subtopic_id`, `subtopic_title`, `estimated_minutes`.
 """
 
 
-class CoachState(TypedDict):
+class CoachState(TypedDict, total=False):
     """Checkpointed state for the cross-subject coach agent thread."""
 
     messages: Annotated[list[BaseMessage], add_messages]
     provider_id: str
     model_id: str
     thread_id: str
+    board_run_id: str
+    expected_board_revision: int
 
 
-def _parse_resume_decision(value: Any) -> tuple[str, dict[str, Any]]:
-    if isinstance(value, str):
-        raw = value.strip().lower()
-        if raw in {"approve", "approved", "accept", "yes", "ok"}:
-            return "approve", {}
-        if raw in {"reject", "rejected", "dismiss", "cancel", "no"}:
-            return "reject", {}
-        return "reject", {}
-    if isinstance(value, dict):
-        raw = str(value.get("decision") or value.get("action") or "approve").strip().lower()
-        if raw in {"reject", "rejected", "dismiss", "cancel", "no"}:
-            return "reject", value
-        if raw in {"edit", "edited", "override", "update"}:
-            return "edit", value
-        return "approve", value
-    return "reject", {}
+def parse_legacy_board_decision(value: Any) -> tuple[str, dict[str, Any]]:
+    payload = value if isinstance(value, dict) else {}
+    raw = (payload.get("decision") or payload.get("action")) if isinstance(value, dict) else value
+    decision = raw.strip().lower() if isinstance(raw, str) else ""
+    if decision in {"approve", "approved", "accept", "yes", "ok"}:
+        return "approve", payload
+    if decision in {"reject", "rejected", "dismiss", "cancel", "no"}:
+        return "reject", payload
+    if isinstance(value, dict) and decision in {"edit", "edited", "override", "update"}:
+        return "edit", payload
+    raise ApiProblem(422, "INVALID_BOARD_DECISION", "Choose an explicit action for the pending board update.")
 
 
 def build_coach_tools(db_path: Path) -> list[Any]:
     """Create direct SQLite-backed tools for the coach agent."""
 
+    def load_options() -> dict[str, Any]:
+        with closing(connect_db(db_path)) as con:
+            return {**compute_coach_signals(con), "board": get_recommendation_board(con)}
+
     @tool
     def get_study_signals() -> dict[str, Any]:
-        """Compute deterministic per-Subject urgency, cadence gap, overdue flashcards, weak subtopics, and unlocked prerequisites."""
-        with closing(connect_db(db_path)) as con:
-            return compute_coach_signals(con)
+        """Read the current board and deterministic urgency, cadence, due cards and prerequisite signals."""
+        return load_options()
+
+    @tool
+    def compare_study_options() -> dict[str, Any]:
+        """Collect urgency and cadence trade-offs before a requested comparison and board replacement."""
+        return load_options()
 
     @tool
     def update_recommendation_board(
         priority_items: list[dict[str, Any]],
         nudge_items: list[dict[str, Any]],
         coach_note: str,
+        runtime: ToolRuntime,
         reason: str = "",
     ) -> dict[str, Any]:
-        """Propose an in-place update to the singleton two-lane Recommendation Board. Pauses for learner confirmation via interrupt()."""
+        """Save the complete replacement for the current two-lane Recommendation Board."""
+        run_id = runtime.state.get("board_run_id")
+        if run_id:
+            return commit_board(
+                f"{run_id}:{runtime.tool_call_id}", priority_items, nudge_items, coach_note,
+                expected_revision=runtime.state["expected_board_revision"],
+            )
+
+        # The original tools node must still consume its saved interrupt on resume.
         with closing(connect_db(db_path)) as con:
             subject_titles = {
                 str(r["id"]): str(r["title"])
@@ -106,6 +127,7 @@ def build_coach_tools(db_path: Path) -> list[Any]:
             "coach_note": str(coach_note or "").strip(),
         }
 
+        current_board.pop("revision", None)
         resume_val = interrupt(
             {
                 "kind": "recommendation_board_update",
@@ -115,32 +137,59 @@ def build_coach_tools(db_path: Path) -> list[Any]:
             }
         )
 
-        decision, payload = _parse_resume_decision(resume_val)
+        legacy = resume_val.get("legacy_interrupt") if isinstance(resume_val, dict) else None
+        decision, payload = parse_legacy_board_decision(resume_val["value"] if legacy else resume_val)
         if decision == "reject":
-            return {
-                "status": "rejected",
-                "committed": False,
-                "board": current_board,
-            }
+            return {"status": "rejected", "committed": False}
+        if not legacy:
+            return {"status": "stale", "committed": False, "code": "STALE_BOARD"}
 
+        proposed_board = legacy["payload"]["proposed_board"]
+        proposed_priority = proposed_board["priority_items"]
+        proposed_nudge = proposed_board["nudge_items"]
         final_priority = payload.get("priority_items", proposed_priority) if decision == "edit" else proposed_priority
         final_nudge = payload.get("nudge_items", proposed_nudge) if decision == "edit" else proposed_nudge
         final_note = payload.get("coach_note", proposed_board["coach_note"]) if decision == "edit" else proposed_board["coach_note"]
 
-        with closing(connect_db(db_path)) as con:
-            saved = save_recommendation_board(
-                con,
-                priority_items=list(final_priority),
-                nudge_items=list(final_nudge),
-                coach_note=str(final_note or ""),
-            )
-        return {
-            "status": "updated",
-            "committed": True,
-            "board": saved,
-        }
+        return commit_board(
+            f"legacy:{legacy['interrupt_id']}:{runtime.tool_call_id}",
+            final_priority, final_nudge, final_note,
+            legacy_board=legacy["payload"].get("current_board") or {},
+        )
 
-    return [get_study_signals, update_recommendation_board]
+    def commit_board(
+        operation_id: str,
+        priority: list[dict[str, Any]],
+        nudges: list[dict[str, Any]],
+        note: str,
+        *,
+        expected_revision: int | None = None,
+        legacy_board: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        digest = hashlib.sha256(
+            json.dumps([priority, nudges, note], sort_keys=True).encode(),
+        ).hexdigest()
+        try:
+            with closing(connect_db(db_path)) as con:
+                saved = save_recommendation_board(
+                    con, priority_items=priority, nudge_items=nudges, coach_note=note,
+                    expected_revision=expected_revision, legacy_board=legacy_board,
+                    operation=(operation_id, digest),
+                )
+        except ApiProblem as exc:
+            return {"status": "stale", "committed": False, "code": exc.code, "message": exc.message}
+        except ValueError as exc:
+            return {"status": "invalid", "committed": False, "message": str(exc)}
+        committed_revision = saved.pop("committed_revision")
+        result = {
+            "status": "updated", "committed": True, "board": saved,
+            "receipt_id": operation_id, "committed_revision": committed_revision,
+        }
+        if legacy_board is None:
+            result["automatic"] = True
+        return result
+
+    return [get_study_signals, compare_study_options, update_recommendation_board]
 
 
 def build_coach_graph(
@@ -168,6 +217,29 @@ def build_coach_graph(
             *state["messages"],
         ]
         response = await runnable.ainvoke(prompt_messages)
+        if run_id := state.get("board_run_id"):
+            start = next(i for i in reversed(range(len(state["messages"])))
+                         if isinstance(state["messages"][i], HumanMessage))
+            outputs = {
+                msg.name: msg for msg in state["messages"][start + 1:] if isinstance(msg, ToolMessage)
+            }
+            board_result = outputs.get("update_recommendation_board")
+            stage = None
+            if "compare_study_options" in outputs and board_result:
+                result = extract_json_payload(extract_text_content(board_result), expect_dict=True) or {}
+                saved = result.get("committed") is True
+                stage = (3, ("completed", "completed" if saved else "blocked"))
+            elif "compare_study_options" in outputs:
+                stage = (2, ("completed", "in_progress"))
+            elif any(call["name"] == "compare_study_options" for call in response.tool_calls):
+                stage = (1, ("in_progress", "not_started"))
+            if stage:
+                await emit_progress(two_step_progress(
+                    ProgressOwner(kind="coach", run_id=run_id),
+                    "Compare study options and update the board",
+                    ("Compare study options", "Save recommendations"),
+                    *stage,
+                ))
         return {"messages": [response]}
 
     builder = StateGraph(CoachState)

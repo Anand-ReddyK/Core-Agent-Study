@@ -93,13 +93,19 @@ def test_formal_answer_records_once_and_challenge_recomputes(temp_db_paths, mode
         start("Score without a task.")
         practice_frames = start("Practice.")
         assert "interaction" in practice_frames, practice_frames
+        assert "progress" not in practice_frames
         practice = practice_frames["interaction"]
         assert _answer(client, session_id, practice, {"kind": "text", "value": "Versioning."}).status_code == 200
         assert client.get(evidence).json() == []
         assert client.get(timeline).json()["events"] == []
         assert _metrics(client) == (0, 0, 0)
 
-        task = start("Scored task.")["interaction"]
+        scored_frames = start("Scored task.")
+        task = scored_frames["interaction"]
+        if mode == "interview":
+            assert [item["status"] for item in scored_frames["progress"]["tasks"]] == [
+                "in_progress", "not_started",
+            ]
         assert task["run_id"] and task["assessment_subtopic_id"] == "db.mvcc"
         assert client.post("/api/chat/stream", json={
             "session_id": session_id, "message": "Tell me the answer first.",
@@ -109,6 +115,10 @@ def test_formal_answer_records_once_and_challenge_recomputes(temp_db_paths, mode
         response = _answer(client, session_id, task, {"kind": "text", "value": "Writers create versions."})
         assert response.status_code == 200, response.text
         frames = parse_sse(response.text)
+        if mode == "interview":
+            progress = [data for name, data in frames if name == "progress"]
+            assert [snapshot["revision"] for snapshot in progress] == [2, 3]
+            assert [item["status"] for item in progress[-1]["tasks"]] == ["completed", "completed"]
         assert not any(name == "interrupt" for name, _ in frames)
         receipts = []
         for name, data in frames:

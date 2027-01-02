@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -20,11 +20,15 @@ from app.domain.mission import mission_is_defined, normalize_goal, render_missio
 from app.domain.topic_context import format_glossary_prompt_line
 from app.domain.topic_context import TopicContext, load_topic_context
 from app.errors import ApiProblem
+from app.progress import ProgressOwner, two_step_progress
+from app.runtime._llm_json import extract_json_payload, extract_text_content
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.assessments import (
-    FORMAL_ASSESSMENT_GUIDANCE, assessment_tools_for_session, build_formal_assessment_tool, uses_formal_assessments,
+    FORMAL_ASSESSMENT_GUIDANCE, FORMAL_ASSESSMENT_TOOL,
+    assessment_tools_for_session, build_formal_assessment_tool, uses_formal_assessments,
 )
-from app.runtime.study_questions import build_question_tool
+from app.runtime.streaming import emit_progress
+from app.runtime.study_questions import QUESTION_TOOL, build_question_tool
 from app.runtime.study_tools import (
     build_study_tools,
     format_milestone_lines,
@@ -356,6 +360,26 @@ def build_interview_graph(
 
         messages = [SystemMessage(content=sys_prompt), *list(state.get("messages") or [])]
         response = await runnable.ainvoke(messages)
+        if formal and (run_id := state.get("interaction_run_id")):
+            last = messages[-1]
+            stage = None
+            if any(call["name"] == QUESTION_TOOL and call["args"].get("question_type") == "formal_assessment"
+                   for call in response.tool_calls):
+                stage = (1, ("in_progress", "not_started"))
+            elif isinstance(last, ToolMessage):
+                if last.name == QUESTION_TOOL and (last.artifact or {}).get("assessment_subtopic_id"):
+                    stage = (2, ("completed", "in_progress" if response.tool_calls else "skipped"))
+                elif last.name == FORMAL_ASSESSMENT_TOOL:
+                    result = extract_json_payload(extract_text_content(last), expect_dict=True) or {}
+                    saved = result.get("status") == "recorded"
+                    stage = (3, ("completed", "completed" if saved else "blocked"))
+            if stage:
+                await emit_progress(two_step_progress(
+                    ProgressOwner(kind="interview", run_id=run_id, subject_id=subject_id, session_id=session_id),
+                    "Complete a scored interview task",
+                    ("Answer the scored question", "Record the evaluation"),
+                    *stage,
+                ))
         return {"messages": [response]}
 
     builder = StateGraph(InterviewState)

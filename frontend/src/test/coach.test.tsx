@@ -6,19 +6,10 @@ import type { CoachBoardResponse, CoachHistoryResponse, RecommendationBoard } fr
 import { createSeedState, installMockFetch } from './mockApi'
 import { createControlledSseResponse } from './mockRuntimeApi'
 
-function sseResponse(events: Array<{ event: string; data: unknown }>): Response {
-  const body = events
-    .map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`)
-    .join('')
-  return new Response(body, {
-    status: 200,
-    headers: { 'Content-Type': 'text/event-stream' },
-  })
-}
-
 function makeBoard(): RecommendationBoard {
   return {
     id: 1,
+    revision: 1,
     priority_items: [
       {
         id: 'pri-algo-dijkstra',
@@ -52,16 +43,39 @@ function makeBoard(): RecommendationBoard {
   }
 }
 
-function installCoachFetch() {
+function installCoachFetch({ legacy = false, multiStep = false } = {}) {
   const base = installMockFetch(createSeedState())
   let board = makeBoard()
+  const proposed: Omit<RecommendationBoard, 'updated_at'> = {
+    id: 1,
+    priority_items: [{
+      ...board.priority_items[0],
+      id: 'coach-light-1',
+      action: 'flashcards',
+      title: 'Light 10m card review',
+      reason: 'Matched your lighter-day constraint',
+      estimated_minutes: 10,
+    }],
+    nudge_items: [],
+    coach_note: 'Keeping today light and focused on Algorithms Lab.',
+  }
   let history: CoachHistoryResponse = {
     thread_id: 'coach-board',
-    messages: [],
-    has_pending_interrupt: false,
-    pending_interrupt: null,
+    messages: legacy ? [{ id: 'u1', role: 'user', content: 'Keep today super light' }] : [],
+    has_pending_interrupt: legacy,
+    pending_interrupt: legacy ? {
+      interrupt_id: 'intr-coach-1',
+      thread_id: 'coach-board',
+      payload: {
+        kind: 'recommendation_board_update',
+        proposed_board: proposed,
+        current_board: board,
+        reason: 'Adjusted for a lighter session while keeping urgent prep first.',
+      },
+    } : null,
   }
   const coachCalls: Array<{ method: string; url: string; body: unknown }> = []
+  let liveCoach: ReturnType<typeof createControlledSseResponse> | undefined
 
   const wrapResponse = (data: unknown, status = 200) =>
     new Response(JSON.stringify(data), {
@@ -122,6 +136,7 @@ function installCoachFetch() {
     if (path === '/api/coach/board' && method === 'PUT') {
       board = {
         id: 1,
+        revision: (board.revision ?? 0) + 1,
         priority_items: body.priority_items,
         nudge_items: body.nudge_items,
         coach_note: body.coach_note,
@@ -133,6 +148,7 @@ function installCoachFetch() {
     if (path === '/api/coach/refresh' && method === 'POST') {
       board = {
         ...board,
+        revision: (board.revision ?? 0) + 1,
         priority_items: [
           ...board.priority_items,
           {
@@ -168,41 +184,22 @@ function installCoachFetch() {
 
     if (path === '/api/coach/stream' && method === 'POST') {
       history.messages.push({ id: 'u1', role: 'user', content: body.message })
-      const proposed = {
-        id: 1,
-        priority_items: [
-          {
-            id: 'coach-light-1',
-            subject_id: 'algorithms-lab',
-            subject_title: 'Algorithms Lab',
-            action: 'flashcards',
-            title: 'Light 10m card review',
-            reason: 'Matched your lighter-day constraint',
-            urgency: 'high',
-            estimated_minutes: 10,
-          },
-        ],
-        nudge_items: [],
-        coach_note: 'Keeping today light and focused on Algorithms Lab.',
+      board = { ...proposed, revision: (board.revision ?? 0) + 1, updated_at: '2026-12-22T12:15:00Z' }
+      liveCoach = createControlledSseResponse(init?.signal ?? undefined)
+      if (multiStep) {
+        liveCoach.push(`event: progress\ndata: ${JSON.stringify({
+          schema_version: 1, revision: 3, objective: 'Compare study options and update the board',
+          owner: { kind: 'coach', run_id: 'coach-run', subject_id: null, session_id: null, turn_id: null },
+          tasks: ['Compare study options', 'Save recommendations'].map((label, order) => ({
+            label, order, id: String(order), required: true, status: 'completed', reason: null,
+            depends_on: order ? ['0'] : [],
+          })),
+        })}\n\n`)
       }
-      const intr = {
-        interrupt_id: 'intr-coach-1',
-        thread_id: 'coach-board',
-        payload: {
-          kind: 'recommendation_board_update',
-          proposed_board: proposed,
-          current_board: board,
-          reason: 'Adjusted for a lighter session while keeping urgent prep first.',
-        },
-      }
-      history.has_pending_interrupt = true
-      history.pending_interrupt = intr
-      return sseResponse([
-        { event: 'tool:start', data: { call_id: 'c1', name: 'get_study_signals', input: {}, thread_id: 'coach-board' } },
-        { event: 'tool:end', data: { call_id: 'c1', name: 'get_study_signals', output: {}, status: 'ok', thread_id: 'coach-board' } },
-        { event: 'interrupt', data: intr },
-        { event: 'done', data: { thread_id: 'coach-board', interrupted: true, aborted: false } },
-      ])
+      liveCoach.push(`event: tool:end\ndata: ${JSON.stringify({
+        call_id: 'save', name: 'update_recommendation_board', output: { committed: true, automatic: true, board }, status: 'ok',
+      })}\n\n`)
+      return liveCoach.response
     }
 
     if (path === '/api/coach/resume' && method === 'POST') {
@@ -213,6 +210,7 @@ function installCoachFetch() {
       if (val.decision !== 'reject') {
         board = {
           id: 1,
+          revision: (board.revision ?? 0) + 1,
           priority_items: val.priority_items ?? pending.proposed_board.priority_items,
           nudge_items: val.nudge_items ?? pending.proposed_board.nudge_items,
           coach_note: val.coach_note ?? pending.proposed_board.coach_note,
@@ -224,6 +222,12 @@ function installCoachFetch() {
         : 'Updated your active **Recommendation Board**!'
       history.messages.push({ id: 'a1', role: 'assistant', content: reply })
       const wire = createControlledSseResponse(init?.signal ?? undefined)
+      wire.push(`event: tool:end\ndata: ${JSON.stringify({
+        call_id: 'legacy-save', name: 'update_recommendation_board', status: 'ok',
+        output: val.decision === 'reject'
+          ? { committed: false, status: 'rejected' }
+          : { committed: true, board },
+      })}\n\n`)
       wire.push(`: keepalive\r\nid: nonchat-cursor\r\nevent: token\r`)
       wire.push(`\ndata: ${JSON.stringify({ text: reply, thread_id: 'coach-board' })}\r\n\r\n`)
       wire.push(`event: final\r\ndata: ${JSON.stringify({ thread_id: 'coach-board', ...makePayload() })}\r\n\r\n`)
@@ -236,7 +240,7 @@ function installCoachFetch() {
     return origFetch(input, init)
   })
 
-  return { coachCalls, getBoard: () => board }
+  return { coachCalls, finish: () => liveCoach?.close() }
 }
 
 describe('Two-Lane Recommendation Board & Coach Chat', () => {
@@ -246,6 +250,28 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it.each([false, true])('shows saved recommendations before final without approval (multi-step: %s)', async (multiStep) => {
+    const user = userEvent.setup()
+    const { coachCalls, finish } = installCoachFetch({ multiStep })
+    const view = render(<App />)
+    const lane = await screen.findByTestId('lane-priority')
+    const chat = within(await screen.findByTestId('coach-chat-pane'))
+    await user.type(chat.getByPlaceholderText(/tell the coach about deadlines/i), 'Keep today light')
+    await user.click(chat.getByRole('button', { name: /send/i }))
+    expect(await within(lane).findByText('Light 10m card review')).toBeInTheDocument()
+    expect(chat.getByTestId('board-decision-event')).toHaveTextContent('Recommendation Board saved')
+    expect(chat.queryByTestId('board-update-card')).not.toBeInTheDocument()
+    if (multiStep) {
+      expect(chat.getByText('Coach progress')).toBeVisible()
+      expect(chat.getByText('Save recommendations')).toBeVisible()
+    } else {
+      expect(chat.queryByText('Coach progress')).not.toBeInTheDocument()
+    }
+    expect(coachCalls.filter(({ url }) => url === '/api/coach/resume')).toHaveLength(0)
+    view.unmount()
+    finish()
   })
 
   it('renders Priority and Gentle Nudge lanes, refreshes, and removes items in place', async () => {
@@ -275,21 +301,18 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     await waitFor(() => {
       expect(within(nudgeLane).queryByText('Gentle revisit: Intuitive F2L')).not.toBeInTheDocument()
     })
-    expect(coachCalls.some((c) => c.method === 'PUT' && c.url === '/api/coach/board')).toBe(true)
+    expect(coachCalls.find((c) => c.method === 'PUT' && c.url === '/api/coach/board')?.body)
+      .toMatchObject({ expected_revision: 2 })
   })
 
-  it('streams coach constraint chat, shows approval card, renders markdown, logs centered decision event, and resets fresh', async () => {
+  it('restores and approves a legacy pending update, renders markdown, and resets chat', async () => {
     const user = userEvent.setup()
-    const { coachCalls } = installCoachFetch()
+    const { coachCalls } = installCoachFetch({ legacy: true })
 
     render(<App />)
 
     await screen.findByTestId('lane-priority')
-    // Coach Chat sits open on the right by default
     const chatPane = await screen.findByTestId('coach-chat-pane')
-    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
-    await user.type(input, 'Keep today super light')
-    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
 
     // Interrupt review card appears with proposed board
     const card = await screen.findByTestId('board-update-card')
@@ -309,8 +332,9 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     expect(within(chatPane).getByText('Recommendation Board', { selector: 'strong' })).toBeInTheDocument()
     expect(within(chatPane).queryByText(/Truncated Coach token/)).not.toBeInTheDocument()
     expect(screen.queryByTestId('board-update-card')).not.toBeInTheDocument()
-    expect(coachCalls.filter(({ url }) => url === '/api/coach/stream')).toHaveLength(1)
-    expect(coachCalls.filter(({ url }) => url === '/api/coach/resume')).toHaveLength(1)
+    expect(coachCalls.filter(({ url }) => url === '/api/coach/stream')).toHaveLength(0)
+    expect(coachCalls.find(({ url }) => url === '/api/coach/resume')?.body)
+      .toMatchObject({ interrupt_id: 'intr-coach-1', value: { decision: 'approve' } })
 
     // Fresh reset clears the previous coach conversation via POST /api/coach/reset
     await user.click(within(chatPane).getByRole('button', { name: /new coach chat/i }))
@@ -323,15 +347,12 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
 
   it('dismissing a proposed board update preserves the previous board and logs centered declined event', async () => {
     const user = userEvent.setup()
-    installCoachFetch()
+    installCoachFetch({ legacy: true })
 
     render(<App />)
 
     await screen.findByTestId('lane-priority')
     const chatPane = await screen.findByTestId('coach-chat-pane')
-    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
-    await user.type(input, 'Drop everything')
-    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
 
     const card = await screen.findByTestId('board-update-card')
     await user.click(within(card).getByRole('button', { name: /dismiss/i }))
@@ -349,7 +370,7 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
 
   it('restores approval card when resuming coach fails', async () => {
     const user = userEvent.setup()
-    installCoachFetch()
+    installCoachFetch({ legacy: true })
     const origFetch = globalThis.fetch
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -366,11 +387,6 @@ describe('Two-Lane Recommendation Board & Coach Chat', () => {
     render(<App />)
 
     await screen.findByTestId('lane-priority')
-    const chatPane = await screen.findByTestId('coach-chat-pane')
-    const input = within(chatPane).getByPlaceholderText(/tell the coach about deadlines/i)
-    await user.type(input, 'Keep today light')
-    await user.click(within(chatPane).getByRole('button', { name: /send/i }))
-
     const card = await screen.findByTestId('board-update-card')
     await user.click(within(card).getByRole('button', { name: /approve changes/i }))
 

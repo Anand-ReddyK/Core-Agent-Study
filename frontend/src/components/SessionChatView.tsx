@@ -209,6 +209,7 @@ export function SessionChatView({
   const [providers, setProviders] = useState<ProviderOut[]>([])
   const [turns, setTurns] = useState<SessionTurnOut[]>([])
   const [researchProgress, setResearchProgress] = useState<ProgressSnapshot[]>([])
+  const [interviewProgress, setInterviewProgress] = useState<ProgressSnapshot | null>(null)
   const researchProgressRef = useRef(researchProgress)
   const [loadingTurns, setLoadingTurns] = useState(false)
   const [turnsLoadedForSessionId, setTurnsLoadedForSessionId] = useState<string | null>(null)
@@ -1094,7 +1095,15 @@ export function SessionChatView({
               }
               sawAnyEvent = true
               if (ev.type === 'progress') {
-                acceptResearchProgress(ev.data, ev.runId)
+                const snapshot = ev.data
+                if (session.mode === 'interview' && isProgressSnapshot(snapshot) &&
+                    snapshot.owner.kind === 'interview' && snapshot.owner.session_id === session.id &&
+                    snapshot.owner.subject_id === session.subject_id) {
+                  setInterviewProgress((prev) => prev?.owner.run_id === snapshot.owner.run_id &&
+                    prev.revision >= snapshot.revision ? prev : snapshot)
+                } else {
+                  acceptResearchProgress(snapshot, ev.runId)
+                }
                 return
               }
               if (ev.type === 'error') {
@@ -1432,6 +1441,7 @@ export function SessionChatView({
         ? { text: quote.text, turn_id: quote.turn_id ?? null }
         : null
       setError(null)
+      if (session.mode === 'interview') setInterviewProgress(null)
       if (!options.preserveDraft) {
         setDraft('')
         if (quote) setMainPendingQuote(null)
@@ -2407,6 +2417,9 @@ export function SessionChatView({
               ))}
             </div>
           </details>
+        )}
+        {interviewProgress?.owner.session_id === session.id && (
+          <ProgressList snapshot={interviewProgress} title="Interview progress" announce={!effectiveReadOnly} />
         )}
         {latestProgress && (
           <ProgressList

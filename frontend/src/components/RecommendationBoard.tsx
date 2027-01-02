@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import { ApiError, api, getErrorMessage } from '../api/client'
+import { isProgressSnapshot, type ProgressSnapshot } from '../api/progress'
 import {
   isRecommendationBoardUpdate,
   type CoachHistoryMessage,
@@ -33,6 +34,7 @@ import { formatRelativeDate, urgencyBadgeClass } from '../lib/format'
 import { navigate } from '../lib/router'
 import { AgentWorkTrace } from './AgentWorkTrace'
 import { ModelPickerPopover } from './ModelPickerPopover'
+import { ProgressList } from './ProgressList'
 import { FeedbackBanner } from './ui/FeedbackBanner'
 
 interface RecommendationBoardProps {
@@ -359,6 +361,8 @@ export function RecommendationBoard({
   const [chatOpen, setChatOpen] = useState(true)
   const [messages, setMessages] = useState<CoachHistoryMessage[]>([])
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
+  const [canResume, setCanResume] = useState(false)
+  const [progress, setProgress] = useState<ProgressSnapshot | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [liveStartedAt, setLiveStartedAt] = useState<string | null>(null)
   const [liveThinking, setLiveThinking] = useState('')
@@ -372,14 +376,16 @@ export function RecommendationBoard({
   selectedProviderIdRef.current = selectedProviderId
   const abortRef = useRef<AbortController | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
+  const publishBoard = useCallback((saved: RecommendationBoard) => {
+    setBoard((current) => (current.revision ?? 0) > (saved.revision ?? 0) ? current : saved)
+  }, [])
 
   const loadBoard = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     try {
       const data = await api.coach.getBoard(signal)
       if (signal?.aborted) return
-      setBoard(data.board)
-      setNoteDraft(data.board.coach_note)
+      publishBoard(data.board)
       setErrorMsg(null)
     } catch (err) {
       if (signal?.aborted) return
@@ -391,7 +397,7 @@ export function RecommendationBoard({
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [])
+  }, [publishBoard])
 
   const loadHistoryAndProviders = useCallback(async (signal?: AbortSignal) => {
     const warnings: string[] = []
@@ -412,6 +418,7 @@ export function RecommendationBoard({
     if (hist) {
       setMessages(hist.messages)
       setPendingInterrupt(hist.pending_interrupt)
+      setCanResume(Boolean(hist.can_resume_checkpoint))
       if (hist.has_pending_interrupt) setChatOpen(true)
     }
     setProviders(provList)
@@ -457,11 +464,11 @@ export function RecommendationBoard({
     setSaving(true)
     setErrorMsg(null)
     try {
-      const res = await api.coach.updateBoard(next)
-      setBoard(res.board)
-      setNoteDraft(res.board.coach_note)
+      const res = await api.coach.updateBoard({ ...next, expected_revision: board.revision })
+      publishBoard(res.board)
       setEditingNote(false)
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await loadBoard()
       setErrorMsg(getErrorMessage(err))
     } finally {
       setSaving(false)
@@ -473,8 +480,7 @@ export function RecommendationBoard({
     setErrorMsg(null)
     try {
       const res = await api.coach.refresh()
-      setBoard(res.board)
-      setNoteDraft(res.board.coach_note)
+      publishBoard(res.board)
     } catch (err) {
       setErrorMsg(getErrorMessage(err))
     } finally {
@@ -490,6 +496,8 @@ export function RecommendationBoard({
       await api.coach.reset()
       setMessages([])
       setPendingInterrupt(null)
+      setCanResume(false)
+      setProgress(null)
       setLiveThinking('')
       setLiveToolCalls([])
       setStreamingText('')
@@ -557,13 +565,14 @@ export function RecommendationBoard({
 
   const runCoachStream = async (
     kind: 'stream' | 'resume',
-    payload: { message?: string; value?: unknown },
+    payload: { message?: string; value?: unknown; resume_checkpoint?: boolean },
   ) => {
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     const startedMs = Date.now()
     setStreaming(true)
+    if (kind === 'stream') setProgress(null)
     setLiveStartedAt(new Date(startedMs).toISOString())
     setLiveThinking('')
     setLiveToolCalls([])
@@ -580,7 +589,13 @@ export function RecommendationBoard({
     let sawFinal = false
     const handlers = {
       onEvent: (event: Parameters<Parameters<typeof streamCoach>[1]['onEvent']>[0]) => {
-        if (event.type === 'thinking') {
+        if (event.type === 'progress') {
+          const snapshot = event.data
+          if (isProgressSnapshot(snapshot) && snapshot.owner.kind === 'coach') {
+            setProgress((prev) => prev?.owner.run_id === snapshot.owner.run_id &&
+              prev.revision >= snapshot.revision ? prev : snapshot)
+          }
+        } else if (event.type === 'thinking') {
           accThinking += event.data.text
           setLiveThinking(accThinking)
         } else if (event.type === 'tool:start') {
@@ -593,6 +608,32 @@ export function RecommendationBoard({
           accTools = [...accTools.filter((t) => t.call_id !== entry.call_id), entry]
           setLiveToolCalls(accTools)
         } else if (event.type === 'tool:end') {
+          if (event.data.name === 'update_recommendation_board') {
+            const outcome = event.data.output as {
+              committed?: boolean
+              automatic?: boolean
+              status?: string
+              message?: string
+              board?: RecommendationBoard
+              receipt_id?: string
+            } | null
+            const saved = outcome?.board
+            let label = outcome?.status === 'rejected' ? 'Declined board update' : outcome?.message
+            if (saved && outcome?.committed) {
+              publishBoard(saved)
+              label = outcome.automatic ? 'Recommendation Board saved'
+                : `Accepted board update · ${saved.priority_items.length} priority, ${saved.nudge_items.length} nudge`
+            }
+            if (label) {
+              const receipt: CoachHistoryMessage = {
+                id: outcome?.receipt_id ?? `coach-board-${event.data.call_id}`,
+                role: 'event',
+                event_kind: outcome?.committed ? 'accepted' : 'declined',
+                content: label,
+              }
+              setMessages((prev) => prev.some(({ id }) => id === receipt.id) ? prev : [...prev, receipt])
+            }
+          }
           const idx = accTools.findIndex((t) => t.call_id === event.data.call_id)
           if (idx === -1) {
             accTools = [
@@ -619,8 +660,8 @@ export function RecommendationBoard({
           setChatOpen(true)
         } else if (event.type === 'final') {
           sawFinal = true
-          setBoard(event.data.board)
-          setNoteDraft(event.data.board.coach_note)
+          setCanResume(false)
+          publishBoard(event.data.board)
         } else if (event.type === 'done') {
           if (typeof event.data.duration_ms === 'number') {
             durationMs = event.data.duration_ms
@@ -648,6 +689,8 @@ export function RecommendationBoard({
         await resumeCoach(
           {
             value: payload.value,
+            interrupt_id: prevInterrupt?.interrupt_id ?? undefined,
+            resume_checkpoint: payload.resume_checkpoint,
             provider_id: selectedProviderId,
             model_id: selectedModelId,
           },
@@ -661,43 +704,15 @@ export function RecommendationBoard({
 
       if (!sawError) {
         const finalDurationMs = durationMs ?? Math.max(0, Date.now() - startedMs)
-        const nextMessages: CoachHistoryMessage[] = []
-        if (kind === 'resume' && (sawFinal || sawInterrupt)) {
-          const decisionVal = payload.value as {
-            decision?: string
-            priority_items?: RecommendationBoardItem[]
-            nudge_items?: RecommendationBoardItem[]
-          } | null
-          if (decisionVal?.decision === 'reject') {
-            nextMessages.push({
-              id: `coach-ev-${Date.now()}`,
-              role: 'event',
-              event_kind: 'declined',
-              content: 'Declined board update',
-            })
-          } else {
-            const pCount = (decisionVal?.priority_items ?? []).length
-            const nCount = (decisionVal?.nudge_items ?? []).length
-            nextMessages.push({
-              id: `coach-ev-${Date.now()}`,
-              role: 'event',
-              event_kind: 'accepted',
-              content: `Accepted board update · ${pCount} priority, ${nCount} nudge`,
-            })
-          }
-        }
         if (accText.trim()) {
-          nextMessages.push({
+          setMessages((prev) => [...prev, {
             id: `coach-ai-${Date.now()}`,
             role: 'assistant',
             content: accText.trim(),
             thinking: accThinking.trim() || null,
             tool_calls: accTools.length > 0 ? accTools : undefined,
             duration_ms: finalDurationMs,
-          })
-        }
-        if (nextMessages.length > 0) {
-          setMessages((prev) => [...prev, ...nextMessages])
+          }])
         }
       }
       setStreamingText('')
@@ -711,6 +726,15 @@ export function RecommendationBoard({
         setErrorMsg(getErrorMessage(err))
       }
     } finally {
+      if (!sawFinal && !sawInterrupt && !controller.signal.aborted) {
+        try {
+          const history = await api.coach.getHistory(controller.signal)
+          setPendingInterrupt(history.pending_interrupt)
+          setCanResume(Boolean(history.can_resume_checkpoint))
+        } catch {
+          // Keep the original stream error.
+        }
+      }
       if (abortRef.current === controller) abortRef.current = null
       setStreaming(false)
       setLiveStartedAt(null)
@@ -720,7 +744,7 @@ export function RecommendationBoard({
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = chatInput.trim()
-    if (!trimmed || streaming || pendingInterrupt) return
+    if (!trimmed || streaming || pendingInterrupt || canResume) return
     setMessages((prev) => [...prev, { id: `coach-u-${Date.now()}`, role: 'user', content: trimmed }])
     setChatInput('')
     void runCoachStream('stream', { message: trimmed })
@@ -1174,6 +1198,13 @@ export function RecommendationBoard({
               </div>
             )}
 
+            {progress && <ProgressList snapshot={progress} title="Coach progress" announce />}
+            {canResume && !streaming && (
+              <button type="button" className="text-sm font-medium text-primary"
+                onClick={() => void runCoachStream('resume', { resume_checkpoint: true })}>
+                Resume Coach turn
+              </button>
+            )}
             {pendingInterrupt && isRecommendationBoardUpdate(pendingInterrupt.payload) && (
               <BoardUpdateReviewCard
                 payload={pendingInterrupt.payload}
@@ -1192,14 +1223,14 @@ export function RecommendationBoard({
             <input
               type="text"
               value={chatInput}
-              disabled={streaming || Boolean(pendingInterrupt)}
+              disabled={streaming || Boolean(pendingInterrupt) || canResume}
               onChange={(e) => setChatInput(e.target.value)}
               placeholder="Tell the coach about deadlines or energy level…"
               className="min-w-0 flex-1 rounded-lg border border-line bg-surface-subtle px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-primary-line-emphasis focus:bg-surface focus:outline-none disabled:bg-surface-muted"
             />
             <button
               type="submit"
-              disabled={streaming || Boolean(pendingInterrupt) || !chatInput.trim()}
+              disabled={streaming || Boolean(pendingInterrupt) || canResume || !chatInput.trim()}
               aria-label="Send"
               className="inline-flex shrink-0 items-center justify-center rounded-lg bg-primary-solid p-2.5 text-on-accent transition hover:bg-primary-solid-hover disabled:opacity-40"
             >

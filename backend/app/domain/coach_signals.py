@@ -12,6 +12,7 @@ from app.db import dump_json, load_json, parse_iso_utc, session_is_non_empty_sql
 from app.domain.evidence import DEFAULT_TARGET_THRESHOLD, threshold_for_subtopic
 from app.domain.knowledge_packs import is_pack_expired
 from app.domain.mission import normalize_goal
+from app.errors import ApiProblem
 from app.policy import DEFAULT_STUDY_CADENCE
 
 PRIORITY_URGENCIES = frozenset({"critical", "urgent", "high"})
@@ -391,12 +392,13 @@ def normalize_board_item(
 def get_recommendation_board(con: sqlite3.Connection) -> dict[str, Any]:
     """Read the singleton active Recommendation Board (id = 1)."""
     row = con.execute(
-        "SELECT id, priority_items_json, nudge_items_json, coach_note, updated_at "
+        "SELECT id, priority_items_json, nudge_items_json, coach_note, updated_at, revision "
         "FROM recommendation_board WHERE id = 1"
     ).fetchone()
     if row is None:
         return {
             "id": 1,
+            "revision": 0,
             "priority_items": [],
             "nudge_items": [],
             "coach_note": "",
@@ -404,6 +406,7 @@ def get_recommendation_board(con: sqlite3.Connection) -> dict[str, Any]:
         }
     return {
         "id": 1,
+        "revision": int(row["revision"]),
         "priority_items": load_json(row["priority_items_json"], []),
         "nudge_items": load_json(row["nudge_items_json"], []),
         "coach_note": str(row["coach_note"] or ""),
@@ -418,8 +421,51 @@ def save_recommendation_board(
     nudge_items: list[dict[str, Any]],
     coach_note: str = "",
     updated_at: str | None = None,
+    expected_revision: int | None = None,
+    operation: tuple[str, str] | None = None,
+    legacy_board: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Upsert the singleton active Recommendation Board in place (no snapshot history)."""
+    """Upsert the singleton in place. Receipted calls also return their committed revision."""
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        current = get_recommendation_board(con)
+        if operation is not None:
+            receipt = con.execute(
+                "SELECT request_digest, committed_revision FROM coach_board_receipts WHERE operation_id = ?",
+                (operation[0],),
+            ).fetchone()
+            if receipt is not None:
+                if receipt["request_digest"] != operation[1]:
+                    raise ApiProblem(409, "BOARD_OPERATION_CONFLICT", "This board operation already saved different recommendations.")
+                return {**current, "committed_revision": receipt["committed_revision"]}
+        if expected_revision is not None and current["revision"] != expected_revision:
+            raise ApiProblem(409, "STALE_BOARD", "The Recommendation Board changed; the newer board was kept.")
+        if legacy_board is not None and (
+            current["revision"] > 1
+            or set(legacy_board) != set(current) - {"revision"}
+            or any(current[key] != value for key, value in legacy_board.items())
+        ):
+            raise ApiProblem(409, "STALE_BOARD", "The legacy update cannot replace the current Recommendation Board.")
+        saved = _write_recommendation_board(
+            con, priority_items, nudge_items, coach_note, updated_at, current["revision"] + 1,
+        )
+        if operation is not None:
+            con.execute(
+                "INSERT INTO coach_board_receipts (operation_id, request_digest, committed_revision) VALUES (?, ?, ?)",
+                (*operation, saved["revision"]),
+            )
+            saved["committed_revision"] = saved["revision"]
+        return saved
+
+
+def _write_recommendation_board(
+    con: sqlite3.Connection,
+    priority_items: list[dict[str, Any]],
+    nudge_items: list[dict[str, Any]],
+    coach_note: str,
+    updated_at: str | None,
+    revision: int,
+) -> dict[str, Any]:
     subject_titles = {
         str(r["id"]): str(r["title"])
         for r in con.execute("SELECT id, title FROM subjects").fetchall()
@@ -437,19 +483,20 @@ def save_recommendation_board(
 
     con.execute(
         """
-        INSERT INTO recommendation_board (id, priority_items_json, nudge_items_json, coach_note, updated_at)
-        VALUES (1, ?, ?, ?, ?)
+        INSERT INTO recommendation_board (id, priority_items_json, nudge_items_json, coach_note, updated_at, revision)
+        VALUES (1, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             priority_items_json = excluded.priority_items_json,
             nudge_items_json = excluded.nudge_items_json,
             coach_note = excluded.coach_note,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            revision = excluded.revision
         """,
-        (dump_json(norm_priority), dump_json(norm_nudge), note, ts),
+        (dump_json(norm_priority), dump_json(norm_nudge), note, ts, revision),
     )
-    con.commit()
     return {
         "id": 1,
+        "revision": revision,
         "priority_items": norm_priority,
         "nudge_items": norm_nudge,
         "coach_note": note,

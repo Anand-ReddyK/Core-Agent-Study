@@ -113,6 +113,14 @@ describe('AssessmentConfirmCard integration in SessionChatView', () => {
       })
       answered = true
       stream = createControlledSseResponse(signal)
+      stream.push(sseEvent('progress', {
+        schema_version: 1, revision: 3, objective: 'Complete a scored interview task',
+        owner: { kind: 'interview', run_id: question.run_id, subject_id: 'db', session_id: INTERVIEW_SESSION.id, turn_id: null },
+        tasks: ['Answer the scored question', 'Record the evaluation'].map((label, order) => ({
+          label, order, id: String(order), required: true, status: 'completed', reason: null,
+          depends_on: order ? ['0'] : [],
+        })),
+      }))
       for (const callId of ['grade', 'duplicate']) {
         stream.push(sseEvent('tool:end', {
           call_id: callId, name: 'record_formal_assessment', status: 'ok', turn_id: 'turn-assessment',
@@ -130,6 +138,8 @@ describe('AssessmentConfirmCard integration in SessionChatView', () => {
     const receipt = await screen.findByRole('region', { name: 'Assessment for MVCC' })
     expect(within(receipt).getByText('Assessment recorded')).toBeVisible()
     expect(within(receipt).getByText('Score 2/4')).toBeVisible()
+    expect(screen.getByText('Interview progress')).toBeVisible()
+    expect(screen.getByText('Record the evaluation')).toBeVisible()
     expect(screen.queryByTestId('assessment-confirm-card')).not.toBeInTheDocument()
     await user.click(within(receipt).getByRole('button', { name: 'Challenge assessment' }))
     await user.type(within(receipt).getByLabelText('Why should this score be reviewed?'), 'Versioning was correct.')

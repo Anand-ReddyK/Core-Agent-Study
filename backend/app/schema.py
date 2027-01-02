@@ -1,6 +1,15 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
+
+SCHEMA_V19_SQL = """
+ALTER TABLE recommendation_board ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE coach_board_receipts (
+    operation_id TEXT PRIMARY KEY,
+    request_digest TEXT NOT NULL,
+    committed_revision INTEGER NOT NULL
+);
+"""
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (

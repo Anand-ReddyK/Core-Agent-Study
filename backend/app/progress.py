@@ -13,7 +13,7 @@ class ProgressRevision(BaseModel):
 
 
 class ProgressOwner(BaseModel):
-    kind: Literal["research", "builder", "learn", "revise"]
+    kind: Literal["research", "builder", "learn", "revise", "coach", "interview"]
     run_id: str
     subject_id: str | None = None
     session_id: str | None = None
@@ -44,6 +44,25 @@ class ProgressSnapshot(BaseModel):
     objective: str
     revision: int = Field(ge=1)
     tasks: list[OrderedProgressTask]
+
+
+def two_step_progress(
+    owner: ProgressOwner,
+    objective: str,
+    labels: tuple[str, str],
+    revision: int,
+    statuses: tuple[ProgressStatus, ProgressStatus],
+) -> ProgressSnapshot:
+    return ProgressSnapshot(
+        owner=owner, objective=objective, revision=revision,
+        tasks=[
+            OrderedProgressTask(
+                id=str(index), order=index, label=label, status=status, required=True,
+                depends_on=["0"] if index else [],
+            )
+            for index, (label, status) in enumerate(zip(labels, statuses, strict=True))
+        ],
+    )
 
 
 class BuilderProgressSnapshot(ProgressSnapshot):

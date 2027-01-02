@@ -1460,6 +1460,7 @@ export interface RecommendationBoardItem {
 
 export interface RecommendationBoard {
   id: number
+  revision?: number
   priority_items: RecommendationBoardItem[]
   nudge_items: RecommendationBoardItem[]
   coach_note: string
@@ -1485,6 +1486,7 @@ export interface CoachBoardResponse {
 }
 
 export interface CoachBoardUpdateRequest {
+  expected_revision?: number
   priority_items: RecommendationBoardItem[]
   nudge_items: RecommendationBoardItem[]
   coach_note: string
@@ -1501,6 +1503,7 @@ export interface CoachHistoryMessage {
 }
 
 export interface CoachHistoryResponse {
+  can_resume_checkpoint?: boolean
   thread_id: string
   messages: CoachHistoryMessage[]
   has_pending_interrupt: boolean
@@ -1571,7 +1574,9 @@ export interface CoachStreamRequest {
 }
 
 export interface CoachResumeRequest {
-  value: unknown
+  value?: unknown
+  interrupt_id?: string
+  resume_checkpoint?: boolean
   provider_id?: string | null
   model_id?: string | null
 }
@@ -1586,6 +1591,7 @@ export interface CoachFinalEventData {
 
 export type CoachStreamEvent =
   | { type: 'stage'; data: StageEvent }
+  | { type: 'progress'; data: ProgressSnapshot }
   | { type: 'token'; data: { text: string; thread_id: string } }
   | { type: 'thinking'; data: { text: string; thread_id: string } }
   | { type: 'tool:start'; data: { call_id: string; name: string; input: unknown; thread_id: string } }

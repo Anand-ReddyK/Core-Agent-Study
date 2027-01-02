@@ -11,12 +11,13 @@ from contextlib import closing
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.db import connect_db
 from app.domain.coach_signals import (
@@ -33,7 +34,7 @@ from app.routers.common import (
     resolve_provider_and_model,
 )
 from app.runtime._llm_json import extract_text_content
-from app.runtime.coach_graph import COACH_THREAD_ID, build_coach_graph
+from app.runtime.coach_graph import COACH_THREAD_ID, build_coach_graph, parse_legacy_board_decision
 from app.runtime.streaming import (
     extract_chunk_deltas,
     extract_pending_interrupt,
@@ -52,6 +53,7 @@ class BoardUpdateRequest(BaseModel):
     priority_items: list[dict[str, Any]] = Field(default_factory=list)
     nudge_items: list[dict[str, Any]] = Field(default_factory=list)
     coach_note: str = ""
+    expected_revision: int | None = Field(default=None, ge=0, strict=True)
 
 
 class BoardRefreshRequest(BaseModel):
@@ -68,6 +70,8 @@ class CoachResumeRequest(BaseModel):
     value: Any = None
     provider_id: str | None = None
     model_id: str | None = None
+    interrupt_id: str | None = None
+    resume_checkpoint: bool = False
 
 
 def _build_graph(request: Request, db_path: Path) -> Any:
@@ -120,6 +124,7 @@ def _stream_coach(
         model_id=model_id,
         secrets=secrets,
         final_payload_builder=_build_final,
+        sync_checkpoints=True,
     )
 
 
@@ -140,6 +145,7 @@ async def update_board(
                 priority_items=body.priority_items,
                 nudge_items=body.nudge_items,
                 coach_note=body.coach_note,
+                expected_revision=body.expected_revision,
             )
             signals = compute_coach_signals(con)
     except ValueError as exc:
@@ -180,12 +186,16 @@ def _format_board_decision_event(output: Any) -> tuple[str, str] | None:
     if not isinstance(output, dict):
         return None
     status = str(output.get("status") or "").lower()
-    if status == "rejected" or output.get("committed") is False:
+    if status == "stale":
+        return ("declined", output.get("message") or "Newer Recommendation Board kept")
+    if status == "rejected":
         return ("declined", "Declined board update")
     if status == "updated" or output.get("committed") is True:
         board = output.get("board") if isinstance(output.get("board"), dict) else {}
         p_count = len(board.get("priority_items") or [])
         n_count = len(board.get("nudge_items") or [])
+        if output.get("automatic"):
+            return ("accepted", "Recommendation Board saved")
         return ("accepted", f"Accepted board update · {p_count} priority, {n_count} nudge")
     return None
 
@@ -202,6 +212,7 @@ async def get_coach_history(
     pending = extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID)
 
     messages_out: list[dict[str, Any]] = []
+    board_receipts: set[str] = set()
     pending_thinking_parts: list[str] = []
     pending_tools: list[dict[str, Any]] = []
     pending_tools_by_id: dict[str, dict[str, Any]] = {}
@@ -240,10 +251,14 @@ async def get_coach_history(
             if tool_name == "update_recommendation_board":
                 event_info = _format_board_decision_event(parsed_out)
                 if event_info:
+                    event_id = parsed_out.get("receipt_id") or f"{msg_id}-decision"
+                    if event_id in board_receipts:
+                        continue
+                    board_receipts.add(event_id)
                     event_kind, event_label = event_info
                     messages_out.append(
                         {
-                            "id": f"{msg_id}-decision",
+                            "id": event_id,
                             "role": "event",
                             "content": event_label,
                             "event_kind": event_kind,
@@ -292,6 +307,7 @@ async def get_coach_history(
         "messages": messages_out,
         "has_pending_interrupt": pending is not None,
         "pending_interrupt": pending,
+        "can_resume_checkpoint": bool(not pending and state_snapshot.next),
     }
 
 
@@ -356,12 +372,18 @@ async def coach_stream(
                 "PENDING_INTERRUPT",
                 "Approve, edit, or dismiss the pending Recommendation Board update before sending another message.",
             )
+        if state_snapshot.next:
+            raise ApiProblem(409, "COACH_RESUME_REQUIRED", "Resume the previous Coach turn before sending another message.")
+        with closing(connect_db(db_path)) as con:
+            expected_revision = get_recommendation_board(con)["revision"]
 
         graph_input = {
             "messages": [HumanMessage(content=body.message)],
             "provider_id": provider.id,
             "model_id": model_id,
             "thread_id": COACH_THREAD_ID,
+            "board_run_id": uuid4().hex,
+            "expected_board_revision": expected_revision,
         }
         event_gen = _stream_coach(
             graph,
@@ -394,29 +416,43 @@ async def coach_resume(
         graph = _build_graph(request, db_path)
         state_snapshot = await graph.aget_state(config)
         pending = extract_pending_interrupt(state_snapshot, thread_id=COACH_THREAD_ID)
-        if pending is None:
+        values = dict(getattr(state_snapshot, "values", None) or {})
+        if body.resume_checkpoint:
+            if pending or body.value is not None or not state_snapshot.next:
+                raise ApiProblem(409, "COACH_RESUME_UNAVAILABLE", "There is no recoverable Coach turn.")
+        elif pending is None:
             raise ApiProblem(
                 409,
                 "NO_PENDING_INTERRUPT",
                 "There is no pending Recommendation Board update to resume.",
             )
 
-        values = dict(getattr(state_snapshot, "values", None) or {})
+        else:
+            if body.interrupt_id is not None and body.interrupt_id != pending["interrupt_id"]:
+                raise ApiProblem(409, "STALE_INTERRUPT", "The pending Coach update changed.")
+            decision, payload = parse_legacy_board_decision(body.value)
+            if decision == "edit":
+                try:
+                    BoardUpdateRequest.model_validate(payload)
+                except ValidationError as exc:
+                    raise ApiProblem(422, "INVALID_BOARD_DECISION", "The edited board has invalid fields.") from exc
         provider, model_id = resolve_provider_and_model(
             db_path,
-            requested_provider_id=body.provider_id,
-            requested_model_id=body.model_id,
+            requested_provider_id=None if body.resume_checkpoint else body.provider_id,
+            requested_model_id=None if body.resume_checkpoint else body.model_id,
             fallback_provider_id=values.get("provider_id"),
             fallback_model_id=values.get("model_id"),
             allow_first_enabled=True,
         )
-        if body.provider_id is not None or body.model_id is not None:
-            command: Command = Command(
-                resume=body.value,
-                update={"provider_id": provider.id, "model_id": model_id},
-            )
+        if body.resume_checkpoint:
+            command = None
         else:
-            command = Command(resume=body.value)
+            update = {}
+            if body.provider_id is not None or body.model_id is not None:
+                update.update(provider_id=provider.id, model_id=model_id)
+            command = Command(resume={
+                pending["interrupt_id"]: {"legacy_interrupt": pending, "value": body.value},
+            }, update=update)
 
         event_gen = _stream_coach(
             graph,
