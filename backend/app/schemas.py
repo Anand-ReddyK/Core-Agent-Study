@@ -1172,6 +1172,7 @@ class SessionTurnsResponse(BaseModel):
     has_pending_interrupt: bool = False
     pending_interrupt: dict[str, Any] | None = None
     interactions: list[Interaction] = Field(default_factory=list)
+    assessment_receipts: list[dict[str, Any]] = Field(default_factory=list)
     active_run: ActiveRunOut | None = None
     stalled_at: list[str] = Field(default_factory=list)
     run_recovery: dict[str, str] | None = None

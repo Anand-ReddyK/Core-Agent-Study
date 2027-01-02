@@ -9,6 +9,7 @@ USAGE_ROLE_SUFFIXES: tuple[tuple[str, str, str], ...] = (
     (":visualize", "visualize", "background"),
     (":title", "title", "background"),
     (":compaction", "compaction", "background"),
+    (":assessment", "tutor", "background"),
 )
 
 

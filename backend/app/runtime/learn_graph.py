@@ -48,6 +48,7 @@ from app.runtime.run_budget import (
     format_completion_feedback,
     get_active_run_budget,
 )
+from app.runtime.assessments import assessment_tools_for_session, build_formal_assessment_tool, uses_formal_assessments
 from app.runtime.session_prefix import ensure_frozen_prefix, prefix_identity
 from app.runtime.streaming import emit_stage, emit_tool_activity
 from app.runtime.study_questions import build_question_tool
@@ -108,7 +109,7 @@ def build_learn_graph(
         http_transport=http_transport,
         allowed_roots=allowed_roots,
     )
-    tools.append(build_question_tool(db_path))
+    tools.extend([build_question_tool(db_path), build_formal_assessment_tool(db_path)])
     allowed_tool_names = frozenset(tool.name for tool in tools)
     learn_tool_wrapper = build_learn_tool_wrapper(
         db_path,
@@ -259,7 +260,7 @@ def build_learn_graph(
             *transcript_messages,
             *build_verification_tail_messages(pointers),
         ]
-        visible_tools = tools
+        visible_tools = assessment_tools_for_session(tools, formal=uses_formal_assessments(db_path, session_id))
         if read_only_recovery.get():
             visible_tools = [tool for tool in tools if tool.name in RECOVERABLE_READ_TOOLS]
         prior_types = {
@@ -478,6 +479,7 @@ def build_learn_graph(
             **state,
             "anchor_operation": state["anchor_operations"].get(str(cursor)),
             "tool_dispatch_slot": f"{model_index + 1}:{cursor}",
+            "tool_batch_size": len(calls),
             "await_assessment_approval": await_assessment_approval,
             "messages": [
                 *messages[:model_index],

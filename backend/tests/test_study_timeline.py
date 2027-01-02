@@ -19,6 +19,7 @@ from app.db import connect_db, dump_json, init_db, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
 from app.schema import SCHEMA_V1_SQL
+from spec5_support import seed_legacy_assessment_session
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
@@ -249,6 +250,7 @@ def test_assessment_timeline_pending_approved_adjusted_skipped_and_reload_no_dup
         _seed_subject(client)
         _seed_pack(db_path)
         session_id = _create_session(client, mode="interview", targets=["db.mvcc"])
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
 
         stream = client.post(
             "/api/chat/stream",

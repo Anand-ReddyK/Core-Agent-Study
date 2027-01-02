@@ -3,6 +3,7 @@ import { Anchor, BookOpen, CheckCircle2, FileCode2, XCircle } from 'lucide-react
 import { api, getErrorMessage } from '../../api/client'
 import type { StudyTimelineEvent } from '../../api/runtimeTypes'
 import { navigate } from '../../lib/router'
+import { AssessmentReceipt } from './AssessmentReceipt'
 
 function formatScore(score: number | null): string {
   if (score === null) return '—'
@@ -260,6 +261,9 @@ export function StudyTimeline({
         <ol className="space-y-2">
           {events.map((event) => {
             if (event.kind === 'assessment') {
+              if (typeof event.payload.revision === 'number') {
+                return <li key={event.id}><AssessmentReceipt initialEvent={event} /></li>
+              }
               return <AssessmentEvent key={event.id} event={event} />
             }
             if (event.kind === 'visual_artifact') {

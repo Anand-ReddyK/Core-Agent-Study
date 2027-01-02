@@ -14,6 +14,7 @@ from app.db import connect_db, load_json
 from app.main import create_app
 from spec5_support import (
     seed_active_pack,
+    seed_legacy_assessment_session,
     seed_provider,
     seed_subject_curriculum,
 )
@@ -386,7 +387,7 @@ def test_learn_interrupt_stays_resumable_and_updates_same_run_envelope(
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
 
         first = client.post(
             "/api/chat/stream",

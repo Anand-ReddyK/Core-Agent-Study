@@ -16,7 +16,7 @@ import pytest
 
 from app.db import MIGRATIONS, connect_db
 from app.main import create_app
-from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
+from spec5_support import seed_active_pack, seed_legacy_assessment_session, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse
 
 
@@ -225,6 +225,7 @@ def test_assessment_wait_does_not_replay_preceding_anchor_in_the_same_batch(temp
     }
     with _client(ANCHOR_CALL, assessment_call) as client:
         session_id = _session(client, temp_db_paths["workbench_db"])
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
         events = _send(client, session_id, message="Save the analogy and check my understanding.")
         anchor, = client.get(ANCHORS).json()
         assert _anchor_results(events)[0]["entity_id"] == anchor["id"]

@@ -217,7 +217,8 @@ class _PreparedChatRun:
 
     def require_question_scope(self, question: Interaction, state: dict, targets: list[str]) -> None:
         if (question.session_id, question.subject_id, question.run_id) != (
-            self.run.session_id, self.session["subject_id"], (self.existing_learn_envelope or {}).get("run_id"),
+            self.run.session_id, self.session["subject_id"],
+            (self.existing_learn_envelope or {}).get("run_id") or state.get("interaction_run_id"),
         ) or targets != state.get("target_subtopic_ids"):
             raise ApiProblem(409, "STALE_INTERACTION", "This question's study scope has changed.")
 
@@ -424,7 +425,10 @@ async def chat_stream(
             thread_id = run.thread_id = f"thread-{uuid.uuid4().hex}"
             config["configurable"]["thread_id"] = thread_id
             state_snapshot = await graph.aget_state(config)
-        elif question is not None and not (body.resume_checkpoint or body.opener):
+        elif (
+            session_mode == "learn" and question is not None and question.assessment_subtopic_id is None
+            and not (body.resume_checkpoint or body.opener)
+        ):
             if side_question is not None:
                 raise ApiProblem(
                     409, "PENDING_INTERACTION", "Answer or stop the study question before sending a Side Question.",
@@ -460,6 +464,15 @@ async def chat_stream(
             if latest is None:
                 raise _recovery_paused("incompatible_checkpoint")
             continued_run_id = _research_resume_run_id(prepared, state_snapshot, latest)
+            if latest.detail in {"assessment_receipt_available", "assessment_commit_not_found"}:
+                checkpoint = state_snapshot.values
+                if (
+                    effective_targets != raw_targets or raw_targets != checkpoint.get("target_subtopic_ids")
+                    or session["subject_id"] != checkpoint.get("subject_id")
+                    or (provider.id, model_id) != (checkpoint.get("provider_id"), checkpoint.get("model_id"))
+                ):
+                    raise ApiProblem(409, "STALE_ASSESSMENT", "Resume with the assessment's original scope and model.")
+                continued_run_id = latest.run_id
             if continued_run_id is not None and (provider.id, model_id) != (
                 state_snapshot.values.get("provider_id"), state_snapshot.values.get("model_id"),
             ):
@@ -662,6 +675,8 @@ async def chat_stream(
             elif session_mode in {"interview", "learn", "revise", "visualize"}:
                 graph_input["subject_id"] = str(session["subject_id"])
                 graph_input["target_subtopic_ids"] = effective_targets
+                if session_mode in {"revise", "interview"}:
+                    graph_input["interaction_run_id"] = run.run_id
                 if session_mode == "visualize":
                     graph_input["artifact_id"] = body.artifact_id
 
@@ -826,7 +841,7 @@ async def chat_resume(
         _admit_chat_run(
             prepared, db_path, state_snapshot, targets, learn_envelope,
             provider_id=provider_id, model_id=model_id, resume_interrupt=True,
-            continued_run_id=progress_run_id,
+            continued_run_id=question.run_id if question is not None else progress_run_id,
         )
         if body.interaction is not None:
             # The Study Question's public ID is distinct from its native interrupt ID.

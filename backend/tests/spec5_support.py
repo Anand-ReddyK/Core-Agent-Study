@@ -8,9 +8,25 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from app.db import connect_db, utc_now_iso
+from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
+from app.runtime.session_prefix import build_prefix_data_for_new_session
 from study_support import parse_sse
+
+
+def seed_legacy_assessment_session(db_path: Path, session_id: str) -> str:
+    """Make this temporary session look as it did before automatic assessments."""
+    with closing(connect_db(db_path)) as con, con:
+        row = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        data = load_json(row["data_json"], {})
+        data.pop("assessment_contract", None)
+        if row["mode"] in {"learn", "revise"}:
+            data.update(build_prefix_data_for_new_session(
+                db_path, mode=row["mode"], subject_id=row["subject_id"],
+                target_ids=load_json(row["targets_json"], []), formal_assessments=False,
+            ))
+        con.execute("UPDATE sessions SET data_json = ? WHERE id = ?", (dump_json(data), session_id))
+    return session_id
 
 
 def seed_provider(client: TestClient) -> None:

@@ -49,6 +49,7 @@ class Interaction(InteractionRef):
     run_id: str | None = None
     blocking: bool = True
     question_type: QuestionType | None = None
+    assessment_subtopic_id: str | None = None
     instructions: str | None = None
     allowed_answers: list[str] = Field(default_factory=list)
     choices: list[InteractionChoice] = Field(default_factory=list)

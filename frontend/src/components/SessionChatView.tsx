@@ -29,6 +29,7 @@ import {
   type SessionTurnsResponse,
   type SideQuestionGroupOut,
   type StageEvent,
+  type StudyTimelineEvent,
   type ToolCallSummary,
   type VerificationItem,
 } from '../api/runtimeTypes'
@@ -74,6 +75,7 @@ import { ContinuePrompt } from '../features/live_study/ContinuePrompt'
 import { GrowingTextarea } from '../features/live_study/GrowingTextarea'
 import { hasPendingContinuation } from '../features/live_study/chatMarkdown'
 import { InteractionCard, interactionSecondaryButton, QuestionAnswerForm, type QuestionIssue } from '../features/live_study/InteractionCard'
+import { AssessmentReceipt, readAssessmentReceipt } from '../features/study_history/AssessmentReceipt'
 
 interface SessionChatViewProps {
   session: SessionResponse
@@ -275,13 +277,20 @@ export function SessionChatView({
   const pendingQuestion = effectiveReadOnly ? undefined : sessionInteractions.find(
     (item) => item.kind === 'question' && item.status === 'pending',
   )
+  const canSendDetour = session.mode === 'learn' && !pendingQuestion?.assessment_subtopic_id
+  const [savedAssessments, setSavedAssessments] = useState<StudyTimelineEvent[]>([])
+  const displayedAssessmentIds = new Set(
+    [...turns.flatMap((turn) => readToolCalls(turn.tool_calls)), ...(live?.toolCalls ?? [])]
+      .map((tool) => readAssessmentReceipt(tool)?.id),
+  )
   useEffect(() => {
     if (answering || streaming || !restoreChatFocus.current) return
     restoreChatFocus.current = false
     if (!pendingQuestion && !pendingInterrupt) composerFormRef.current?.querySelector('textarea')?.focus()
   }, [answering, streaming, pendingQuestion, pendingInterrupt])
 
-  const restoreInteractions = useCallback((response: SessionTurnsResponse) => {
+  const restoreStudyState = useCallback((response: SessionTurnsResponse) => {
+    setSavedAssessments(response.assessment_receipts ?? [])
     if (Array.isArray(response.interactions)) {
       setInteractions(response.interactions.filter(isInteraction).filter(belongsToSession))
     }
@@ -940,7 +949,7 @@ export function SessionChatView({
         if (options.signal.aborted || stopRequestedRef.current) return null
         snapshot = refreshed
         restoreResearchProgress(refreshed)
-        restoreInteractions(refreshed)
+        restoreStudyState(refreshed)
         running = options.authoritative
           ? Boolean(refreshed.active_run)
           : refreshed.active_run?.status === 'running'
@@ -987,7 +996,7 @@ export function SessionChatView({
       if (!options.authoritative || !running) await onRefreshSessions?.()
       return snapshot
     },
-    [onRefreshSessions, onSessionUpdated, restoreInteractions, restoreResearchProgress, session],
+    [onRefreshSessions, onSessionUpdated, restoreStudyState, restoreResearchProgress, session],
   )
 
   const reconcileQuestion = useCallback(async (
@@ -1314,6 +1323,7 @@ export function SessionChatView({
     setMainPendingQuote(null)
     setInterruptReply('')
     setTurns([])
+    setSavedAssessments([])
     updateResearchProgress([])
     setTurnsLoadedForSessionId(null)
     setPendingInterrupt(null)
@@ -1339,7 +1349,7 @@ export function SessionChatView({
         if (controller.signal.aborted) return
         setTurns(res.turns)
         restoreResearchProgress(res)
-        restoreInteractions(res)
+        restoreStudyState(res)
         if (Array.isArray(res.side_question_groups)) {
           setServerSideGroups(res.side_question_groups)
         }
@@ -1415,7 +1425,7 @@ export function SessionChatView({
     async (text: string, options: { preserveDraft?: boolean } = {}) => {
       const trimmed = text.trim()
       if (!trimmed || streaming || answering || effectiveReadOnly || pendingInterrupt ||
-        (pendingQuestion && hasActiveRunRef.current)) return
+        (pendingQuestion && (!canSendDetour || hasActiveRunRef.current))) return
 
       const quote = options.preserveDraft ? null : mainPendingQuote
       const quotePayload = quote
@@ -1506,6 +1516,7 @@ export function SessionChatView({
       session,
       pendingInterrupt,
       pendingQuestion,
+      canSendDetour,
       mainPendingQuote,
       appendTempUserTurn,
       runStream,
@@ -1803,7 +1814,7 @@ export function SessionChatView({
     try {
       const refreshed = await api.sessions.turns(session.id)
       restoreResearchProgress(refreshed)
-      restoreInteractions(refreshed)
+      restoreStudyState(refreshed)
       if (refreshed.session_status) {
         setSessionStatus(refreshed.session_status)
         stopStatus = refreshed.session_status
@@ -2381,6 +2392,10 @@ export function SessionChatView({
           />
         )}
 
+        {savedAssessments.filter((event) => !displayedAssessmentIds.has(event.id)).map((event) => (
+          <AssessmentReceipt key={event.id} initialEvent={event} />
+        ))}
+
         {earlierProgress.length > 0 && (
           <details className="rounded-xl border border-line bg-surface px-3.5 py-2 text-sm text-ink-secondary">
             <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-primary-focus">
@@ -2626,7 +2641,9 @@ export function SessionChatView({
         {pendingQuestion && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p id={detourDescriptionId} className="text-xs text-ink-secondary">
-              Messages here are detours. The study question stays open.
+              {canSendDetour
+                ? 'Messages here are detours. The study question stays open.'
+                : 'Answer the study question above to continue.'}
             </p>
             <button
               type="button"
@@ -2661,7 +2678,7 @@ export function SessionChatView({
           aria-label="Chat message"
           aria-describedby={pendingQuestion ? detourDescriptionId : undefined}
           rows={2}
-          disabled={effectiveStatus === 'closed' || streaming || answering || Boolean(pendingInterrupt)}
+          disabled={effectiveStatus === 'closed' || streaming || answering || Boolean(pendingInterrupt || (pendingQuestion && !canSendDetour))}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -2676,7 +2693,7 @@ export function SessionChatView({
               : pendingInterrupt
                 ? 'Resolve the pending interrupt above before sending a new message.'
                 : pendingQuestion
-                  ? 'Ask a detour question…'
+                  ? (canSendDetour ? 'Ask a detour question…' : 'Answer the study question above.')
                   : 'Ask a study question… (Enter to send, Shift+Enter for newline)'
           }
           className="w-full resize-none rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm focus:border-primary-focus focus:outline-none disabled:bg-surface-subtle"
@@ -2706,11 +2723,11 @@ export function SessionChatView({
           ) : (
             <button
               type="submit"
-              disabled={effectiveStatus === 'closed' || answering || Boolean(pendingInterrupt) || !draft.trim()}
+              disabled={effectiveStatus === 'closed' || answering || Boolean(pendingInterrupt || (pendingQuestion && !canSendDetour)) || !draft.trim()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3.5 py-1.5 text-xs font-medium text-on-accent hover:bg-primary-solid-hover disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              {pendingQuestion ? 'Send detour' : 'Send'}
+              {pendingQuestion && canSendDetour ? 'Send detour' : 'Send'}
             </button>
           )}
         </div>

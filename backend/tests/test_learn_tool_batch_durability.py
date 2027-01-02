@@ -14,7 +14,7 @@ import pytest
 
 from app.db import connect_db
 from app.main import create_app
-from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
+from spec5_support import seed_active_pack, seed_legacy_assessment_session, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse
 
 
@@ -49,7 +49,7 @@ def _new_session(client, db_path):
         },
     )
     assert response.status_code == 201, response.text
-    return response.json()["id"]
+    return seed_legacy_assessment_session(db_path, response.json()["id"])
 
 
 def _start(client, session_id):

@@ -21,6 +21,8 @@ from app.features.live_study.session_policy import (
     update_session_record,
 )
 from app.features.live_study.teaching_pacing import teaching_pacing_prompt
+from app.runtime.assessments import FORMAL_ASSESSMENT_GUIDANCE
+from app.runtime.study_questions import ASSESSMENT_CONTRACT_KEY, AUTONOMOUS_ASSESSMENT_CONTRACT, uses_formal_assessments
 from app.runtime.study_tools import (
     format_milestone_lines,
     learning_record_policy_prompt,
@@ -62,7 +64,7 @@ def _mission_preamble(subject: dict[str, Any], *, default_purpose: str) -> str:
     )
 
 
-def _learn_mandate(subject: dict[str, Any], db_path: Path | None) -> str:
+def _learn_mandate(subject: dict[str, Any], db_path: Path | None, assessment_rules: str) -> str:
     subject_title = str(subject.get("title") or subject.get("id") or "")
     return (
         f"You are the `learn` interactive teaching agent for the Subject **{subject_title}**.\n"
@@ -74,8 +76,7 @@ def _learn_mandate(subject: dict[str, Any], db_path: Path | None) -> str:
         "- When you explain using a concrete example, scenario, or analogy, persist it with `save_teaching_anchor` so future `revise` sessions can reuse the exact mental model.\n"
         "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
         "- When a diagram, multi-state step-through animation, or interactive simulation would clarify the concept, call `visualize` with a concise concept prompt (and an existing `artifact_id` to iterate on it); it invokes the dedicated visualize agent and embeds the result inline. Pass `subtopic_id` explicitly when multiple targets are active. To re-show an existing Visual Artifact by ID, call `reference_visual_artifact`.\n"
-        "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
-        "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
+        f"{assessment_rules}"
         f"{_study_policy_suffix(db_path)}"
     )
 
@@ -85,6 +86,7 @@ def _revise_mandate(
     *,
     stale_pack_subtopics: list[str],
     db_path: Path | None,
+    assessment_rules: str,
 ) -> str:
     subject_title = str(subject.get("title") or subject.get("id") or "")
     stale_note = ""
@@ -106,8 +108,7 @@ def _revise_mandate(
         "- Persist any refined analogies via `save_teaching_anchor`, concise note updates via `upsert_note`, and new cards via `create_flashcard`.\n"
         "- Use plain, consistent wording first. Only call `add_glossary_term` to add or update a glossary term after the learner demonstrates understanding via a resolved check or synthesis, or an evidenced assessment; never promote a term on first mention.\n"
         "- Reuse an existing Visual Artifact by ID with `reference_visual_artifact` whenever it refreshes a weak spot; when a new interactive diagram or simulation is needed, call `visualize` with a concise concept prompt so the dedicated visualize agent creates it and embeds it inline. Pass `artifact_id` to update an existing visual and `subtopic_id` when multiple targets are active.\n"
-        "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
-        "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
+        f"{assessment_rules}"
         f"{_study_policy_suffix(db_path)}"
         f"{stale_note}"
     )
@@ -129,6 +130,8 @@ def build_frozen_prefix_text(
     db_path: Path,
     subject_id: str,
     target_ids: list[str],
+    *,
+    formal_assessments: bool = False,
 ) -> str:
     """Build the immutable leading system prompt for one Learn or Revise session."""
     with closing(connect_db(db_path)) as con:
@@ -145,6 +148,18 @@ def build_frozen_prefix_text(
                 resource_gaps=[],
                 learning_records=[],
             )
+    if formal_assessments:
+        assessment_rules = f"- {FORMAL_ASSESSMENT_GUIDANCE}\n"
+    elif mode == "revise":
+        assessment_rules = (
+            "- Warm-up or diagnostic checks are **non-scoring** (`context=\"diagnostic\"`).\n"
+            "- Route scored checks (including `retention` and `interview`) through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
+        )
+    else:
+        assessment_rules = (
+            "- Diagnostic or preview checks are **non-scoring** (`context=\"diagnostic\"`).\n"
+            "- Route any scored assessment check through `record_assessment`, which pauses via `interrupt()` for learner confirmation before committing.\n"
+        )
     if mode == "revise":
         stale_subtopics = [
             str(target.subtopic["id"])
@@ -156,9 +171,10 @@ def build_frozen_prefix_text(
             slices.subject,
             stale_pack_subtopics=stale_subtopics,
             db_path=db_path,
+            assessment_rules=assessment_rules,
         )
     else:
-        mandate = _learn_mandate(slices.subject, db_path)
+        mandate = _learn_mandate(slices.subject, db_path, assessment_rules)
     body = slices.to_prompt_text()
     return f"{mandate}\n## Frozen Session Context\n{body}"
 
@@ -322,7 +338,9 @@ def ensure_frozen_prefix(
         target_ids=target_ids,
     ):
         return str(stored_payload["text"])
-    text = build_frozen_prefix_text(mode, db_path, subject_id, target_ids)
+    text = build_frozen_prefix_text(
+        mode, db_path, subject_id, target_ids, formal_assessments=uses_formal_assessments(db_path, session_id),
+    )
     if session_id:
         persist_frozen_prefix(
             db_path,
@@ -351,9 +369,11 @@ def build_prefix_data_for_new_session(
     mode: str,
     subject_id: str,
     target_ids: list[str],
+    formal_assessments: bool = True,
 ) -> dict[str, Any]:
-    text = build_frozen_prefix_text(mode, db_path, subject_id, target_ids)
+    text = build_frozen_prefix_text(mode, db_path, subject_id, target_ids, formal_assessments=formal_assessments)
     return {
+        **({ASSESSMENT_CONTRACT_KEY: AUTONOMOUS_ASSESSMENT_CONTRACT} if formal_assessments else {}),
         FROZEN_PREFIX_KEY: make_prefix_payload(
             text=text,
             mode=mode,

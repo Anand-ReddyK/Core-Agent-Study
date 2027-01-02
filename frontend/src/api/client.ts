@@ -34,6 +34,7 @@ import type {
   SessionTurnsResponse,
   SessionUsageResponse,
   StudyTimelineResponse,
+  StudyTimelineEvent,
   SubjectDraftCreateRequest,
   SubjectDraftCreateSubjectRequest,
   SubjectDraftCreateSubjectResponse,
@@ -873,6 +874,16 @@ export const api = {
         `/api/sessions/${enc(sessionId)}/timeline`,
         { signal },
       )
+    },
+    assessment(sessionId: string, eventId: string, signal?: AbortSignal): Promise<StudyTimelineEvent> {
+      return request<StudyTimelineEvent>(`/api/sessions/${enc(sessionId)}/timeline/${enc(eventId)}`, { signal })
+    },
+    challengeAssessment(
+      sessionId: string, eventId: string, expectedRevision: number, reason: string,
+    ): Promise<StudyTimelineEvent> {
+      return request<StudyTimelineEvent>(`/api/sessions/${enc(sessionId)}/timeline/${enc(eventId)}/challenge`, {
+        method: 'POST', body: JSON.stringify({ expected_revision: expectedRevision, reason }),
+      })
     },
     summary(sessionId: string, signal?: AbortSignal): Promise<SessionSummaryOut> {
       return request<SessionSummaryOut>(

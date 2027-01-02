@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionResponse } from '../api/types'
 import { SessionChatView } from '../components/SessionChatView'
 import {
   createChunkedSseResponse,
+  createControlledSseResponse,
   installRuntimeMockFetch,
   sseEvent,
 } from './mockRuntimeApi'
@@ -52,6 +53,103 @@ describe('AssessmentConfirmCard integration in SessionChatView', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('shows the saved score before the stream finishes and keeps the original after a challenge', async () => {
+    const user = userEvent.setup()
+    const controller = installRuntimeMockFetch()
+    controller.baseState.sessions.push(INTERVIEW_SESSION)
+    controller.runtime.turnsBySession[INTERVIEW_SESSION.id] = []
+    const event = {
+      id: 'assessment-1', session_id: INTERVIEW_SESSION.id, subject_id: 'db', position: 0,
+      kind: 'assessment', status: 'recorded', subtopic_id: 'db.mvcc', subtopic_title: 'MVCC',
+      artifact_id: null, title: '', proposed_score: null, recorded_score: 2, mastery: 2,
+      rationale: 'Partial explanation.', created_at: INTERVIEW_SESSION.created_at,
+      updated_at: INTERVIEW_SESSION.created_at,
+      payload: {
+        revision: 1, original: { score: 2, rationale: 'Partial explanation.' },
+        recorded: { answer_summary: 'Writers create versions.', independence: 'hinted', hints: 1 },
+        task: { prompt: 'What does a writer do?' }, progress: { confidence: 0 },
+        challenges: [] as Array<Record<string, unknown>>,
+      },
+    }
+    let stored = event
+    const question = {
+      version: 1, id: 'assessment-task', revision: 1, kind: 'question', status: 'pending',
+      subject_id: 'db', session_id: INTERVIEW_SESSION.id, run_id: 'interview-run',
+      objective: 'Evaluate MVCC', prompt: 'What does a writer do?', blocking: true,
+      question_type: 'formal_assessment', assessment_subtopic_id: 'db.mvcc', instructions: null,
+      allowed_answers: ['text'], choices: [], feedback: null, history: [], resolution: null,
+    }
+    const receiptPath = `/api/sessions/${INTERVIEW_SESSION.id}/timeline/${event.id}`
+    let answered = false
+    const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith(`${receiptPath}/challenge`)) {
+        expect(JSON.parse(String(init?.body))).toEqual({ reason: 'Versioning was correct.', expected_revision: 1 })
+        stored = {
+          ...event, status: 'adjudicated', recorded_score: 4, mastery: 4,
+          rationale: 'Versioning was correct.',
+          payload: {
+            ...event.payload, revision: 2,
+            challenges: [{ revision: 1, reason: 'Versioning was correct.', score: 4, rationale: 'Versioning was correct.' }],
+          },
+        }
+        return Response.json(stored)
+      }
+      if (path.endsWith(receiptPath)) return Response.json(stored)
+      if (path.endsWith(`/api/sessions/${INTERVIEW_SESSION.id}/turns`)) {
+        const original = await controller.fetchMock(input, init)
+        return Response.json({ ...await original.json(), interactions: answered ? [] : [question] })
+      }
+      return controller.fetchMock(input, init)
+    })
+    vi.stubGlobal('fetch', request)
+    let stream: ReturnType<typeof createControlledSseResponse> | undefined
+    controller.runtime.onChatResume = (body, signal) => {
+      expect(body).toMatchObject({
+        interaction: { version: 1, id: question.id, revision: 1 },
+        value: { kind: 'text', value: 'Writers create versions.' },
+      })
+      answered = true
+      stream = createControlledSseResponse(signal)
+      for (const callId of ['grade', 'duplicate']) {
+        stream.push(sseEvent('tool:end', {
+          call_id: callId, name: 'record_formal_assessment', status: 'ok', turn_id: 'turn-assessment',
+          output: JSON.stringify({ status: 'recorded', assessment: event }),
+        }))
+      }
+      return stream.response
+    }
+    const view = render(<SessionChatView session={INTERVIEW_SESSION} />)
+    const task = await screen.findByRole('region', { name: 'Formal assessment' })
+    expect(within(task).getByText('Your answer will be scored and the result saved automatically.')).toBeVisible()
+    expect(screen.getByLabelText('Chat message')).toBeDisabled()
+    await user.type(within(task).getByRole('textbox', { name: 'Your answer' }), 'Writers create versions.')
+    await user.click(within(task).getByRole('button', { name: 'Submit answer' }))
+    const receipt = await screen.findByRole('region', { name: 'Assessment for MVCC' })
+    expect(within(receipt).getByText('Assessment recorded')).toBeVisible()
+    expect(within(receipt).getByText('Score 2/4')).toBeVisible()
+    expect(screen.queryByTestId('assessment-confirm-card')).not.toBeInTheDocument()
+    await user.click(within(receipt).getByRole('button', { name: 'Challenge assessment' }))
+    await user.type(within(receipt).getByLabelText('Why should this score be reviewed?'), 'Versioning was correct.')
+    await user.click(within(receipt).getByRole('button', { name: 'Submit challenge' }))
+    expect(await within(receipt).findByText('Score 4/4')).toBeVisible()
+    await user.click(within(receipt).getByText('Assessment evidence and history'))
+    expect(within(receipt).getByText('Original score 2/4')).toBeVisible()
+    expect(within(receipt).getByText('Writers create versions.')).toBeVisible()
+    view.unmount()
+    stream?.close()
+
+    controller.runtime.turnsBySession[INTERVIEW_SESSION.id] = [{
+      id: 'turn-assessment', session_id: INTERVIEW_SESSION.id, role: 'assistant', position: 0,
+      content: 'Feedback on your answer.', provider_id: 'openai', model_id: 'gpt-4o-mini',
+      thinking: null, tool_calls: [{ name: 'record_formal_assessment', status: 'ok', output: { assessment: event } }],
+      metadata: {}, created_at: INTERVIEW_SESSION.created_at,
+    }]
+    render(<SessionChatView session={INTERVIEW_SESSION} />)
+    const reopened = await screen.findByRole('region', { name: 'Assessment for MVCC' })
+    expect(await within(reopened).findByText('Score 4/4')).toBeVisible()
   })
 
   it('renders AssessmentConfirmCard for assessment_confirmation interrupt, shows diagnostic non-scoring badge, and submits overrides', async () => {

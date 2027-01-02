@@ -888,6 +888,8 @@ export const RESUMABLE_RECOVERY_DETAILS: ReadonlySet<string> = new Set([
   'anchor_receipt_available',
   'anchor_commit_not_found',
   'research_receipt_available',
+  'assessment_receipt_available',
+  'assessment_commit_not_found',
   'research_commit_not_found',
 ])
 
@@ -905,6 +907,7 @@ export interface SessionTurnsResponse {
   progress?: ProgressSnapshot | null
   progress_history?: ProgressSnapshot[]
   interactions?: Interaction[]
+  assessment_receipts?: StudyTimelineEvent[]
 }
 
 export interface LearnProviderFallback {

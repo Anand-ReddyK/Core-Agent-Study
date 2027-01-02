@@ -17,6 +17,7 @@ from pydantic import Field
 
 from app.db import connect_db, dump_json, utc_now_iso
 from app.main import create_app
+from spec5_support import seed_legacy_assessment_session
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
@@ -388,6 +389,7 @@ def test_interview_record_assessment_interrupt_override_skip_and_diagnostic(
             subtopic_title="Write-Ahead Logging",
         )
         # Seed a prior teaching session >24h earlier so retention credit can also be verified
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
         old_ts = "2025-01-01T10:00:00Z"
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             with con:

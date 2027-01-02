@@ -734,7 +734,8 @@ def test_learn_and_revise_retire_get_topic_context_and_inspector_shows_cache_sec
         _parse_sse(opener.text)
         tool_names = {tool.name for tool in fake.bound_tools}
         assert "get_topic_context" not in tool_names
-        assert {"save_teaching_anchor", "record_assessment", "record_learning_record"} <= tool_names
+        assert {"save_teaching_anchor", "record_formal_assessment", "record_learning_record"} <= tool_names
+        assert "record_assessment" not in tool_names
         actual_prompt = str(_tutor_calls(fake, "learn")[0][0].content)
 
         captured = client.get(f"/api/sessions/{learn_id}/opening-prompt").json()
@@ -749,7 +750,7 @@ def test_learn_and_revise_retire_get_topic_context_and_inspector_shows_cache_sec
         assert sections["Frozen Session Prefix"]["content"] == actual_prompt
         assert "get_topic_context" not in sections["Tool Schemas"]["content"]
         assert "save_teaching_anchor" in sections["Tool Schemas"]["content"]
-        assert "record_assessment" in sections["Tool Schemas"]["content"]
+        assert "record_formal_assessment" in sections["Tool Schemas"]["content"]
 
         # Mutating DB after capture does not rebuild inspector sections.
         assert client.put(
@@ -772,7 +773,8 @@ def test_learn_and_revise_retire_get_topic_context_and_inspector_shows_cache_sec
         _parse_sse(revise_stream.text)
         revise_tool_names = {tool.name for tool in fake.bound_tools}
         assert "get_topic_context" not in revise_tool_names
-        assert "record_assessment" in revise_tool_names
+        assert "record_formal_assessment" in revise_tool_names
+        assert "record_assessment" not in revise_tool_names
         revise_prompt = str(_tutor_calls(fake, "revise")[0][0].content)
         assert "## Revision Rules" in revise_prompt
         assert "MVCC keeps row versions" in revise_prompt

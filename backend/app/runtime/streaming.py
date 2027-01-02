@@ -51,6 +51,7 @@ from app.runtime.run_envelope import (
     persist_run_envelope,
 )
 from app.runtime.study_questions import QUESTION_TOOL, pending_question, resolved_questions
+from app.runtime.assessments import FORMAL_ASSESSMENT_TOOL
 
 
 OPEN_THINK_TAG = "<think>"
@@ -1021,7 +1022,7 @@ async def stream_graph_event_frames(
                     if kind == "on_tool_error"
                     or getattr(raw_output, "status", None) == "error"
                     or (
-                        classify_tool_errors
+                        (classify_tool_errors or name == FORMAL_ASSESSMENT_TOOL)
                         and _tool_output_looks_like_error(safe_output)
                     )
                     else "ok"

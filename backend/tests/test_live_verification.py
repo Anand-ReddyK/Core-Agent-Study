@@ -26,6 +26,7 @@ from app.main import create_app
 from spec5_support import (
     parse_sse as _parse_sse,
     seed_active_pack as _seed_active_pack,
+    seed_legacy_assessment_session,
     seed_provider as _seed_provider,
     seed_subject_curriculum as _seed_subject_curriculum,
 )
@@ -1246,6 +1247,7 @@ def test_learn_assessment_interrupt_turn_is_verified_and_persisted(
             },
         ).json()["id"]
 
+        seed_legacy_assessment_session(db_path, session_id)
         res = client.post(
             "/api/chat/stream",
             json={"session_id": session_id, "message": "Check my MVCC understanding"},

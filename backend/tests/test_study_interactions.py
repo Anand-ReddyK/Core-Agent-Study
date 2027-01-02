@@ -75,6 +75,33 @@ def test_learn_structured_question_is_checkpointed_before_notification(temp_db_p
         assert len(model.recorded_messages) == 1
 
 
+def test_learn_practice_question_can_follow_a_write_in_the_same_batch(temp_db_paths):
+    class MixedPracticeModel(QuestionModel):
+        def _build_reply(self, messages):
+            reply = super()._build_reply(messages)
+            if reply.tool_calls:
+                reply.tool_calls.insert(0, {
+                    "id": "recall-card", "name": "create_flashcard",
+                    "args": {"subtopic_id": "db.mvcc", "front": "What is MVCC?", "back": "Versioned reads."},
+                })
+            return reply
+
+    app = create_app()
+    app.state.model_factory = lambda *args, **kwargs: MixedPracticeModel()
+    with TestClient(app) as client:
+        seed_provider(client)
+        seed_subject_curriculum(client)
+        seed_active_pack(temp_db_paths["workbench_db"])
+        session_id = _create_session(client)
+        response = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Quiz me."})
+        assert response.status_code == 200, response.text
+        events = dict(parse_sse(response.text))
+        assert events["interaction"]["question_type"] == "understanding_check"
+        card, = client.get("/api/flashcards").json()
+        assert card["front"] == "What is MVCC?"
+        assert client.get("/api/subjects/db/evidence").json() == []
+
+
 def test_plain_chat_and_detours_do_not_answer_or_replace_the_question(temp_db_paths):
     app = create_app()
     model = QuestionModel()

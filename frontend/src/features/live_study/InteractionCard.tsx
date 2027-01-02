@@ -54,6 +54,9 @@ export function InteractionCard({ interaction, descriptionId, children }: {
         <span className="text-xs font-medium text-ink-secondary">{statusLabel}</span>
       </header>
       <div id={descriptionId} className="max-w-[70ch] space-y-1.5">
+        {status === 'pending' && interaction.assessment_subtopic_id && (
+          <p className="text-xs font-medium text-ink-secondary">Your answer will be scored and the result saved automatically.</p>
+        )}
         {reviewFinding ? <VerificationNotice verification={{ status: reviewFinding, note: interaction.prompt }} /> :
           <p className="whitespace-pre-wrap wrap-anywhere text-ink">{interaction.prompt}</p>}
         {interaction.instructions && (

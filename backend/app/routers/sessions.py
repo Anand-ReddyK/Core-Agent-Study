@@ -33,7 +33,7 @@ from app.domain.research_progress import list_research_progress
 from app.errors import ApiProblem, api_error_response
 from app.interactions import Interaction
 from app.run_attempt import AttemptStatus
-from app.features.study_history.timeline import record_lesson_page_event
+from app.features.study_history.timeline import list_formal_assessments, record_lesson_page_event
 from app.routers.common import (
     build_request_graph,
     dump_json,
@@ -54,6 +54,7 @@ from app.runtime.readiness_gate import (
     normalize_target_ids,
     recheck_gate_for_open_cycle,
 )
+from app.runtime.study_questions import ASSESSMENT_CONTRACT_KEY, AUTONOMOUS_ASSESSMENT_CONTRACT
 from app.runtime.session_prefix import (
     FROZEN_PREFIX_KEY,
     build_prefix_data_for_new_session,
@@ -328,6 +329,8 @@ def create_session(
                             extra={"readiness": learn_readiness},
                         )
                 session_data: dict[str, Any] = {}
+                if payload.mode == "interview":
+                    session_data[ASSESSMENT_CONTRACT_KEY] = AUTONOMOUS_ASSESSMENT_CONTRACT
                 if payload.mode in {"learn", "revise"}:
                     session_data = build_prefix_data_for_new_session(
                         db_path,
@@ -436,6 +439,7 @@ def _prepare_session_identity_data(
                 mode=str(next_mode),
                 subject_id=subject_id,
                 target_ids=next_targets,
+                formal_assessments=next_data.get(ASSESSMENT_CONTRACT_KEY) == AUTONOMOUS_ASSESSMENT_CONTRACT,
             )
         )
         data_changed = True
@@ -611,6 +615,7 @@ async def list_session_turns(
             (session_id,),
         ).fetchall()
         progress_history = list_research_progress(con, session_id) if session["mode"] == "research" else []
+        assessments = list_formal_assessments(con, session_id)
     if mode != session["mode"] or thread_id != (session["thread_id"] or session_id):
         thread_id = session["thread_id"] or session_id
         mode = str(session["mode"])
@@ -700,6 +705,7 @@ async def list_session_turns(
         has_pending_interrupt=pending_interrupt is not None,
         pending_interrupt=pending_interrupt,
         interactions=list(interactions.values()),
+        assessment_receipts=assessments,
         active_run=active_run,
         stalled_at=stalled_at,
         run_recovery=recovery,

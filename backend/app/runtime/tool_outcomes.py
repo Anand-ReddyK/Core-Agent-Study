@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from app.db import RunOwnershipLost, check_run_ownership, connect_db, load_json
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
+from app.features.study_history.timeline import get_formal_assessment
 from app.runtime.anchor_operations import (
     ANCHOR_TOOL,
     anchor_budget_key,
@@ -45,6 +46,7 @@ from app.runtime.run_budget import (
     extract_verified_milestone,
     get_active_run_budget,
 )
+from app.runtime.assessments import FORMAL_ASSESSMENT_TOOL, formal_assessment_tool_result
 from app.runtime.streaming import emit_tool_activity
 from app.runtime.study_questions import QUESTION_TOOL
 
@@ -629,7 +631,7 @@ def build_learn_tool_wrapper(
 
         safe_read = name in RECOVERABLE_READ_TOOLS
         # Resource Agent lookup and artifact references may persist workbench changes.
-        unreceipted_write = not safe_read and name not in {ANCHOR_TOOL, QUESTION_TOOL}
+        unreceipted_write = not safe_read and name not in {ANCHOR_TOOL, QUESTION_TOOL, FORMAL_ASSESSMENT_TOOL}
         dispatch_slot = state.get("tool_dispatch_slot")
         waiting_for_assessment = name == ASSESSMENT_TOOL and state.get("await_assessment_approval")
         if (
@@ -640,6 +642,20 @@ def build_learn_tool_wrapper(
             return await stop_uncertain_write()
 
         budget_call_id = call_id
+        formal_dispatch = None
+        if name == FORMAL_ASSESSMENT_TOOL and budget is not None and dispatch_slot is not None:
+            formal_dispatch = {"slot": dispatch_slot, "args_digest": digest_value(dict(raw_args))}
+            completed = budget.progress.get("assessment_dispatch_receipt", {})
+            if all(completed.get(key) == value for key, value in formal_dispatch.items()):
+                with closing(connect_db(db_path)) as con:
+                    event = get_formal_assessment(con, state["session_id"], completed["event_id"])
+                payload = formal_assessment_tool_result(event)
+                if call_id in budget.progress["pending_tool_calls"]:
+                    budget.record_tool_outcome(call_id=call_id, name=name, args=raw_args, payload=payload, is_error=False)
+                receipt = json.dumps(payload)
+                await emit_tool_activity(phase="start", call_id=call_id, name=name, input_data=raw_args)
+                await emit_tool_activity(phase="end", call_id=call_id, name=name, output_data=receipt, status="ok")
+                return ToolMessage(content=receipt, name=name, tool_call_id=call_id)
         if name == ANCHOR_TOOL:
             operation = state.get("anchor_operation")
             try:
@@ -827,6 +843,10 @@ def build_learn_tool_wrapper(
             is_error = getattr(normalized, "status", None) == "error" or (
                 parsed is not None and _is_error_payload(parsed)
             )
+            if formal_dispatch is not None and not is_error and parsed and parsed.get("assessment"):
+                budget.progress["assessment_dispatch_receipt"] = {
+                    **formal_dispatch, "event_id": parsed["assessment"]["id"],
+                }
             budget.record_tool_outcome(
                 call_id=budget_call_id,
                 name=name,

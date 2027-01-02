@@ -24,7 +24,7 @@ import uvicorn
 from app.checkpointer import open_checkpointer
 from app.main import create_app
 from app.db import _FencedConnection, set_utc_clock
-from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
+from spec5_support import seed_active_pack, seed_legacy_assessment_session, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse
 from test_teaching_anchor_durability import _client, _send
 
@@ -550,6 +550,7 @@ def test_restart_recovers_pending_input_and_stop_prevents_its_replay(temp_db_pat
     with _client() as client:
         _setup(client, temp_db_paths)
         session_id = _new_session(client)
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
     _crash(session_id, "waiting")
 
     with _client() as client:

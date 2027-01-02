@@ -17,6 +17,7 @@ from pydantic import Field
 
 from app.db import connect_db, load_json, utc_now_iso
 from app.domain.evidence import record_assessment_evidence
+from app.runtime.assessments import uses_formal_assessments
 from app.domain.learning_records import (
     LearningRecordError,
     create_learning_record,
@@ -142,6 +143,17 @@ def propose_and_record_assessment(
 ) -> str | dict[str, Any]:
     """Shared interrupt-gated assessment evidence helper for learn, revise, and interview."""
     state_dict = state or {}
+    active_session = str(state_dict.get("session_id") or "")
+    active_subject = str(state_dict.get("subject_id") or "")
+    if (
+        (active_session and session_id.strip() and session_id.strip() != active_session)
+        or (active_subject and subject_id.strip() and subject_id.strip() != active_subject)
+    ):
+        return _tool_error("OUT_OF_SCOPE", "Assessment must use the active session and Subject.", "session_id")
+    if uses_formal_assessments(db_path, active_session):
+        return _tool_error(
+            "TOOL_NOT_ALLOWED", "Score an answered formal task using record_formal_assessment.", "tool",
+        )
     with closing(connect_db(db_path)) as con:
         resolved_subject_id = subject_id.strip() or str(state_dict.get("subject_id") or "").strip()
         resolved_session_id = session_id.strip() or str(state_dict.get("session_id") or "").strip() or None
@@ -241,6 +253,8 @@ def propose_and_record_assessment(
         final_summary = proposed["answer_summary"]
         final_session_id = resolved_session_id
 
+    if active_session and final_session_id != active_session:
+        return _tool_error("OUT_OF_SCOPE", "Assessment must use the active session.", "session_id")
     with closing(connect_db(db_path)) as con:
         try:
             result = record_assessment_evidence(

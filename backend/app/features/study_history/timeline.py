@@ -11,6 +11,8 @@ from typing import Any
 import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
+from app.domain.evidence import record_assessment_evidence, revise_assessment_score
+from app.errors import ApiProblem
 
 VISUALIZE_SUFFIX = ":visualize"
 
@@ -116,6 +118,112 @@ def list_session_timeline(db_path: Path, session_id: str) -> list[dict[str, Any]
             (str(session["id"]),),
         ).fetchall()
         return [_row_to_event(row) for row in rows]
+
+
+def save_formal_assessment(
+    db_path: Path, *, session_id: str, subject_id: str, subtopic_id: str,
+    task: dict[str, Any], rationale: str, evaluation: dict[str, Any],
+) -> dict[str, Any]:
+    """The formal answer ID identifies both the timeline entry and operation receipt."""
+    event_id = formal_assessment_event_id(session_id, task["id"])
+    with closing(connect_db(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        existing = con.execute("SELECT * FROM session_events WHERE id = ?", (event_id,)).fetchone()
+        if existing is not None:
+            event = _row_to_event(existing)
+            if event["payload"]["evaluation"] != {**evaluation, "rationale": rationale}:
+                raise ApiProblem(409, "ASSESSMENT_ALREADY_RECORDED", "This answer already has an assessment.")
+            return event["payload"].get("receipt", event)
+        session = con.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        subtopic = con.execute(
+            "SELECT title FROM subtopics WHERE id = ? AND subject_id = ?",
+            (subtopic_id, subject_id),
+        ).fetchone()
+        if session is None or session["subject_id"] != subject_id or subtopic is None:
+            raise ApiProblem(409, "OUT_OF_SCOPE", "The assessment must use the active Subject and task target.")
+        if session["status"] == "closed":
+            raise ApiProblem(409, "SESSION_CLOSED", "The study session is closed.")
+        selection = load_json(session["data_json"], {})
+        if selection.get("assessment_contract") != 2 or subtopic_id not in load_json(session["targets_json"], []):
+            raise ApiProblem(409, "OUT_OF_SCOPE", "The assessment must use the active session and target.")
+        result = record_assessment_evidence(
+            con, subject_id=subject_id, subtopic_id=subtopic_id, session_id=session_id,
+            in_transaction=True, **evaluation,
+        )
+        now = utc_now_iso()
+        payload = {
+            "revision": 1, "task": task, "recorded": result["evidence"],
+            "original": {**result["evidence"], "rationale": rationale}, "progress": result["progress"],
+            "evaluation": {**evaluation, "rationale": rationale}, "challenges": [],
+        }
+        row = con.execute(
+            """INSERT INTO session_events (
+                id, session_id, subject_id, position, kind, status, subtopic_id, subtopic_title,
+                recorded_score, mastery, rationale, payload_json, dedupe_key, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'assessment', 'recorded', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
+            (event_id, session_id, subject_id, _next_position(con, session_id), subtopic_id, subtopic["title"],
+             evaluation["score"], result["progress"]["mastery"], rationale, dump_json(payload), event_id, now, now),
+        ).fetchone()
+        return _row_to_event(row)
+
+
+def formal_assessment_event_id(session_id: str, task_id: str) -> str:
+    return f"assessment-{_event_digest(session_id, 'formal', task_id)}"
+
+
+def list_formal_assessments(con: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    return [_row_to_event(row) for row in con.execute(
+        """SELECT * FROM session_events WHERE session_id = ? AND kind = 'assessment'
+           AND status IN ('recorded', 'adjudicated') ORDER BY position""",
+        (session_id,),
+    )]
+
+
+def get_formal_assessment(con: sqlite3.Connection, session_id: str, event_id: str) -> dict[str, Any]:
+    row = con.execute(
+        "SELECT * FROM session_events WHERE session_id = ? AND id = ? AND status IN ('recorded', 'adjudicated') AND kind = 'assessment'",
+        (session_id, event_id),
+    ).fetchone()
+    if row is None:
+        raise ApiProblem(404, "ASSESSMENT_NOT_FOUND", "This recorded assessment was not found.")
+    return _row_to_event(row)
+
+
+def check_assessment_revision(event: dict[str, Any], revision: int, reason: str) -> bool:
+    """Return True for an already completed request, or require the displayed revision."""
+    payload = event["payload"]
+    if any(item["revision"] == revision and item["reason"] == reason for item in payload["challenges"]):
+        return True
+    if payload["revision"] != revision:
+        raise ApiProblem(409, "STALE_ASSESSMENT", "Reload this assessment before challenging it again.")
+    return False
+
+
+def adjudicate_formal_assessment(
+    db_path: Path, *, session_id: str, event_id: str, revision: int, reason: str, score: float, rationale: str,
+) -> dict[str, Any]:
+    with closing(connect_db(db_path)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        event = get_formal_assessment(con, session_id, event_id)
+        if check_assessment_revision(event, revision, reason):
+            return event
+        if event["subtopic_id"] is None:
+            raise ApiProblem(409, "ASSESSMENT_TARGET_REMOVED", "The assessment target is no longer available.")
+        payload = event["payload"]
+        result = revise_assessment_score(con, evidence=payload["original"], score=score)
+        # Keep the original receipt intact if its graph node replays after this correction.
+        payload.setdefault("receipt", {**event, "payload": {**payload, "challenges": []}})
+        payload["challenges"].append({
+            "revision": revision, "reason": reason, "score": score, "rationale": rationale,
+            "adjudicated_at": utc_now_iso(),
+        })
+        payload.update(revision=revision + 1, recorded=result["evidence"], progress=result["progress"])
+        row = con.execute(
+            """UPDATE session_events SET status = 'adjudicated', recorded_score = ?, mastery = ?,
+                rationale = ?, payload_json = ?, updated_at = ? WHERE id = ? RETURNING *""",
+            (score, result["progress"]["mastery"], rationale, dump_json(payload), utc_now_iso(), event_id),
+        ).fetchone()
+        return _row_to_event(row)
 
 
 def propose_assessment_event(

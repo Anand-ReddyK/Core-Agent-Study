@@ -26,6 +26,7 @@ export interface Interaction extends InteractionRef {
   prompt: string
   blocking: boolean
   question_type: 'understanding_check' | 'diagnostic_probe' | 'formal_assessment' | null
+  assessment_subtopic_id?: string | null
   instructions: string | null
   allowed_answers: string[]
   choices: { id: string; label: string }[]

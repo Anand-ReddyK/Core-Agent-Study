@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from app.main import create_app
-from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
+from spec5_support import seed_active_pack, seed_legacy_assessment_session, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse
 
 
@@ -131,6 +131,7 @@ def test_send_and_resume_share_stream_contract_and_failed_launch_releases_claim(
     with TestClient(app, raise_server_exceptions=False) as client:
         _seed(client, temp_db_paths)
         session_id = _session(client)
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
         session_path = f"/api/sessions/{session_id}"
         opening = client.post("/api/chat/stream", json={"session_id": session_id, "message": "Assess me."})
         resumed = client.post("/api/chat/resume", json={"session_id": session_id, "value": True})

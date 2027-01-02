@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from app.db import connect_db
 from app.domain.providers import get_provider_record, provider_secrets, redact_secrets
 from app.errors import ApiProblem
+from app.features.live_study.session_policy import load_session_data
 from app.interactions import (
     AnswerKind,
     Interaction,
@@ -30,6 +31,14 @@ from app.runtime.run_budget import get_active_run_budget
 
 QUESTION_TOOL = "ask_study_question"
 QUESTION_INTERRUPT = "study_question"
+ASSESSMENT_CONTRACT_KEY = "assessment_contract"
+AUTONOMOUS_ASSESSMENT_CONTRACT = 2
+
+
+def uses_formal_assessments(db_path: Path, session_id: str) -> bool:
+    return (load_session_data(db_path, session_id) or {}).get(
+        ASSESSMENT_CONTRACT_KEY,
+    ) == AUTONOMOUS_ASSESSMENT_CONTRACT
 
 
 class StudyQuestionArgs(BaseModel):
@@ -39,6 +48,7 @@ class StudyQuestionArgs(BaseModel):
     instructions: NonBlank | None = None
     choices: list[InteractionChoice] = Field(default_factory=list, max_length=20)
     hint: NonBlank | None = None
+    subtopic_id: NonBlank | None = None
     state: Annotated[dict, InjectedState]
 
     @model_validator(mode="after")
@@ -67,16 +77,36 @@ def build_question_tool(db_path: Path):
         instructions: str | None = None,
         choices: list[InteractionChoice] | None = None,
         hint: str | None = None,
+        subtopic_id: str | None = None,
     ):
         """Ask one actual study question and wait for an explicit reply. Provide only learner-facing content.
 
         Use this for questions that require an answer, and keep rhetorical questions in ordinary prose.
         Use understanding_check for teaching, diagnostic_probe for non-scoring probes, and formal_assessment
         for formal questions. Choices need stable IDs. Offer hint and unknown only when appropriate.
-        A submission does not record mastery; use the existing assessment confirmation for scoring.
+        For a formal task supply its target subtopic_id (optional with exactly one target).
         """
         budget = get_active_run_budget()
-        envelope = budget.envelope
+        envelope = budget.envelope if budget else {}
+        latest_ai = next(
+            (message for message in reversed(state["messages"]) if isinstance(message, AIMessage)), None,
+        )
+        formal = question_type == "formal_assessment" and uses_formal_assessments(db_path, state["session_id"])
+        if latest_ai is None or (
+            (formal or budget is None) and state.get("tool_batch_size", len(latest_ai.tool_calls)) != 1
+        ):
+            return json.dumps({"status": "error", "error": {
+                "code": "VALIDATION_ERROR", "message": "Ask one study question in a standalone tool call.",
+                "field": "prompt", "side_effect": "none",
+            }}), None
+        targets = state.get("target_subtopic_ids") or []
+        if formal:
+            subtopic_id = subtopic_id or (targets[0] if len(targets) == 1 else None)
+            if subtopic_id not in targets:
+                return json.dumps({"status": "error", "error": {
+                    "code": "OUT_OF_SCOPE", "message": "Choose an active assessment target.",
+                    "field": "subtopic_id", "side_effect": "none",
+                }}), None
         provider_ids = {state["provider_id"]}
         fallback = envelope.get("provider_fallback_used")
         if fallback:
@@ -101,11 +131,16 @@ def build_question_tool(db_path: Path):
                 "code": "VALIDATION_ERROR", "message": "Provide learner-facing question content and choice IDs.",
                 "field": "prompt", "side_effect": "none",
             }}), None
+        question_id = (
+            f"{envelope['run_id']}:question:{state['tool_dispatch_slot']}"
+            if budget else f"{state['session_id']}:question:{latest_ai.id}"
+        )
         question = Interaction(
-            version=1, id=f"{envelope['run_id']}:question:{state['tool_dispatch_slot']}", revision=1,
-            kind="question", session_id=state["session_id"], run_id=envelope["run_id"],
-            subject_id=state["subject_id"], objective=redact_secrets(envelope["objective"], secrets),
+            version=1, id=question_id, revision=1,
+            kind="question", session_id=state["session_id"], run_id=envelope.get("run_id") or state.get("interaction_run_id"),
+            subject_id=state["subject_id"], objective=redact_secrets(envelope.get("objective", public_prompt), secrets),
             prompt=public_prompt, question_type=question_type,
+            assessment_subtopic_id=subtopic_id if formal else None,
             instructions=_safe_question_text(instructions, secrets) if instructions else None,
             choices=public_choices,
             allowed_answers=allowed_answers,

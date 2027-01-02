@@ -22,6 +22,8 @@ from app.features.live_study.diagnostics import (
     serialize_tool_schemas,
 )
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.assessments import assessment_tools_for_session, build_formal_assessment_tool, uses_formal_assessments
+from app.runtime.study_questions import build_question_tool
 from app.runtime.live_verification import (
     build_verification_tail_messages,
     consume_verification_pointers,
@@ -47,6 +49,7 @@ class ReviseState(TypedDict, total=False):
     verification_pointers: list[dict[str, Any]]
     frozen_prefix: str
     frozen_prefix_identity: str
+    interaction_run_id: str
 
 
 def build_revise_graph(
@@ -66,6 +69,7 @@ def build_revise_graph(
         http_transport=http_transport,
         allowed_roots=allowed_roots,
     )
+    tools.extend([build_question_tool(db_path), build_formal_assessment_tool(db_path)])
 
     async def call_model(state: ReviseState) -> dict[str, Any]:
         if model_resolver is None:
@@ -100,7 +104,8 @@ def build_revise_graph(
         last_type = str(getattr(last_message, "type", "") or "").lower()
         if last_message is None or last_type in {"human", "user"}:
             pointers = peek_verification_pointers(db_path, session_id)
-        runnable: Any = model.bind_tools(tools) if hasattr(model, "bind_tools") else model
+        visible_tools = assessment_tools_for_session(tools, formal=uses_formal_assessments(db_path, session_id))
+        runnable: Any = model.bind_tools(visible_tools) if hasattr(model, "bind_tools") else model
         messages = [
             SystemMessage(content=frozen_prefix),
             *transcript_messages,
@@ -121,7 +126,7 @@ def build_revise_graph(
                 provider_id=str(state.get("provider_id") or ""),
                 model_id=str(state.get("model_id") or ""),
                 secrets=secret_values,
-                tool_schemas=serialize_tool_schemas(tools),
+                tool_schemas=serialize_tool_schemas(visible_tools),
                 frozen_prefix=frozen_prefix,
                 tail_corrections=format_verification_corrections(pointers),
                 transcript=serialize_prompt_messages(

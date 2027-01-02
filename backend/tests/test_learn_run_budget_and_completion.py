@@ -18,7 +18,7 @@ from pydantic import Field
 from app.db import connect_db, load_json, set_utc_clock
 from app.main import create_app
 from app.runtime.run_budget import get_active_run_budget
-from spec5_support import seed_active_pack, seed_provider, seed_subject_curriculum
+from spec5_support import seed_active_pack, seed_legacy_assessment_session, seed_provider, seed_subject_curriculum
 from study_support import FakeStudyModel, parse_sse as _parse_sse
 
 
@@ -335,7 +335,7 @@ def test_learn_token_and_unknown_cost_caps_are_independent_and_explicit(
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
 
         token_response = client.post(
             "/api/chat/stream",
@@ -409,7 +409,7 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
 
         first = client.post(
             "/api/chat/stream",
@@ -448,7 +448,7 @@ def test_learn_active_time_excludes_learner_wait_and_enforces_deadline(
             scripted_tool_calls=[_assessment_interrupt_tool_call()],
             reply_text="Done.",
         )
-        second_session_id = _create_session(client)
+        second_session_id = seed_legacy_assessment_session(db_path, _create_session(client))
         second_first = client.post(
             "/api/chat/stream",
             json={"session_id": second_session_id, "message": "Check understanding."},
@@ -725,7 +725,7 @@ def test_learn_parallel_committed_write_is_preserved_when_sibling_hits_tool_limi
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
 
         first = client.post(
             "/api/chat/stream",
@@ -902,7 +902,7 @@ def test_learn_zero_token_and_cost_caps_block_resumed_model_dispatch(
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
         for field in ("tokens", "estimated_cost_usd"):
-            session_id = _create_session(client)
+            session_id = seed_legacy_assessment_session(db_path, _create_session(client))
             holder["model"] = FakeStudyModel(
                 scripted_tool_calls=[_assessment_interrupt_tool_call()],
                 reply_text="Waiting.",
@@ -1118,7 +1118,7 @@ def test_learn_pending_tool_reservation_replays_once_with_digest_safety(
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
 
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
         holder["model"] = FakeStudyModel(
             scripted_tool_calls=[_assessment_interrupt_tool_call()],
             reply_text="Waiting.",
@@ -1146,7 +1146,7 @@ def test_learn_pending_tool_reservation_replays_once_with_digest_safety(
         assert completed["remaining_allowances"]["tool_calls"] == 14
         assert completed["progress"]["pending_tool_calls"] == {}
 
-        changed_session_id = _create_session(client)
+        changed_session_id = seed_legacy_assessment_session(db_path, _create_session(client))
         holder["model"] = FakeStudyModel(
             scripted_tool_calls=[_assessment_interrupt_tool_call()],
             reply_text="Waiting.",
@@ -1192,7 +1192,7 @@ def test_learn_pending_tool_replay_is_blocked_when_deadline_exhausted(
         seed_provider(client)
         seed_subject_curriculum(client)
         seed_active_pack(db_path)
-        session_id = _create_session(client)
+        session_id = seed_legacy_assessment_session(db_path, _create_session(client))
         holder["model"] = FakeStudyModel(
             scripted_tool_calls=[_assessment_interrupt_tool_call()],
             reply_text="Waiting.",

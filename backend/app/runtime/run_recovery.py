@@ -13,7 +13,9 @@ from app.features.live_study.session_policy import transition_session_status
 from app.features.side_questions import freeze_after_successful_main_stream, resume_side_question_metadata
 from app.run_attempt import AttemptStatus
 from app.runtime.readiness_gate import evaluate_learn_gate
-from app.runtime.recovery_policy import anchor_recovery_detail, is_safe_read, legacy_anchor_pending, legacy_research_pending
+from app.runtime.recovery_policy import (
+    anchor_recovery_detail, assessment_recovery_detail, is_safe_read, legacy_anchor_pending, legacy_research_pending,
+)
 from app.runtime.run_budget import LEARN_GRAPH_RECURSION_LIMIT
 from app.runtime.run_claims import RunAttempt
 from app.runtime.run_envelope import (
@@ -134,7 +136,17 @@ async def _recover_attempt(
             transition_session_status(db_path, session_id, target_status="paused", allowed_from={"active"})
             claims.classify(attempt, AttemptStatus.WAITING, "interrupt", None)
         else:
-            pause("incompatible_checkpoint")
+            detail = None
+            if (
+                mode in {"revise", "interview"}
+                and state.get("session_id") == session_id
+                and state.get("subject_id") == session["subject_id"]
+                and state.get("target_subtopic_ids") == admission.targets == load_json(session["targets_json"], [])
+                and (state.get("provider_id"), state.get("model_id")) == (admission.provider_id, admission.model_id)
+            ):
+                with closing(connect_db(db_path)) as con:
+                    detail = assessment_recovery_detail(con, state, tuple(snapshot.next), run_id=attempt.run_id)
+            pause(detail or "incompatible_checkpoint")
         return
     checkpoint_envelope = state.get("run_envelope") or {}
     if envelope is None or checkpoint_envelope.get("run_id") != attempt.run_id:
@@ -209,7 +221,9 @@ async def _recover_attempt(
         return
     if not is_safe_read(db_path, state, nodes):
         with closing(connect_db(db_path)) as con:
-            detail = anchor_recovery_detail(con, state, nodes, attempt.run_id)
+            detail = assessment_recovery_detail(con, state, nodes, run_id=attempt.run_id)
+            if detail is None:
+                detail = anchor_recovery_detail(con, state, nodes, attempt.run_id)
         pause(detail)
         return
     with closing(connect_db(db_path)) as con:

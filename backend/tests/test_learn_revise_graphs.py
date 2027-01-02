@@ -14,6 +14,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from app.db import connect_db, utc_now_iso
 from app.domain.knowledge_packs import commit_research_batch
 from app.main import create_app
+from spec5_support import seed_legacy_assessment_session
 from study_support import FakeStudyModel, parse_sse as _parse_sse
 
 
@@ -464,6 +465,7 @@ def test_learn_record_assessment_pauses_via_interrupt_and_commits_on_resume(temp
             },
         )
         session_id = s_resp.json()["id"]
+        seed_legacy_assessment_session(temp_db_paths["workbench_db"], session_id)
 
         res = client.post(
             "/api/chat/stream",

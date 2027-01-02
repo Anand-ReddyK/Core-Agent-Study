@@ -917,6 +917,7 @@ def record_assessment_evidence(
     teaching_session_id: str | None = None,
     teaching_timestamp: str | None = None,
     timestamp: str | None = None,
+    in_transaction: bool = False,
 ) -> dict[str, Any]:
     """Validate, persist, and score one assessment_evidence record atomically."""
     sub_row = con.execute(
@@ -1008,7 +1009,8 @@ def record_assessment_evidence(
         extra_data["session_mode"] = session_mode
 
     try:
-        con.execute("BEGIN IMMEDIATE")
+        if not in_transaction:
+            con.execute("BEGIN IMMEDIATE")
         pos_row = con.execute(
             "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM assessment_evidence WHERE subtopic_id = ?",
             (subtopic_id,),
@@ -1052,98 +1054,122 @@ def record_assessment_evidence(
             ),
         )
 
-        # Recompute progress_subtopics strictly from all evidence rows for this subtopic.
-        all_rows = con.execute(
-            """
-            SELECT * FROM assessment_evidence
-            WHERE subject_id = ? AND subtopic_id = ?
-            ORDER BY position ASC, id ASC
-            """,
-            (subject_id, subtopic_id),
-        ).fetchall()
-        all_records = [_row_to_evidence_dict(r) for r in all_rows]
-
-        existing_prog = con.execute(
-            "SELECT * FROM progress_subtopics WHERE subtopic_id = ?",
-            (subtopic_id,),
-        ).fetchone()
-        entry_base = _progress_dict_from_row(existing_prog, subject_id, subtopic_id)
-
-        session_ids = [r["session_id"] for r in all_records if r.get("session_id")]
-        session_modes: dict[str, str] = {}
-        if session_ids:
-            placeholders = ",".join("?" for _ in set(session_ids))
-            s_rows = con.execute(
-                f"SELECT id, mode FROM sessions WHERE id IN ({placeholders})",
-                list(set(session_ids)),
-            ).fetchall()
-            session_modes = {str(r["id"]): str(r["mode"]) for r in s_rows}
-
-        metrics = recompute_entry_metrics(entry_base, all_records, full_policy, session_modes=session_modes)
-        if metrics is not None:
-            existing_data = load_json(existing_prog["data_json"], {}) if existing_prog is not None else {}
-            if not isinstance(existing_data, dict):
-                existing_data = {}
-            merged_data = {
-                **existing_data,
-                "prepared_evidence": metrics["prepared_evidence"],
-                "retention_reviews": metrics["retention_reviews"],
-                "independent_sessions": metrics["independent_sessions"],
-                "independent_days": metrics["independent_days"],
-                "last_retention_at": metrics["last_retention_at"],
-                "evidence_summary": metrics["evidence_summary"],
-                "stale_evidence_count": metrics["stale_evidence_count"],
-                "flagged_for_reevaluation": metrics["flagged_for_reevaluation"],
-            }
-            con.execute(
-                """
-                INSERT INTO progress_subtopics (
-                    subtopic_id, subject_id, mastery, confidence,
-                    study_sessions, assessments, last_studied_at, last_assessed_at,
-                    last_score, next_review_at, recall_streak, lapses, total_hints,
-                    archived, dimensions_json, data_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(subtopic_id) DO UPDATE SET
-                    mastery = excluded.mastery,
-                    confidence = excluded.confidence,
-                    assessments = excluded.assessments,
-                    last_assessed_at = excluded.last_assessed_at,
-                    last_score = excluded.last_score,
-                    next_review_at = excluded.next_review_at,
-                    recall_streak = excluded.recall_streak,
-                    lapses = excluded.lapses,
-                    total_hints = excluded.total_hints,
-                    dimensions_json = excluded.dimensions_json,
-                    data_json = excluded.data_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    subtopic_id,
-                    subject_id,
-                    metrics["mastery"],
-                    metrics["confidence"],
-                    entry_base["study_sessions"],
-                    metrics["assessments"],
-                    entry_base["last_studied_at"],
-                    metrics["last_assessed_at"],
-                    metrics["last_score"],
-                    metrics["next_review_at"],
-                    metrics["recall_streak"],
-                    metrics["lapses"],
-                    metrics["total_hints"],
-                    int(existing_prog["archived"]) if existing_prog is not None else 0,
-                    dump_json(metrics["dimensions"]),
-                    dump_json(merged_data),
-                    now_iso,
-                ),
-            )
-            milestone_status = _sync_milestones_table(con, subject_id, now_iso)
-        else:
-            milestone_status = _evaluate_milestones(con, subject_id)
-        con.commit()
+        result = _recompute_assessment(con, subject_id, subtopic_id, evidence_id, full_policy, now_iso)
+        if not in_transaction:
+            con.commit()
+        return result
     except Exception:
-        con.rollback()
+        if not in_transaction:
+            con.rollback()
         raise
+
+
+def revise_assessment_score(con: sqlite3.Connection, *, evidence: dict[str, Any], score: float) -> dict[str, Any]:
+    """Supersede the effective score in its original chronological position."""
+    if not 0 <= score <= 4:
+        raise ValueError("Score must be within 0–4.")
+    policy = _load_full_policy(con)
+    prepared = is_prepared_eligible({**evidence, "score": score}, policy)
+    con.execute(
+        "UPDATE assessment_evidence SET score = ?, prepared_eligible = ? WHERE evidence_id = ? AND subject_id = ?",
+        (score, int(prepared), evidence["evidence_id"], evidence["subject_id"]),
+    )
+    return _recompute_assessment(
+        con, evidence["subject_id"], evidence["subtopic_id"], evidence["evidence_id"], policy, utc_now_iso(),
+    )
+
+
+def _recompute_assessment(
+    con: sqlite3.Connection, subject_id: str, subtopic_id: str, evidence_id: str,
+    full_policy: dict[str, Any], now_iso: str,
+) -> dict[str, Any]:
+    # Recompute progress strictly from effective evidence in its original order.
+    all_rows = con.execute(
+        """
+        SELECT * FROM assessment_evidence
+        WHERE subject_id = ? AND subtopic_id = ?
+        ORDER BY position ASC, id ASC
+        """,
+        (subject_id, subtopic_id),
+    ).fetchall()
+    all_records = [_row_to_evidence_dict(r) for r in all_rows]
+    existing_prog = con.execute(
+        "SELECT * FROM progress_subtopics WHERE subtopic_id = ?",
+        (subtopic_id,),
+    ).fetchone()
+    entry_base = _progress_dict_from_row(existing_prog, subject_id, subtopic_id)
+
+    session_ids = {r["session_id"] for r in all_records if r.get("session_id")}
+    session_modes: dict[str, str] = {}
+    if session_ids:
+        placeholders = ",".join("?" for _ in session_ids)
+        s_rows = con.execute(
+            f"SELECT id, mode FROM sessions WHERE id IN ({placeholders})",
+            list(session_ids),
+        ).fetchall()
+        session_modes = {str(r["id"]): str(r["mode"]) for r in s_rows}
+
+    metrics = recompute_entry_metrics(entry_base, all_records, full_policy, session_modes=session_modes)
+    if metrics is not None:
+        existing_data = load_json(existing_prog["data_json"], {}) if existing_prog is not None else {}
+        if not isinstance(existing_data, dict):
+            existing_data = {}
+        merged_data = {
+            **existing_data,
+            "prepared_evidence": metrics["prepared_evidence"],
+            "retention_reviews": metrics["retention_reviews"],
+            "independent_sessions": metrics["independent_sessions"],
+            "independent_days": metrics["independent_days"],
+            "last_retention_at": metrics["last_retention_at"],
+            "evidence_summary": metrics["evidence_summary"],
+            "stale_evidence_count": metrics["stale_evidence_count"],
+            "flagged_for_reevaluation": metrics["flagged_for_reevaluation"],
+        }
+        con.execute(
+            """
+            INSERT INTO progress_subtopics (
+                subtopic_id, subject_id, mastery, confidence,
+                study_sessions, assessments, last_studied_at, last_assessed_at,
+                last_score, next_review_at, recall_streak, lapses, total_hints,
+                archived, dimensions_json, data_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(subtopic_id) DO UPDATE SET
+                mastery = excluded.mastery,
+                confidence = excluded.confidence,
+                assessments = excluded.assessments,
+                last_assessed_at = excluded.last_assessed_at,
+                last_score = excluded.last_score,
+                next_review_at = excluded.next_review_at,
+                recall_streak = excluded.recall_streak,
+                lapses = excluded.lapses,
+                total_hints = excluded.total_hints,
+                dimensions_json = excluded.dimensions_json,
+                data_json = excluded.data_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                subtopic_id,
+                subject_id,
+                metrics["mastery"],
+                metrics["confidence"],
+                entry_base["study_sessions"],
+                metrics["assessments"],
+                entry_base["last_studied_at"],
+                metrics["last_assessed_at"],
+                metrics["last_score"],
+                metrics["next_review_at"],
+                metrics["recall_streak"],
+                metrics["lapses"],
+                metrics["total_hints"],
+                int(existing_prog["archived"]) if existing_prog is not None else 0,
+                dump_json(metrics["dimensions"]),
+                dump_json(merged_data),
+                now_iso,
+            ),
+        )
+        milestone_status = _sync_milestones_table(con, subject_id, now_iso)
+    else:
+        milestone_status = _evaluate_milestones(con, subject_id)
 
     updated_prog_row = con.execute(
         "SELECT * FROM progress_subtopics WHERE subtopic_id = ?",

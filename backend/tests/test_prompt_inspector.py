@@ -345,7 +345,7 @@ def test_prompt_capture_is_opt_in_exact_and_diagnostics_persist_independently(
         assert "### Target Subtopic: MVCC Isolation (db.mvcc)" in frozen
         assert "get_topic_context" not in sections["Tool Schemas"]
         assert "save_teaching_anchor" in sections["Tool Schemas"]
-        assert "record_assessment" in sections["Tool Schemas"]
+        assert "record_formal_assessment" in sections["Tool Schemas"]
         assert sections["Transcript"] == "No transcript at session open."
 
         # A later Learn turn must not replace the exact opening request snapshot.

@@ -21,6 +21,10 @@ from app.domain.topic_context import format_glossary_prompt_line
 from app.domain.topic_context import TopicContext, load_topic_context
 from app.errors import ApiProblem
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.assessments import (
+    FORMAL_ASSESSMENT_GUIDANCE, assessment_tools_for_session, build_formal_assessment_tool, uses_formal_assessments,
+)
+from app.runtime.study_questions import build_question_tool
 from app.runtime.study_tools import (
     build_study_tools,
     format_milestone_lines,
@@ -38,6 +42,7 @@ class InterviewState(TypedDict, total=False):
     session_id: str
     subject_id: str
     target_subtopic_ids: list[str]
+    interaction_run_id: str
 
 
 def _load_interview_context(
@@ -196,7 +201,7 @@ def _render_target_block(entry: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
+def _build_interview_system_prompt(ctx: dict[str, Any], *, formal: bool = False) -> str:
     subject = ctx["subject"]
     goal = subject.get("goal") if isinstance(subject.get("goal"), dict) else {}
     milestones = subject.get("milestones") if isinstance(subject.get("milestones"), list) else []
@@ -218,6 +223,19 @@ def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
     )
     profile_line = f"Coaching tone/profile: {coaching_profile}\n" if coaching_profile else ""
 
+    evidence_rules = (
+        "## Evidence Context Rules\n"
+        "Choose the most accurate evidence context for every `record_assessment` call:\n"
+        "- `diagnostic`: **NON-SCORING** baseline or warm-up check (weight 0.0; never penalizes mastery, confidence, or review schedule).\n"
+        "- `formative`: Practice check during learning (partial weight, no confidence credit).\n"
+        "- `immediate_correction`: Re-check right after feedback (low weight, no confidence credit).\n"
+        "- `interview`: Full independent assessment against this Subject's goal and rubric.\n"
+        "- `retention`: Delayed spaced recall check from prior teaching (>= 24h earlier).\n\n"
+        "Always confirm proposed assessments by calling `record_assessment` (the learner will review, "
+        "optionally override score/context/fields, or skip before anything is saved).\n\n"
+    )
+    if formal:
+        evidence_rules = f"{FORMAL_ASSESSMENT_GUIDANCE}\n\n"
     return (
         f"You are the adaptive `interview` assessment agent for the Subject **{subject['title']}** "
         f"(`{subject['id']}`).\n"
@@ -233,15 +251,7 @@ def _build_interview_system_prompt(ctx: dict[str, Any]) -> str:
         "- **2**: Core idea understood with minor gaps, ambiguity, or missed follow-up.\n"
         "- **3**: Solid independent application on an unseen scenario with follow-up handled cleanly.\n"
         "- **4**: Crisp mastery with trade-offs, edge cases, and clear reasoning aligned to target depth.\n\n"
-        "## Evidence Context Rules\n"
-        "Choose the most accurate evidence context for every `record_assessment` call:\n"
-        "- `diagnostic`: **NON-SCORING** baseline or warm-up check (weight 0.0; never penalizes mastery, confidence, or review schedule).\n"
-        "- `formative`: Practice check during learning (partial weight, no confidence credit).\n"
-        "- `immediate_correction`: Re-check right after feedback (low weight, no confidence credit).\n"
-        "- `interview`: Full independent assessment against this Subject's goal and rubric.\n"
-        "- `retention`: Delayed spaced recall check from prior teaching (>= 24h earlier).\n\n"
-        "Always confirm proposed assessments by calling `record_assessment` (the learner will review, "
-        "optionally override score/context/fields, or skip before anything is saved).\n\n"
+        f"{evidence_rules}"
         f"{learning_record_policy_prompt()}"
         "## Target Subtopics & Context\n"
         f"{subtopics_section}"
@@ -320,7 +330,10 @@ def build_interview_graph(
             }
         )
 
-    tools = [get_subtopic_status, record_assessment_tool, record_learning_record_tool]
+    tools = [
+        get_subtopic_status, record_assessment_tool, record_learning_record_tool,
+        build_question_tool(db_path), build_formal_assessment_tool(db_path),
+    ]
 
     async def call_model(state: InterviewState) -> dict[str, Any]:
         if model_resolver is None:
@@ -329,7 +342,8 @@ def build_interview_graph(
         session_id = str(state.get("session_id") or "")
         targets = list(state.get("target_subtopic_ids") or [])
         ctx = _load_interview_context(db_path, subject_id, targets, session_id)
-        sys_prompt = _build_interview_system_prompt(ctx)
+        formal = uses_formal_assessments(db_path, session_id)
+        sys_prompt = _build_interview_system_prompt(ctx, formal=formal)
 
         model = model_resolver(
             str(state["provider_id"]),
@@ -338,7 +352,7 @@ def build_interview_graph(
         )
         runnable: Any = model
         if hasattr(model, "bind_tools"):
-            runnable = model.bind_tools(tools)
+            runnable = model.bind_tools(assessment_tools_for_session(tools, formal=formal))
 
         messages = [SystemMessage(content=sys_prompt), *list(state.get("messages") or [])]
         response = await runnable.ainvoke(messages)

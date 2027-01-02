@@ -17,6 +17,7 @@ import { VisualArtifactFrame } from '../../components/VisualArtifactFrame'
 import { VerificationNotice } from '../../components/VerificationNotice'
 import { readStageDetails } from '../../lib/stageDetails'
 import { normalizeChatMarkdown } from './chatMarkdown'
+import { AssessmentReceipt, readAssessmentReceipt } from '../study_history/AssessmentReceipt'
 
 export function formatValue(val: unknown): string {
   if (val === undefined || val === null) return ''
@@ -418,7 +419,11 @@ export function AssistantMessageBody({
       : modelId || providerId || null
 
   const studyToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) !== null)
-  const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null)
+  const assessmentReceipts = new Map(toolCalls.flatMap((tool) => {
+    const receipt = readAssessmentReceipt(tool)
+    return receipt ? [[receipt.id, receipt] as const] : []
+  }))
+  const traceToolCalls = toolCalls.filter((t) => parseStudyToolResult(t) === null && !readAssessmentReceipt(t))
   const renderedContent = content ? normalizeChatMarkdown(content) : ''
   const runStatusLabel =
     runEnvelope && runEnvelope.status !== 'completed' && runEnvelope.status !== 'running'
@@ -470,6 +475,10 @@ export function AssistantMessageBody({
           durationMs={durationMs}
           onOpenSearchSettings={onOpenSearchSettings}
         />
+
+        {[...assessmentReceipts.values()].map((receipt) => (
+          <AssessmentReceipt key={receipt.id} initialEvent={receipt} reload />
+        ))}
 
         {studyToolCalls.length > 0 && (
           <div className="space-y-1.5">
