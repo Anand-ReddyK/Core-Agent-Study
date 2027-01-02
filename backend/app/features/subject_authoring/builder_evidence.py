@@ -114,8 +114,9 @@ def curriculum_evidence_errors(
     *,
     current_scope: bool,
     allow_renames: bool,
+    active_citations_only: bool = False,
 ) -> list[dict[str, str]]:
-    """Check changed content using final item links and scoped proposal citations."""
+    """Check changed curriculum, or recheck the content behind existing Active Citations."""
     previous = dict(_curriculum_items(baseline))
     sources = {src["id"]: src for src in current.get("sources") or [] if src.get("id")}
     reads = research.get("read_sources") or []
@@ -147,6 +148,9 @@ def curriculum_evidence_errors(
             continue
         label = item.get("title") or item["id"]
         if not item_cited:
+            if active_citations_only:
+                # A learner may explicitly rewrite content to remove its dependence on a citation.
+                continue
             errors.append(field_error(
                 "BUILDER_EVIDENCE_REQUIRED", "proposal.source_ids",
                 f"'{label}' needs a citation to a supporting Read Source.",
@@ -158,14 +162,16 @@ def curriculum_evidence_errors(
             continue
         records = [usable_read_for_source(sources[sid], reads, current) for sid in item_cited]
         # Do not let an unchanged field or a renamed title mask unsupported new prose.
-        if prior:
+        if prior or active_citations_only:
             checked_text = [part for part in (title, description, *outcomes) if part]
         else:
             checked_text = [content]
+        # A new grouping label can use scope, but its cited claims need direct support.
+        scope_only_text = title if active_citations_only else (content if not description else None)
         if any(
             not any(material_supports_text(
                         None, {"excerpt": record.get("excerpt")}, text,
-                        scope_draft=current if grouping and not prior and not description else None,
+                        scope_draft=current if grouping and not prior and text == scope_only_text else None,
                     )
                     for record in records if record is not None)
             for text in checked_text

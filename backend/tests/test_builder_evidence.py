@@ -216,6 +216,47 @@ def test_apply_checks_final_existing_content_against_live_baseline(temp_db_paths
         assert "edges" in _live_subtopic(client)["description"]
 
 
+def test_create_rechecks_final_content_after_staged_rewrite(temp_db_paths):
+    model = SequenceBuilderModel(responses=[_proposal_response("topic", {
+        "id": "algo.graphs", "title": "Graph Search", "subtopics": [{
+            "id": "algo.graphs.bfs", "title": "Graph Search", "description": "Explore edges",
+            "source_ids": ["WEB-GRAPH-SEARCH-NOTES"], "outcomes": {"o1": "Explore edges"},
+        }],
+    })])
+    with TestClient(_app_with_model(model)) as client:
+        url, opened = _start(client, "create")
+        draft = opened["draft"]
+        draft["subject"]["id"] = "algo"
+        _stage(client, url, opened, draft)
+        _research(client, url)
+        final = _final(client.post(f"{url}/messages", json={"message": "Suggest the first topic."}))
+        accepted = client.post(f"{url}/proposals/{final['proposal']['id']}/accept")
+        assert accepted.status_code == 200, accepted.text
+        state = _finish_decision(client, model, accepted.json())
+        draft = state["draft"]
+        draft["topics"][0]["subtopics"][0]["description"] = "Sourdough fermentation"
+        staged = _stage(client, url, state, draft)
+        blocked = client.post(f"{url}/create", json={"revision": staged["revision"]})
+        assert blocked.status_code == 409
+        assert blocked.json()["unmet_requirements"][0]["code"] == "UNSUPPORTED_BUILDER_CONTENT"
+        assert client.get("/api/subjects/algo").status_code == 404
+        reloaded = client.get(url).json()
+        assert reloaded["status"] == "draft"
+        assert reloaded["unmet_requirements"] == blocked.json()["unmet_requirements"]
+
+        draft = staged["draft"]
+        draft["topics"][0]["subtopics"][0]["description"] = "Explore edges"
+        reviewed = _stage(client, url, staged, draft)
+        stale = client.post(f"{url}/create", json={"revision": staged["revision"]})
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "DRAFT_REVISION_CONFLICT"
+        created = client.post(f"{url}/create", json={"revision": reviewed["revision"]})
+        assert created.status_code == 201, created.text
+        assert _live_subtopic(client)["description"] == "Explore edges"
+        assert _live_subtopic(client)["source_ids"] == ["WEB-GRAPH-SEARCH-NOTES"]
+        assert client.get(url).json()["conclusion"] == created.json()["draft"]["conclusion"]
+
+
 @pytest.mark.parametrize("mode", ["create", "edit"])
 @pytest.mark.parametrize("readable", [True, False])
 def test_duplicate_decision_reads_a_reviewed_citation_once_in_both_modes(temp_db_paths, mode, readable):

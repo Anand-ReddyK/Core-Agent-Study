@@ -421,7 +421,10 @@ def test_builder_repairs_unsupported_content_and_rejects_stale_evidence(temp_db_
             doc["subject"]["goal"]["target_depth"] = "practical"
             scope_changed = client.patch(url, json={"draft": doc, "expected_revision": staged["revision"]})
             assert scope_changed.status_code == 200, scope_changed.text
-            stale_apply = client.post(f"{url}/apply", json={"revision": scope_changed.json()["revision"]})
+            reviewed = scope_changed.json()
+            stale_apply = client.post(f"{url}/apply", json={
+                "revision": reviewed["revision"], "review_fingerprint": reviewed["review_fingerprint"],
+            })
             assert stale_apply.status_code == 409, stale_apply.text
             assert stale_apply.json()["error"]["code"] == "GROUNDING_REQUIRED"
             assert client.get("/api/subjects/algo").json()["stats"]["subtopic_count"] == 1

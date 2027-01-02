@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -303,9 +304,16 @@ def test_reviewed_edit_stages_diff_only_applies_once_and_preserves_identity_and_
         assert bad_apply.status_code == 409
         assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
 
+        unreviewed = client.post(
+            f"/api/subject-edits/{edit_id}/apply", json={"revision": staged["revision"]},
+        )
+        assert unreviewed.status_code == 409
+        assert unreviewed.json()["error"]["code"] == "EDIT_REVIEW_REQUIRED"
+        assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         body = applied.json()
@@ -370,7 +378,7 @@ def test_edit_conflict_detects_concurrent_live_changes_and_writes_nothing(
 
         conflict = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert conflict.status_code == 409, conflict.text
         assert conflict.json()["error"]["code"] == "SUBJECT_EDIT_CONFLICT"
@@ -470,6 +478,14 @@ def test_removing_studied_subtopic_archives_it_and_preserves_evidence_notes_pack
         bfs_change = next(c for c in removed if c["id"] == "algo.graphs.bfs")
         assert bfs_change["archived_on_apply"] is True
 
+        for incomplete, code in (
+            ({"revision": state["revision"]}, "EDIT_REVIEW_REQUIRED"),
+            ({"review_fingerprint": state["review_fingerprint"]}, "DRAFT_REVISION_REQUIRED"),
+        ):
+            blocked = client.post(f"{url}/apply", json=incomplete)
+            assert blocked.status_code == 409
+            assert blocked.json()["error"]["code"] == code
+
         # Still no live mutation before Apply.
         before_tree = client.get("/api/subjects/algo/curriculum").json()
         assert [s["id"] for s in before_tree["topics"][0]["subtopics"]] == [
@@ -564,7 +580,7 @@ def test_edit_apply_validates_references_and_does_not_mutate_on_invalid_draft(
         assert patched.status_code == 200, patched.text
         bad = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": patched.json()["revision"]},
+            json={"revision": patched.json()["revision"], "review_fingerprint": patched.json()["review_fingerprint"]},
         )
         assert bad.status_code == 400, bad.text
         assert bad.json()["error"]["code"] == "EDIT_VALIDATION_ERROR"
@@ -589,7 +605,10 @@ def test_apply_requires_current_grounding_for_new_active_citation_on_existing_su
         existing["source_ids"] = ["SRC-GRAPHS", "SRC-UNREAD"]
         staged = client.patch(url, json={"revision": edit["revision"], "draft": doc})
         assert staged.status_code == 200, staged.text
-        result = client.post(f"{url}/apply", json={"revision": staged.json()["revision"]})
+        state = staged.json()
+        result = client.post(
+            f"{url}/apply", json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
+        )
         assert result.status_code == 409, result.text
         assert result.json()["error"]["code"] == "GROUNDING_REQUIRED"
         live = client.get("/api/subjects/algo/curriculum").json()
@@ -709,7 +728,7 @@ def test_malformed_topic_subtopics_repair_with_feedback_and_preserve_children(
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         live_tree = client.get("/api/subjects/algo/curriculum").json()
@@ -974,7 +993,7 @@ def test_pending_decision_gate_allows_discussion_and_preserves_decided_proposals
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": before_apply["revision"]},
+            json={"revision": before_apply["revision"], "review_fingerprint": before_apply["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         body = applied.json()
@@ -1120,7 +1139,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         live = client.get("/api/subjects/legacy/curriculum").json()
@@ -1142,7 +1161,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
         _finish_decision(client, model, staged2)
         applied2 = client.post(
             f"/api/subject-edits/{edit2}/apply",
-            json={"revision": staged2["revision"]},
+            json={"revision": staged2["revision"], "review_fingerprint": staged2["review_fingerprint"]},
         )
         assert applied2.status_code == 200, applied2.text
 
@@ -1259,7 +1278,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
         _finish_decision(client, model2, staged)
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         live_tree = client.get("/api/subjects/algo/curriculum").json()
@@ -1342,7 +1361,7 @@ def test_discard_has_no_subject_mutation_or_handoff_entry_and_applied_handoff_is
         assert patched.status_code == 200, patched.text
         applied1 = client.post(
             f"/api/subject-edits/{edit1_id}/apply",
-            json={"revision": patched.json()["revision"]},
+            json={"revision": patched.json()["revision"], "review_fingerprint": patched.json()["review_fingerprint"]},
         )
         assert applied1.status_code == 200, applied1.text
         handoff1 = applied1.json()["handoff"]
@@ -1405,7 +1424,7 @@ def test_discard_has_no_subject_mutation_or_handoff_entry_and_applied_handoff_is
             assert patched.status_code == 200, patched.text
             applied = client.post(
                 f"/api/subject-edits/{edit_id}/apply",
-                json={"revision": patched.json()["revision"]},
+                json={"revision": patched.json()["revision"], "review_fingerprint": patched.json()["review_fingerprint"]},
             )
             assert applied.status_code == 200, applied.text
             latest_handoff = applied.json()["handoff"]
@@ -1488,7 +1507,7 @@ def test_apply_rejects_new_subtopic_without_outcomes_and_section_alias_rejects_m
         staged = missing_outcomes.json()
         bad_apply = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert bad_apply.status_code == 400, bad_apply.text
         body = bad_apply.json()
@@ -1706,7 +1725,7 @@ def test_handoff_hard_cap_compacts_huge_legacy_base_preserves_origin_and_latest_
         staged = patched.json()
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         handoff = applied.json()["handoff"]
@@ -1909,7 +1928,7 @@ def test_edit_source_id_rename_preserves_references_read_evidence_and_reloads(
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         live_tree = client.get("/api/subjects/algo/curriculum").json()
@@ -2011,7 +2030,7 @@ def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subje
         _finish_decision(client, model, accepted_b.json())
         applied_b = client.post(
             f"/api/subject-edits/{edit_b['edit_id']}/apply",
-            json={"revision": accepted_b.json()["revision"]},
+            json={"revision": accepted_b.json()["revision"], "review_fingerprint": accepted_b.json()["review_fingerprint"]},
         )
         assert applied_b.status_code == 200, applied_b.text
         for subject_id, resource_id in (("algo", resource_a_id), ("other", resource_b_id)):
@@ -2035,7 +2054,7 @@ def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subje
         _finish_decision(client, model, accepted_a.json())
         applied_a = client.post(
             f"/api/subject-edits/{edit_a['edit_id']}/apply",
-            json={"revision": accepted_a.json()["revision"]},
+            json={"revision": accepted_a.json()["revision"], "review_fingerprint": accepted_a.json()["review_fingerprint"]},
         )
         assert applied_a.status_code == 200, applied_a.text
         for subject_id, resource_id in (("algo", resource_a_id), ("other", resource_b_id)):
@@ -2094,7 +2113,9 @@ def test_edit_changed_active_source_location_requires_new_verified_read(
         assert patched.status_code == 200, patched.text
         state = patched.json()
         url = f"/api/subject-edits/{edit['edit_id']}"
-        blocked = client.post(f"{url}/apply", json={"revision": state["revision"]})
+        blocked = client.post(
+            f"{url}/apply", json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
+        )
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert client.get(f"/api/subjects/algo/resources/{resource_id}").json()["read_excerpt"] == read.json()["read_excerpt"]
         refreshed = client.post(f"{url}/research")
@@ -2230,7 +2251,7 @@ def test_discard_edit_then_fresh_edit_starts_from_latest_live_subject_with_blank
         assert client.get("/api/subjects/algo").json()["title"] == "Live Renamed"
         refused = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": staged["revision"]},
+            json={"revision": staged["revision"], "review_fingerprint": staged["review_fingerprint"]},
         )
         assert refused.status_code == 409, refused.text
         assert client.get("/api/subjects/algo").json()["title"] == "Live Renamed"
@@ -2354,7 +2375,7 @@ def test_edit_draft_mission_fields_preserve_scope_proof_and_apply_to_subject(
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         live = client.get("/api/subjects/algo").json()
@@ -2414,10 +2435,18 @@ def test_edit_draft_confirmed_mission_change_links_learning_record_only_on_apply
         assert unreviewed.json()["error"]["code"] == "DRAFT_REVISION_REQUIRED"
         assert client.get("/api/subjects/algo/learning-records").json() == []
 
+        missing_fingerprint = client.post(
+            f"/api/subject-edits/{edit_id}/apply", json={"revision": state["revision"]},
+        )
+        assert missing_fingerprint.status_code == 409, missing_fingerprint.text
+        assert missing_fingerprint.json()["error"]["code"] == "EDIT_REVIEW_REQUIRED"
+        assert client.get("/api/subjects/algo").json()["goal"]["success_looks_like"] == []
+        assert client.get("/api/subjects/algo/learning-records").json() == []
+
         # Applying the reviewed Mission edit creates its linked record atomically.
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         records = client.get("/api/subjects/algo/learning-records").json()
@@ -2478,11 +2507,53 @@ def test_non_mission_subject_edit_does_not_create_learning_record(
         _finish_decision(client, model, accepted.json())
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": accepted.json()["revision"]},
+            json={"revision": accepted.json()["revision"], "review_fingerprint": accepted.json()["review_fingerprint"]},
         )
         assert applied.status_code == 200, applied.text
         assert applied.json()["subject"]["title"] == "Algorithms II"
         assert client.get("/api/subjects/algo/learning-records").json() == []
+
+
+@pytest.mark.parametrize("failure", ["ABORT", "ROLLBACK"])
+def test_edit_handoff_failure_respects_publication_transaction(
+    temp_db_paths: dict[str, Path], failure: str,
+) -> None:
+    app = _app_with_model(SequenceBuilderModel())
+    with TestClient(app, raise_server_exceptions=False) as client:
+        _seed_subject_with_curriculum(client)
+        edit = _start_edit(client)
+        url = f"/api/subject-edits/{edit['edit_id']}"
+        doc = edit["draft"]
+        doc["subject"]["title"] = "Algorithms II"
+        patched = client.patch(url, json={"revision": edit["revision"], "draft": doc})
+        assert patched.status_code == 200, patched.text
+        reviewed = client.get(f"{url}/diff").json()
+        authorization = {"revision": reviewed["revision"], "review_fingerprint": reviewed["review_fingerprint"]}
+        with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
+            con.execute(f"""
+                CREATE TRIGGER fail_edit_handoff
+                BEFORE UPDATE OF handoff_json ON subject_drafts
+                BEGIN
+                    SELECT RAISE({failure}, 'edit handoff exploded');
+                END
+            """)
+
+        result = client.post(f"{url}/apply", json=authorization)
+        if failure == "ABORT":
+            assert result.status_code == 200, result.text
+            assert result.json()["handoff_error"] == "edit handoff exploded"
+            assert client.get("/api/subjects/algo").json()["title"] == "Algorithms II"
+            assert client.get(url).json()["status"] == "applied"
+        else:
+            assert result.status_code == 500
+            assert client.get("/api/subjects/algo").json()["title"] == "Algorithms"
+            assert client.get(url).json()["status"] == "editing"
+            with closing(connect_db(temp_db_paths["workbench_db"])) as con, con:
+                con.execute("DROP TRIGGER fail_edit_handoff")
+            retry = client.post(f"{url}/apply", json=authorization)
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["idempotent"] is False
+            assert client.get(url).json()["conclusion"] == "Applied 1 reviewed change to Algorithms II."
 
 
 def test_subject_edit_mission_record_failure_rolls_back_apply_atomically(
@@ -2520,7 +2591,7 @@ def test_subject_edit_mission_record_failure_rolls_back_apply_atomically(
                 )
         failed = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert failed.status_code == 500, failed.text
         assert failed.json()["error"]["code"] == "MISSION_RECORD_WRITE_FAILED"
@@ -2535,7 +2606,7 @@ def test_subject_edit_mission_record_failure_rolls_back_apply_atomically(
                 con.execute("DROP TRIGGER fail_edit_mission_record_insert")
         retried = client.post(
             f"/api/subject-edits/{edit_id}/apply",
-            json={"revision": state["revision"]},
+            json={"revision": state["revision"], "review_fingerprint": state["review_fingerprint"]},
         )
         assert retried.status_code == 200, retried.text
         assert retried.json()["idempotent"] is False

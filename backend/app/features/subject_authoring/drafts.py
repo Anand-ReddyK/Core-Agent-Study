@@ -40,7 +40,7 @@ from app.features.subject_authoring.builder_evidence import (
     value_cited_source_ids as _value_cited_source_ids,
 )
 from app.features.subject_authoring.builder_progress import builder_progress
-from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_tx
+from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_best_effort
 from app.features.subject_authoring.proposal_status import NO_PROPOSAL_STATUS, PROPOSAL_STATUS, STATUS_BY_DECISION
 from app.features.subject_authoring.subject_import import (
     SubjectImportError,
@@ -4233,6 +4233,14 @@ def _creation_unmet_requirements(
         requirement = dict(error)
         requirement["requirement"] = "active_citation"
         requirements.append(requirement)
+    if not requirements:
+        accepted = [proposal for proposal in proposals or [] if proposal["status"] == "accepted"]
+        errors = curriculum_evidence_errors(
+            {}, doc, research, curriculum_proposal_citations(accepted),
+            current_scope=builder_research_is_current(doc, research),
+            allow_renames=False, active_citations_only=True,
+        )
+        requirements.extend({**error, "requirement": "active_citation"} for error in errors)
     return requirements
 
 
@@ -4277,7 +4285,6 @@ def create_subject_from_draft(
 ) -> dict[str, Any]:
     """Atomically promote a grounded draft to a Subject; retries are idempotent."""
     ts = utc_now_iso()
-    handoff_error: str | None = None
     with closing(connect_db(db_path)) as con:
         with con:
             con.execute("BEGIN IMMEDIATE")
@@ -4309,7 +4316,7 @@ def create_subject_from_draft(
                 )
             if pending_builder_continuation(con, draft_id):
                 raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision before creating the Subject.")
-            require_reviewed_draft_revision(con, row, expected_revision)
+            require_reviewed_draft_revision(row, expected_revision)
             doc = _load_draft_document(row)
             research = load_json(row["research_json"], {})
             if not isinstance(research, dict):
@@ -4382,17 +4389,15 @@ def create_subject_from_draft(
                 raise ApiProblem(exc.status_code, "SUBJECT_IMPORT_ERROR", exc.detail) from exc
             from app.features.subject_authoring.edits import compact_creation_handoff
 
-            try:
+            def build_handoff() -> dict[str, Any]:
                 handoff = build_creation_handoff(
                     {"draft_id": draft_id, "draft": doc, "proposals": proposals,
                      "read_sources": research.get("read_sources") or []},
                     created_subject_id=created_id, now_iso=ts,
                 )
-                save_handoff_tx(con, draft_id, compact_creation_handoff(handoff))
-            except Exception as exc:  # A handoff failure must not lose a valid Subject.
-                if not con.in_transaction:
-                    raise
-                handoff_error = str(exc) or "Handoff generation failed."
+                return compact_creation_handoff(handoff)
+
+            handoff_error = save_handoff_best_effort(con, draft_id, build_handoff)
             promoted = con.execute(
                 """
                 UPDATE subject_drafts

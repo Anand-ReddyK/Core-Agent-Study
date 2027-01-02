@@ -20,7 +20,7 @@ import uuid
 
 from app.db import connect_db, dump_json, load_json, utc_now_iso
 from app.domain.learning_records import record_confirmed_mission_change
-from app.domain.mission import mission_changed, normalize_goal
+from app.domain.mission import normalize_goal
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
 from app.features.subject_authoring.builder_decisions import pending_builder_continuation
@@ -29,7 +29,7 @@ from app.features.subject_authoring.builder_evidence import (
     curriculum_evidence_errors,
     proposal_effective_citation_ids,
 )
-from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_tx
+from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_best_effort
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
     _canonical_json,
@@ -2146,7 +2146,7 @@ def apply_subject_edit(
                         "PENDING_PROPOSAL_DECISION_REQUIRED",
                         "Decide the pending proposal (accept, edit, or decline) before applying changes.",
                     )
-                require_reviewed_draft_revision(con, row, expected_revision, editing=True)
+                require_reviewed_draft_revision(row, expected_revision, editing=True)
                 live_doc, current_fingerprint = _load_subject_snapshot(con, subject_id)
                 base_fingerprint = str(edit_meta.get("base_fingerprint") or "")
                 if base_fingerprint != current_fingerprint:
@@ -2162,15 +2162,13 @@ def apply_subject_edit(
                 diff = compute_edit_diff(base_doc, work_doc, con=con)
                 if not diff["has_changes"]:
                     raise ApiProblem(409, "EDIT_NO_CHANGES", "There are no staged changes to apply.")
-                if any(
-                    change["kind"] == "subtopic" and change["action"] == "removed"
-                    for change in diff["changes"]
-                ) and (expected_revision is None or review_fingerprint is None):
+                if not review_fingerprint:
                     raise ApiProblem(
                         409, "EDIT_REVIEW_REQUIRED",
-                        "Review whether each removed subtopic will be archived or deleted before applying.",
+                        "Review the staged changes, including any Mission changes and affected study history, before applying.",
                     )
-                if review_fingerprint is not None and review_fingerprint != _edit_review_fingerprint(diff):
+                # The diff binds the reviewed Mission and archive/delete impact to this Apply.
+                if review_fingerprint != _edit_review_fingerprint(diff):
                     raise ApiProblem(
                         409, "EDIT_REVIEW_CONFLICT",
                         "The changes or affected study history differ from the reviewed diff. Review again before applying.",
@@ -2214,10 +2212,6 @@ def apply_subject_edit(
                     )
                 live_goal = _goal_from_doc(live_doc)
                 work_goal = _goal_from_doc(work_doc)
-                if expected_revision is None and mission_changed(live_goal, work_goal):
-                    raise ApiProblem(
-                        409, "DRAFT_REVISION_REQUIRED", "Review the staged Mission before applying it.",
-                    )
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
                 record_confirmed_mission_change(
                     con,
@@ -2238,8 +2232,9 @@ def apply_subject_edit(
                     fetched_at=research.get("fetched_at"),
                     now_iso=ts,
                 )
-                try:
-                    handoff = build_edit_handoff(
+
+                def build_handoff() -> dict[str, Any]:
+                    return build_edit_handoff(
                         {"draft_id": edit_id, "draft": work_doc, "base_draft": base_doc,
                          "diff": diff, "proposals": accepted_proposals,
                          "read_sources": research.get("read_sources") or [],
@@ -2247,11 +2242,8 @@ def apply_subject_edit(
                         existing_handoff=existing_handoff, subject_id=subject_id,
                         now_iso=ts, edit_id=edit_id,
                     )
-                    save_handoff_tx(con, edit_id, handoff)
-                except Exception as exc:  # A handoff failure must not lose a valid edit.
-                    if not con.in_transaction:
-                        raise
-                    handoff_error = str(exc) or "Handoff generation failed."
+
+                handoff_error = save_handoff_best_effort(con, edit_id, build_handoff)
                 applied = con.execute(
                     """
                     UPDATE subject_drafts
