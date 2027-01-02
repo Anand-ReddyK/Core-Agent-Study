@@ -10,10 +10,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import research_builder_sources
+from app.features.subject_authoring.builder import accept_proposal_with_citation_reads, research_builder_sources
 from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
+    _resolve_request_choice,
     _stream_draft_turn,
     record_builder_decision,
     resume_builder_decision,
@@ -326,24 +327,28 @@ async def resume_edit_proposal(
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept")
-def accept_subject_edit_proposal(
+async def accept_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
     _require_edit_state(db_path, edit_id)
     payload = body or SubjectDraftProposalResolveRequest()
-    value, has_value = payload.resolved_value()
+    value, has_value, source_ids, has_source_ids = _resolve_request_choice(payload)
     try:
-        return resolve_proposal(
+        return await accept_proposal_with_citation_reads(
             db_path,
             edit_id,
             proposal_id,
-            decision="accept",
             expected_revision=payload.expected_rev,
             value=value,
             has_value=has_value,
+            source_ids=source_ids,
+            has_source_ids=has_source_ids,
+            http_transport=getattr(request.app.state, "http_transport", None),
+            allowed_roots=get_allowed_doc_roots(request) or None,
         )
     except ValidationFailure as exc:
         return JSONResponse(

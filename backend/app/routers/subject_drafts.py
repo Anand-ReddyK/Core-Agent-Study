@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.features.subject_authoring.builder import (
-    attempt_proposal_citation_reads,
+    accept_proposal_with_citation_reads,
     builder_research_priority_ids,
     research_builder_sources,
 )
@@ -357,21 +357,19 @@ async def record_builder_decision(
     if body.decision != "accept" and (has_value or has_source_ids):
         raise ApiProblem(400, "INVALID_DECISION", "Use feedback to describe changes to an unaccepted proposal.")
     try:
-        read_result = None
-        if body.decision == "accept" and state["mode"] == "create":
-            proposal = next((item for item in state["pending_proposals"] if item["id"] == proposal_id), None)
-            if proposal and proposal["proposal_revision"] == body.proposal_revision:
-                read_result = await attempt_proposal_citation_reads(
-                    db_path, draft_id, proposal_id, expected_revision=body.revision,
-                    value=body.value, has_value=has_value, source_ids=body.source_ids,
-                    has_source_ids=has_source_ids,
-                    http_transport=getattr(request.app.state, "http_transport", None),
-                    allowed_roots=get_allowed_doc_roots(request) or None,
-                )
+        if body.decision == "accept":
+            return await accept_proposal_with_citation_reads(
+                db_path, draft_id, proposal_id, expected_revision=body.revision,
+                value=body.value, has_value=has_value, source_ids=body.source_ids,
+                has_source_ids=has_source_ids,
+                http_transport=getattr(request.app.state, "http_transport", None),
+                allowed_roots=get_allowed_doc_roots(request) or None,
+                continuation_request=body.model_dump(exclude_unset=True),
+            )
         return resolve_proposal(
             db_path, draft_id, proposal_id, decision=body.decision,
             expected_revision=body.revision, value=body.value, has_value=has_value,
-            source_ids=body.source_ids, has_source_ids=has_source_ids, read_result=read_result,
+            source_ids=body.source_ids, has_source_ids=has_source_ids,
             continuation_request=body.model_dump(exclude_unset=True),
         )
     except ValidationFailure as exc:
@@ -657,7 +655,7 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         payload = body or SubjectDraftProposalResolveRequest()
         value, has_value, source_ids, has_source_ids = _resolve_request_choice(payload)
         try:
-            read_result = await attempt_proposal_citation_reads(
+            return await accept_proposal_with_citation_reads(
                 db_path,
                 draft_id,
                 proposal_id,
@@ -668,18 +666,6 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
                 has_source_ids=has_source_ids,
                 http_transport=getattr(request.app.state, "http_transport", None),
                 allowed_roots=get_allowed_doc_roots(request) or None,
-            )
-            return resolve_proposal(
-                db_path,
-                draft_id,
-                proposal_id,
-                decision="accept",
-                expected_revision=payload.expected_rev,
-                value=value,
-                has_value=has_value,
-                source_ids=source_ids,
-                has_source_ids=has_source_ids,
-                read_result=read_result,
             )
         except ValidationFailure as exc:
             return JSONResponse(

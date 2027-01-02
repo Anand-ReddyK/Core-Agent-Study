@@ -23,6 +23,13 @@ from app.domain.learning_records import record_confirmed_mission_change
 from app.domain.mission import mission_changed, normalize_goal
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
+from app.features.subject_authoring.builder_decisions import pending_builder_continuation
+from app.features.subject_authoring.builder_evidence import (
+    citation_errors,
+    curriculum_evidence_errors,
+    proposal_effective_citation_ids,
+)
+from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_tx
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
     _canonical_json,
@@ -35,12 +42,10 @@ from app.features.subject_authoring.drafts import (
     active_citation_origins,
     apply_section_value,
     build_creation_handoff,
+    builder_research_is_current,
+    curriculum_proposal_citations,
     load_draft_state,
     normalize_draft_document,
-    pending_builder_continuation,
-    recommendation_evidence_errors,
-    require_reviewed_draft_revision,
-    save_handoff_tx,
     scope_signature,
 )
 from app.features.subject_authoring.grounding import usable_read_for_source
@@ -2190,15 +2195,23 @@ def apply_subject_edit(
                         (edit_id,),
                     )
                 ]
-                for accepted in accepted_proposals:
-                    evidence_errors = recommendation_evidence_errors(
-                        accepted, work_doc, research, require_reads=True,
+                current_scope = builder_research_is_current(work_doc, research)
+                evidence_errors = curriculum_evidence_errors(
+                    base_doc, work_doc, research, curriculum_proposal_citations(accepted_proposals),
+                    current_scope=current_scope, allow_renames=True,
+                )
+                evidence_errors.extend(citation_errors(
+                    work_doc, research, list(dict.fromkeys(
+                        sid for accepted in accepted_proposals
+                        for sid in proposal_effective_citation_ids(accepted)
+                    )),
+                    current_scope=current_scope,
+                ))
+                if evidence_errors:
+                    raise ValidationFailure(
+                        "PROPOSAL_CITATIONS_UNREVIEWED", evidence_errors[0]["message"],
+                        evidence_errors, status_code=409,
                     )
-                    if evidence_errors:
-                        raise ValidationFailure(
-                            "PROPOSAL_CITATIONS_UNREVIEWED", evidence_errors[0]["message"],
-                            evidence_errors, status_code=409,
-                        )
                 live_goal = _goal_from_doc(live_doc)
                 work_goal = _goal_from_doc(work_doc)
                 if expected_revision is None and mission_changed(live_goal, work_goal):

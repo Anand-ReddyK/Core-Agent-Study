@@ -8,6 +8,7 @@ rules, and source-grounding flow apply.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing, nullcontext
 import json
 import logging
@@ -34,6 +35,7 @@ from app.features.subject_authoring.drafts import (
     load_draft_state,
     proposal_effective_citation_ids,
     recommendation_evidence_errors,
+    resolve_proposal,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
@@ -76,6 +78,10 @@ logger = logging.getLogger(__name__)
 _MAX_BUILDER_FETCH_URLS = 3
 _MAX_BUILDER_CONTEXT_READS = 2
 _EXCERPT_CHAR_LIMIT = 4_000
+# shortcut: coalesce within the local workbench worker; use a shared claim if it gains multiple workers.
+_citation_acceptances: dict[
+    tuple[asyncio.AbstractEventLoop, Path, str, str, str], asyncio.Task[dict[str, Any]]
+] = {}
 
 _BUILDER_SYSTEM_PROMPT = """You are the conversational Subject Builder for a personal CS & skills study workbench.
 Guide the learner through one decision at a time. You may answer free-form questions, but each turn proposes at most ONE structured draft section:
@@ -409,6 +415,7 @@ async def attempt_proposal_citation_reads(
     proposal_id: str,
     *,
     expected_revision: int | None = None,
+    expected_proposal_revision: int | None = None,
     value: Any = None,
     has_value: bool = False,
     source_ids: Sequence[str] | None = None,
@@ -422,6 +429,7 @@ async def attempt_proposal_citation_reads(
         draft_id,
         proposal_id,
         expected_revision=expected_revision,
+        expected_proposal_revision=expected_proposal_revision,
         value=value,
         has_value=has_value,
         source_ids=source_ids,
@@ -448,6 +456,56 @@ async def attempt_proposal_citation_reads(
     if not acquired.get("read_sources"):
         return None
     return acquired
+
+
+async def accept_proposal_with_citation_reads(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    *,
+    expected_revision: int | None,
+    value: Any,
+    has_value: bool,
+    source_ids: Sequence[str] | None,
+    has_source_ids: bool,
+    http_transport: httpx.AsyncBaseTransport | None,
+    allowed_roots: Sequence[str | Path] | None,
+    continuation_request: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    choice = json.dumps(
+        [expected_revision, value, has_value, source_ids, has_source_ids, continuation_request],
+        sort_keys=True,
+    )
+    key = (asyncio.get_running_loop(), db_path.resolve(), draft_id, proposal_id, choice)
+
+    async def read_and_accept() -> dict[str, Any]:
+        read_result = await attempt_proposal_citation_reads(
+            db_path, draft_id, proposal_id,
+            expected_revision=expected_revision,
+            expected_proposal_revision=(continuation_request or {}).get("proposal_revision"),
+            value=value, has_value=has_value, source_ids=source_ids, has_source_ids=has_source_ids,
+            http_transport=http_transport, allowed_roots=allowed_roots,
+        )
+        return resolve_proposal(
+            db_path, draft_id, proposal_id, decision="accept",
+            expected_revision=expected_revision, value=value, has_value=has_value,
+            source_ids=source_ids, has_source_ids=has_source_ids,
+            read_result=read_result, continuation_request=continuation_request,
+        )
+
+    def observe_result(task: asyncio.Task[dict[str, Any]]) -> None:
+        # The operation may finish after both HTTP waiters disconnect.
+        if _citation_acceptances.get(key) is task:
+            del _citation_acceptances[key]
+        if not task.cancelled():
+            task.exception()
+
+    task = _citation_acceptances.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(read_and_accept())
+        _citation_acceptances[key] = task
+        task.add_done_callback(observe_result)
+    return await asyncio.shield(task)
 
 
 def _extract_builder_response_parts(
@@ -1509,6 +1567,7 @@ async def run_builder_turn(
             issues,
         ) = _parse_builder_response_for_turn(raw_text, parsed, state)
         validation_errors: list[dict[str, str]] = []
+        evidence_errors: list[dict[str, str]] = []
         if issues:
             validation_errors = [dict(err) for err in issues]
         elif proposal is not None:
@@ -1547,10 +1606,9 @@ async def run_builder_turn(
                     )
                 validation_errors = [dict(err) for err in validation_errors]
                 material = proposal_requires_material_research(proposal, state["draft"])
-                if not validation_errors and (not is_edit or research_redrafted or force_research or not material):
+                if not validation_errors:
                     evidence_errors = recommendation_evidence_errors(
-                        proposal, state["draft"], state["research"], require_reads=is_edit,
-                        require_citations=True,
+                        proposal, state["draft"], state["research"], allow_renames=is_edit,
                     )
                     if is_edit and material and not evidence_errors and not _proposal_is_grounded(proposal, state):
                         evidence_errors = [field_error(
@@ -1594,6 +1652,12 @@ async def run_builder_turn(
                     retry_decision="retry_validation_feedback",
                     outcome=validation_outcome,
                 )
+                if is_edit and not research_redrafted and not force_research and any(
+                    error["code"] in {"STALE_BUILDER_RESEARCH", "UNREAD_CITATION", "BUILDER_EVIDENCE_REQUIRED"}
+                    for error in evidence_errors
+                ):
+                    state = await perform_research(proposal_research_hint(proposal, clean_message))
+                    research_redrafted = True
                 continue
             exhausted = True
             proposal_for_save = None
@@ -1624,55 +1688,6 @@ async def run_builder_turn(
             )
             break
 
-        # Valid proposal (or discussion reply without proposal). Material factual
-        # additions in edit mode research once before saving and re-draft from reads.
-        if (
-            proposal is not None
-            and is_edit
-            and not research_redrafted
-            and not force_research
-            and proposal_requires_material_research(proposal, state.get("draft") or {})
-        ):
-            if attempts < max_attempts:
-                await record_attempt(
-                    attempt_number=call_number,
-                    base_revision_value=base_revision,
-                    response_message=assistant_message,
-                    raw_proposal=_raw_proposal,
-                    proposal_value=proposal,
-                    issues=issues,
-                    validation_errors=[],
-                    raw_text=previous_raw_text or "",
-                    attempt_trace=attempt_trace,
-                    retry_decision="retry_after_research",
-                    outcome="valid",
-                )
-                hint = proposal_research_hint(proposal, clean_message)
-                state = await perform_research(hint)
-                research_redrafted = True
-                feedback = None
-                previous_raw_text = None
-                continue
-            proposal_for_save = None
-            dropped_ungrounded = True
-            assistant_message = (
-                "I could not finish grounding this factual addition in successfully read source material, "
-                "so I have not saved an applicable proposal. Configure or retry research first."
-            )
-            await record_attempt(
-                attempt_number=call_number,
-                base_revision_value=base_revision,
-                response_message=assistant_message,
-                raw_proposal=_raw_proposal,
-                proposal_value=proposal,
-                issues=issues,
-                validation_errors=[],
-                raw_text=previous_raw_text or "",
-                attempt_trace=attempt_trace,
-                retry_decision="discard_ungrounded",
-                outcome="valid",
-            )
-            break
         proposal_for_save = proposal
         await record_attempt(
             attempt_number=call_number,

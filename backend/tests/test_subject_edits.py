@@ -606,7 +606,6 @@ def _metadata_topic_response(title: str = "Graph Theory") -> str:
                 "value": {
                     "id": "algo.graphs",
                     "title": title,
-                    "description": "Graph algorithms topic",
                 },
             },
         }
