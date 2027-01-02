@@ -2210,6 +2210,15 @@ def apply_subject_edit(
                         "PROPOSAL_CITATIONS_UNREVIEWED", evidence_errors[0]["message"],
                         evidence_errors, status_code=409,
                     )
+                if not current_scope or not research.get("read_sources"):
+                    # A display rename alone does not require new research at publication.
+                    staged_subject = {**work_doc["subject"], "title": base_doc["subject"].get("title")}
+                    if scope_signature({"subject": staged_subject}) != scope_signature(base_doc):
+                        raise ApiProblem(
+                            409,
+                            "GROUNDING_REQUIRED",
+                            "Refresh research and read sources for the changed Subject scope before applying.",
+                        )
                 live_goal = _goal_from_doc(live_doc)
                 work_goal = _goal_from_doc(work_doc)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
