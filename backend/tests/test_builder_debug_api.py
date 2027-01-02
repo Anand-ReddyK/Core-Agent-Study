@@ -182,7 +182,6 @@ def _edit_proposal_response(
     topic: dict[str, Any] = {
         "id": "algo.graphs",
         "title": title,
-        "description": "Graph algorithms topic",
     }
     if malformed_subtopics:
         topic["subtopics"] = ["algo.graphs.bfs"]

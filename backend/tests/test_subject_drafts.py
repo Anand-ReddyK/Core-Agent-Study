@@ -19,6 +19,7 @@ from pydantic import Field
 
 from app.db import connect_db
 from app.main import create_app
+from test_subject_edits import _finish_decision
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
@@ -182,7 +183,7 @@ def _topic_proposal_response() -> str:
                 "value": {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -327,6 +328,13 @@ def _blocked_unread_transport() -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
+def _publish_reviewed_draft(client: TestClient, draft_id: str) -> httpx.Response:
+    url = f"/api/subject-drafts/{draft_id}"
+    reviewed = client.get(url)
+    assert reviewed.status_code == 200, reviewed.text
+    return client.post(f"{url}/create", json={"revision": reviewed.json()["revision"]})
+
+
 def _patch_doc(client: TestClient, draft_id: str, mutate) -> dict[str, Any]:
     page = client.get(f"/api/subject-drafts/{draft_id}").json()
     doc = json.loads(json.dumps(page["draft"]))
@@ -439,6 +447,11 @@ def test_draft_persists_reloads_and_carries_latest_edits_into_next_model_call(
         model_payload = json.loads(str(model.recorded_messages[-1][-1].content))
         assert model_payload["draft"]["subject"]["goal"]["purpose"] == "Staff backend interviews"
         assert model_payload["draft"]["subject"]["title"] == "Python Prep"
+        [review] = model_payload["proposals"]
+        assert review["id"] == stale_goal["id"]
+        assert review["status"] == "stale"
+        assert review["stale_reason"] == stale_goal["stale_reason"]
+        assert "value" not in review
         assert model_payload["revision"] == patched_json["revision"]
 
         # Accepting the new proposal applies it once and updates the draft.
@@ -493,13 +506,15 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
         assert edit_resp.json()["pending_proposals"][0]["user_value"] == edited_value
         declined = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/decline",
-            json={"expected_revision": pending["revision"]},
+            json={"expected_revision": pending["revision"],
+                  "proposal_revision": edit_resp.json()["pending_proposals"][0]["proposal_revision"]},
         )
         assert declined.status_code == 200, declined.text
         assert declined.json()["draft"]["subject"]["milestones"][0]["label"] == "Base"
         assert declined.json()["proposals"][0]["status"] == "declined"
         resolved = next(i for i in declined.json()["interactions"] if i["id"] == proposal["id"])
         assert (resolved["revision"], resolved["resolution"]["revision"]) == (pending["revision"], pending["revision"])
+        _finish_decision(client, model, declined.json())
 
         # Regenerating after a decline keeps discussing and creates a fresh proposal.
         reply2 = client.post(
@@ -507,6 +522,10 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
             json={"action": "regenerate"},
         )
         assert reply2.status_code == 200, reply2.text
+        [latest_decision] = json.loads(str(model.recorded_messages[-1][-1].content))["proposals"]
+        assert latest_decision["id"] == proposal["id"]
+        assert latest_decision["status"] == "declined"
+        assert "value" not in latest_decision and "user_value" not in latest_decision
         reply2_final = next(data for name, data in _parse_sse(reply2.text) if name == "final")
         assert reply2_final["proposal"]["section"] == "milestones"
         accepted = client.post(
@@ -517,6 +536,7 @@ def test_proposal_edit_reject_and_dependent_re_review_preserve_accepted_values(
         accepted_state = accepted.json()
         assert accepted_state["draft"]["subject"]["milestones"][0]["label"] == "Custom Base"
         accepted_milestone_id = reply2_final["proposal"]["id"]
+        _finish_decision(client, model, accepted_state)
 
         # A reasoned goal proposal is still pending until approved; accepting changes goal
         # and marks dependent accepted milestones for re-review without deleting them.
@@ -561,7 +581,7 @@ def test_source_prerequisites_block_creation_until_grounded_and_retry_preserves_
         assert final["grounding_ready"] is False
         assert final["search_errors"][0]["code"] == "missing_key"
 
-        # Edit title/id and accept a curriculum proposal carrying a source reference.
+        # Edit title/id and keep the draft available while search is unconfigured.
         page = client.get(f"/api/subject-drafts/{draft_id}").json()
         doc = json.loads(json.dumps(page["draft"]))
         doc["subject"]["title"] = "Python Prep"
@@ -582,21 +602,27 @@ def test_source_prerequisites_block_creation_until_grounded_and_retry_preserves_
             json={"revision": page["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
-        topic_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Now propose the first topic."},
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline"
         )
-        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
-        assert topic_final["proposal"]["section"] == "topic"
-
+        assert declined.status_code == 200, declined.text
+        continued = _finish_decision(client, model, declined.json())
         # Creation is blocked by missing grounding and leaves no Subject behind.
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": continued["revision"]})
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert client.get("/api/subjects/python-prep").status_code == 404
 
         # Configure search and retry research; draft + accepted/proposed work stays intact.
         _seed_search(client)
+        research_resp = client.post(f"/api/subject-drafts/{draft_id}/research")
+        assert research_resp.status_code == 200, research_resp.text
+        topic_resp = client.post(
+            f"/api/subject-drafts/{draft_id}/messages",
+            json={"message": "Now propose the first topic."},
+        )
+        topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
+        assert topic_final["proposal"]["section"] == "topic"
         accepted = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
         )
@@ -644,6 +670,8 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
             f"/api/subject-drafts/{draft_id}/proposals/{goal_proposal['id']}/accept"
         )
         assert accepted_goal.status_code == 200, accepted_goal.text
+        _finish_decision(client, model, accepted_goal.json())
+        assert client.post(f"/api/subject-drafts/{draft_id}/research").status_code == 200
 
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
@@ -655,6 +683,7 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         )
         assert accepted_topic.status_code == 200, accepted_topic.text
         before_create = accepted_topic.json()
+        _finish_decision(client, model, before_create)
 
         # Wrong expected revision does not write.
         wrong_rev = client.post(
@@ -674,6 +703,8 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         assert body["subject"]["id"] == "python-prep"
         assert body["subject"]["goal"]["purpose"] == "Backend interviews"
         assert body["idempotent"] is False
+        assert body["draft"]["conclusion"] == "Created Python Prep with 1 topic and 1 subtopic."
+        assert body["draft"]["messages"][-1]["content"] == body["draft"]["conclusion"]
         assert body["handoff"]["subject_id"] == "python-prep"
         accepted_recs = body["handoff"]["accepted_recommendations"]
         assert any(
@@ -738,7 +769,10 @@ def test_create_subject_is_atomic_retry_safe_and_stores_concise_handoff(
         assert retry_body["created_subject_id"] == "python-prep"
         assert retry_body["idempotent"] is True
         assert [s["id"] for s in client.get("/api/subjects").json()] == ["python-prep"]
-        assert client.get(f"/api/subject-drafts/{draft_id}").json()["handoff"]["subject_id"] == "python-prep"
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["handoff"]["subject_id"] == "python-prep"
+        assert reloaded["conclusion"] == body["draft"]["conclusion"]
+        assert reloaded["messages"] == body["draft"]["messages"]
 
 
 def test_handoff_generation_failure_does_not_undo_successful_subject_creation(
@@ -762,15 +796,20 @@ def test_handoff_generation_failure_does_not_undo_successful_subject_creation(
         )
         assert patched.status_code == 200
         goal_id = next(p["id"] for p in patched.json()["proposals"] if p["section"] == "goal")
-        assert client.post(f"/api/subject-drafts/{draft_id}/proposals/{goal_id}/accept").status_code == 200
+        accepted_goal = client.post(f"/api/subject-drafts/{draft_id}/proposals/{goal_id}/accept")
+        assert accepted_goal.status_code == 200, accepted_goal.text
+        _finish_decision(client, model, accepted_goal.json())
+        assert client.post(f"/api/subject-drafts/{draft_id}/research").status_code == 200
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
             json={"message": "Topic next"},
         )
         topic_final = next(data for name, data in _parse_sse(topic_resp.text) if name == "final")
-        assert client.post(
+        accepted_topic = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
-        ).status_code == 200
+        )
+        assert accepted_topic.status_code == 200, accepted_topic.text
+        _finish_decision(client, model, accepted_topic.json())
 
         with closing(connect_db(temp_db_paths["workbench_db"])) as con:
             with con:
@@ -784,13 +823,35 @@ def test_handoff_generation_failure_does_not_undo_successful_subject_creation(
                     END
                     """
                 )
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": accepted_topic.json()["revision"]})
         assert created.status_code == 201, created.text
         body = created.json()
         assert body["created_subject_id"] == "python-prep"
         assert body["handoff"] is None
         assert "handoff exploded" in (body["handoff_error"] or "")
         assert client.get("/api/subjects/python-prep").status_code == 200
+
+
+def test_create_cannot_overwrite_subject_created_after_review(temp_db_paths: dict[str, Path]) -> None:
+    app = _app_with_model(SequenceBuilderModel(responses=["Grounded in the Python docs."]))
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        draft_id, _, _ = _start_scoped_draft(client)
+        reviewed = _patch_doc(client, draft_id, lambda doc: doc["subject"].__setitem__("id", "python-prep"))
+        assert reviewed["unmet_requirements"] == []
+
+        live = client.post("/api/subjects", json={
+            "id": "python-prep", "title": "Existing Subject", "goal": {"why": "Live Mission"},
+        })
+        assert live.status_code == 201, live.text
+        url = f"/api/subject-drafts/{draft_id}"
+        blocked = client.post(f"{url}/create", json={"revision": reviewed["revision"]})
+        assert blocked.status_code == 400, blocked.text
+        assert blocked.json()["error"]["code"] == "DRAFT_VALIDATION_ERROR"
+        assert "already exists" in blocked.json()["detail"]
+        assert client.get("/api/subjects/python-prep").json() == live.json()
+        assert client.get(url).json()["status"] == "draft"
 
 
 def test_validation_blocks_references_and_draft_list_route_works(
@@ -844,7 +905,7 @@ def test_validation_blocks_references_and_draft_list_route_works(
         assert patched.status_code == 200, patched.text
         # Research makes grounding ready but reference validation still rejects atomically.
         client.post(f"/api/subject-drafts/{draft_id}/research")
-        result = client.post(f"/api/subject-drafts/{draft_id}/create")
+        result = _publish_reviewed_draft(client, draft_id)
         assert result.status_code == 400, result.text
         assert "MISSING-SOURCE" in result.json()["detail"]
         assert client.get("/api/subjects/broken").status_code == 404
@@ -871,7 +932,7 @@ def test_create_subject_revalidates_grounding_after_material_scope_change(
         assert patched.status_code == 200, patched.text
         assert patched.json()["grounding_ready"] is False
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert "stale" in blocked.json()["detail"].lower()
@@ -880,7 +941,16 @@ def test_create_subject_revalidates_grounding_after_material_scope_change(
         refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = client.post(
+            f"/api/subject-drafts/{draft_id}/create", json={"revision": refreshed.json()["revision"]},
+        )
+        assert blocked.json()["error"]["code"] == "PENDING_PROPOSAL_DECISION_REQUIRED"
+        reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
+        assert reloaded["pending_proposals"][0]["id"] == final["proposal"]["id"]
+        decided = client.post(f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline")
+        assert decided.status_code == 200, decided.text
+        _finish_decision(client, model, decided.json())
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": decided.json()["revision"]})
         assert created.status_code == 201, created.text
 
 
@@ -937,7 +1007,7 @@ def test_local_only_research_keeps_draft_usable_but_blocks_ai_creation(
             {
                 "id": "python-prep.core",
                 "title": "Core Language",
-                "description": "Syntax and runtime fundamentals",
+                "description": "Python syntax and runtime fundamentals",
                 "order_index": 0,
                 "subtopics": [
                     {
@@ -961,7 +1031,7 @@ def test_local_only_research_keeps_draft_usable_but_blocks_ai_creation(
         assert patched.json()["grounding_ready"] is True
         assert patched.json()["search_primary_ok"] is False
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert "keyed web search" in blocked.json()["detail"].lower()
@@ -1020,7 +1090,7 @@ def test_failed_same_scope_refresh_preserves_keyed_search_evidence(
             {
                 "id": "python-prep.core",
                 "title": "Core Language",
-                "description": "Syntax and runtime fundamentals",
+                "description": "Python syntax and runtime fundamentals",
                 "order_index": 0,
                 "subtopics": [
                     {
@@ -1041,7 +1111,7 @@ def test_failed_same_scope_refresh_preserves_keyed_search_evidence(
             json={"revision": state["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -1069,7 +1139,7 @@ def test_same_scope_source_correction_preserves_keyed_search_proof(
         reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
         assert reloaded["search_primary_ok"] is True
         assert reloaded["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -1094,7 +1164,7 @@ def test_non_scope_goal_fields_preserve_keyed_search_proof(
         patched = _patch_doc(client, draft_id, mutate)
         assert patched["search_primary_ok"] is True
         assert patched["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1131,7 +1201,7 @@ def test_keyed_search_proof_survives_local_evidence_addition_without_prior_reads
             for r in state["read_sources"]
         )
         _patch_doc(client, draft_id, lambda doc: doc["subject"].__setitem__("id", "python-prep"))
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1165,7 +1235,7 @@ def test_each_scope_field_change_requires_fresh_keyed_search(
         patched = _patch_doc(client, draft_id, mutate)
         assert patched["search_primary_ok"] is False
         assert patched["grounding_ready"] is False
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         detail = blocked.json()["detail"].lower()
@@ -1177,7 +1247,7 @@ def test_each_scope_field_change_requires_fresh_keyed_search(
         state = refreshed.json()
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1204,7 +1274,7 @@ def test_scope_change_carries_relevant_reads_only_after_fresh_keyed_success(
         assert any(
             r.get("source_id") == original_read["source_id"] for r in patched["read_sources"]
         )
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert "stale" in blocked.json()["detail"].lower()
 
@@ -1221,7 +1291,7 @@ def test_scope_change_carries_relevant_reads_only_after_fresh_keyed_success(
             and "iterator protocol" in (r.get("excerpt") or "")
             for r in state["read_sources"]
         )
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1262,7 +1332,7 @@ def test_scope_change_drops_irrelevant_prior_reads_and_blocks_creation(
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is False
         assert state["read_sources"] == []
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert "read source" in blocked.json()["detail"].lower()
@@ -1334,7 +1404,7 @@ def test_duckduckgo_fallback_never_counts_as_keyed_success(
             draft_id,
             lambda doc: doc["subject"].__setitem__("id", "python-prep"),
         )
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         assert "keyed" in blocked.json()["detail"].lower()
@@ -1365,7 +1435,7 @@ def test_duckduckgo_fallback_never_counts_as_keyed_success(
         assert outage_state["research"]["used_fallback"] is True
         assert outage_state["search_primary_ok"] is True
         assert outage_state["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1396,7 +1466,7 @@ def test_first_ever_keyed_outage_with_approved_local_read_blocks_until_keyed_suc
             draft_id,
             lambda doc: doc["subject"].__setitem__("id", "python-prep"),
         )
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert "keyed" in blocked.json()["detail"].lower()
 
@@ -1406,7 +1476,7 @@ def test_first_ever_keyed_outage_with_approved_local_read_blocks_until_keyed_suc
         state = refreshed.json()
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1420,8 +1490,13 @@ def test_topic_proposal_conflicts_with_learner_subtopic_edit(
     with TestClient(app) as client:
         _seed_provider(client)
         _seed_search(client)
-        draft_id, final, _ = _start_grounded_draft(client, model)
+        draft_id, final, _ = _start_scoped_draft(client)
         assert final["grounding_ready"] is True
+        declined = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{final['proposal']['id']}/decline"
+        )
+        assert declined.status_code == 200, declined.text
+        _finish_decision(client, model, declined.json())
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
             json={"message": "Propose the first topic."},
@@ -1438,7 +1513,7 @@ def test_topic_proposal_conflicts_with_learner_subtopic_edit(
             {
                 "id": "python-prep.core",
                 "title": "Core Language",
-                "description": "Syntax and runtime fundamentals",
+                "description": "Python syntax and runtime fundamentals",
                 "order_index": 0,
                 "subtopics": [
                     {
@@ -1555,7 +1630,7 @@ def test_page_access_denial_keeps_keyed_search_and_uses_readable_alternative(
             {
                 "id": "python-prep.core",
                 "title": "Core Language",
-                "description": "Fundamentals",
+                "description": "Python iteration fundamentals",
                 "order_index": 0,
                 "subtopics": [
                     {
@@ -1576,7 +1651,7 @@ def test_page_access_denial_keeps_keyed_search_and_uses_readable_alternative(
             json={"revision": reloaded["revision"], "draft": doc},
         )
         assert patched.status_code == 200, patched.text
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -1876,7 +1951,7 @@ def test_all_candidates_fail_keeps_draft_editable_and_retry_recovers(
                 headers={"content-type": "text/html; charset=utf-8"},
                 text=(
                     "<html><head><title>First Candidate</title></head><body>"
-                    "<p>Recovered material about iterators.</p>"
+                    "<p>Recovered material about iterators and the iterator protocol.</p>"
                     "</body></html>"
                 ),
             )
@@ -1939,7 +2014,7 @@ def test_all_candidates_fail_keeps_draft_editable_and_retry_recovers(
             {
                 "id": "python-prep.core",
                 "title": "Core Language",
-                "description": "Fundamentals",
+                "description": "Iterator fundamentals",
                 "order_index": 0,
                 "subtopics": [
                     {
@@ -1960,7 +2035,7 @@ def test_all_candidates_fail_keeps_draft_editable_and_retry_recovers(
             json={"revision": current["revision"], "draft": doc},
         )
         assert patched_again.status_code == 200, patched_again.text
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -1981,7 +2056,7 @@ def _topic_proposal_for_source(
                 "value": {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -1997,6 +2072,30 @@ def _topic_proposal_for_source(
             },
         }
     )
+
+
+def _legacy_pending_proposal(client, db_path, draft_id, response, proposal_id="prop-legacy-pending"):
+    """Restore a historical pending row saved before generation validated evidence."""
+    url = f"/api/subject-drafts/{draft_id}"
+    state = client.get(url).json()
+    proposal = json.loads(response)["proposal"]
+    value = proposal["value"]
+    field = f"topics.{value['id']}" if proposal["section"] == "topic" else "subject.goal"
+    with closing(connect_db(db_path)) as con, con:
+        con.execute(
+            """
+            INSERT INTO subject_draft_proposals (
+                id, draft_id, base_revision, section, field_key, value_json, base_value_json,
+                summary, rationale, source_ids_json, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, '', ?, 'pending', ?)
+            """,
+            (
+                proposal_id, draft_id, state["revision"], proposal["section"], field,
+                json.dumps(value), proposal["summary"], json.dumps(proposal.get("source_ids", [])),
+                state["created_at"],
+            ),
+        )
+    return client.get(url).json()
 
 
 def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_decline_keeps_state(
@@ -2042,13 +2141,7 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
             return httpx.Response(403, text="denied")
         return httpx.Response(503, text="unavailable")
 
-    model = SequenceBuilderModel(
-        responses=[
-            "Grounded in the Python docs.",
-            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
-            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
-        ]
-    )
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
     app = _app_with_model(model, httpx.MockTransport(handler))
     with TestClient(app) as client:
         _seed_provider(client)
@@ -2076,15 +2169,11 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert patched["search_primary_ok"] is True
         assert patched["grounding_ready"] is True
 
-        proposal_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose the first topic with the unread guide."},
+        proposal_final = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
         )
-        assert proposal_resp.status_code == 200, proposal_resp.text
-        proposal_final = next(
-            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
-        )
-        proposal = proposal_final["proposal"]
+        proposal = proposal_final["pending_proposals"][0]
         assert proposal["section"] == "topic"
         assert proposal["status"] == "pending"
         before_block = client.get(f"/api/subject-drafts/{draft_id}").json()
@@ -2124,16 +2213,13 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert declined_state["revision"] == before_block["revision"]
         assert declined_state["draft"] == before_block["draft"]
         assert declined_state["search_primary_ok"] is True
+        _finish_decision(client, model, declined_state)
 
-        second_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose the topic again for explicit citation review."},
+        second_final = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"), "prop-legacy-second",
         )
-        assert second_resp.status_code == 200, second_resp.text
-        second_final = next(
-            data for name, data in _parse_sse(second_resp.text) if name == "final"
-        )
-        second_proposal = second_final["proposal"]
+        second_proposal = second_final["pending_proposals"][0]
         assert second_proposal["status"] == "pending"
         edited_value = json.loads(json.dumps(second_proposal["value"]))
         edited_value["subtopics"][0]["source_ids"] = ["WEB-PYTHON-DOCS"]
@@ -2151,7 +2237,8 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert edited.json()["pending_proposals"][0]["user_value"] == edited_value
 
         accepted = client.post(
-            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept"
+            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept",
+            json={"proposal_revision": edited.json()["pending_proposals"][0]["proposal_revision"]},
         )
         assert accepted.status_code == 200, accepted.text
         accepted_state = accepted.json()
@@ -2183,7 +2270,8 @@ def test_unread_citation_blocks_acceptance_until_explicit_read_replacement_and_d
         assert reloaded["draft"]["topics"][0]["subtopics"][0]["source_ids"] == [
             "WEB-PYTHON-DOCS"
         ]
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        continued = _finish_decision(client, model, accepted_state)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": continued["revision"]})
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -2230,12 +2318,7 @@ def test_accepting_unread_citation_attempts_real_read_and_preserves_same_scope_k
             )
         return httpx.Response(503, text="unavailable")
 
-    model = SequenceBuilderModel(
-        responses=[
-            "Grounded in the Python docs.",
-            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
-        ]
-    )
+    model = SequenceBuilderModel(responses=["Grounded in the Python docs."])
     app = _app_with_model(model, httpx.MockTransport(handler))
     with TestClient(app) as client:
         _seed_provider(client)
@@ -2260,14 +2343,10 @@ def test_accepting_unread_citation_attempts_real_read_and_preserves_same_scope_k
         patched = _patch_doc(client, draft_id, add_unread)
         assert patched["search_primary_ok"] is True
 
-        proposal_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose a topic grounded in the unread guide."},
-        )
-        assert proposal_resp.status_code == 200, proposal_resp.text
-        proposal = next(
-            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
-        )["proposal"]
+        proposal = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        )["pending_proposals"][0]
         assert proposal["status"] == "pending"
 
         accepted = client.post(
@@ -2302,7 +2381,8 @@ def test_accepting_unread_citation_attempts_real_read_and_preserves_same_scope_k
             str(item.get("source_id") or item.get("id"))
             for item in reloaded["read_sources"]
         } == {"WEB-PYTHON-DOCS", "WEB-UNREAD-GUIDE"}
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, state)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": state["revision"]})
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -2323,7 +2403,7 @@ def _topic_proposal_with_sources(
                 "value": {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -2370,17 +2450,9 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
             )
         return httpx.Response(403, text="denied")
 
-    model = SequenceBuilderModel(
-        responses=[
-            "Grounded in the Python docs.",
-            _topic_proposal_with_sources([]),
-            _topic_proposal_with_sources(
-                [],
-                description="New reviewed explanation without the old citation",
-                outcome="Explain reviewed iteration behavior",
-            ),
-        ]
-    )
+    model = SequenceBuilderModel(responses=[
+        "Grounded in the Python docs.", _topic_proposal_with_sources([]),
+    ])
     app = _app_with_model(model, httpx.MockTransport(handler))
     with TestClient(app) as client:
         _seed_provider(client)
@@ -2405,7 +2477,7 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
                 {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -2459,17 +2531,15 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
         after_patch_block = client.get(f"/api/subject-drafts/{draft_id}").json()
         assert after_patch_block["revision"] == after_block["revision"]
         assert after_patch_block["draft"] == after_block["draft"]
+        assert client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{first_proposal['id']}/decline"
+        ).status_code == 200
 
-        second_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Rewrite the subtopic content without the old citation."},
-        )
-        assert second_resp.status_code == 200, second_resp.text
-        second_proposal = next(
-            data for name, data in _parse_sse(second_resp.text) if name == "final"
-        )["proposal"]
-        accepted = client.post(
-            f"/api/subject-drafts/{draft_id}/proposals/{second_proposal['id']}/accept"
+        # Learner-authored citation removal is still permitted when the old content is rewritten.
+        patch_doc["topics"][0]["subtopics"][0]["description"] = "New reviewed explanation without the old citation"
+        accepted = client.patch(
+            f"/api/subject-drafts/{draft_id}",
+            json={"revision": after_patch_block["revision"], "draft": patch_doc},
         )
         assert accepted.status_code == 200, accepted.text
         state = accepted.json()
@@ -2478,7 +2548,7 @@ def test_removing_active_citation_without_replacement_requires_changed_content_o
         assert subtopic["description"] == "New reviewed explanation without the old citation"
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is True
-        assert state["proposals"][0]["status"] == "superseded"
+        assert state["proposals"][0]["status"] == "declined"
 
 
 def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_creation(
@@ -2489,7 +2559,7 @@ def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_
             "Grounded in the Python docs.",
             _topic_proposal_for_source("WEB-PYTHON-DOCS"),
             _topic_proposal_with_sources(
-                [],
+                ["WEB-PYTHON-DOCS"],
                 description="Rewritten iterator coverage",
                 outcome="Explain rewritten iterator coverage",
             ),
@@ -2508,7 +2578,7 @@ def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_
                 {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -2540,10 +2610,11 @@ def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_
             f"/api/subject-drafts/{draft_id}/proposals/{first_proposal['id']}/accept"
         )
         assert first_accepted.status_code == 200, first_accepted.text
+        _finish_decision(client, model, first_accepted.json())
 
         second_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Rewrite the subtopic with no old citation."},
+            json={"message": "Rewrite the subtopic with the read citation."},
         )
         assert second_resp.status_code == 200, second_resp.text
         second_proposal = next(
@@ -2568,7 +2639,8 @@ def test_superseded_accepted_recommendations_remain_historical_and_do_not_block_
         assert persisted[first_proposal["id"]]["status"] == "superseded"
         assert persisted[first_proposal["id"]]["source_ids"] == ["WEB-PYTHON-DOCS"]
         assert persisted[second_proposal["id"]]["status"] == "accepted"
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, state)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": state["revision"]})
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -2637,7 +2709,7 @@ def test_legacy_accepted_unread_citation_blocks_acceptance_until_superseded_with
                 {
                     "id": "python-prep.core",
                     "title": "Core Language",
-                    "description": "Syntax and runtime fundamentals",
+                    "description": "Python syntax and runtime fundamentals",
                     "order_index": 0,
                     "subtopics": [
                         {
@@ -2706,6 +2778,7 @@ def test_legacy_accepted_unread_citation_blocks_acceptance_until_superseded_with
             f"/api/subject-drafts/{draft_id}/proposals/{goal_proposal['id']}/decline"
         )
         assert declined_goal.status_code == 200, declined_goal.text
+        _finish_decision(client, model, declined_goal.json())
 
         replacement_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
@@ -2736,7 +2809,8 @@ def test_legacy_accepted_unread_citation_blocks_acceptance_until_superseded_with
         assert next(p for p in reloaded["proposals"] if p["id"] == "prop-legacy-unread")[
             "status"
         ] == "superseded"
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, state)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": state["revision"]})
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -2746,7 +2820,7 @@ def _python_prep_topic(source_ids: list[str], *, description: str = "Lazy iterat
         {
             "id": "python-prep.core",
             "title": "Core Language",
-            "description": "Syntax and runtime fundamentals",
+            "description": "Python syntax and runtime fundamentals",
             "order_index": 0,
             "subtopics": [
                 {
@@ -2795,7 +2869,7 @@ def test_creation_gate_distinguishes_read_requirement_and_recovers_after_researc
         )
         before = client.get(f"/api/subject-drafts/{draft_id}").json()
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
         requirements = blocked.json()["unmet_requirements"]
@@ -2854,7 +2928,14 @@ def test_creation_gate_distinguishes_read_requirement_and_recovers_after_researc
         assert state["grounding_ready"] is True
         assert state["search_primary_ok"] is True
         assert state["unmet_requirements"] == []
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        url = f"/api/subject-drafts/{draft_id}"
+        unreviewed = client.post(f"{url}/create", json={})
+        assert unreviewed.status_code == 409, unreviewed.text
+        assert unreviewed.json()["error"]["code"] == "DRAFT_REVISION_REQUIRED"
+        assert client.get("/api/subjects/python-prep").status_code == 404
+        assert client.get(url).json()["status"] == "draft"
+
+        created = client.post(f"{url}/create", json={"revision": state["revision"]})
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
         assert [
@@ -2887,7 +2968,7 @@ def test_creation_gate_distinguishes_keyed_requirement_with_local_read(
         )
         before = client.get(f"/api/subject-drafts/{draft_id}").json()
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         requirements = blocked.json()["unmet_requirements"]
         assert [req["requirement"] for req in requirements] == ["keyed_search"]
@@ -2906,7 +2987,7 @@ def test_creation_gate_distinguishes_keyed_requirement_with_local_read(
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["search_primary_ok"] is True
         assert refreshed.json()["unmet_requirements"] == []
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
 
@@ -2932,7 +3013,7 @@ def test_creation_gate_exposes_unread_citation_recovery_and_real_read_resolves_i
         assert patched["search_primary_ok"] is True
         assert patched["grounding_ready"] is True
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         requirements = blocked.json()["unmet_requirements"]
         assert [req["requirement"] for req in requirements] == ["active_citation"]
@@ -2985,7 +3066,8 @@ def test_creation_gate_exposes_unread_citation_recovery_and_real_read_resolves_i
                     headers={"content-type": "text/html; charset=utf-8"},
                     text=(
                         "<html><head><title>Read Guide</title></head><body>"
-                        f"<p>Python read material from {request.url.host}.</p></body></html>"
+                        "<p>Python implements lazy iteration with the iterator protocol.</p>"
+                        "</body></html>"
                     ),
                 )
             )
@@ -3003,7 +3085,7 @@ def test_creation_gate_exposes_unread_citation_recovery_and_real_read_resolves_i
         assert legacy_src["read"] is True
         assert state["search_primary_ok"] is True
         assert state["unmet_requirements"] == []
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         subject_sources = {
             src["id"] for src in client.get("/api/subjects/python-prep/sources").json()
@@ -3028,7 +3110,7 @@ def test_legacy_active_citation_explicit_correction_keeps_unread_link_unpublishe
             doc["topics"] = _python_prep_topic(["WEB-LEGACY-GUIDE"])
 
         _patch_doc(client, draft_id, add_active_citation)
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["unmet_requirements"][0]["code"] == "UNREAD_CITATION"
         assert client.get("/api/subjects/python-prep").status_code == 404
@@ -3048,7 +3130,7 @@ def test_legacy_active_citation_explicit_correction_keeps_unread_link_unpublishe
         assert state["search_primary_ok"] is True
         assert state["grounding_ready"] is True
 
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
         subject_sources = client.get("/api/subjects/python-prep/sources").json()
@@ -3107,7 +3189,7 @@ def test_legacy_unreferenced_unread_link_does_not_block_or_publish_and_keeps_aud
                     ),
                 )
 
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
         assert [
@@ -3179,7 +3261,7 @@ def test_legacy_active_accepted_citation_blocks_creation_until_real_read_keeps_a
                     ),
                 )
 
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         requirements = blocked.json()["unmet_requirements"]
         assert [req["requirement"] for req in requirements] == ["active_citation"]
@@ -3232,7 +3314,7 @@ def test_legacy_active_accepted_citation_blocks_creation_until_real_read_keeps_a
             str(item.get("source_id") or item.get("id")) for item in state["read_sources"]
         }
         assert {"WEB-PYTHON-DOCS", "WEB-LEGACY-GUIDE"} <= read_ids
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         reloaded = client.get(f"/api/subject-drafts/{draft_id}").json()
         preserved = next(
@@ -3275,7 +3357,7 @@ def test_create_subject_import_failure_rolls_back_atomically_and_retry_succeeds(
                     """
                 )
 
-        failed = client.post(f"/api/subject-drafts/{draft_id}/create")
+        failed = _publish_reviewed_draft(client, draft_id)
         assert failed.status_code == 400, failed.text
         assert failed.json()["error"]["code"] == "SUBJECT_IMPORT_ERROR"
         assert client.get("/api/subjects/python-prep").status_code == 404
@@ -3291,7 +3373,7 @@ def test_create_subject_import_failure_rolls_back_atomically_and_retry_succeeds(
             with con:
                 con.execute("DROP TRIGGER fail_progress_insert")
 
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         assert created.json()["created_subject_id"] == "python-prep"
         assert [
@@ -3380,7 +3462,7 @@ def test_late_older_async_research_preserves_current_scope_keyed_proof_and_signa
             draft_id,
             lambda doc: doc["subject"].__setitem__("id", "python-prep"),
         )
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
 
 
@@ -3516,7 +3598,7 @@ def test_url_and_local_path_mutation_does_not_inherit_read_or_publish_unread_url
         assert {"read_source", "active_citation"} <= {
             req["requirement"] for req in state["unmet_requirements"]
         }
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert client.get("/api/subjects/python-prep").status_code == 404
 
@@ -3611,13 +3693,10 @@ def test_specific_replacement_must_be_relevant_read_source_supporting_cited_cont
         )
         assert patched["search_primary_ok"] is True
 
-        proposal_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose iterators citing the unread guide."},
-        )
-        proposal = next(
-            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
-        )["proposal"]
+        proposal = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        )["pending_proposals"][0]
         blocked = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
         )
@@ -3700,13 +3779,9 @@ def test_top_level_explicit_replacement_and_removal_use_effective_ids_with_audit
             ),
         )
         assert patched["search_primary_ok"] is True
-        proposal_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Revise the goal using the unread guide."},
-        )
-        proposal = next(
-            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
-        )["proposal"]
+        proposal = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id, goal_with_unread,
+        )["pending_proposals"][0]
 
         blocked = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
@@ -3734,7 +3809,8 @@ def test_top_level_explicit_replacement_and_removal_use_effective_ids_with_audit
         assert next(
             p for p in reloaded["proposals"] if p["id"] == proposal["id"]
         )["source_ids"] == ["WEB-UNREAD-GUIDE"]
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, state)
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": state["revision"]})
         assert created.status_code == 201, created.text
         handoff = created.json()["handoff"]
         goal_rec = next(
@@ -3785,13 +3861,9 @@ def test_unreviewed_pending_top_level_removal_is_rejected_but_changed_content_ca
                 ),
             ),
         )
-        first_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Revise the goal using the unread guide."},
-        )
-        first = next(
-            data for name, data in _parse_sse(first_resp.text) if name == "final"
-        )["proposal"]
+        first = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id, goal_with_unread,
+        )["pending_proposals"][0]
         unreviewed = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/accept",
             json={"source_ids": []},
@@ -3805,14 +3877,11 @@ def test_unreviewed_pending_top_level_removal_is_rejected_but_changed_content_ca
             f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/decline"
         )
         assert declined.status_code == 200, declined.text
+        _finish_decision(client, model, declined.json())
 
-        second_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Rewrite the goal content without the unread source."},
-        )
-        second = next(
-            data for name, data in _parse_sse(second_resp.text) if name == "final"
-        )["proposal"]
+        second = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id, goal_with_unread, "prop-legacy-second",
+        )["pending_proposals"][0]
         rewritten = dict(second["value"])
         rewritten["coaching_profile"] = "completely rewritten coaching approach"
         accepted = client.post(
@@ -3831,7 +3900,7 @@ def test_unreviewed_pending_top_level_removal_is_rejected_but_changed_content_ca
         assert state["unmet_requirements"] == []
 
 
-def test_nested_pending_original_citation_removal_requires_changed_content_or_replacement(
+def test_nested_pending_original_citation_requires_replacement_for_material_content(
     temp_db_paths: dict[str, Path],
 ) -> None:
     model = SequenceBuilderModel(
@@ -3856,13 +3925,10 @@ def test_nested_pending_original_citation_removal_requires_changed_content_or_re
                 ),
             ),
         )
-        first_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose the iterator topic with the unread guide."},
-        )
-        first = next(
-            data for name, data in _parse_sse(first_resp.text) if name == "final"
-        )["proposal"]
+        first = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"),
+        )["pending_proposals"][0]
         unchanged = json.loads(json.dumps(first["value"]))
         unchanged["subtopics"][0]["source_ids"] = []
         blocked = client.post(
@@ -3882,19 +3948,23 @@ def test_nested_pending_original_citation_removal_requires_changed_content_or_re
             f"/api/subject-drafts/{draft_id}/proposals/{first['id']}/decline"
         )
         assert declined.status_code == 200, declined.text
+        _finish_decision(client, model, declined.json())
 
-        second_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Rewrite the iterator topic without the old citation."},
-        )
-        second = next(
-            data for name, data in _parse_sse(second_resp.text) if name == "final"
-        )["proposal"]
+        second = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id,
+            _topic_proposal_for_source("WEB-UNREAD-GUIDE"), "prop-legacy-second",
+        )["pending_proposals"][0]
         edited = json.loads(json.dumps(second["value"]))
-        edited["subtopics"][0]["description"] = (
-            "Rewritten content that no longer depends on the old citation"
-        )
+        edited["subtopics"][0]["description"] = "Rewritten explanation of the iterator protocol"
         edited["subtopics"][0]["source_ids"] = []
+        unsupported = client.post(
+            f"/api/subject-drafts/{draft_id}/proposals/{second['id']}/accept",
+            json={"value": edited},
+        )
+        assert unsupported.status_code == 409, unsupported.text
+        assert "BUILDER_EVIDENCE_REQUIRED" in unsupported.text
+
+        edited["subtopics"][0]["source_ids"] = ["WEB-PYTHON-DOCS"]
         accepted = client.post(
             f"/api/subject-drafts/{draft_id}/proposals/{second['id']}/accept",
             json={"value": edited},
@@ -3903,10 +3973,10 @@ def test_nested_pending_original_citation_removal_requires_changed_content_or_re
         state = accepted.json()
         row = next(p for p in state["proposals"] if p["id"] == second["id"])
         assert row["source_ids"] == ["WEB-UNREAD-GUIDE"]
-        assert row["effective_source_ids"] == []
-        assert state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == []
+        assert row["effective_source_ids"] == ["WEB-PYTHON-DOCS"]
+        assert state["draft"]["topics"][0]["subtopics"][0]["source_ids"] == ["WEB-PYTHON-DOCS"]
         assert state["draft"]["topics"][0]["subtopics"][0]["description"].startswith(
-            "Rewritten content"
+            "Rewritten explanation"
         )
 
 
@@ -3999,13 +4069,9 @@ def test_acceptance_preflight_skips_reads_for_stale_or_invalid_requests_and_rech
                 ),
             ),
         )
-        proposal_resp = client.post(
-            f"/api/subject-drafts/{draft_id}/messages",
-            json={"message": "Propose goal with unread citation."},
-        )
-        proposal = next(
-            data for name, data in _parse_sse(proposal_resp.text) if name == "final"
-        )["proposal"]
+        proposal = _legacy_pending_proposal(
+            client, temp_db_paths["workbench_db"], draft_id, goal_with_unread,
+        )["pending_proposals"][0]
         state_before = client.get(f"/api/subject-drafts/{draft_id}").json()
 
         wrong_revision = client.post(
@@ -4071,7 +4137,7 @@ def test_irrelevant_local_document_is_not_a_read_source_for_current_scope(
             draft_id,
             lambda doc: doc["subject"].__setitem__("id", "python-prep"),
         )
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert "read source" in blocked.json()["detail"].lower()
         assert client.get("/api/subjects/python-prep").status_code == 404
@@ -4253,8 +4319,12 @@ def test_draft_source_id_rename_preserves_curriculum_references_read_provenance_
         assert reloaded["read_sources"] == state["read_sources"]
         assert reloaded["research"]["search_sources"] == state["research"]["search_sources"]
 
+        stale = client.post(f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept")
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "PROPOSAL_REVISION_CONFLICT"
         accepted = client.post(
-            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept"
+            f"/api/subject-drafts/{draft_id}/proposals/{proposal['id']}/accept",
+            json={"proposal_revision": proposal["proposal_revision"]},
         )
         assert accepted.status_code == 200, accepted.text
         accepted_state = accepted.json()
@@ -4301,7 +4371,24 @@ def test_draft_source_id_rename_preserves_curriculum_references_read_provenance_
         assert historical["source_ids"] == ["WEB-PYTHON-DOCS"]
         assert historical["value"] == historical_value
 
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, accepted_state)
+        model.responses = ['{"message":"The current citation supports the iterator protocol."}']
+        discussion = client.post(
+            f"/api/subject-drafts/{draft_id}/messages", json={"message": "Which sources are active?"},
+        )
+        assert discussion.status_code == 200, discussion.text
+        assert _parse_sse(discussion.text)[-1][0] == "done"
+        context = json.loads(str(model.recorded_messages[-1][1].content))
+        assert context["grounding"]["active_citation_ids"] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [r["source_id"] for r in context["grounding"]["read_sources"]] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [r["source_id"] for r in context["active_evidence"]] == ["WEB-PYTHON-DOCS-FINAL"]
+        assert [p["id"] for p in context["proposals"]] == ["prop-declined-history"]
+        assert "Declined audit record" not in str(model.recorded_messages[-1][1].content)
+
+        created = client.post(
+            f"/api/subject-drafts/{draft_id}/create",
+            json={"revision": client.get(f"/api/subject-drafts/{draft_id}").json()["revision"]},
+        )
         assert created.status_code == 201, created.text
         live_tree = client.get("/api/subjects/python-prep/curriculum").json()
         live_core = next(
@@ -4606,7 +4693,7 @@ def test_mission_fields_do_not_change_builder_scope_proof_or_silently_widen(
         assert patched["research"]["scope_signature"] == original_scope
         assert patched["search_primary_ok"] is True
         assert patched["grounding_ready"] is True
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        created = _publish_reviewed_draft(client, draft_id)
         assert created.status_code == 201, created.text
         subject_goal = created.json()["subject"]["goal"]
         assert subject_goal["why"] == "Backend interviews"
@@ -4635,7 +4722,7 @@ def test_mission_why_drives_scope_signature_like_legacy_purpose(
         assert patched["draft"]["subject"]["goal"]["purpose"] == "Data platform backend"
         assert patched["search_primary_ok"] is False
         assert patched["grounding_ready"] is False
-        blocked = client.post(f"/api/subject-drafts/{draft_id}/create")
+        blocked = _publish_reviewed_draft(client, draft_id)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "GROUNDING_REQUIRED"
 
@@ -4718,6 +4805,7 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
         refreshed = client.post(f"/api/subject-drafts/{draft_id}/research")
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["grounding_ready"] is True
+        _finish_decision(client, model, accepted_state)
 
         topic_resp = client.post(
             f"/api/subject-drafts/{draft_id}/messages",
@@ -4728,7 +4816,8 @@ def test_builder_accepts_mission_proposal_and_preserves_legacy_goal_fields(
             f"/api/subject-drafts/{draft_id}/proposals/{topic_final['proposal']['id']}/accept"
         )
         assert accepted_topic.status_code == 200, accepted_topic.text
-        created = client.post(f"/api/subject-drafts/{draft_id}/create")
+        _finish_decision(client, model, accepted_topic.json())
+        created = client.post(f"/api/subject-drafts/{draft_id}/create", json={"revision": accepted_topic.json()["revision"]})
         assert created.status_code == 201, created.text
         subject = client.get("/api/subjects/python-prep").json()
         assert subject["goal"]["why"] == "Pass backend systems interviews"

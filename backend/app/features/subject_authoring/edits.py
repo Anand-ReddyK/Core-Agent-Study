@@ -23,24 +23,32 @@ from app.domain.learning_records import record_confirmed_mission_change
 from app.domain.mission import normalize_goal
 from app.domain.resource_reads import persist_builder_read_provenance_tx
 from app.errors import ApiProblem
+from app.features.subject_authoring.builder_decisions import pending_builder_continuation
+from app.features.subject_authoring.builder_evidence import (
+    citation_errors,
+    curriculum_evidence_errors,
+    proposal_effective_citation_ids,
+)
+from app.features.subject_authoring.builder_publication import require_reviewed_draft_revision, save_handoff_best_effort
 from app.features.subject_authoring.drafts import (
     _append_message_tx,
     _canonical_json,
     _fetch_draft_row,
     _load_draft_document,
+    _load_draft_messages,
     _proposal_keys,
+    _row_to_proposal,
     _subject_response_for_id,
+    active_citation_origins,
     apply_section_value,
     build_creation_handoff,
+    builder_research_is_current,
+    curriculum_proposal_citations,
     load_draft_state,
     normalize_draft_document,
-    save_handoff,
     scope_signature,
 )
-from app.features.subject_authoring.grounding import (
-    read_provenance_maps,
-    read_record_for_source,
-)
+from app.features.subject_authoring.grounding import usable_read_for_source
 from app.features.subject_authoring.validation import (
     ValidationFailure,
     validate_draft_transition,
@@ -54,6 +62,7 @@ _SOURCE_COMPARE_KEYS = (
     "id",
     "title",
     "url",
+    "local_path",
     "authority_type",
     "evidence_quality",
     "status",
@@ -722,6 +731,7 @@ def load_edit_state_projection(
         "base_draft": base_doc,
         "base_fingerprint": edit_meta.get("base_fingerprint"),
         "diff": diff,
+        "review_fingerprint": _edit_review_fingerprint(diff) if status == "editing" else None,
         "has_changes": bool(diff.get("has_changes")),
         "can_apply": (
             status == "editing"
@@ -1472,6 +1482,14 @@ def _compact_creation_representation(handoff: dict[str, Any], level: int) -> Non
         handoff["creation_summary_omissions"] = omissions
 
 
+def compact_creation_handoff(handoff: dict[str, Any]) -> dict[str, Any]:
+    for level in _CREATION_COMPACT_LEVELS:
+        if _handoff_size(handoff) <= _HANDOFF_MAX_CHARS:
+            break
+        _compact_creation_representation(handoff, level)
+    return handoff
+
+
 def _compact_summary_change(change: Mapping[str, Any], text_limit: int) -> dict[str, Any]:
     compacted: dict[str, Any] = {}
     for field in ("kind", "action", "origin"):
@@ -2028,73 +2046,35 @@ def build_edit_handoff(
 
     return handoff
 
-def _material_edit_additions(
-    base_doc: Mapping[str, Any],
-    work_doc: Mapping[str, Any],
-) -> tuple[bool, set[str]]:
-    def topic_ids(doc: Mapping[str, Any]) -> set[str]:
-        return {
-            str(topic.get("id") or "")
-            for topic in doc.get("topics") or []
-            if isinstance(topic, Mapping) and topic.get("id")
-        }
-
-    def subtopic_map(doc: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-        result: dict[str, Mapping[str, Any]] = {}
-        for topic in doc.get("topics") or []:
-            if not isinstance(topic, Mapping):
-                continue
-            for sub in topic.get("subtopics") or []:
-                if isinstance(sub, Mapping) and sub.get("id") and not sub.get("archived"):
-                    result[str(sub["id"])] = sub
-        return result
-
-    def source_ids(doc: Mapping[str, Any]) -> set[str]:
-        return {
-            str(src.get("id") or "")
-            for src in doc.get("sources") or []
-            if isinstance(src, Mapping) and src.get("id")
-        }
-
-    base_subs = subtopic_map(base_doc)
-    work_subs = subtopic_map(work_doc)
-    added_topics = topic_ids(work_doc) - topic_ids(base_doc)
-    added_subs = set(work_subs) - set(base_subs)
-    added_sources = source_ids(work_doc) - source_ids(base_doc)
-    has_additions = bool(added_topics or added_subs or added_sources)
-    cited: set[str] = set()
-    for sid in added_subs:
-        for source_id in work_subs[sid].get("source_ids") or []:
-            if isinstance(source_id, str) and source_id.strip():
-                cited.add(source_id.strip())
-    for topic in work_doc.get("topics") or []:
-        if not isinstance(topic, Mapping) or str(topic.get("id") or "") not in added_topics:
-            continue
-        for sub in topic.get("subtopics") or []:
-            if isinstance(sub, Mapping):
-                for source_id in sub.get("source_ids") or []:
-                    if isinstance(source_id, str) and source_id.strip():
-                        cited.add(source_id.strip())
-    return has_additions, cited
-
 
 def _validate_edit_grounding(
     base_doc: Mapping[str, Any],
     work_doc: Mapping[str, Any],
     research: Mapping[str, Any],
+    diff: Mapping[str, Any],
 ) -> None:
-    has_additions, cited = _material_edit_additions(base_doc, work_doc)
-    if not has_additions:
+    base_origins = active_citation_origins(base_doc)
+    current_origins = active_citation_origins(work_doc)
+    changed_sources = {
+        change["id"] for change in diff["changes"]
+        if change["kind"] == "source" and change["action"] == "updated"
+        and any(change["before"].get(key) != change["after"].get(key) for key in ("url", "local_path"))
+    }
+    cited = {
+        source_id for source_id, origins in current_origins.items()
+        if source_id in changed_sources or set(origins) - set(base_origins.get(source_id, []))
+    }
+    if not cited and not any(change["action"] == "added" for change in diff["changes"]):
         return
     read_sources = research.get("read_sources")
-    if not bool(research.get("grounding_ready")) or not isinstance(read_sources, list) or not read_sources:
+    if (research.get("scope_signature") != scope_signature(work_doc)
+            or not research.get("grounding_ready") or not read_sources):
         raise ApiProblem(
             409,
             "GROUNDING_REQUIRED",
             "Material factual edits require successfully read source material. "
             "Research sources before proposing or applying this edit.",
         )
-    read_by_id, read_by_url = read_provenance_maps(read_sources)
     sources_by_id = {
         str(src.get("id") or "").strip(): src
         for src in work_doc.get("sources") or []
@@ -2102,7 +2082,7 @@ def _validate_edit_grounding(
     }
     for sid in sorted(cited):
         source = sources_by_id.get(sid)
-        if source is None or read_record_for_source(source, read_by_id, read_by_url) is None:
+        if source is None or usable_read_for_source(source, read_sources, work_doc) is None:
             raise ApiProblem(
                 409,
                 "GROUNDING_REQUIRED",
@@ -2111,11 +2091,16 @@ def _validate_edit_grounding(
             )
 
 
+def _edit_review_fingerprint(diff: Mapping[str, Any]) -> str:
+    return hashlib.sha256(_canonical_json(diff).encode("utf-8")).hexdigest()
+
+
 def apply_subject_edit(
     db_path: Path,
     edit_id: str,
     *,
     expected_revision: int | None = None,
+    review_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Atomically apply a reviewed edit draft to its existing Subject once."""
     ts = utc_now_iso()
@@ -2150,6 +2135,8 @@ def apply_subject_edit(
                         "EDIT_NOT_EDITABLE",
                         "This Subject edit is no longer editable.",
                     )
+                if pending_builder_continuation(con, edit_id):
+                    raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision before applying changes.")
                 if con.execute(
                     "SELECT 1 FROM subject_draft_proposals WHERE draft_id = ? AND status = 'pending' LIMIT 1",
                     (edit_id,),
@@ -2159,13 +2146,7 @@ def apply_subject_edit(
                         "PENDING_PROPOSAL_DECISION_REQUIRED",
                         "Decide the pending proposal (accept, edit, or decline) before applying changes.",
                     )
-                current_revision = int(row["revision"])
-                if expected_revision is not None and expected_revision != current_revision:
-                    raise ApiProblem(
-                        409,
-                        "EDIT_REVISION_CONFLICT",
-                        f"Subject edit '{edit_id}' is at revision {current_revision}; reload before applying.",
-                    )
+                require_reviewed_draft_revision(row, expected_revision, editing=True)
                 live_doc, current_fingerprint = _load_subject_snapshot(con, subject_id)
                 base_fingerprint = str(edit_meta.get("base_fingerprint") or "")
                 if base_fingerprint != current_fingerprint:
@@ -2178,6 +2159,20 @@ def apply_subject_edit(
                 base_doc = edit_meta.get("base_document")
                 if not isinstance(base_doc, Mapping):
                     base_doc = live_doc
+                diff = compute_edit_diff(base_doc, work_doc, con=con)
+                if not diff["has_changes"]:
+                    raise ApiProblem(409, "EDIT_NO_CHANGES", "There are no staged changes to apply.")
+                if not review_fingerprint:
+                    raise ApiProblem(
+                        409, "EDIT_REVIEW_REQUIRED",
+                        "Review the staged changes, including any Mission changes and affected study history, before applying.",
+                    )
+                # The diff binds the reviewed Mission and archive/delete impact to this Apply.
+                if review_fingerprint != _edit_review_fingerprint(diff):
+                    raise ApiProblem(
+                        409, "EDIT_REVIEW_CONFLICT",
+                        "The changes or affected study history differ from the reviewed diff. Review again before applying.",
+                    )
                 errors = validate_edit_document(
                     con, subject_id, work_doc, current_doc=live_doc
                 )
@@ -2191,7 +2186,39 @@ def apply_subject_edit(
                         errors,
                         status_code=400,
                     )
-                _validate_edit_grounding(base_doc, work_doc, research)
+                _validate_edit_grounding(base_doc, work_doc, research, diff)
+                accepted_proposals = [
+                    _row_to_proposal(accepted) for accepted in con.execute(
+                        "SELECT * FROM subject_draft_proposals WHERE draft_id = ? AND status = 'accepted' ORDER BY rowid",
+                        (edit_id,),
+                    )
+                ]
+                current_scope = builder_research_is_current(work_doc, research)
+                evidence_errors = curriculum_evidence_errors(
+                    base_doc, work_doc, research, curriculum_proposal_citations(accepted_proposals),
+                    current_scope=current_scope, allow_renames=True,
+                )
+                evidence_errors.extend(citation_errors(
+                    work_doc, research, list(dict.fromkeys(
+                        sid for accepted in accepted_proposals
+                        for sid in proposal_effective_citation_ids(accepted)
+                    )),
+                    current_scope=current_scope,
+                ))
+                if evidence_errors:
+                    raise ValidationFailure(
+                        "PROPOSAL_CITATIONS_UNREVIEWED", evidence_errors[0]["message"],
+                        evidence_errors, status_code=409,
+                    )
+                if not current_scope or not research.get("read_sources"):
+                    # A display rename alone does not require new research at publication.
+                    staged_subject = {**work_doc["subject"], "title": base_doc["subject"].get("title")}
+                    if scope_signature({"subject": staged_subject}) != scope_signature(base_doc):
+                        raise ApiProblem(
+                            409,
+                            "GROUNDING_REQUIRED",
+                            "Refresh research and read sources for the changed Subject scope before applying.",
+                        )
                 live_goal = _goal_from_doc(live_doc)
                 work_goal = _goal_from_doc(work_doc)
                 _apply_subject_document_tx(con, subject_id, base_doc, work_doc, ts)
@@ -2214,6 +2241,18 @@ def apply_subject_edit(
                     fetched_at=research.get("fetched_at"),
                     now_iso=ts,
                 )
+
+                def build_handoff() -> dict[str, Any]:
+                    return build_edit_handoff(
+                        {"draft_id": edit_id, "draft": work_doc, "base_draft": base_doc,
+                         "diff": diff, "proposals": accepted_proposals,
+                         "read_sources": research.get("read_sources") or [],
+                         "messages": _load_draft_messages(con, edit_id)},
+                        existing_handoff=existing_handoff, subject_id=subject_id,
+                        now_iso=ts, edit_id=edit_id,
+                    )
+
+                handoff_error = save_handoff_best_effort(con, edit_id, build_handoff)
                 applied = con.execute(
                     """
                     UPDATE subject_drafts
@@ -2228,40 +2267,17 @@ def apply_subject_edit(
                         "EDIT_NOT_EDITABLE",
                         "This Subject edit is no longer editable.",
                     )
-                con.execute(
-                    """
-                    UPDATE subject_draft_proposals
-                    SET status = 'superseded', stale_reason = ?, resolved_at = ?
-                    WHERE draft_id = ? AND status = 'pending'
-                    """,
-                    ("Subject edit was applied; proposal is no longer pending.", ts, edit_id),
-                )
                 subject = _subject_response_for_id(con, subject_id, ts)
+                count = len(diff["changes"])
+                _append_message_tx(
+                    con, edit_id, "assistant",
+                    f"Applied {count} reviewed change{'s' if count != 1 else ''} to {subject.title[:160]}.",
+                    {"builder_conclusion": True}, ts,
+                )
 
     assert subject is not None
     state = load_draft_state(db_path, edit_id)
     assert state is not None
-    handoff: dict[str, Any] | None = None
-    if not idempotent:
-        try:
-            handoff = build_edit_handoff(
-                state,
-                existing_handoff=existing_handoff,
-                subject_id=subject_id,
-                now_iso=ts,
-                edit_id=edit_id,
-            )
-        except Exception as exc:  # pragma: no cover - defensive failure path
-            handoff_error = str(exc) or "Handoff generation failed."
-        else:
-            try:
-                save_handoff(db_path, edit_id, handoff, ts)
-            except Exception as exc:  # pragma: no cover - defensive failure path
-                handoff_error = str(exc) or "Handoff could not be saved."
-        state = load_draft_state(db_path, edit_id)
-        assert state is not None
-    else:
-        handoff = state.get("handoff")
     subject_dict = subject.model_dump()
     return {
         **subject_dict,
@@ -2273,7 +2289,7 @@ def apply_subject_edit(
         "diff": state.get("diff"),
         "draft": state,
         "edit": state,
-        "handoff": handoff,
+        "handoff": state["handoff"],
         "handoff_error": handoff_error,
     }
 

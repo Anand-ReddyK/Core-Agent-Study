@@ -1054,10 +1054,12 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
         true,
       ),
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
     await user.click(within(draftSidebar()).getByRole('button', { name: 'Toggle grounded sources' }))
     expect(screen.getByTestId('subject-draft-read-sources')).toHaveTextContent('iterator protocol')
     expect(screen.getByTestId('subject-draft-proposal-card')).toHaveTextContent(/Proposed Subject Goal/i)
+    expect(screen.getByRole('button', { name: /create subject/i })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /decline proposal/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
 
     // Fill required metadata through D1 in-place editing and create once.
     await openD1CardEdit(user, 'Edit Subject')
@@ -1108,9 +1110,10 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
 
     server.searchPrimaryOk = true
     await user.click(screen.getByRole('button', { name: /retry research/i }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
     await waitFor(() => expect(within(draftPane).getByText('Grounded')).toBeInTheDocument())
     expect(screen.getByTestId('subject-builder-status')).toHaveTextContent('Grounded')
+    await user.click(screen.getByRole('button', { name: /decline proposal/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
   })
 
   it('keeps the first in-flight turn neutral, then restores blocked research recovery and keeps Create disabled', async () => {
@@ -1422,7 +1425,8 @@ describe('Spec 6 #45 Conversational Subject Draft and creation', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('subject-draft-grounding-blocked')).not.toBeInTheDocument(),
     )
-    expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled()
+    await legacyUser.click(screen.getByRole('button', { name: /decline proposal/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /create subject/i })).toBeEnabled())
   })
 
   it('reviews an acceptance 409 without auto substitution and lets the learner decline unchanged', async () => {

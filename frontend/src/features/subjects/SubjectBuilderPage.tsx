@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { SubjectResponse } from '../../api/types'
+import { navigate } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { useBuilderWideViewport } from './BuilderDraftLayout'
 import { BuilderCancelDialog } from './BuilderCancelDialog'
@@ -38,7 +39,7 @@ interface SubjectBuilderPageProps {
   draftId?: string
   debugMode?: boolean
   onLeave: () => void
-  onCreated: (subject: SubjectResponse) => void
+  onCreated: (subject: SubjectResponse, completedDraftId?: string) => void
   onOpenSettings?: (tab?: 'providers' | 'search') => void
 }
 
@@ -69,8 +70,8 @@ export function SubjectBuilderPage({
     enabled: true,
     draftId,
     restoreCreatesFresh: true,
-    onCreated: (subject) => {
-      onCreated(subject as SubjectResponse)
+    onCreated: (subject, completedDraftId) => {
+      onCreated(subject as SubjectResponse, completedDraftId)
     },
   })
 
@@ -114,7 +115,7 @@ export function SubjectBuilderPage({
     ? 'Preparing the Subject Draft…'
     : edit.loading
       ? 'Loading the Subject Draft…'
-      : edit.busy
+      : edit.busy || draft.continuation
         ? 'Wait for the Builder to finish before creating the Subject.'
         : draft.status !== 'draft'
           ? 'This draft has already been created.'
@@ -126,7 +127,9 @@ export function SubjectBuilderPage({
                 ? 'Read relevant source material before creation'
                 : !creationReady
                   ? 'Keyed search grounding required before creation'
-                  : null
+                  : draft.pending_proposals.length
+                    ? 'Decide the pending proposal before creating the Subject.'
+                    : null
   const createDisabled = Boolean(createReason) || edit.busy
   const openCancelDialog = () => {
     if (!draft || draft.status !== 'draft' || cancelling || leaving) return
@@ -331,6 +334,25 @@ export function SubjectBuilderPage({
     )
   }
 
+  if (draft.status === 'created') {
+    const subjectId = draft.created_subject_id
+    return (
+      <SubjectBuilderShell>
+        {header}
+        <FeedbackBanner
+          tone="success"
+          message={draft.conclusion ?? `Created ${draft.subject.title}.`}
+          action={subjectId ? (
+            <button type="button" className="p2-btn p2-btn-outline p2-btn-xs"
+              onClick={() => navigate({ view: 'subject', subjectId, tab: 'curriculum' })}>
+              Open Subject
+            </button>
+          ) : undefined}
+        />
+      </SubjectBuilderShell>
+    )
+  }
+
   return (
     <>
       <SubjectBuilderShell>
@@ -360,8 +382,8 @@ export function SubjectBuilderPage({
           onEditProposalValue={edit.editProposalValue}
           onSaveProposalValue={edit.saveProposalValue}
           onSendMessage={edit.sendMessage}
-          onAcceptProposal={edit.acceptProposal}
-          onDeclineProposal={edit.declineProposal}
+          onDecideProposal={edit.decideProposal}
+          onResumeContinuation={edit.resumeContinuation}
           onRegenerateProposal={edit.regenerateProposal}
           onRetryResearch={edit.retryResearch}
           onCreateSubject={edit.createSubject}

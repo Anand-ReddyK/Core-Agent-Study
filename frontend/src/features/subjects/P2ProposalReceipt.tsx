@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BookOpen, Folder, Pencil } from 'lucide-react'
 import type { SubjectDraftProposal, SubjectDraftState } from '../../api/runtimeTypes'
+import { PROPOSAL_STATUS_META } from './builderProposalPresentation'
 import { useInPlaceEdit } from './InPlaceEditController'
 
 type AnyRecord = Record<string, any>
@@ -239,6 +240,9 @@ export function P2ProposalBody({
 }: P2ProposalBodyProps) {
   const section = proposal.section.toLowerCase()
   const subjectTitle = subjectTitleFromDraft(draft)
+  const statusMeta = PROPOSAL_STATUS_META[proposal.status]
+  const resolvedStatus = statusMeta.p2ResolvedState
+  const resolvedLabel = statusMeta.p2ResolvedLabel
 
   if (section === 'subtopic') {
     const model = normalizeSubtopicValue(value, proposal)
@@ -272,13 +276,8 @@ export function P2ProposalBody({
                 editable={editable}
                 busy={busy}
                 editLabel="Edit new subtopic"
-                resolvedStatus={
-                  proposal.status === 'accepted'
-                    ? 'accepted'
-                    : proposal.status === 'declined' || proposal.status === 'superseded'
-                      ? 'declined'
-                      : undefined
-                }
+                resolvedStatus={resolvedStatus}
+                resolvedLabel={resolvedLabel}
                 onCommit={async (fields) => {
                   const nextSubtopic = {
                     ...model.raw,
@@ -314,13 +313,8 @@ export function P2ProposalBody({
             model={topic}
             editable={editable}
             busy={busy}
-            resolvedStatus={
-              proposal.status === 'accepted'
-                ? 'accepted'
-                : proposal.status === 'declined' || proposal.status === 'superseded'
-                  ? 'declined'
-                  : undefined
-            }
+            resolvedStatus={resolvedStatus}
+            resolvedLabel={resolvedLabel}
             onCommit={async (fields) => {
               const nextTopic = {
                 ...topic.raw,
@@ -348,13 +342,8 @@ export function P2ProposalBody({
                     editable={editable}
                     busy={busy}
                     editLabel={`Edit new subtopic ${subtopic.title}`}
-                    resolvedStatus={
-                      proposal.status === 'accepted'
-                        ? 'accepted'
-                        : proposal.status === 'declined' || proposal.status === 'superseded'
-                          ? 'declined'
-                          : undefined
-                    }
+                    resolvedStatus={resolvedStatus}
+                    resolvedLabel={resolvedLabel}
                     onCommit={async (fields) => {
                       const nextSubtopic = {
                         ...subtopic.raw,
@@ -397,6 +386,7 @@ function P2TopicCard({
   editable,
   busy,
   resolvedStatus,
+  resolvedLabel,
   onCommit,
 }: {
   proposalId: string
@@ -405,6 +395,7 @@ function P2TopicCard({
   editable: boolean
   busy: boolean
   resolvedStatus?: 'accepted' | 'declined'
+  resolvedLabel?: string
   onCommit: (fields: P2TopicFields) => Promise<void>
 }) {
   const controller = useInPlaceEdit()
@@ -479,7 +470,7 @@ function P2TopicCard({
                 resolvedStatus === 'accepted' ? 'p2-pill-success' : 'p2-pill-soft'
               }`}
             >
-              {resolvedStatus === 'accepted' ? 'Accepted' : 'Declined'}
+              {resolvedLabel ?? (resolvedStatus === 'accepted' ? 'Accepted' : 'Declined')}
             </span>
           ) : editable ? (
             <span className="p2-pill p2-pill-pending">Pending</span>
@@ -577,6 +568,7 @@ function P2SubtopicCard({
   busy,
   editLabel,
   resolvedStatus,
+  resolvedLabel,
   onCommit,
 }: {
   proposalId: string
@@ -588,6 +580,7 @@ function P2SubtopicCard({
   busy: boolean
   editLabel: string
   resolvedStatus?: 'accepted' | 'declined'
+  resolvedLabel?: string
   onCommit: (fields: {
     title: string
     description: string
@@ -681,7 +674,7 @@ function P2SubtopicCard({
                 resolvedStatus === 'accepted' ? 'p2-pill-success' : 'p2-pill-soft'
               }`}
             >
-              {resolvedStatus === 'accepted' ? 'Accepted' : 'Declined'}
+              {resolvedLabel ?? (resolvedStatus === 'accepted' ? 'Accepted' : 'Declined')}
             </span>
           ) : editable ? (
             <span className="p2-pill p2-pill-pending">Pending</span>

@@ -20,6 +20,11 @@ class ProgressOwner(BaseModel):
     turn_id: str | None = None
 
 
+class BuilderProgressOwner(ProgressOwner):
+    kind: Literal["builder"] = "builder"
+    draft_id: str
+
+
 class ProgressTask(BaseModel):
     id: str
     label: str
@@ -39,3 +44,13 @@ class ProgressSnapshot(BaseModel):
     objective: str
     revision: int = Field(ge=1)
     tasks: list[OrderedProgressTask]
+
+
+class BuilderProgressSnapshot(ProgressSnapshot):
+    owner: BuilderProgressOwner
+
+    def remaining_tasks(self, *, exclude_review: bool = False) -> list[OrderedProgressTask]:
+        return [
+            task for task in self.tasks
+            if task.required and task.status != "completed" and (not exclude_review or task.id != "review")
+        ]

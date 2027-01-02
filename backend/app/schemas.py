@@ -1332,6 +1332,8 @@ class SubjectDraftResearchRequest(BaseModel):
 class SubjectDraftProposalResolveRequest(BaseModel):
     revision: int | None = None
     expected_revision: int | None = None
+    proposal_revision: int | None = Field(default=None, strict=True, ge=1)
+    feedback: str | None = Field(default=None, max_length=4000)
     value: Any = None
     edited_value: Any = None
     proposed_value: Any = None
@@ -1355,9 +1357,18 @@ class SubjectDraftProposalResolveRequest(BaseModel):
         return None, False
 
 
+class SubjectDraftDecisionRequest(BaseModel):
+    decision: Literal["accept", "decline", "request_changes"]
+    revision: int = Field(strict=True, ge=1)
+    proposal_revision: int = Field(strict=True, ge=1)
+    feedback: str = Field(default="", max_length=4000)
+    value: Any = None
+    source_ids: list[str] | None = None
+
+
 class SubjectDraftCreateSubjectRequest(BaseModel):
-    revision: int | None = None
-    expected_revision: int | None = None
+    revision: int | None = Field(default=None, strict=True, ge=0)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
 
     @property
     def expected_rev(self) -> int | None:
@@ -1365,6 +1376,10 @@ class SubjectDraftCreateSubjectRequest(BaseModel):
 
 
 # --- Subject Edits ---
+
+class SubjectEditApplyRequest(SubjectDraftCreateSubjectRequest):
+    review_fingerprint: str | None = Field(default=None, max_length=64)
+
 
 class SubjectEditCreateRequest(BaseModel):
     subject_id: str | None = None

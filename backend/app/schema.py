@@ -1,6 +1,6 @@
 """Normalized multi-Subject SQLite schema for the Core Study Workbench."""
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -896,4 +896,17 @@ ALTER TABLE research_batch_progress ADD COLUMN activation_json TEXT;
 
 SCHEMA_V17_SQL = """
 ALTER TABLE knowledge_pack_revisions ADD COLUMN legacy_curriculum_baseline TEXT;
+"""
+
+SCHEMA_V18_SQL = """
+ALTER TABLE subject_draft_proposals ADD COLUMN proposal_revision INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE subject_builder_continuations (
+    proposal_id TEXT PRIMARY KEY REFERENCES subject_draft_proposals(id) ON DELETE CASCADE,
+    draft_id TEXT NOT NULL REFERENCES subject_drafts(id) ON DELETE CASCADE,
+    request_json TEXT NOT NULL,
+    outcome_json TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE UNIQUE INDEX subject_builder_pending_continuation
+ON subject_builder_continuations(draft_id) WHERE completed_at IS NULL;
 """

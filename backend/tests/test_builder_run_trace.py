@@ -141,6 +141,7 @@ def _trace_transport() -> httpx.MockTransport:
             text=(
                 "<html><head><title>Builder Guide</title></head><body>"
                 "<p>Iterators expose __iter__ and __next__ in Python.</p>"
+                "<p>Graph algorithms: DFS uses depth-first traversal.</p>"
                 "</body></html>"
             ),
         )
@@ -187,6 +188,153 @@ def _app_with_model(
     app.state.http_transport = transport or _trace_transport()
     app.state.allowed_doc_roots = (tmp_path,)
     return app
+
+
+def test_builder_compact_context_keeps_evidence_and_pending_decision(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = TraceBuilderModel(responses=[
+        _goal_response(),
+        {"content": json.dumps({"message": "The proposed goal is awaiting your decision."})},
+    ])
+    local_doc = temp_db_paths["tmp_path"] / "iterators.md"
+    local_doc.write_text("Python iterators implement __next__. " * 100, encoding="utf-8")
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+    with TestClient(app) as client:
+        assert client.put("/api/settings/diagnostics", json={"debug_mode": True}).status_code == 200
+        _seed_provider(client)
+        created = client.post("/api/subject-drafts", json={"title": "Python"}).json()
+        draft_id = created["draft_id"]
+        route = f"/api/subject-drafts/{draft_id}"
+        doc = created["draft"]
+        doc["subject"]["id"] = "python"
+        doc["subject"]["goal"]["why"] = "Practice the iterator protocol"
+        doc["topics"] = [{
+            "id": f"python.topic-{index}",
+            "title": f"Section {index}",
+            "description": f"Long unrelated detail for section {index}. " * 30,
+            "subtopics": [],
+        } for index in range(12)]
+        patched = client.patch(route, json={"revision": created["revision"], "draft": doc})
+        assert patched.status_code == 200, patched.text
+
+        first = client.post(f"{route}/messages", json={
+            "message": "Propose a refined goal.", "local_paths": [str(local_doc)],
+        })
+        assert first.status_code == 200, first.text
+        draft = next(data for event, data in _parse_sse(first.text) if event == "final")
+        pending = draft["proposal"]
+        second = client.post(f"{route}/messages", json={"message": "Why this goal?"})
+        assert second.status_code == 200, second.text
+        events = _parse_sse(second.text)
+        assert events[-1][0] == "done"
+        final = next(data for event, data in events if event == "final")
+        assert final["pending_proposals"][0]["id"] == pending["id"]
+        first_messages, second_messages = model.recorded_messages
+        assert first_messages[0].content == second_messages[0].content
+        context_text = str(second_messages[1].content)
+        context = json.loads(context_text)
+        read_source = draft["read_sources"][0]
+        detail = _debug_detail(client, "/api/subject-drafts", draft_id,
+                               final["messages"][-1]["metadata"]["builder_run_id"])
+        event = next(item for item in detail["events"] if item["kind"] == "llm_attempt")
+        print(
+            f"Captured context: {len(context_text)} chars; "
+            f"estimated total input: {event['input']['estimated_input_tokens']} tokens"
+        )
+        assert "Long unrelated detail for section 11" not in context_text
+        assert read_source["excerpt"] not in context_text
+        assert len(context_text) < len(json.dumps(draft["draft"])) // 2
+        assert context["draft"]["subject"]["goal"]["why"] == "Practice the iterator protocol"
+        proposal = context["proposals"][0]
+        assert (proposal["id"], proposal["base_revision"], proposal["status"]) == (
+            pending["id"], pending["base_revision"], "pending",
+        )
+        assert context["revision"] == final["revision"]
+        assert context["grounding"]["read_sources"][0]["source_id"] == read_source["source_id"]
+        assert event["input"]["context_chars"] == len(context_text)
+        assert 0 < event["input"]["estimated_input_tokens"] < len(json.dumps(draft["draft"])) // 4
+
+
+def test_builder_reads_exact_draft_and_research_only_when_requested(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    reply = {"message": "I checked the full curriculum and research."}
+    responses = [
+        {"read_context": {"section": "draft"}},
+        {"read_context": {"section": "research"}},
+        reply,
+        reply,
+    ]
+    usage = {"input_tokens": 120, "output_tokens": 24, "total_tokens": 144}
+    model = TraceBuilderModel(responses=[
+        {"content": json.dumps(response), "usage": usage} for response in responses
+    ])
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+    with TestClient(app) as client:
+        assert client.put("/api/settings/diagnostics", json={"debug_mode": True}).status_code == 200
+        _seed_provider(client)
+        _seed_search(client)
+        created = client.post("/api/subject-drafts", json={"title": "Python Prep"}).json()
+        draft_id = created["draft_id"]
+        route = f"/api/subject-drafts/{draft_id}"
+        response = client.post(f"{route}/messages", json={
+            "message": "Check the full curriculum and research.", "use_web_search": True,
+        })
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        final = next(data for event, data in events if event == "final")
+        assert events[-1][0] == "done"
+        assert final["messages"][-1]["content"] == reply["message"]
+        assert final["proposals"] == []
+        assert len(model.recorded_messages) == 3
+        first, second, third = model.recorded_messages
+        assert first[0].content == second[0].content == third[0].content
+        saved = client.get(route).json()
+        assert json.loads(str(second[2].content))["context_read_result"]["value"] == saved["draft"]
+        assert json.loads(str(third[3].content))["context_read_result"]["value"] == saved["research"]
+        detail = _debug_detail(client, "/api/subject-drafts", draft_id,
+                               final["messages"][-1]["metadata"]["builder_run_id"])
+        calls = detail["usage"]["calls"]
+        assert [c["builder_attempt"] for c in calls] == [1, 2, 3]
+        assert all(c["builder_record_id"] == draft_id and c["role"] == "builder" for c in calls)
+        llm_events = [event for event in detail["events"] if event["kind"] == "llm_attempt"]
+        assert [event["output"]["retry_decision"] for event in llm_events] == [
+            "read_context", "read_context", "accept_no_proposal",
+        ]
+        assert all(event["input"]["estimated_input_tokens"] > 0 for event in llm_events)
+        later = client.post(f"{route}/messages", json={"message": "Thanks."})
+        assert later.status_code == 200
+        assert len(model.recorded_messages[3]) == 2
+
+
+def test_builder_context_read_cannot_switch_drafts_or_repeat_indefinitely(
+    temp_db_paths: dict[str, Path],
+) -> None:
+    model = TraceBuilderModel()
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+    with TestClient(app) as client:
+        _seed_provider(client)
+        other = client.post("/api/subject-drafts", json={"title": "Other private draft"}).json()
+        current = client.post("/api/subject-drafts", json={"title": "Current draft"}).json()
+        request = {
+            "read_context": {"section": "draft", "draft_id": other["draft_id"]},
+            "proposal": json.loads(_goal_response()["content"])["proposal"],
+        }
+        model.responses = [{"content": json.dumps(request)}]
+        route = f"/api/subject-drafts/{current['draft_id']}"
+        response = client.post(f"{route}/messages", json={"message": "Review the draft."})
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        final = next(data for event, data in events if event == "final")
+        assert events[-1][0] == "done"
+        assert "couldn't finish reviewing" in final["messages"][-1]["content"]
+        assert client.get(route).json()["proposals"] == []
+        assert len(model.recorded_messages) == 3
+        result = json.loads(str(model.recorded_messages[-1][-1].content))["context_read_result"]
+        assert "error" in result and "value" not in result
+        assert all("Other private draft" not in str(m.content)
+                   for call in model.recorded_messages for m in call)
 
 
 def test_create_builder_run_trace_orders_events_redacts_payloads_and_attributes_usage(
@@ -437,7 +585,6 @@ def _edit_proposal_response(
     topic: dict[str, Any] = {
         "id": "algo.graphs",
         "title": title,
-        "description": "Graph algorithms topic",
     }
     if malformed_subtopics:
         topic["subtopics"] = ["algo.graphs.bfs"]

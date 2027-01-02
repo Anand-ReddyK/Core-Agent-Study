@@ -8,12 +8,15 @@ rules, and source-grounding flow apply.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing, nullcontext
+from functools import partial
 import json
 import logging
 from pathlib import Path
 import re
 import time
+import uuid
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
@@ -22,13 +25,19 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from app.db import connect_db, load_json, utc_now_iso
 from app.errors import ApiProblem
 from app.features.live_study.diagnostics import serialize_prompt_messages
+from app.features.subject_authoring.builder_context import (
+    build_builder_model_payload,
+    read_builder_context,
+)
+from app.features.subject_authoring.builder_decisions import require_unchanged_decision
 from app.features.subject_authoring.drafts import (
     active_citation_source_ids,
-    append_draft_message,
     apply_research_result,
     apply_section_value,
     load_draft_state,
     proposal_effective_citation_ids,
+    recommendation_evidence_errors,
+    resolve_proposal,
     save_assistant_proposal,
     save_edit_repair_state,
     scope_signature,
@@ -49,6 +58,8 @@ from app.features.subject_authoring.subject_import import (
     normalize_onboarding_draft,
 )
 from app.policy import DEFAULT_STUDY_CADENCE
+from app.progress import BuilderProgressSnapshot
+from app.schemas import SubjectDraftDecisionRequest, SubjectDraftProposalResolveRequest
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
 from app.features.subject_authoring.grounding import (
     read_provenance_maps,
@@ -56,27 +67,37 @@ from app.features.subject_authoring.grounding import (
 )
 from app.runtime.acquisition import acquire_sources
 from app.runtime.chat_graph import ModelResolver
+from app.runtime.context_compaction import estimate_messages_tokens
 from app.runtime.model_usage import (
     builder_usage_context,
     build_builder_usage_report,
     cache_read_percent,
     extract_usage_from_message,
 )
-from app.runtime.streaming import emit_thinking, emit_tool_activity, extract_chunk_deltas
+from app.runtime.streaming import emit_progress, emit_thinking, emit_tool_activity, extract_chunk_deltas
 
 logger = logging.getLogger(__name__)
 
 _MAX_BUILDER_FETCH_URLS = 3
+_MAX_BUILDER_CONTEXT_READS = 2
 _EXCERPT_CHAR_LIMIT = 4_000
+# shortcut: coalesce within the local workbench worker; use a shared claim if it gains multiple workers.
+_citation_acceptances: dict[
+    tuple[asyncio.AbstractEventLoop, Path, str, str, str], asyncio.Task[dict[str, Any]]
+] = {}
 
 _BUILDER_SYSTEM_PROMPT = """You are the conversational Subject Builder for a personal CS & skills study workbench.
 Guide the learner through one decision at a time. You may answer free-form questions, but each turn proposes at most ONE structured draft section:
 - Mission (goal section: why, success looks like observable bullets, constraints, out of scope, plus legacy scheduling fields), milestones, cadence, subject (id/title/description), sources, topic, or subtopic.
 For curriculum, propose one Topic or one Subtopic at a time so the learner can inspect the route and prerequisites.
 When the learner already has a value (including learner edits or earlier confirmed choices), propose a replacement with a reasoned summary and ask for approval instead of silently overwriting; Mission edits always require explicit confirmation before overwriting.
-Use the latest draft values supplied in the payload. If the learner edited the draft while you were responding, treat their edit as authoritative and reflect it.
+Use the latest draft values supplied in the payload. The curriculum is an index with previews; missing details are not empty fields. If the learner edited the draft while you were responding, treat their edit as authoritative and reflect it.
 Use default Mastery Milestones Base, Comfortable, and Expert when useful; the learner may rename, remove, or add to them.
 Prefer sources actually read and supplied in grounding.read_sources. Cite only supplied source ids in source_ids. Never invent source provenance or reasons the learner did not give.
+Give each new curriculum recommendation a citation to a Read Source whose excerpt supports it. Declined, stale, and superseded recommendations are history.
+
+If you need exact values missing from the summary, return ONLY {"read_context":{"section":"...","id":"..."}} instead of a reply or proposal. Read a topic, subtopic, source, or displayed proposal by exact id; omit id for draft, research, existing_subject, or handoff. Prefer the smallest matching section. You can make up to two reads per turn. Use context_read_result and the current revision in your next reply; historical proposals and research candidates are not active evidence.
+Use latest_decision as prior learner guidance. Only proposal_decision calls for continuing a just-recorded decision.
 
 Return ONLY one JSON object (no prose outside JSON) matching:
 {
@@ -107,6 +128,7 @@ Rules:
 - Use the existing `outcomes` map for Intended Outcomes. Every NEW subtopic must include at least one nonempty, descriptive and verifiable Intended Outcome stating what the learner should be able to do or understand. Do not add a separate "Done When" or completion-criteria field; Mastery Milestones remain the measurable thresholds.
 - When a proposal materially changes Subject-wide scope (for example Subject Goal, description, or target depth), explicitly review the Intended Outcomes of only the affected subtopics and explain that review in the proposal summary/rationale if outcomes should change. Do not add outcomes as blanket backfill for a rename, reorder, move, repair, or unchanged legacy subtopic; existing legacy subtopics with empty outcomes remain usable until materially affected.
 - If a pending proposal is already present, answer the learner's discussion question with proposal: null; never replace, supersede, or apply the pending proposal.
+- On `proposal_decision`, continue the original objective using the remaining tasks and feedback. Accept already applied the displayed value; feedback guides the next step only. Request changes left the draft unchanged and calls for a revised proposal. Decline left the draft unchanged; do not repeat it. If a discussion message would modify the pending proposal, ask the learner to use Request changes. If there is no remaining work, explain the current draft result and stop without proposing another change. Never claim that a draft decision changed the live Subject.
 - If you receive a tool-style `validation_feedback` result, fix every structured error against the current draft and return the complete JSON object again. Validation errors are objective requirements; do not repeat malformed arrays such as string Subtopic IDs.
 """.replace(
     "__TARGET_SESSION_MINUTES__",
@@ -397,6 +419,7 @@ async def attempt_proposal_citation_reads(
     proposal_id: str,
     *,
     expected_revision: int | None = None,
+    expected_proposal_revision: int | None = None,
     value: Any = None,
     has_value: bool = False,
     source_ids: Sequence[str] | None = None,
@@ -410,6 +433,7 @@ async def attempt_proposal_citation_reads(
         draft_id,
         proposal_id,
         expected_revision=expected_revision,
+        expected_proposal_revision=expected_proposal_revision,
         value=value,
         has_value=has_value,
         source_ids=source_ids,
@@ -438,94 +462,117 @@ async def attempt_proposal_citation_reads(
     return acquired
 
 
-def _without_archived_subtopics(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Copy a Subject document without archived historical subtopics in active curriculum."""
-    cloned = json.loads(json.dumps(doc))
-    topics = cloned.get("topics")
-    if isinstance(topics, list):
-        for topic in topics:
-            if isinstance(topic, dict) and isinstance(topic.get("subtopics"), list):
-                topic["subtopics"] = [
-                    sub
-                    for sub in topic["subtopics"]
-                    if not (isinstance(sub, dict) and sub.get("archived"))
-                ]
-    return cloned
-
-
-def _handoff_without_archived_topics(handoff: Mapping[str, Any]) -> dict[str, Any]:
-    # Handoff snapshots carry active topic/subtopic ids; archived history stays in draft state.
-    return dict(handoff)
-
-
-def build_builder_model_payload(
-    state: Mapping[str, Any],
+async def accept_proposal_with_citation_reads(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
     *,
-    mode: str = "create",
-    existing_subject: Mapping[str, Any] | None = None,
-    handoff: Mapping[str, Any] | None = None,
-    user_message: str | None = None,
-    validation_feedback: Mapping[str, Any] | None = None,
+    expected_revision: int | None,
+    expected_proposal_revision: int | None,
+    value: Any,
+    has_value: bool,
+    source_ids: Sequence[str] | None,
+    has_source_ids: bool,
+    http_transport: httpx.AsyncBaseTransport | None,
+    allowed_roots: Sequence[str | Path] | None,
+    continuation_request: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Build the exact model-visible context from the latest persisted draft.
+    choice = _canonical_json([expected_proposal_revision, continuation_request])
+    key = (asyncio.get_running_loop(), db_path.resolve(), draft_id, proposal_id, choice)
 
-    Reused by #46 for edit Builder turns: pass ``mode="edit"``,
-    ``existing_subject`` and the stored creation ``handoff``.
-    """
-    draft = _without_archived_subtopics(state.get("draft") or {})
-    research = state.get("research") or {}
-    messages = state.get("messages") or []
-    payload: dict[str, Any] = {
-        "mode": mode,
-        "draft_id": state.get("draft_id") or state.get("id"),
-        "revision": state.get("revision"),
-        "draft": draft,
-        "current_values": {
-            "subject": draft.get("subject") or {},
-            "topics": draft.get("topics") or [],
-            "sources": draft.get("sources") or [],
-        },
-        "proposals": [
-            {
-                "id": p.get("id"),
-                "section": p.get("section"),
-                "field_key": p.get("field_key"),
-                "status": p.get("status"),
-                "summary": p.get("summary"),
-                "value": p.get("value"),
-                "user_value": p.get("user_value"),
-                "needs_review": p.get("needs_review"),
-            }
-            for p in (state.get("proposals") or [])
-            if isinstance(p, Mapping)
-        ],
-        "grounding": {
-            "ready": bool(state.get("grounding_ready")),
-            "keyed_search_ok": bool(state.get("search_primary_ok")),
-            "read_sources": state.get("read_sources") or [],
-            "candidate_sources": draft.get("sources") or [],
-            "search_errors": state.get("search_errors") or [],
-        },
-        "conversation": [
-            {"role": m.get("role"), "content": m.get("content")}
-            for m in messages[-30:]
-            if isinstance(m, Mapping)
-        ],
-        "learner_message": user_message,
+    async def read_and_accept() -> dict[str, Any]:
+        read_result = await attempt_proposal_citation_reads(
+            db_path, draft_id, proposal_id,
+            expected_revision=expected_revision,
+            expected_proposal_revision=expected_proposal_revision,
+            value=value, has_value=has_value, source_ids=source_ids, has_source_ids=has_source_ids,
+            http_transport=http_transport, allowed_roots=allowed_roots,
+        )
+        return resolve_proposal(
+            db_path, draft_id, proposal_id, decision="accept",
+            expected_revision=expected_revision, expected_proposal_revision=expected_proposal_revision,
+            value=value, has_value=has_value,
+            source_ids=source_ids, has_source_ids=has_source_ids,
+            read_result=read_result, continuation_request=continuation_request,
+        )
+
+    def observe_result(task: asyncio.Task[dict[str, Any]]) -> None:
+        # The operation may finish after both HTTP waiters disconnect.
+        if _citation_acceptances.get(key) is task:
+            del _citation_acceptances[key]
+        if not task.cancelled():
+            task.exception()
+
+    task = _citation_acceptances.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(read_and_accept())
+        _citation_acceptances[key] = task
+        task.add_done_callback(observe_result)
+    return await asyncio.shield(task)
+
+
+async def record_builder_decision(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    body: SubjectDraftDecisionRequest | SubjectDraftProposalResolveRequest,
+    *,
+    legacy_action: str | None = None,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> dict[str, Any]:
+    if isinstance(body, SubjectDraftDecisionRequest):
+        decision = body.decision
+        revision = body.revision
+        proposal_revision = body.proposal_revision
+        feedback = body.feedback
+        value, has_value = body.value, "value" in body.model_fields_set
+        source_ids, has_source_ids = body.source_ids, "source_ids" in body.model_fields_set
+    else:
+        assert legacy_action is not None
+        decision = legacy_action
+        revision = body.expected_rev
+        # An unversioned legacy request can only refer to the original value.
+        proposal_revision = body.proposal_revision
+        feedback = body.feedback if body.feedback is not None else (body.reason or "")[:4000]
+        value, has_value = body.resolved_value()
+        source_ids, has_source_ids = body.resolved_source_ids()
+        if decision == "decline":
+            value, has_value, source_ids, has_source_ids = None, False, None, False
+    choice = dict(
+        expected_revision=revision, expected_proposal_revision=proposal_revision,
+        value=value, has_value=has_value,
+        source_ids=source_ids, has_source_ids=has_source_ids,
+    )
+    if decision == "edit":
+        return resolve_proposal(
+            db_path, draft_id, proposal_id, decision=decision,
+            **choice,
+        )
+    if decision != "accept" and (has_value or has_source_ids):
+        raise ApiProblem(400, "INVALID_DECISION", "Use feedback to describe changes to an unaccepted proposal.")
+    # Preserve the receipt's original wire shape for replay across upgrades.
+    request = body.model_dump(exclude_unset=True) if isinstance(body, SubjectDraftDecisionRequest) else {
+        "decision": decision, "proposal_revision": proposal_revision or 1,
+        **({"revision": revision} if revision is not None else {}),
+        **({"feedback": feedback} if feedback or "feedback" in body.model_fields_set else {}),
+        **({"value": value} if has_value else {}),
+        **({"source_ids": source_ids} if has_source_ids else {}),
     }
-    if handoff is not None:
-        payload["handoff"] = _handoff_without_archived_topics(handoff)
-    if existing_subject is not None:
-        payload["existing_subject"] = _without_archived_subtopics(existing_subject)
-    if validation_feedback is not None:
-        payload["validation_feedback"] = dict(validation_feedback)
-    return payload
+    if decision == "accept":
+        return await accept_proposal_with_citation_reads(
+            db_path, draft_id, proposal_id, http_transport=http_transport,
+            allowed_roots=allowed_roots, continuation_request=request, **choice,
+        )
+    return resolve_proposal(
+        db_path, draft_id, proposal_id, decision=decision, continuation_request=request, **choice,
+    )
 
 
 def _extract_builder_response_parts(
     raw_text: str,
+    parsed: Any,
 ) -> tuple[str, Mapping[str, Any] | None, list[dict[str, str]]]:
-    parsed = extract_json_payload(raw_text, expect_dict=True)
     if not isinstance(parsed, Mapping):
         cleaned = raw_text.strip()
         return (
@@ -679,9 +726,10 @@ def _proposal_normalize_issue(
 
 def _parse_builder_response_for_turn(
     raw_text: str,
+    parsed: Any,
     state: Mapping[str, Any],
 ) -> tuple[str, Mapping[str, Any] | None, dict[str, Any] | None, list[dict[str, str]]]:
-    message, raw_proposal, issues = _extract_builder_response_parts(raw_text)
+    message, raw_proposal, issues = _extract_builder_response_parts(raw_text, parsed)
     if issues:
         return message, raw_proposal, None, issues
     proposal: dict[str, Any] | None = None
@@ -697,7 +745,8 @@ def parse_builder_response(
     state: Mapping[str, Any],
 ) -> tuple[str, dict[str, Any] | None]:
     """Parse one model reply into an assistant message and at most one proposal."""
-    message, _raw_proposal, proposal, issues = _parse_builder_response_for_turn(raw_text, state)
+    parsed = extract_json_payload(raw_text, expect_dict=True)
+    message, _raw_proposal, proposal, issues = _parse_builder_response_for_turn(raw_text, parsed, state)
     if issues:
         return message, None
     return message, proposal
@@ -889,6 +938,7 @@ async def run_builder_turn(
     on_stage: Callable[..., Awaitable[None]] | None = None,
     run_trace: Any | None = None,
     run_id: str | None = None,
+    decision: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one conversational Builder turn using the latest persisted draft."""
     resolved_run_id = run_id or getattr(run_trace, "run_id", None)
@@ -976,6 +1026,10 @@ async def run_builder_turn(
         except Exception:
             logger.warning("Builder thinking frame emission failed", exc_info=True)
 
+    async def publish_progress(state: Mapping[str, Any]) -> None:
+        if progress := state.get("progress"):
+            await emit_progress(BuilderProgressSnapshot.model_validate(progress))
+
     await stage(
         "builder",
         "Subject Builder",
@@ -988,6 +1042,10 @@ async def run_builder_turn(
         raise ApiProblem(404, "DRAFT_NOT_FOUND", f"Subject Draft '{draft_id}' not found.")
     if state["status"] not in {"draft", "editing"}:
         raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+    if state.get("continuation") and decision is None:
+        raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision first.")
+    expected_decision = (state["latest_decision"] or {}).get("proposal_id")
+    verify_turn = partial(require_unchanged_decision, draft_id=draft_id, expected_decision=expected_decision)
 
     is_edit = state.get("mode") == "edit" or state["status"] == "editing"
     if is_edit:
@@ -1008,16 +1066,35 @@ async def run_builder_turn(
             "Resolve the pending proposal (accept, edit, or decline) before generating new changes or research.",
         )
     clean_message = (message or "").strip() or None
-    if clean_message:
-        state = {
-            **state,
-            "messages": [
-                *state["messages"],
-                append_draft_message(db_path, draft_id, "user", clean_message, {"action": action_clean or "message"}),
-            ],
+    pending_message = None
+    if decision is not None:
+        clean_message = str(decision.get("feedback") or "").strip() or None
+    elif clean_message:
+        pending_message = {
+            "id": f"msg-{uuid.uuid4().hex[:12]}",
+            "role": "user",
+            "content": clean_message,
+            "metadata": {
+                "action": action_clean or "message",
+                "builder_run_id": resolved_run_id,
+                "builder_discussion": has_pending,
+                "builder_research": is_edit and message_requests_material_research(clean_message, action_clean),
+            },
         }
     elif not force_research and not force_model:
         raise ApiProblem(400, "MESSAGE_REQUIRED", "Enter a message or choose a draft action.")
+
+    def reload_turn_state() -> dict[str, Any]:
+        snapshot = load_draft_state(db_path, draft_id, pending_message=pending_message)
+        if snapshot is None or snapshot["status"] not in {"draft", "editing"}:
+            raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+        if (snapshot["latest_decision"] or {}).get("proposal_id") != expected_decision:
+            raise ApiProblem(409, "CONTINUATION_PENDING", "A proposal decision superseded this Builder turn.")
+        return snapshot
+
+    if pending_message:
+        state = reload_turn_state()
+    await publish_progress(state)
 
     research = state.get("research") or {}
     draft_for_research = state.get("draft") or {}
@@ -1133,7 +1210,8 @@ async def run_builder_turn(
                 allowed_roots=allowed_roots,
                 on_tool_activity=record_tool_activity,
             )
-            state = apply_research_result(db_path, draft_id, result)
+            apply_research_result(db_path, draft_id, result, verify_turn=verify_turn)
+            state = reload_turn_state()
         except Exception as exc:
             if research_event is not None:
                 await trace_update(
@@ -1217,6 +1295,7 @@ async def run_builder_turn(
             )
         )
         await stage("research_sources", "Researching Grounded Sources", "done", detail)
+        await publish_progress(state)
         return state
 
     if need_research:
@@ -1235,28 +1314,25 @@ async def run_builder_turn(
                 **({"use_web_search": bool(use_web_search)} if use_web_search is not None else {}),
                 **({"local_paths": list(local_paths or [])} if local_paths is not None else {}),
             },
+            verify_turn=verify_turn,
         )
-        state = load_draft_state(db_path, draft_id) or state
+        state = reload_turn_state()
 
     system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
+    previous_proposal = next(
+        (item for item in state["proposals"] if decision and item["id"] == decision["proposal_id"]),
+        None,
+    )
     max_attempts = 3
+    context_reads: list[Any] = []
 
     async def invoke_attempt(
         feedback: Mapping[str, Any] | None,
         previous_raw_text: str | None,
         attempt_number: int,
-    ) -> tuple[
-        int,
-        dict[str, Any],
-        str,
-        Mapping[str, Any] | None,
-        dict[str, Any] | None,
-        list[dict[str, str]],
-        str,
-        dict[str, Any],
-    ]:
+    ) -> tuple[int, dict[str, Any], str, dict[str, Any]]:
         nonlocal state
-        state = load_draft_state(db_path, draft_id) or state
+        state = reload_turn_state()
         base_revision = state["revision"]
         base_doc = json.loads(json.dumps(state.get("draft") or {}))
         base_payload = build_builder_model_payload(
@@ -1265,8 +1341,28 @@ async def run_builder_turn(
             existing_subject=existing_subject,
             handoff=handoff,
             user_message=clean_message,
-            validation_feedback=feedback,
         )
+        if decision is not None:
+            base_payload.pop("latest_decision", None)
+            base_payload["proposal_decision"] = {
+                key: value for key, value in decision.items() if key not in {"objective", "remaining_tasks"}
+            }
+            base_payload.pop("learner_message", None)
+            if decision.get("objective"):
+                base_payload["objective"] = str(decision["objective"])[:1000]
+            base_payload.setdefault("remaining_tasks", decision.get("remaining_tasks", []))
+        context_text = json.dumps(base_payload, ensure_ascii=False, separators=(",", ":"))
+        messages_payload = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=context_text),
+        ]
+        for request in context_reads:
+            result = read_builder_context(
+                state, request, existing_subject=existing_subject, handoff=handoff,
+            )
+            messages_payload.append(HumanMessage(
+                content=json.dumps({"context_read_result": result}, ensure_ascii=False),
+            ))
         if feedback is not None and previous_raw_text is not None:
             validation_payload = {
                 "attempt": feedback.get("attempt"),
@@ -1287,17 +1383,14 @@ async def run_builder_turn(
                     "arrays such as Subtopic ID strings."
                 ),
             }
-            messages_payload = [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=json.dumps(base_payload, ensure_ascii=False)),
+            messages_payload.extend([
                 AIMessage(content=previous_raw_text[-8000:]),
                 HumanMessage(content=json.dumps(feedback_payload, ensure_ascii=False)),
-            ]
-        else:
-            messages_payload = [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=json.dumps(base_payload, ensure_ascii=False)),
-            ]
+            ])
+        context_size = {
+            "context_chars": len(context_text),
+            "estimated_input_tokens": estimate_messages_tokens(messages_payload),
+        }
         serialized_messages = (
             serialize_prompt_messages(messages_payload, secrets=trace_secrets)
             if run_trace is not None
@@ -1309,6 +1402,8 @@ async def run_builder_turn(
             "running",
             f"Generating the next section with {model_id}...",
         )
+        with closing(connect_db(db_path)) as con:
+            verify_turn(con)
         llm_started = time.monotonic()
         try:
             model = model_resolver(provider_id, model_id, draft_id)
@@ -1336,6 +1431,7 @@ async def run_builder_turn(
                     "provider_id": provider_id,
                     "model_id": model_id,
                     "messages": serialized_messages,
+                    **context_size,
                 },
                 action={
                     "attempt": attempt_number,
@@ -1359,30 +1455,19 @@ async def run_builder_turn(
             raise
         llm_duration_ms = max(0, int((time.monotonic() - llm_started) * 1000))
         raw_text = extract_text_content(response)
-        response_message, raw_proposal, proposal, issues = _parse_builder_response_for_turn(
-            raw_text, state
-        )
         usage_norm = extract_usage_from_message(response)
         reasoning = _extract_builder_reasoning(response, raw_text)
         await record_thinking(reasoning)
         attempt_trace = {
             "messages": serialized_messages,
+            "context_size": context_size,
             "reasoning": reasoning,
             "usage": _trace_usage_payload(usage_norm),
             "duration_ms": llm_duration_ms,
             "provider_id": provider_id,
             "model_id": model_id,
         }
-        return (
-            base_revision,
-            base_doc,
-            response_message,
-            raw_proposal,
-            proposal,
-            issues,
-            raw_text,
-            attempt_trace,
-        )
+        return base_revision, base_doc, raw_text, attempt_trace
 
     attempts = 0
     feedback: dict[str, Any] | None = None
@@ -1396,6 +1481,7 @@ async def run_builder_turn(
     base_doc = json.loads(json.dumps(state.get("draft") or {}))
     research_redrafted = bool(pre_research)
     dropped_ungrounded = False
+    evidence_error: str | None = None
     latest_llm_event_id: str | None = None
 
     async def record_attempt(
@@ -1442,6 +1528,7 @@ async def run_builder_turn(
                 "provider_id": trace_provider,
                 "model_id": trace_model,
                 "messages": attempt_trace.get("messages") or [],
+                **attempt_trace["context_size"],
             },
             action={
                 "attempt": attempt_number,
@@ -1477,6 +1564,8 @@ async def run_builder_turn(
         )
         if isinstance(llm_event, Mapping) and llm_event.get("id"):
             latest_llm_event_id = str(llm_event.get("id"))
+        if outcome == "context_read":
+            return
         await trace_record(
             "validation",
             "Proposal validation",
@@ -1523,24 +1612,50 @@ async def run_builder_turn(
         )
 
     while attempts < max_attempts:
+        call_number = attempts + len(context_reads) + 1
+        base_revision, base_doc, raw_text, attempt_trace = await invoke_attempt(
+            feedback, previous_raw_text, call_number,
+        )
+        parsed = extract_json_payload(raw_text, expect_dict=True)
+        if isinstance(parsed, Mapping) and "read_context" in parsed:
+            can_read = len(context_reads) < _MAX_BUILDER_CONTEXT_READS
+            await record_attempt(
+                attempt_number=call_number,
+                base_revision_value=base_revision,
+                response_message="",
+                raw_proposal=None,
+                proposal_value=None,
+                issues=[],
+                validation_errors=[],
+                raw_text=raw_text,
+                attempt_trace=attempt_trace,
+                retry_decision="read_context" if can_read else "context_read_limit",
+                outcome="context_read",
+            )
+            if can_read:
+                context_reads.append(parsed["read_context"])
+                continue
+            assistant_message = (
+                "I couldn't finish reviewing the draft within this turn. "
+                "Ask about a specific section to continue."
+            )
+            break
         attempts += 1
+        previous_raw_text = raw_text
         (
-            base_revision,
-            base_doc,
             assistant_message,
             _raw_proposal,
             proposal,
             issues,
-            previous_raw_text,
-            attempt_trace,
-        ) = await invoke_attempt(feedback, previous_raw_text, attempts)
+        ) = _parse_builder_response_for_turn(raw_text, parsed, state)
         validation_errors: list[dict[str, str]] = []
+        evidence_errors: list[dict[str, str]] = []
         if issues:
             validation_errors = [dict(err) for err in issues]
         elif proposal is not None:
-            state = load_draft_state(db_path, draft_id) or state
+            state = reload_turn_state()
             pending_now = list(state.get("pending_proposals") or [])
-            if is_edit and pending_now:
+            if pending_now:
                 validation_errors = [
                     field_error(
                         "PENDING_PROPOSAL_DECISION_REQUIRED",
@@ -1550,6 +1665,16 @@ async def run_builder_turn(
                         "decline, or discard the pending proposal first.",
                     )
                 ]
+            elif (
+                decision is not None and decision["decision"] != "accept" and previous_proposal
+                and proposal.get("section") == previous_proposal.get("section")
+                and proposal.get("topic_id") == previous_proposal.get("topic_id")
+                and proposal.get("value") == previous_proposal.get("value")
+            ):
+                validation_errors = [field_error(
+                    "PROPOSAL_DECISION_REPEATED", "proposal.value",
+                    "The learner did not accept this value. Use the feedback to propose a different value or reply without a proposal.",
+                )]
             else:
                 subject_id = str(state.get("subject_id") or "") or None
                 lock_subject_id = subject_id if is_edit and subject_id else None
@@ -1562,6 +1687,19 @@ async def run_builder_turn(
                         con=con,
                     )
                 validation_errors = [dict(err) for err in validation_errors]
+                material = proposal_requires_material_research(proposal, state["draft"])
+                if not validation_errors:
+                    evidence_errors = recommendation_evidence_errors(
+                        proposal, state["draft"], state["research"], allow_renames=is_edit,
+                    )
+                    if is_edit and material and not evidence_errors and not _proposal_is_grounded(proposal, state):
+                        evidence_errors = [field_error(
+                            "BUILDER_EVIDENCE_REQUIRED", "proposal.source_ids",
+                            "Use current, successfully read sources to support the factual addition.",
+                        )]
+                    validation_errors.extend(evidence_errors)
+                    if evidence_errors:
+                        evidence_error = evidence_errors[0]["message"]
         if validation_errors:
             terminal_errors = validation_errors
             new_history.append(
@@ -1584,7 +1722,7 @@ async def run_builder_turn(
             validation_outcome = "pending_blocked" if pending_blocked else "invalid"
             if attempts < max_attempts:
                 await record_attempt(
-                    attempt_number=attempts,
+                    attempt_number=call_number,
                     base_revision_value=base_revision,
                     response_message=assistant_message,
                     raw_proposal=_raw_proposal,
@@ -1596,6 +1734,12 @@ async def run_builder_turn(
                     retry_decision="retry_validation_feedback",
                     outcome=validation_outcome,
                 )
+                if is_edit and not research_redrafted and not force_research and any(
+                    error["code"] in {"STALE_BUILDER_RESEARCH", "UNREAD_CITATION", "BUILDER_EVIDENCE_REQUIRED"}
+                    for error in evidence_errors
+                ):
+                    state = await perform_research(proposal_research_hint(proposal, clean_message))
+                    research_redrafted = True
                 continue
             exhausted = True
             proposal_for_save = None
@@ -1609,8 +1753,10 @@ async def run_builder_turn(
                     "I couldn't produce a valid proposal after a few attempts, so the draft is "
                     "unchanged. Please rephrase your request or ask me to try again."
                 )
+                if evidence_error:
+                    assistant_message += f" {evidence_error}"
             await record_attempt(
-                attempt_number=attempts,
+                attempt_number=call_number,
                 base_revision_value=base_revision,
                 response_message=assistant_message,
                 raw_proposal=_raw_proposal,
@@ -1624,58 +1770,9 @@ async def run_builder_turn(
             )
             break
 
-        # Valid proposal (or discussion reply without proposal). Material factual
-        # additions in edit mode research once before saving and re-draft from reads.
-        if (
-            proposal is not None
-            and is_edit
-            and not research_redrafted
-            and not force_research
-            and proposal_requires_material_research(proposal, state.get("draft") or {})
-        ):
-            if attempts < max_attempts:
-                await record_attempt(
-                    attempt_number=attempts,
-                    base_revision_value=base_revision,
-                    response_message=assistant_message,
-                    raw_proposal=_raw_proposal,
-                    proposal_value=proposal,
-                    issues=issues,
-                    validation_errors=[],
-                    raw_text=previous_raw_text or "",
-                    attempt_trace=attempt_trace,
-                    retry_decision="retry_after_research",
-                    outcome="valid",
-                )
-                hint = proposal_research_hint(proposal, clean_message)
-                state = await perform_research(hint)
-                research_redrafted = True
-                feedback = None
-                previous_raw_text = None
-                continue
-            proposal_for_save = None
-            dropped_ungrounded = True
-            assistant_message = (
-                "I could not finish grounding this factual addition in successfully read source material, "
-                "so I have not saved an applicable proposal. Configure or retry research first."
-            )
-            await record_attempt(
-                attempt_number=attempts,
-                base_revision_value=base_revision,
-                response_message=assistant_message,
-                raw_proposal=_raw_proposal,
-                proposal_value=proposal,
-                issues=issues,
-                validation_errors=[],
-                raw_text=previous_raw_text or "",
-                attempt_trace=attempt_trace,
-                retry_decision="discard_ungrounded",
-                outcome="valid",
-            )
-            break
         proposal_for_save = proposal
         await record_attempt(
-            attempt_number=attempts,
+            attempt_number=call_number,
             base_revision_value=base_revision,
             response_message=assistant_message,
             raw_proposal=_raw_proposal,
@@ -1736,7 +1833,7 @@ async def run_builder_turn(
                     output={"retry_decision": "discard_ungrounded"},
                     metadata={
                         "retry_decision": "discard_ungrounded",
-                        "attempt": attempts,
+                        "attempt": call_number,
                     },
                 )
 
@@ -1746,6 +1843,10 @@ async def run_builder_turn(
             **(model_metadata or {}),
             "validation_exhausted": True,
             "attempts": attempts,
+        }
+    if evidence_error and proposal_for_save is None:
+        model_metadata = {
+            **(model_metadata or {}), "builder_evidence_error": prepare_normal_trace(evidence_error),
         }
     if resolved_run_id:
         usage_report = build_builder_usage_report(db_path, run_id=resolved_run_id)
@@ -1785,6 +1886,9 @@ async def run_builder_turn(
         provider_id=provider_id,
         model_id=model_id,
         model_metadata=model_metadata,
+        continuation_id=str(decision["proposal_id"]) if decision is not None else None,
+        verify_turn=verify_turn,
+        user_message=pending_message,
     )
     saved = proposal is not None
     if run_trace is not None:
@@ -1899,6 +2003,7 @@ async def run_builder_turn(
             else "Replied without changing the draft."
         ),
     )
+    await publish_progress(state)
     return {
         "state": state,
         "assistant_message": assistant_message,

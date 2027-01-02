@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Sparkles } from 'lucide-react'
+import type { ProgressSnapshot } from '../../api/progress'
 import type {
   StageEvent,
   SubjectDraftMessage,
@@ -7,6 +8,7 @@ import type {
   ToolCallSummary,
 } from '../../api/runtimeTypes'
 import { AgentWorkTrace } from '../../components/AgentWorkTrace'
+import { ProgressList } from '../../components/ProgressList'
 import { UsageFooter, latestDraftAssistantUsage } from '../../components/UsageFooter'
 import {
   readDurationMs,
@@ -76,6 +78,7 @@ export function buildBuilderTimeline(
 }
 
 export interface BuilderChatProps {
+  progress?: ProgressSnapshot | null
   messages: SubjectDraftMessage[]
   proposals: SubjectDraftProposal[]
   renderProposal: (proposal: SubjectDraftProposal) => ReactNode
@@ -107,6 +110,7 @@ export interface BuilderChatProps {
 }
 
 export function BuilderChat({
+  progress,
   messages,
   proposals,
   renderProposal,
@@ -189,6 +193,8 @@ export function BuilderChat({
           )}
 
           {pendingUserMessage && <UserTurn>{pendingUserMessage}</UserTurn>}
+
+          {progress && <ProgressList snapshot={progress} title="Builder progress" announce />}
 
           {busy && (
             <AssistantTurn

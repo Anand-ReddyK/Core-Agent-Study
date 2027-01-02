@@ -8,9 +8,11 @@ research refreshes, proposal acceptance, and retry prioritization agree.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import json
 import re
 from typing import Any
 
+from app.runtime.acquisition import dedupe_read_sources
 from app.runtime.source_identity import (
     ReadMaps,
     locations_are_compatible,
@@ -36,6 +38,36 @@ _RELEVANCE_STOPWORDS = frozenset(
         "there",
     }
 )
+
+
+def sync_draft_source_reads(
+    sources: Sequence[Mapping[str, Any]],
+    read_sources: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    by_id, by_url = read_provenance_maps(read_sources)
+    return [
+        {**src, "read": read_record_for_source(src, by_id, by_url) is not None}
+        for src in sources if isinstance(src, Mapping)
+    ]
+
+
+def merge_decision_reads(
+    doc: Mapping[str, Any],
+    research: Mapping[str, Any],
+    read_result: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    inbound = relevant_read_sources(read_result.get("read_sources") or [], doc)
+    merged = dedupe_read_sources([*(research.get("read_sources") or []), *inbound])
+    new_doc = json.loads(json.dumps(doc))
+    new_doc["sources"] = sync_draft_source_reads(new_doc.get("sources") or [], merged)
+    new_research = {**research, "read_sources": merged, "grounding_ready": bool(merged)}
+    if read_result.get("search_errors"):
+        new_research["search_errors"] = [
+            *(research.get("search_errors") or []),
+            *read_result["search_errors"],
+        ]
+    return new_doc, new_research
+
 
 def relevance_tokens(text: str) -> set[str]:
     """Return normalized meaningful tokens for relevance/support checks."""

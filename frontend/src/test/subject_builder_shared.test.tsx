@@ -433,6 +433,7 @@ function createBuilderServer(options: {
       if (!proposal) return json({ detail: 'Proposal not found' }, 404)
       if (action === 'edit') {
         proposal.user_value = body?.value
+        if (proposal.proposal_revision !== undefined) proposal.proposal_revision += 1
       } else if (action === 'decline') {
         proposal.status = 'declined'
         proposal.resolved_at = '2026-01-01T00:00:00Z'
@@ -1774,6 +1775,131 @@ describe('Subject Builder shared full-page shell', () => {
     })
   })
 
+  it.each([
+    ['create', 'accept', false],
+    ['edit', 'request_changes', false],
+    ['create', 'request_changes', false],
+    ['create', 'decline', false],
+    ['edit', 'accept', false],
+    ['create', 'accept', true],
+    ['edit', 'accept', true],
+  ] as const)('continues a %s %s decision without sending a chat message (reload: %s)', async (mode, decision, reload) => {
+    const edit = mode === 'edit'
+    const id = edit ? 'edit-1' : 'draft-1'
+    const root = `/api/${edit ? 'subject-edits' : 'subject-drafts'}/${id}`
+    const proposal = { ...goalProposal(id), proposal_revision: 2 }
+    const pending = { proposals: [proposal], pending_proposals: [proposal], latest_proposal: proposal }
+    const server = createBuilderServer(edit ? { edit: makeEditState(pending) } : { draft: makeDraftState(pending) })
+    const originalFetch = server.fetch
+    const decisions: unknown[] = []
+    let starts = 0
+    const status = decision === 'accept' ? 'accepted' : decision === 'decline' ? 'declined' : 'changes_requested'
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith(`${root}/proposals/prop-1/decision`)) {
+        decisions.push(JSON.parse(String(init?.body)))
+        const current = (edit ? server.edit : server.draft)!
+        const committed = {
+          ...current, proposals: [{ ...proposal, status }], pending_proposals: [],
+          latest_proposal: null, continuation: { proposal_id: 'prop-1' },
+        } as typeof current
+        if (edit) server.edit = committed as SubjectEditState
+        else server.draft = committed
+        return json(committed)
+      }
+      if (url.endsWith(`${root}/continuations/prop-1`)) {
+        starts += 1
+        if (reload && starts === 1) return createChunkedSseResponse([])
+        const current = (edit ? server.edit : server.draft)!
+        const messages = [...current.messages, message(id, 'continued', 'assistant', 'Continued the objective.', 2)]
+        const finished = { ...current, messages, conversation: messages, continuation: null }
+        if (edit) server.edit = finished as SubjectEditState
+        else server.draft = finished
+        return createChunkedSseResponse([sseEvent('final', finished), sseEvent('done', {})])
+      }
+      return originalFetch(input, init)
+    })
+    window.location.hash = edit ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+    const user = userEvent.setup()
+    const app = render(<App />)
+    const card = await screen.findByTestId('subject-draft-proposal-card')
+    if (decision !== 'accept') {
+      await user.type(within(card).getByLabelText('Feedback (optional)'), 'Focus on graph search.')
+    }
+    const action = decision === 'accept' ? /approve and accept/i
+      : decision === 'decline' ? /decline proposal/i : /^request changes$/i
+    await user.dblClick(within(card).getByRole('button', { name: action }))
+    if (reload) {
+      expect(await screen.findByRole('button', { name: 'Resume Builder' })).toBeInTheDocument()
+      app.unmount()
+      render(<App />)
+    }
+    expect(await screen.findByText('Continued the objective.')).toBeInTheDocument()
+    if (decision === 'request_changes') {
+      const resolved = await screen.findByTestId('subject-draft-proposal-card')
+      expect(resolved).toHaveAttribute('data-proposal-status', 'changes_requested')
+      expect(resolved).toHaveTextContent('Changes requested')
+      expect(resolved).toHaveTextContent('Decision recorded · revision requested')
+    }
+    expect(decisions).toEqual([expect.objectContaining({
+      decision, revision: 1, proposal_revision: 2, feedback: decision === 'accept' ? '' : 'Focus on graph search.',
+    })])
+    expect(starts).toBe(reload ? 2 : 1)
+    expect(server.requests.filter((item) => item.path.endsWith('/messages'))).toEqual([])
+  })
+
+  it.each(['create', 'edit'] as const)(
+    'keeps revision-bound %s pending cards on Request changes and Regenerate with growing feedback',
+    async (mode) => {
+      const editing = mode === 'edit'
+      const draftId = editing ? 'edit-1' : 'draft-1'
+      const proposal = { ...goalProposal(draftId), proposal_revision: 2 }
+      const pending = { proposals: [proposal], pending_proposals: [proposal], latest_proposal: proposal }
+      const server = createBuilderServer(
+        editing ? { edit: makeEditState(pending) } : { draft: makeDraftState(pending) },
+      )
+      vi.stubGlobal('fetch', server.fetch)
+      window.location.hash = editing ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+      const user = userEvent.setup()
+      render(<App />)
+
+      const card = await screen.findByTestId('subject-draft-proposal-card')
+      const feedback = within(card).getByLabelText('Feedback (optional)')
+      expect(feedback.tagName).toBe('TEXTAREA')
+      expect(feedback).toHaveAttribute('maxLength', '4000')
+      expect(feedback).toHaveAttribute('style', expect.stringContaining('max-height'))
+      Object.defineProperty(feedback, 'scrollHeight', { configurable: true, value: 320 })
+      await user.type(feedback, 'Focus on graph search.')
+      expect(feedback.style.height).toBe('160px')
+      expect(feedback.style.overflowY).toBe('auto')
+
+      const decline = within(card).getByRole('button', { name: 'Decline proposal' })
+      const requestChanges = within(card).getByRole('button', { name: 'Request changes' })
+      const regenerate = within(card).getByRole('button', { name: 'Regenerate proposal' })
+      const accept = within(card).getByRole('button', { name: /approve and accept/i })
+      expect(decline.compareDocumentPosition(requestChanges) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(requestChanges.compareDocumentPosition(regenerate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(regenerate.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(requestChanges).toBeEnabled()
+      if (editing) {
+        expect(regenerate).toBeDisabled()
+      } else {
+        expect(regenerate).toBeEnabled()
+        await user.click(regenerate)
+        await waitFor(() =>
+          expect(
+            server.requests.some(
+              (request) =>
+                request.method === 'POST' &&
+                request.path === '/api/subject-drafts/draft-1/messages' &&
+                /regenerate/i.test(String(request.body?.message ?? '')),
+            ),
+          ).toBe(true),
+        )
+      }
+    },
+  )
+
   it('parses and builds the addressable full-page New Subject route', () => {
     expect(parseHash('#/subjects/new')).toEqual({ view: 'builder', draftId: undefined })
     expect(parseHash('#/subjects/new/draft-1')).toEqual({
@@ -1942,6 +2068,69 @@ describe('Subject Builder shared full-page shell', () => {
     expect(screen.getByRole('region', { name: 'Subject Builder chat' })).toBeInTheDocument()
   })
 
+  it.each(['create', 'edit'] as const)('shows current %s milestones through streaming and navigation', async (mode) => {
+    const editing = mode === 'edit'
+    const draftId = editing ? 'edit-1' : 'draft-1'
+    const route = editing ? '#/subjects/algo/edit/edit-1' : '#/subjects/new/draft-1'
+    const objective = 'Plan the next learning goal'
+    const empty = { messages: [], conversation: [], proposals: [], pending_proposals: [], latest_proposal: null }
+    const baseline = makeDraftState(empty)
+    const baseEdit = makeEditState(empty)
+    const server = createBuilderServer({ draft: baseline, edit: baseEdit })
+    let stream: ReturnType<typeof createControlledSseResponse> | undefined
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const path = new URL(input, 'http://localhost').pathname
+      if (init?.method === 'POST' && path.endsWith(`/${draftId}/messages`)) {
+        stream = createControlledSseResponse(init.signal ?? undefined)
+        return stream.response
+      }
+      return server.fetch(input, init)
+    })
+    const progress = {
+      schema_version: 1 as const,
+      owner: { kind: 'builder' as const, run_id: 'run-1', draft_id: draftId, subject_id: editing ? 'algo' : null, session_id: null, turn_id: 'msg-1' },
+      objective,
+      revision: 2,
+      tasks: [{
+        id: 'proposal', order: 0, label: 'Prepare a draft recommendation',
+        status: 'in_progress' as const, reason: null, required: true, depends_on: [],
+      }],
+    }
+    window.location.hash = route
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(await screen.findByLabelText('Message Subject Builder'), objective)
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(stream).toBeDefined())
+    stream!.push(sseEvent('progress', {
+      ...progress, owner: { ...progress.owner, draft_id: 'another-draft' }, revision: 99, objective: 'Foreign objective',
+    }))
+    stream!.push(sseEvent('progress', progress))
+    const region = await screen.findByRole('region', { name: 'Builder progress' })
+    expect(within(region).getByText(objective)).toBeVisible()
+    expect(within(region).getByText('In progress')).toBeVisible()
+
+    const completed = {
+      ...progress, revision: 3, tasks: [{ ...progress.tasks[0], status: 'completed' as const }],
+    }
+    server.draft = { ...baseline, progress: completed }
+    server.edit = { ...baseEdit, progress: completed }
+    stream!.push(sseEvent('progress', completed))
+    stream!.push(sseEvent('progress', progress))
+    stream!.push(sseEvent('final', editing ? server.edit : server.draft))
+    stream!.push(sseEvent('done', {}))
+    stream!.close()
+    expect(await within(region).findByText('1 of 1 required milestones completed')).toBeVisible()
+    expect(screen.queryByText('Foreign objective')).not.toBeInTheDocument()
+
+    await act(async () => { window.location.hash = '#/' })
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Builder progress' })).not.toBeInTheDocument())
+    await act(async () => { window.location.hash = route })
+    const restored = await screen.findByRole('region', { name: 'Builder progress' })
+    expect(within(restored).getByText(objective)).toBeVisible()
+    expect(within(restored).getByText('Completed')).toBeVisible()
+  })
+
   it('centers the blocked-create grounding warning inside the shared chat column', async () => {
     const server = createBuilderServer({
       draft: makeDraftState({
@@ -2043,6 +2232,52 @@ describe('Subject Builder shared full-page shell', () => {
     const editLeading = editHeader.children[0] as HTMLElement
     expect(editLeading.className).toContain('min-w-0')
     expect(editLeading.className).not.toContain('min-w-[max-content]')
+  })
+
+  it('restores the current proposal after a Create conflict and shows the verified result after reload', async () => {
+    const user = userEvent.setup()
+    const ready = makeDraftState({ proposals: [], pending_proposals: [], latest_proposal: null })
+    const server = createBuilderServer({ draft: ready })
+    const createRequests: unknown[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/draft-1/create')) {
+        createRequests.push(JSON.parse(String(init?.body)))
+        if (createRequests.length === 1) {
+          server.draft = makeDraftState({ revision: 2 })
+          return json({
+            detail: 'The Subject Draft changed. Review it before creating the Subject.',
+            error: { code: 'DRAFT_REVISION_CONFLICT' },
+          }, 409)
+        }
+        server.draft = {
+          ...ready, revision: 3, status: 'created', created_subject_id: 'python-prep',
+          conclusion: 'Created Python Prep with 1 topic and 1 subtopic.',
+        }
+        return json({ subject: { ...SUBJECT, id: 'python-prep' }, draft: server.draft }, 201)
+      }
+      return server.fetch(input, init)
+    })
+    window.location.hash = '#/subjects/new/draft-1'
+    const view = render(<App />)
+    const create = () => within(screen.getByTestId('subject-builder-header')).getByRole(
+      'button', { name: 'Create Subject' },
+    )
+    await screen.findByTestId('subject-builder-header')
+    await waitFor(() => expect(create()).toBeEnabled())
+    expect(createRequests).toHaveLength(0)
+    await user.click(create())
+    await screen.findByTestId('subject-draft-proposal-card')
+    expect(create()).toBeDisabled()
+    expect(createRequests).toEqual([{ revision: 1 }])
+    await user.click(screen.getByRole('button', { name: /^Decline proposal$/i }))
+    await waitFor(() => expect(create()).toBeEnabled())
+    await user.click(create())
+    expect(await screen.findByText('Created Python Prep with 1 topic and 1 subtopic.')).toBeVisible()
+    expect(createRequests).toEqual([{ revision: 1 }, { revision: 2 }])
+    view.unmount()
+    render(<App />)
+    expect(await screen.findByText('Created Python Prep with 1 topic and 1 subtopic.')).toBeVisible()
+    expect(createRequests).toHaveLength(2)
   })
 
   it('disables Apply changes with an accessible reason when the staged edit cannot be applied', async () => {
@@ -3922,6 +4157,8 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const accept = within(card).getByRole('button', { name: 'Accept addition' })
     expect(decline).toHaveTextContent('Decline')
     expect(regenerate).toHaveTextContent('Regenerate')
+    expect(within(card).queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
+    expect(within(card).queryByLabelText('Feedback (optional)')).not.toBeInTheDocument()
     expect(accept).toHaveTextContent('✓ Accept addition')
     expect(decline.compareDocumentPosition(regenerate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(regenerate.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -4027,7 +4264,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
 
   it('renders a whole Topic receipt as a New Topic card plus separate nested New Subtopic cards, switches edits, and saves whole-topic values atomically', async () => {
     const doc = receiptDoc()
-    const proposal = wholeTopicProposal()
+    const proposal = { ...wholeTopicProposal(), proposal_revision: 2 }
     const state = makeDraftState({
       draft: doc,
       subject: doc.subject,
@@ -4151,6 +4388,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const subtopicSave = server.requests
       .filter((request) => request.path.endsWith('/proposals/prop-topic/edit'))
       .at(-1)
+    expect(subtopicSave?.body.proposal_revision).toBe(2)
     expect(subtopicSave?.body.value.title).toBe('Patterns')
     expect(subtopicSave?.body.value.description).toBe('Common graph patterns and when to apply them.')
     expect(subtopicSave?.body.value.subtopics).toHaveLength(2)
@@ -4185,6 +4423,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const topicSave = server.requests
       .filter((request) => request.path.endsWith('/proposals/prop-topic/edit'))
       .at(-1)
+    expect(topicSave?.body.proposal_revision).toBe(3)
     expect(topicSave?.body.value.title).toBe('Patterns revised')
     expect(topicSave?.body.value.subtopics).toHaveLength(2)
     expect(topicSave?.body.value.subtopics[0].title).toBe('Range & hash routing')

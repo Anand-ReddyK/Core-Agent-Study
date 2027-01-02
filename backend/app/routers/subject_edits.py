@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
@@ -15,12 +15,13 @@ from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
     _stream_draft_turn,
+    _decision_response,
+    resume_builder_decision,
 )
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
     load_draft_state,
-    resolve_proposal,
 )
 from app.features.subject_authoring.edits import (
     apply_subject_edit,
@@ -43,7 +44,8 @@ from app.routers.common import (
     resolve_provider_and_model,
 )
 from app.schemas import (
-    SubjectDraftCreateSubjectRequest,
+    SubjectEditApplyRequest,
+    SubjectDraftDecisionRequest,
     SubjectDraftProposalResolveRequest,
     SubjectDraftResearchRequest,
     SubjectDraftUpdateRequest,
@@ -307,90 +309,76 @@ async def research_subject_edit(
     return apply_research_result(db_path, edit_id, result)
 
 
+@router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/decision")
+async def decide_edit_proposal(
+    edit_id: str, proposal_id: str, body: SubjectDraftDecisionRequest, request: Request,
+    db_path: Path = Depends(get_db_path),
+) -> Any:
+    return await _decision_response(request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body)
+
+
+@router.post("/api/subject-edits/{edit_id}/continuations/{proposal_id}")
+async def resume_edit_proposal(
+    edit_id: str, proposal_id: str, request: Request, db_path: Path = Depends(get_db_path),
+) -> Response:
+    return resume_builder_decision(request, db_path, _require_edit_state(db_path, edit_id), proposal_id)
+
+
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept")
-def accept_subject_edit_proposal(
+async def accept_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
-    _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftProposalResolveRequest()
-    value, has_value = payload.resolved_value()
-    try:
-        return resolve_proposal(
-            db_path,
-            edit_id,
-            proposal_id,
-            decision="accept",
-            expected_revision=payload.expected_rev,
-            value=value,
-            has_value=has_value,
-        )
-    except ValidationFailure as exc:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=validation_error_payload(exc),
-        )
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id,
+        body or SubjectDraftProposalResolveRequest(), legacy_action="accept",
+    )
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/decline")
-def decline_subject_edit_proposal(
+async def decline_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
-    _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftProposalResolveRequest()
-    return resolve_proposal(
-        db_path,
-        edit_id,
-        proposal_id,
-        decision="decline",
-        expected_revision=payload.expected_rev,
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id,
+        body or SubjectDraftProposalResolveRequest(), legacy_action="decline",
     )
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/edit")
-def edit_subject_edit_proposal(
+async def edit_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
-    _require_edit_state(db_path, edit_id)
-    value, _ = body.resolved_value()
-    try:
-        return resolve_proposal(
-            db_path,
-            edit_id,
-            proposal_id,
-            decision="edit",
-            expected_revision=body.expected_rev,
-            value=value,
-            has_value=True,
-        )
-    except ValidationFailure as exc:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=validation_error_payload(exc),
-        )
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body, legacy_action="edit",
+    )
 
 
 @router.post("/api/subject-edits/{edit_id}/apply")
 def apply_subject_edit_endpoint(
     edit_id: str,
-    body: SubjectDraftCreateSubjectRequest | None = None,
+    body: SubjectEditApplyRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
     _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftCreateSubjectRequest()
+    payload = body or SubjectEditApplyRequest()
     try:
         return apply_subject_edit(
             db_path,
             edit_id,
             expected_revision=payload.expected_rev,
+            review_fingerprint=payload.review_fingerprint,
         )
     except ValidationFailure as exc:
         return JSONResponse(
@@ -418,6 +406,7 @@ def get_subject_edit_diff(
         "edit_id": edit_id,
         "subject_id": state.get("subject_id"),
         "revision": state.get("revision"),
+        "review_fingerprint": state.get("review_fingerprint"),
         "diff": state.get("diff"),
         "has_changes": bool(state.get("has_changes")),
         "can_apply": bool(state.get("can_apply")),

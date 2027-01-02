@@ -2168,6 +2168,7 @@ describe('Full-page Edit AI Builder', () => {
           server.requests.push({ method, path: parsed.pathname, body })
           const newer = clone(server.state!) as SubjectEditState
           newer.revision = 4
+          newer.review_fingerprint = 'updated-review'
           newer.draft.subject.title = 'Algorithms IV'
           newer.subject = newer.draft.subject
           newer.diff = {
@@ -2194,17 +2195,25 @@ describe('Full-page Edit AI Builder', () => {
           )
         }
       }
-      return originalFetch(input, init)
+      const response = await originalFetch(input, init)
+      if (parsed.pathname === '/api/subject-edits/edit-1/apply' && response.ok && server.state?.status === 'applied') {
+        const applied = await response.json()
+        server.state.conclusion = 'Applied 1 reviewed change to Algorithms IV.'
+        return json({ ...applied, edit: server.state, draft: server.state })
+      }
+      return response
     }
     vi.stubGlobal('fetch', server.fetch)
-    render(
+    const page = () => (
       <SubjectEditPage
         subject={SUBJECT}
+        editId="edit-1"
         onLeave={() => {}}
         onSubjectUpdated={() => {}}
         onRefreshWorkspace={async () => {}}
-      />,
+      />
     )
+    const view = render(page())
     await waitForDraftSidebar()
     await user.click(screen.getByRole('button', { name: /apply changes/i }))
     const dialog = await screen.findByRole('dialog')
@@ -2248,7 +2257,13 @@ describe('Full-page Edit AI Builder', () => {
     expect(attempts).toHaveLength(2)
     expect(attempts[0].body.revision).toBe(3)
     expect(attempts[1].body.revision).toBe(4)
+    expect(attempts[1].body.review_fingerprint).toBe('updated-review')
     expect(server.live.title).toBe('Algorithms IV')
+    expect(await screen.findByText('Applied 1 reviewed change to Algorithms IV.')).toBeVisible()
+    view.unmount()
+    render(page())
+    expect(await screen.findByText('Applied 1 reviewed change to Algorithms IV.')).toBeVisible()
+    expect(server.applyCount).toBe(1)
   })
 
   it('pins the apply footer outside the diff scroller, keeps impact above the diff, and returns focus on Escape', async () => {

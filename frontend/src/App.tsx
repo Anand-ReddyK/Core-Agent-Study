@@ -388,13 +388,13 @@ export default function App() {
           draftId={route.draftId}
           debugMode={diagnostics.debug_mode}
           onLeave={() => navigate({ view: 'home' })}
-          onCreated={(created) => {
+          onCreated={(created, completedDraftId) => {
             setSubjects((prev) =>
               prev.some((subject) => subject.id === created.id)
                 ? prev.map((subject) => (subject.id === created.id ? created : subject))
                 : [...prev, created],
             )
-            navigate({ view: 'home' })
+            navigate(completedDraftId ? { view: 'builder', draftId: completedDraftId } : { view: 'home' })
           }}
           onOpenSettings={openSettingsModal}
         />

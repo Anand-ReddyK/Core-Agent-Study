@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, api, getErrorMessage } from '../../api/client'
+import { ApiError, api, getErrorMessage, recordBuilderDecision } from '../../api/client'
+import { isProgressSnapshot } from '../../api/progress'
 import type {
   BuilderDebugEvent,
+  BuilderProposalDecisionChoice,
   SubjectDraftDocument,
   SubjectDraftFinalEventData,
   SubjectDraftProposal,
@@ -15,6 +17,7 @@ import type {
   ToolCallSummary,
 } from '../../api/runtimeTypes'
 import {
+  streamBuilderContinuation,
   streamSubjectDraft,
   streamSubjectDraftMessage,
   streamSubjectEditMessage,
@@ -22,10 +25,16 @@ import {
 import { parseHash, replaceRoute } from '../../lib/router'
 import { upsertStageEvent } from '../../components/LiveProgressCard'
 import { mergeBuilderDebugEvents } from './builderActionChain'
+import { buildBuilderDecisionRequest } from './builderProposalPresentation'
 import { cleanMissionProposalValue } from './subjectMission'
 
 export const SUBJECT_DRAFT_STORAGE_KEY = 'workbench.subject-draft-id'
 export const SUBJECT_EDIT_STORAGE_KEY = 'workbench.subject-edit-id'
+
+function builderProgress(value: unknown, draftId: string) {
+  return isProgressSnapshot(value) && value.owner.kind === 'builder' &&
+    value.owner.draft_id === draftId ? value : null
+}
 
 function cloneDoc(doc: SubjectDraftDocument): SubjectDraftDocument {
   return JSON.parse(JSON.stringify(doc)) as SubjectDraftDocument
@@ -48,6 +57,8 @@ function normalizeDraftState(
     (incoming.id as string | undefined) ||
     previous?.draft_id
   if (!draftId) return null
+  const incomingProgress = builderProgress(incoming.progress, draftId)
+  const previousProgress = builderProgress(previous?.progress, draftId)
   const incomingDraft = incoming.draft as SubjectDraftDocument | undefined
   const fallbackDraft = previous?.draft
   const draftDoc: SubjectDraftDocument = incomingDraft
@@ -98,6 +109,8 @@ function normalizeDraftState(
       (incoming.thread_id as string | undefined) ?? previous?.thread_id ?? draftId,
     status: (incoming.status as string | undefined) ?? previous?.status ?? 'draft',
     revision: Number(incoming.revision ?? previous?.revision ?? 1),
+    progress: incomingProgress && incomingProgress.revision > (previousProgress?.revision ?? 0)
+      ? incomingProgress : previousProgress,
     draft: draftDoc,
     subject: draftDoc.subject,
     topics: draftDoc.topics,
@@ -306,7 +319,7 @@ function writeStorage(key: string, value: string | null): void {
 
 export interface UseSubjectDraftOptions {
   enabled: boolean
-  onCreated?: (subject: any) => void
+  onCreated?: (subject: any, completedDraftId?: string) => void
   mode?: 'create' | 'edit'
   subjectId?: string
   draftId?: string
@@ -357,20 +370,18 @@ export interface UseSubjectDraftResult {
   ) => void
   editProposalValue: (proposalId: string, value: unknown) => void
   saveProposalValue: (proposalId: string, value: unknown) => Promise<void>
-  acceptProposal: (
+  decideProposal: (
     proposal: SubjectDraftProposal,
-    value?: unknown,
-    hasValue?: boolean,
-    sourceIds?: string[],
-    hasSourceIds?: boolean,
+    choice: BuilderProposalDecisionChoice,
   ) => Promise<void>
-  declineProposal: (proposal: SubjectDraftProposal) => Promise<void>
+  resumeContinuation: () => Promise<void>
   regenerateProposal: () => Promise<void>
   retryResearch: () => Promise<void>
   createSubject: () => Promise<boolean>
   applyChanges: () => Promise<boolean>
   applyChangesResult: (
     expectedRevision?: number,
+    reviewFingerprint?: string,
   ) => Promise<SubjectEditApplyActionResult>
   discardEdit: () => Promise<boolean>
   cancelAndRestart: () => Promise<CancelRestartResult>
@@ -418,6 +429,7 @@ export function useSubjectDraft({
   const baselineDocRef = useRef<SubjectDraftDocument | null>(null)
   const dirtyRef = useRef(false)
   const busyRef = useRef(false)
+  const attemptedContinuation = useRef<string | null>(null)
   const streamingRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -675,6 +687,10 @@ export function useSubjectDraft({
             syncFromServer(state)
             return
           }
+          if (routeDraftId && state.status === 'created') {
+            syncFromServer(state, { persist: false })
+            return
+          }
           if (routeDraftId || stored === targetDraftId) {
             writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
           }
@@ -910,6 +926,7 @@ export function useSubjectDraft({
           try {
             const updated = await activeApi.editProposal(active.draft_id, nextId, {
               revision: active.revision,
+              proposal_revision: active.pending_proposals?.find((proposal) => proposal.id === nextId)?.proposal_revision,
               value: sentValue,
             })
             if (generationRef.current !== drainGeneration) return
@@ -930,6 +947,7 @@ export function useSubjectDraft({
               if (
                 code === 'DRAFT_REVISION_CONFLICT' ||
                 code === 'EDIT_REVISION_CONFLICT' ||
+                code === 'PROPOSAL_REVISION_CONFLICT' ||
                 code === 'PROPOSAL_STALE'
               ) {
                 try {
@@ -1103,6 +1121,16 @@ export function useSubjectDraft({
         streamCode: { value: string | null }
       },
     ) => {
+      if (event.type === 'progress') {
+        const current = draftRef.current
+        if (!current) return
+        const progress = builderProgress(event.data, current.draft_id)
+        if (!progress || progress.revision <= (current.progress?.revision ?? 0)) return
+        const next = { ...current, progress }
+        draftRef.current = next
+        setDraftState(next)
+        return
+      }
       if (event.type === 'stage') {
         setStages((prev) => upsertStageEvent(prev, event.data))
         setCurrentStage(event.data)
@@ -1285,14 +1313,18 @@ export function useSubjectDraft({
   )
 
   const sendMessage = useCallback(
-    async (message: string, options: { action?: string } = {}) => {
+    async (message: string, options: { action?: string; continuationId?: string } = {}) => {
       const active = draftRef.current
-      if (!active) return
-      try {
-        await flushEdits()
-        await flushProposalEdits()
-      } catch {
-        return
+      if (!active || busyRef.current) return
+      const continuationId = options.continuationId
+      if (!continuationId && active.continuation) return
+      if (!continuationId) {
+        try {
+          await flushEdits()
+          await flushProposalEdits()
+        } catch {
+          return
+        }
       }
       const latest = draftRef.current
       if (!latest) return
@@ -1320,7 +1352,26 @@ export function useSubjectDraft({
         streamCode: { value: null as string | null },
       }
       try {
-        if (isEdit) {
+        if (continuationId) {
+          await streamBuilderContinuation(
+            isEdit, latest.draft_id, continuationId,
+            {
+              onEvent: (event) => {
+                if (generationRef.current === runGeneration) handleEvent(event, context)
+              },
+            },
+            controller.signal,
+          )
+          if (generationRef.current !== runGeneration) return
+          if (!context.finalState.value) {
+            const snapshot = await activeApi.get(latest.draft_id, controller.signal)
+            if (generationRef.current !== runGeneration) return
+            syncFromServer(snapshot, { preserveLocal: true })
+            if (snapshot.continuation && !context.streamError.value) {
+              throw new Error('The decision is saved. Resume the Builder to continue.')
+            }
+          }
+        } else if (isEdit) {
           await streamSubjectEditMessage(
             latest.draft_id,
             { message: message.trim() || null, action: options.action ?? null, use_web_search: true },
@@ -1387,27 +1438,39 @@ export function useSubjectDraft({
         }
       }
     },
-    [captureError, flushEdits, flushProposalEdits, handleEvent, isEdit, setBusy],
+    [activeApi, captureError, flushEdits, flushProposalEdits, handleEvent, isEdit, setBusy, syncFromServer],
   )
+
+  const resumeContinuation = useCallback(async () => {
+    const id = draftRef.current?.continuation?.proposal_id
+    if (id) await sendMessage('', { continuationId: id })
+  }, [sendMessage])
+
+  useEffect(() => {
+    const id = draft?.continuation?.proposal_id ?? null
+    if (!id) attemptedContinuation.current = null
+    if (!id || busy || attemptedContinuation.current === id) return
+    attemptedContinuation.current = id
+    void resumeContinuation()
+  }, [busy, draft?.continuation?.proposal_id, resumeContinuation])
 
   const applyActionResult = useCallback(
     async (
       action: () => Promise<SubjectDraftState>,
       options: { flushBefore?: boolean } = {},
     ) => {
+      const actionGeneration = generationRef.current
       clearError()
       setStatusNote(null)
-      if (options.flushBefore !== false) {
-        try {
-          await flushEdits()
-          await flushProposalEdits()
-        } catch {
-          return
-        }
-      }
       setBusy(true)
       try {
+        if (options.flushBefore !== false) {
+          await flushEdits()
+          await flushProposalEdits()
+        }
+        if (generationRef.current !== actionGeneration) return
         const updated = await action()
+        if (generationRef.current !== actionGeneration) return
         if (isEdit && dirtyRef.current && localDocRef.current && baselineDocRef.current) {
           const merged = mergeLocalChangesIntoLatest(
             localDocRef.current,
@@ -1424,10 +1487,15 @@ export function useSubjectDraft({
           syncFromServer(updated)
         }
       } catch (err) {
+        if (generationRef.current !== actionGeneration) return
         captureError(err)
         if (err instanceof ApiError) {
           if (
             err.code === 'PROPOSAL_STALE' ||
+            err.code === 'PROPOSAL_REVISION_CONFLICT' ||
+            err.code === 'PROPOSAL_NOT_PENDING' ||
+            err.code === 'DECISION_ALREADY_RECORDED' ||
+            err.code === 'CONTINUATION_PENDING' ||
             err.code === 'DRAFT_REVISION_CONFLICT' ||
             err.code === 'EDIT_REVISION_CONFLICT' ||
             err.code === 'PENDING_PROPOSAL_DECISION_REQUIRED'
@@ -1436,6 +1504,7 @@ export function useSubjectDraft({
             if (active) {
               try {
                 const latest = await activeApi.get(active.draft_id)
+                if (generationRef.current !== actionGeneration) return
                 syncFromServer(latest, { preserveLocal: true })
                 if (
                   dirtyRef.current &&
@@ -1451,7 +1520,7 @@ export function useSubjectDraft({
           }
         }
       } finally {
-        setBusy(false)
+        if (generationRef.current === actionGeneration) setBusy(false)
       }
     },
     [
@@ -1467,66 +1536,66 @@ export function useSubjectDraft({
     ],
   )
 
-  const acceptProposal = useCallback(
-    async (
-      proposal: SubjectDraftProposal,
-      value?: unknown,
-      hasValue = false,
-      sourceIds?: string[],
-      hasSourceIds = false,
-    ) => {
+  const decideProposal = useCallback(
+    async (proposal: SubjectDraftProposal, choice: BuilderProposalDecisionChoice) => {
       const active = draftRef.current
-      if (!active) return
+      if (!active || busyRef.current) return
+      const hasValue = 'value' in choice
+      const cleanedValue = hasValue
+        ? cleanProposalEditValue(proposal.id, choice.value)
+        : undefined
+      const cleanedGoal =
+        hasValue &&
+        proposal.section.toLowerCase() === 'goal' &&
+        canonical(cleanedValue) !== canonical(choice.value)
+      if (proposal.proposal_revision !== undefined) {
+        const payload = buildBuilderDecisionRequest(proposal, active.revision, {
+          ...choice,
+          ...(hasValue ? { value: cleanedValue } : {}),
+        })
+        if (proposalEditTimerRef.current) {
+          clearTimeout(proposalEditTimerRef.current)
+          proposalEditTimerRef.current = null
+        }
+        delete proposalEditsRef.current[proposal.id]
+        await applyActionResult(
+          () => recordBuilderDecision(isEdit, active.draft_id, proposal.id, payload),
+          { flushBefore: !isEdit },
+        )
+        return
+      }
+      if (choice.decision === 'request_changes') return
       if (isEdit) {
         if (proposalEditTimerRef.current) {
           clearTimeout(proposalEditTimerRef.current)
           proposalEditTimerRef.current = null
         }
         delete proposalEditsRef.current[proposal.id]
+      }
+      if (choice.decision === 'decline') {
+        await applyActionResult(
+          async () => {
+            const current = draftRef.current ?? active
+            return activeApi.declineProposal(current.draft_id, proposal.id, {
+              revision: current.revision,
+            })
+          },
+          { flushBefore: !isEdit },
+        )
+        return
       }
       await applyActionResult(
         async () => {
           const current = draftRef.current ?? active
           const payload: Record<string, unknown> = { revision: current.revision }
-          const cleanedValue =
-            proposal.section.toLowerCase() === 'goal'
-              ? cleanMissionProposalValue(value)
-              : value
-          const cleanedGoal =
-            proposal.section.toLowerCase() === 'goal' &&
-            canonical(cleanedValue) !== canonical(value)
           if (hasValue || cleanedGoal) payload.value = cleanedValue
-          if (hasSourceIds) payload.source_ids = sourceIds ?? []
+          if ('source_ids' in choice) payload.source_ids = choice.source_ids ?? []
           return activeApi.acceptProposal(current.draft_id, proposal.id, payload)
         },
         { flushBefore: !isEdit },
       )
     },
-    [activeApi, applyActionResult, isEdit],
-  )
-
-  const declineProposal = useCallback(
-    async (proposal: SubjectDraftProposal) => {
-      const active = draftRef.current
-      if (!active) return
-      if (isEdit) {
-        if (proposalEditTimerRef.current) {
-          clearTimeout(proposalEditTimerRef.current)
-          proposalEditTimerRef.current = null
-        }
-        delete proposalEditsRef.current[proposal.id]
-      }
-      await applyActionResult(
-        async () => {
-          const current = draftRef.current ?? active
-          return activeApi.declineProposal(current.draft_id, proposal.id, {
-            revision: current.revision,
-          })
-        },
-        { flushBefore: !isEdit },
-      )
-    },
-    [activeApi, applyActionResult, isEdit],
+    [activeApi, applyActionResult, cleanProposalEditValue, isEdit],
   )
 
   const regenerateProposal = useCallback(async () => {
@@ -1567,27 +1636,43 @@ export function useSubjectDraft({
 
   const createSubject = useCallback(async (): Promise<boolean> => {
     const active = draftRef.current
-    if (!active) return false
+    if (!active || busyRef.current) return false
     clearError()
-    try {
-      await flushEdits()
-    } catch {
-      return false
-    }
-    const current = draftRef.current
-    if (!current) return false
+    const reviewedDocument = canonical(localDocRef.current ?? active.draft)
     setBusy(true)
     try {
+      await flushEdits()
+      const current = draftRef.current
+      if (!current) return false
+      if (canonical(current.draft) !== reviewedDocument) {
+        setStatusNote('The draft changed while saving. Review the latest draft before creating the Subject.')
+        return false
+      }
       const result = await api.subjectDrafts.createSubject(current.draft_id, {
         revision: current.revision,
       })
       const subject = result.subject ?? (result as unknown as Record<string, unknown>)
       writeStorage(SUBJECT_DRAFT_STORAGE_KEY, null)
-      onCreated?.(subject)
-      resetDraft()
+      if (restoreCreatesFresh && result.draft?.status === 'created') {
+        syncFromServer(result.draft, { persist: false })
+        onCreated?.(subject, result.draft.draft_id)
+      } else {
+        onCreated?.(subject)
+        resetDraft()
+      }
       return true
     } catch (err) {
       captureError(err)
+      if (err instanceof ApiError && [
+        'DRAFT_REVISION_CONFLICT', 'PENDING_PROPOSAL_DECISION_REQUIRED', 'CONTINUATION_PENDING',
+      ].includes(err.code ?? '')) {
+        try {
+          const latest = await api.subjectDrafts.get(active.draft_id)
+          syncFromServer(latest, { preserveLocal: true, persist: latest.status === 'draft' })
+        } catch {
+          // Keep the publication error visible if the latest draft cannot be loaded.
+        }
+      }
       if (
         err instanceof ApiError &&
         err.code === 'GROUNDING_REQUIRED' &&
@@ -1606,10 +1691,10 @@ export function useSubjectDraft({
     } finally {
       setBusy(false)
     }
-  }, [captureError, clearError, flushEdits, onCreated, resetDraft, setBusy, syncFromServer])
+  }, [captureError, clearError, flushEdits, onCreated, resetDraft, restoreCreatesFresh, setBusy, syncFromServer])
 
   const applyChangesResult = useCallback(
-    async (expectedRevision?: number): Promise<SubjectEditApplyActionResult> => {
+    async (expectedRevision?: number, reviewFingerprint?: string): Promise<SubjectEditApplyActionResult> => {
       const active = draftRef.current
       if (!active || !isEdit) {
         return { ok: false, error: 'No editable Subject edit is loaded.' }
@@ -1641,6 +1726,7 @@ export function useSubjectDraft({
       try {
         const result = await api.subjectEdits.apply(current.draft_id, {
           revision: expectedRevision ?? current.revision,
+          review_fingerprint: reviewFingerprint ?? current.review_fingerprint ?? undefined,
         })
         if (readStorage(storageKey) === current.draft_id) {
           writeStorage(storageKey, null)
@@ -1864,8 +1950,8 @@ export function useSubjectDraft({
     replaceStateFromServer,
     editProposalValue,
     saveProposalValue,
-    acceptProposal,
-    declineProposal,
+    decideProposal,
+    resumeContinuation,
     regenerateProposal,
     retryResearch,
     createSubject,

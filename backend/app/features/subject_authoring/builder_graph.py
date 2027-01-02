@@ -19,6 +19,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from app.features.subject_authoring.builder import run_builder_turn
+from app.features.subject_authoring.builder_decisions import claim_builder_turn
+from app.features.subject_authoring.drafts import load_draft_state
 from app.runtime.chat_graph import ModelResolver
 from app.runtime.streaming import emit_stage
 
@@ -33,6 +35,7 @@ class BuilderTurnState(TypedDict, total=False):
     local_paths: list[str] | None
     provider_id: str
     model_id: str
+    continuation_id: str | None
     result: dict[str, Any]
 
 
@@ -48,6 +51,16 @@ def build_builder_turn_graph(
     """Build a single-turn Builder graph backed by the persisted Subject Draft."""
 
     async def builder_turn(state: BuilderTurnState) -> dict[str, Any]:
+        continuation_id = state.get("continuation_id")
+        draft_id = state["draft_id"]
+        with claim_builder_turn(db_path, draft_id, continuation_id) as decision:
+            if continuation_id and decision is None:
+                return {"result": {"state": load_draft_state(db_path, draft_id)}}
+            return await run_turn(state, decision)
+
+    async def run_turn(
+        state: BuilderTurnState, decision: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         result = await run_builder_turn(
             db_path,
             str(state.get("draft_id") or ""),
@@ -63,6 +76,7 @@ def build_builder_turn_graph(
             on_stage=emit_stage,
             run_trace=builder_trace,
             run_id=getattr(builder_trace, "run_id", None),
+            decision=decision,
         )
         return {"result": result}
 

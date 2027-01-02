@@ -11,6 +11,7 @@ import {
 import { api, getErrorMessage } from '../../api/client'
 import type { SubjectResponse } from '../../api/types'
 import type {
+  BuilderProposalDecisionChoice,
   SubjectDraftProposal,
   SubjectDraftState,
   SubjectEditState,
@@ -20,6 +21,7 @@ import { navigate, type EditPane } from '../../lib/router'
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner'
 import { BuilderCancelDialog } from './BuilderCancelDialog'
 import { BuilderChat } from './BuilderChat'
+import { ContinuationBanner } from './ContinuationBanner'
 import {
   BuilderDraftSplit,
   DraftPaneFooter,
@@ -76,9 +78,26 @@ const APPLY_CONFLICT_CODES = new Set([
   'EDIT_REVISION_CONFLICT',
   'DRAFT_REVISION_CONFLICT',
   'SUBJECT_EDIT_CONFLICT',
+  'EDIT_REVIEW_CONFLICT',
+  'EDIT_REVIEW_REQUIRED',
 ])
 
 type ReviewNotice = { id: number; message: string }
+
+function hasReviewDrifted(
+  latest: SubjectDraftState,
+  reviewed: SubjectDraftState,
+  options: { forceRefresh?: boolean; expectedRevision?: number } = {},
+): boolean {
+  return (
+    latest.revision !== (options.expectedRevision ?? reviewed.revision) ||
+    latest.base_fingerprint !== reviewed.base_fingerprint ||
+    latest.review_fingerprint !== reviewed.review_fingerprint ||
+    latest.pending_proposals.length > 0 ||
+    Boolean(latest.continuation) ||
+    Boolean(options.forceRefresh)
+  )
+}
 
 function dedupeValidationErrors(errors: SubjectValidationError[]): SubjectValidationError[] {
   const seen = new Set<string>()
@@ -404,7 +423,7 @@ export function SubjectEditPage({
           : 'This edit is read-only.'
       : edit.loading
         ? 'Loading the edit session…'
-        : edit.busy
+        : edit.busy || draft.continuation
           ? 'Wait for the Builder to finish before applying.'
           : pendingCount > 0
             ? 'Resolve the pending proposal before applying.'
@@ -525,13 +544,13 @@ export function SubjectEditPage({
     edit.editProposalValue(proposal.id, next)
   }
 
-  const handleAcceptProposal = (proposal: SubjectDraftProposal) => {
+  const handleAcceptProposal = (proposal: SubjectDraftProposal, feedback: string) => {
     const edited = proposal.id in proposalEdits
-    void edit.acceptProposal(
-      proposal,
-      proposalValue(proposal),
-      edited || (proposal.user_value !== null && proposal.user_value !== undefined),
-    )
+    const choice: BuilderProposalDecisionChoice = { decision: 'accept', feedback }
+    if (edited || (proposal.user_value !== null && proposal.user_value !== undefined)) {
+      choice.value = proposalValue(proposal)
+    }
+    void edit.decideProposal(proposal, choice)
   }
 
   const openDiscardDialog = () => {
@@ -620,11 +639,7 @@ export function SubjectEditPage({
         setReviewAcknowledged(false)
         return false
       }
-      if (
-        latest.revision !== reviewed.revision ||
-        latest.base_fingerprint !== reviewed.base_fingerprint ||
-        options.forceRefresh
-      ) {
+      if (hasReviewDrifted(latest, reviewed, { forceRefresh: options.forceRefresh })) {
         edit.replaceStateFromServer(latest, { persist: false })
         showReviewNotice(
           'This review was based on an older revision of the edit or Subject. The latest changes are shown below; review them and confirm again.',
@@ -741,10 +756,7 @@ export function SubjectEditPage({
         )
         return
       }
-      if (
-        latest.revision !== expectedRevision ||
-        latest.base_fingerprint !== reviewed.base_fingerprint
-      ) {
+      if (hasReviewDrifted(latest, reviewed, { expectedRevision })) {
         edit.replaceStateFromServer(latest, { persist: false })
         showReviewNotice(
           'This review was based on an older revision of the edit or Subject. The latest changes are shown below; review them and confirm again.',
@@ -755,7 +767,7 @@ export function SubjectEditPage({
       setReviewRequired(false)
       setReviewAcknowledged(false)
       setApplyChecking(false)
-      const result = await edit.applyChangesResult(expectedRevision)
+      const result = await edit.applyChangesResult(expectedRevision, reviewed.review_fingerprint ?? undefined)
       if (result.ok) {
         setApplyOpen(false)
         setApplyNotice(null)
@@ -764,14 +776,14 @@ export function SubjectEditPage({
       const code = result.code ?? ''
       if (APPLY_CONFLICT_CODES.has(code)) {
         const conflictMessage =
-          code === 'SUBJECT_EDIT_CONFLICT'
+          code === 'SUBJECT_EDIT_CONFLICT' || code === 'EDIT_REVIEW_CONFLICT'
             ? result.error ||
               'The Subject changed after this edit started. Nothing was applied. Review the latest changes and confirm again.'
             : 'This edit changed before it could be applied. Nothing was applied. The latest changes are shown below; review them and confirm again.'
         await refreshLatestForReview(reviewed, conflictMessage)
         return
       }
-      if (code === 'PENDING_PROPOSAL_DECISION_REQUIRED') {
+      if (code === 'PENDING_PROPOSAL_DECISION_REQUIRED' || code === 'CONTINUATION_PENDING') {
         setApplyError(
           result.error ||
             'Resolve the pending proposal before applying changes.',
@@ -846,8 +858,8 @@ export function SubjectEditPage({
           await edit.saveProposalValue(proposal.id, next)
           setProposalEdits((prev) => ({ ...prev, [proposal.id]: next }))
         }}
-        onAccept={() => handleAcceptProposal(proposal)}
-        onDecline={() => void edit.declineProposal(proposal)}
+        onAccept={(feedback) => handleAcceptProposal(proposal, feedback)}
+        onDecline={(decision, feedback) => void edit.decideProposal(proposal, { decision, feedback })}
         onRegenerate={() => void edit.regenerateProposal()}
       />
     )
@@ -1229,6 +1241,7 @@ export function SubjectEditPage({
 
   const chatPane = (
     <BuilderChat
+      progress={draft.progress}
       messages={draft.messages ?? []}
       proposals={proposals}
       renderProposal={renderProposal}
@@ -1286,7 +1299,7 @@ export function SubjectEditPage({
       {isApplied && !appliedDismissed && (
         <FeedbackBanner
           tone="success"
-          message={`Changes applied to ${String(draft?.subject?.title ?? subject.title)}. The live Subject is updated and this edit is now read-only history.`}
+          message={draft?.conclusion ?? `Changes applied to ${String(draft?.subject?.title ?? subject.title)}. The live Subject is updated and this edit is now read-only history.`}
           onDismiss={() => setAppliedDismissed(true)}
         />
       )}
@@ -1326,6 +1339,11 @@ export function SubjectEditPage({
           action={builderSettingsAction(edit.errorCode, onOpenSettings)}
         />
       )}
+      <ContinuationBanner
+        visible={Boolean(draft.continuation)}
+        busy={edit.busy}
+        onResume={edit.resumeContinuation}
+      />
 
       <InPlaceEditProvider>{workspace}</InPlaceEditProvider>
 

@@ -26,6 +26,7 @@ export interface ProgressSnapshot {
     subject_id: string | null
     session_id: string | null
     turn_id: string | null
+    draft_id?: string
   }
   objective: string
   revision: number
@@ -57,6 +58,7 @@ export function isProgressSnapshot(value: unknown): value is ProgressSnapshot {
   if (!isRecord(value) || value.schema_version !== 1) return false
   const { owner } = value
   if (!isRecord(owner) || !ownerKinds.some((kind) => kind === owner.kind) ||
+      (owner.kind === 'builder' && !isId(owner.draft_id)) ||
       !isProgressRevision({ run_id: owner.run_id, revision: value.revision }) ||
       ![owner.subject_id, owner.session_id, owner.turn_id].every((id) => id === null || isId(id)) ||
       !isId(value.objective) || !Array.isArray(value.tasks) || !value.tasks.every(isTask)) {

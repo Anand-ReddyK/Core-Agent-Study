@@ -1,6 +1,7 @@
 """SQLite conversation admission and local-process liveness for recovery."""
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import fcntl
 from pathlib import Path
@@ -19,6 +20,24 @@ from app.runtime.run_envelope import (
     sync_envelope_active_time,
     write_run_envelope,
 )
+
+
+def _owner_lock_directory(db_path: Path) -> Path:
+    path = db_path.resolve().with_name(f"{db_path.name}.run-owners")
+    path.mkdir(exist_ok=True)
+    return path
+
+
+@contextmanager
+def claim_scoped_run(db_path: Path, scope: str, *, conflict: ApiProblem) -> Iterator[None]:
+    """Hold one local worker for a stable scope; process death releases ownership."""
+    # Keep the inode stable across contenders rather than unlinking on release.
+    with (_owner_lock_directory(db_path) / scope).open("ab") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise conflict from None
+        yield
 
 
 class RunAdmission(BaseModel):
@@ -68,8 +87,7 @@ class RunClaims:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path.resolve()
         self.owner_id = uuid.uuid4().hex
-        self.lock_dir = self.db_path.with_name(f"{self.db_path.name}.run-owners")
-        self.lock_dir.mkdir(exist_ok=True)
+        self.lock_dir = _owner_lock_directory(self.db_path)
         self.lock_path = self.lock_dir / self.owner_id
         self.lock = self.lock_path.open("xb")
         fcntl.flock(self.lock, fcntl.LOCK_EX)

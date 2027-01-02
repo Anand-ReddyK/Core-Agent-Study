@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -128,6 +129,7 @@ def _trace_transport() -> httpx.MockTransport:
             text=(
                 "<html><head><title>Builder Guide</title></head><body>"
                 "<p>Iterators expose __iter__ and __next__ in Python.</p>"
+                "<p>Graph algorithms: DFS uses depth-first traversal.</p>"
                 "</body></html>"
             ),
         )
@@ -265,6 +267,181 @@ def _assert_tool_frames(
         assert start["input"] is not None
         assert end["output"] is not None
         assert events.index(("tool:start", start)) < events.index(("tool:end", end))
+
+
+@pytest.mark.parametrize("mode", ["create", "edit"])
+def test_builder_objective_and_milestones_survive_review_and_reload(temp_db_paths, mode):
+    objective = "Plan the next learning goal."
+    model = TraceBuilderModel(responses=[_goal_response()])
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+    with TestClient(app) as client:
+        _seed_provider(client)
+        if mode == "edit":
+            _seed_subject_with_curriculum(client)
+            root = "/api/subject-edits"
+            created = client.post(root, json={"subject_id": "algo", "use_web_search": False})
+            live_before = client.get("/api/subjects/algo").json()
+        else:
+            root = "/api/subject-drafts"
+            created = client.post(root, json={"title": "Python Prep", "use_web_search": False})
+        assert created.status_code == 201, created.text
+        url = f"{root}/{created.json()['draft_id']}"
+        response = client.post(f"{url}/messages", json={"message": objective})
+        assert response.status_code == 200, response.text
+        events = _parse_sse(response.text)
+        started, *research_updates, waiting = [data for name, data in events if name == "progress"]
+        assert started["objective"] == waiting["objective"] == objective
+        assert waiting["owner"]["draft_id"] == created.json()["draft_id"]
+        assert started["revision"] < waiting["revision"]
+        assert all(started["revision"] < snapshot["revision"] < waiting["revision"]
+                   for snapshot in research_updates)
+        assert [task["status"] for task in waiting["tasks"] if task["id"] == "review"] == ["blocked"]
+        final = next(data for name, data in events if name == "final")
+        assert final["progress"] == waiting
+        assert client.get(url).json()["progress"] == waiting
+        assert final["proposal"]["status"] == "pending"
+        model.responses = [{"content": '{"message":"The draft goal is focused.", "proposal":null}'}]
+        discussion = client.post(f"{url}/messages", json={"message": "Why this recommendation?"})
+        assert discussion.status_code == 200, discussion.text
+        context = json.loads(str(model.recorded_messages[-1][-1].content))
+        assert context["objective"] == objective
+        assert context["unresolved_decision"] == {
+            "proposal_id": final["proposal"]["id"], "proposal_revision": final["proposal"]["proposal_revision"],
+        }
+        assert context["proposals"][0]["displayed_value"] == final["proposal"]["value"]
+        assert {"id": "review", "status": "blocked", "reason": "Awaiting your decision."} in context["remaining_tasks"]
+        assert client.get(url).json()["progress"]["objective"] == objective
+        accepted = client.post(f"{url}/proposals/{final['proposal']['id']}/accept")
+        assert accepted.status_code == 200, accepted.text
+        ready = accepted.json()["progress"]
+        assert ready["revision"] > waiting["revision"]
+        assert ready["objective"] == objective
+        assert [task["status"] for task in ready["tasks"] if task["id"] == "review"] == ["completed"]
+        assert client.get(url).json()["progress"] == ready
+        if mode == "edit":
+            assert client.get("/api/subjects/algo").json() == live_before
+        else:
+            assert accepted.json()["created_subject_id"] is None
+
+
+@pytest.mark.parametrize("mode", ["create", "edit"])
+def test_builder_repairs_unsupported_content_and_rejects_stale_evidence(temp_db_paths, mode):
+    def proposal(title, description, outcome):
+        return {"content": json.dumps({
+            "message": f"Consider {title}.",
+            "proposal": {
+                "section": "topic",
+                "value": {
+                    "id": "algo.traversal", "title": title,
+                    "subtopics": [{
+                        "id": "algo.traversal.dfs", "title": title, "description": description,
+                        "outcomes": {"o1": outcome}, "source_ids": ["WEB-GRAPH-SEARCH"],
+                    }],
+                },
+            },
+        })}
+
+    def external(request):
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(200, json={"results": [{
+                "title": "Graph Search", "url": "https://example.test/graphs",
+                "content": "Algorithms for graph search",
+            }]})
+        if request.url.host != "example.test":
+            return httpx.Response(403)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+            "<html><title>Graph Search</title><body>Algorithms for graph search: depth-first traversal visits a graph "
+            "using a stack and backtracks when all neighbors have been visited.</body></html>"
+        ))
+
+    model = TraceBuilderModel(responses=[
+        proposal("Bread baking", "Sourdough fermentation", "Knead dough"),
+        proposal("Depth-first traversal", "Visit a graph with a stack", "Backtrack from visited neighbors"),
+    ])
+    app = _app_with_model(model, temp_db_paths["tmp_path"])
+    app.state.http_transport = httpx.MockTransport(external)
+    with TestClient(app) as client:
+        _seed_provider(client)
+        _seed_search(client)
+        if mode == "edit":
+            _seed_subject_with_curriculum(client)
+            root = "/api/subject-edits"
+            created = client.post(root, json={"subject_id": "algo"})
+        else:
+            root = "/api/subject-drafts"
+            created = client.post(root, json={"title": "Algorithms", "use_web_search": True})
+        assert created.status_code == 201, created.text
+        url = f"{root}/{created.json()['draft_id']}"
+        if mode == "create":
+            doc = created.json()["draft"]
+            doc["subject"]["id"] = "algo"
+            doc["sources"].append({
+                "id": "SRC-GRAPHS", "title": "Historical Graph Notes", "url": "https://old.example.test/graphs",
+                "authority_type": "reference", "evidence_quality": "reference",
+            })
+            patch = client.patch(url, json={"draft": doc, "expected_revision": created.json()["revision"]})
+            assert patch.status_code == 200, patch.text
+        response = client.post(f"{url}/messages", json={"message": "Add a topic on depth-first traversal."})
+        assert response.status_code == 200, response.text
+        final = next(data for name, data in _parse_sse(response.text) if name == "final")
+        assert len(model.recorded_messages) == 2, [
+            str(messages[-1].content) for messages in model.recorded_messages[1:]
+        ]
+        repair = json.loads(str(model.recorded_messages[-1][-1].content))["validation_feedback"]
+        assert any(error["code"] == "UNSUPPORTED_BUILDER_CONTENT"
+                   and "WEB-GRAPH-SEARCH" in error["message"] for error in repair["errors"])
+        assert final["proposal"]["value"]["title"] == "Depth-first traversal"
+        assert len(final["proposals"]) == 1
+
+        proposal_url = f"{url}/proposals/{final['proposal']['id']}"
+        value = final["proposal"]["value"]
+        value["subtopics"][0]["source_ids"] = ["SRC-GRAPHS"]
+        edited = client.post(f"{proposal_url}/edit", json={"value": value})
+        assert edited.status_code == 200, edited.text
+        proposal_revision = edited.json()["pending_proposals"][0]["proposal_revision"]
+        decision = client.post(f"{proposal_url}/accept", json={"proposal_revision": proposal_revision})
+        assert decision.status_code == 409, decision.text
+        assert "SRC-GRAPHS" in decision.text
+        assert client.get(url).json()["draft"] == edited.json()["draft"]
+
+        value["subtopics"][0]["source_ids"] = ["WEB-GRAPH-SEARCH"]
+        edited = client.post(f"{proposal_url}/edit", json={"value": value, "proposal_revision": proposal_revision})
+        assert edited.status_code == 200, edited.text
+        accepted = client.post(
+            f"{proposal_url}/accept",
+            json={"proposal_revision": edited.json()["pending_proposals"][0]["proposal_revision"]},
+        )
+        assert accepted.status_code == 200, accepted.text
+        if mode == "edit":
+            assert client.get("/api/subjects/algo").json()["stats"]["subtopic_count"] == 1
+            model.responses = [{"content": '{"message":"Review the resulting draft.", "proposal":null}'}]
+            resumed = client.post(f"{url}/continuations/{final['proposal']['id']}")
+            staged = next(data for name, data in _parse_sse(resumed.text) if name == "final")
+            doc = staged["draft"]
+            doc["subject"]["goal"]["target_depth"] = "practical"
+            scope_changed = client.patch(url, json={"draft": doc, "expected_revision": staged["revision"]})
+            assert scope_changed.status_code == 200, scope_changed.text
+            reviewed = scope_changed.json()
+            stale_apply = client.post(f"{url}/apply", json={
+                "revision": reviewed["revision"], "review_fingerprint": reviewed["review_fingerprint"],
+            })
+            assert stale_apply.status_code == 409, stale_apply.text
+            assert stale_apply.json()["error"]["code"] == "GROUNDING_REQUIRED"
+            assert client.get("/api/subjects/algo").json()["stats"]["subtopic_count"] == 1
+            staged = scope_changed.json()
+            doc = staged["draft"]
+            doc["sources"] = [s for s in doc["sources"] if s["id"] != "WEB-GRAPH-SEARCH"]
+            doc["topics"] = [t for t in doc["topics"] if t["id"] != "algo.traversal"]
+            updated = client.patch(url, json={"draft": doc, "expected_revision": staged["revision"]})
+            assert updated.status_code == 200, updated.text
+            historic = client.get(url).json()["proposals"][0]
+            assert historic["status"] == "superseded"
+            assert historic["effective_source_ids"] == ["WEB-GRAPH-SEARCH"]
+            model.responses = [{"content": '{"message":"The old recommendation is retained in history.", "proposal":null}'}]
+            response = client.post(f"{url}/messages", json={"message": "Explain the change."})
+            assert response.status_code == 200, response.text
+            context = json.loads(str(model.recorded_messages[-1][-1].content))
+            assert context["grounding"]["active_citation_ids"] == ["SRC-GRAPHS"]
 
 
 def test_create_stream_emits_thinking_tools_stages_and_usage_without_debug_mode(
@@ -562,7 +739,7 @@ def test_stream_provider_failure_closes_cleanly_without_trace_metadata(
         assert "thinking" not in names
         assert "tool:start" not in names
 
-        # A failed turn leaves the draft cleanly reloadable with no assistant turn.
+        # Neither half of a failed turn is committed to the draft.
         reloaded = client.get(f"/api/subject-drafts/{draft_id}")
         assert reloaded.status_code == 200, reloaded.text
-        assert [m["role"] for m in reloaded.json()["messages"]] == ["user"]
+        assert reloaded.json()["messages"] == []

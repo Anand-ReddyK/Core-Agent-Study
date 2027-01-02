@@ -317,6 +317,7 @@ export type SubjectDraftProposalStatus =
   | 'pending'
   | 'accepted'
   | 'declined'
+  | 'changes_requested'
   | 'stale'
   | 'superseded'
 
@@ -324,6 +325,7 @@ export interface SubjectDraftProposal {
   id: string
   draft_id: string
   base_revision: number
+  proposal_revision?: number
   section: string
   field_key: string
   topic_id?: string | null
@@ -426,6 +428,9 @@ export interface SubjectDraftRepairState {
 }
 
 export interface SubjectDraftState {
+  progress?: ProgressSnapshot | null
+  conclusion?: string | null
+  continuation?: { proposal_id: string } | null
   id: string
   draft_id: string
   thread_id: string
@@ -436,6 +441,7 @@ export interface SubjectDraftState {
   subject_id?: string | null
   base_draft?: SubjectDraftDocument | null
   base_fingerprint?: string | null
+  review_fingerprint?: string | null
   diff?: SubjectEditDiff | null
   has_changes?: boolean
   can_apply?: boolean
@@ -464,6 +470,24 @@ export interface SubjectDraftState {
   handoff?: Record<string, unknown> | null
   created_at?: string
   updated_at?: string
+}
+
+export type BuilderProposalDecision = 'accept' | 'decline' | 'request_changes'
+
+export interface BuilderDecisionRequest {
+  decision: BuilderProposalDecision
+  revision: number
+  proposal_revision: number
+  feedback: string
+  value?: unknown
+  source_ids?: string[]
+}
+
+export interface BuilderProposalDecisionChoice {
+  decision: BuilderProposalDecision
+  feedback?: string
+  value?: unknown
+  source_ids?: string[]
 }
 
 export interface SubjectDraftCreateRequest {
@@ -512,6 +536,7 @@ export interface SubjectEditStreamRequest extends SubjectDraftMessageRequest {
 export interface SubjectDraftProposalResolveRequest {
   revision?: number
   expected_revision?: number
+  proposal_revision?: number
   value?: unknown
   edited_value?: unknown
   proposed_value?: unknown
@@ -545,6 +570,7 @@ export interface SubjectDraftFinalEventData extends Partial<SubjectDraftState> {
 }
 
 export type SubjectDraftStreamEvent =
+  | { type: 'progress'; data: ProgressSnapshot }
   | { type: 'stage'; data: StageEvent }
   | { type: 'token'; data: { text: string; thread_id?: string; draft_id?: string } }
   | { type: 'thinking'; data: { text: string; thread_id?: string; draft_id?: string } }
@@ -626,6 +652,7 @@ export interface SubjectEditCreateRequest {
 export interface SubjectEditApplyRequest {
   revision?: number
   expected_revision?: number
+  review_fingerprint?: string
 }
 
 export interface SubjectEditApplyResponse extends Partial<SubjectResponse> {
